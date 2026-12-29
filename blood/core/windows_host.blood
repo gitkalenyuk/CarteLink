@@ -1,0 +1,115 @@
+namespace cartelink
+
+priv fn platform_can_browse() -> bool needs { Platform } { Platform.active_window() != 0 }
+
+priv fn platform_ticks() -> u64 needs { Platform } { Platform.ticks() }
+
+priv fn platform_browser(url: str) -> bool needs { Platform } {
+    let open = std.sys.utf8_to_utf16_nul("open")
+    let target = std.sys.utf8_to_utf16_nul(url)
+    Platform.browse(0, open.view_of(), target.view_of(), 0, 0, 1) > 32
+}
+
+priv fn app_home() -> str needs { Platform } {
+    let custom = platform_env("CARTELINK_HOME")
+    if !custom.is_empty() {
+        if std.path.is_fully_qualified_win(custom) { return custom.clone() }
+        return ""
+    }
+    let base = platform_env("LOCALAPPDATA")
+    if !std.path.is_fully_qualified_win(base) { return "" }
+    app_join(app_join(base, "CarteLink"), "Blood")
+}
+
+priv fn app_client_home() -> str needs { Platform } {
+    let override = platform_env("CARTELINK_CLIENT_HOME")
+    let path = if override.is_empty() { platform_env("USERPROFILE") } else { override.clone() }
+    if std.path.is_fully_qualified_win(path) { return path.clone() }
+    ""
+}
+
+test "protected profile creates only once, persists changes and refuses corrupt data" {
+    provide { std.sys.Host, Platform } {
+        let temp = platform_env("TEMP")
+        assert std.path.is_fully_qualified_win(temp)
+        let root = app_join(temp, "CarteLink-тест-${app_nonce(16)}")
+        assert !std.sys.Fs.exists(root)?
+        let initial = read_profile_at(root, true)
+        assert initial.error == ""
+        assert initial.config.key.len() == 67
+        let config = initial.config.clone()
+        config.accounts.push(Identity { name: "Перевірка", token: "fake", kind: "api" })
+        assert save_profile_at(root, config)
+        let again = read_profile_at(root, false)
+        assert again.error.is_empty()
+        assert initial.config.key == again.config.key
+        assert again.config.accounts.len() == 1
+        assert again.config.accounts[0].name == "Перевірка"
+        let path = app_join(root, "profile.dat")
+        std.sys.Fs.write_atomic(path, "corrupt")?
+        let bad = read_profile_at(root, true)
+        assert !bad.error.is_empty()
+        assert std.sys.Fs.read_text(path)? == "corrupt"
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+priv fn engine_live(generation: str) -> bool needs { Platform } {
+    if generation.is_empty() { return false }
+    let name = std.sys.utf8_to_utf16_nul("Local\\CarteLink.Blood.alive.$generation")
+    let handle = Platform.open_mutex(0x00100000, 0, name.view_of())
+    if handle == 0 { return false }
+    defer app_close(handle)
+    Platform.wait(handle, 0) == 258
+}
+
+priv fn codex_real_dir(path: str) -> bool needs { Platform } {
+    let wide = std.sys.utf8_to_utf16_nul(path)
+    let attrs = Platform.file_attributes(wide.view_of())
+    attrs != 0xffffffff && (attrs & 0x410) == 0x10
+}
+
+priv fn codex_start_time(handle: u64) -> u64 needs { Platform } {
+    let start = 0u64
+    let stop = 0u64
+    let kernel = 0u64
+    let user = 0u64
+    if Platform.process_times(handle, mut start, mut stop, mut kernel, mut user) == 0 { return 0 }
+    start
+}
+
+// A PID can be reused. Pair it with the original FILETIME and never signal,
+// terminate or take input from the user's interactive Codex process.
+priv fn codex_running(space: CodexSpace) -> bool needs { Platform } {
+    if space.pid == 0 || space.created == 0 { return false }
+    let handle = Platform.process_open(0x00101000, 0, space.pid)
+    if handle == 0 { return Platform.last_error() == 5 }
+    defer app_close(handle)
+    Platform.wait(handle, 0) == 258 && codex_start_time(handle) == space.created
+}
+
+priv fn codex_launch(mut p: Profile, i: u64, exe: str, cwd: str, home: str, console: bool) -> UiReply needs { Platform } {
+    let app = app_spawn_mode(exe, codex_args("open", p.codex_profiles[i].model), cwd,
+        app_codex_environment(home), AppStartup {}, console)
+    if app == 0 { return app_error("Не вдалося запустити Codex. Перевірте теку й установлення CLI.") }
+    defer app_close(app)
+    p.codex_profiles[i].pid = Platform.process_id(app)
+    p.codex_profiles[i].created = codex_start_time(app)
+    app_ok("Codex відкрито в окремому профілі.")
+}
+
+priv fn codex_auth_command(exe: str, home: str, action: str, ticket: str) -> bool needs { Platform, std.sys.Fs, std.sys.Random } {
+    let child = app_spawn(exe, codex_args(action, ""), app_home(), app_codex_environment(home), AppStartup {})
+    if child == 0 { return false }
+    defer app_stop_child(child)
+    let deadline = Platform.ticks() + if action == "login" { 300000 } else { 20000 }
+    while Platform.ticks() < deadline {
+        let status = Platform.wait(child, 350)
+        if status == 0 {
+            let code: u32 = 1
+            return Platform.exit_code(child, mut code) != 0 && code == 0
+        }
+        if status != 258 || (!ticket.is_empty() && !login_is_current(ticket)) { return false }
+    }
+    false
+}

@@ -15,6 +15,20 @@ priv struct CodexSpace {
     limits: CodexLimits = CodexLimits {}
     pid: u32 = 0
     created: u64 = 0
+    terminal: TerminalGrant = TerminalGrant {}
+}
+
+// macOS Terminal starts the foreground command after Launch Services returns.
+// This one-use grant stays inside the sealed profile until that handoff.
+@derive(std.Json)
+priv struct TerminalGrant {
+    ticket: str = ""
+    created: u64 = 0
+    project: str = ""
+    program: str = ""
+    binding: str = ""
+    name: str = ""
+    model: str = ""
 }
 
 priv fn codex_index(p: Profile, id: str) -> u64 {
@@ -63,12 +77,6 @@ priv fn codex_model_ok(model: str) -> bool {
 priv fn codex_location(root: str, id: str) -> str {
     if !codex_path_ok(root) || !codex_id_ok(id) { return "" }
     app_join(app_join(root, "Codex"), id)
-}
-
-priv fn codex_real_dir(path: str) -> bool needs { Platform } {
-    let wide = std.sys.utf8_to_utf16_nul(path)
-    let attrs = Platform.file_attributes(wide.view_of())
-    attrs != 0xffffffff && (attrs & 0x410) == 0x10
 }
 
 priv fn codex_home_at(root: str, id: str, create: bool) -> str needs { Platform, std.sys.Fs } {
@@ -123,25 +131,6 @@ priv fn codex_args(action: str, model: str) -> Vec<str> {
         args.push(model.clone())
     }
     args
-}
-
-priv fn codex_start_time(handle: u64) -> u64 needs { Platform } {
-    let start = 0u64
-    let stop = 0u64
-    let kernel = 0u64
-    let user = 0u64
-    if Platform.process_times(handle, mut start, mut stop, mut kernel, mut user) == 0 { return 0 }
-    start
-}
-
-// A PID can be reused. Pair it with the original FILETIME and never signal,
-// terminate or take input from the user's interactive Codex process.
-priv fn codex_running(space: CodexSpace) -> bool needs { Platform } {
-    if space.pid == 0 || space.created == 0 { return false }
-    let handle = Platform.process_open(0x00101000, 0, space.pid)
-    if handle == 0 { return Platform.last_error() == 5 }
-    defer app_close(handle)
-    Platform.wait(handle, 0) == 258 && codex_start_time(handle) == space.created
 }
 
 priv fn codex_record(p: Profile, a: CodexSpace, now: u64) -> UiAccount needs { Platform } {

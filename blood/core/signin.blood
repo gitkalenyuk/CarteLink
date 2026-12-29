@@ -102,32 +102,15 @@ priv fn login_publish(ticket: str, result: CodexCheck, problem: str) -> u8 needs
     0
 }
 
-priv fn codex_auth_command(exe: str, home: str, action: str, ticket: str) -> bool needs { Platform, std.sys.Fs, std.sys.Random } {
-    let child = app_spawn(exe, codex_args(action, ""), app_home(), app_codex_environment(home), AppStartup {})
-    if child == 0 { return false }
-    defer app_stop_child(child)
-    let deadline = Platform.ticks() + if action == "login" { 300000 } else { 20000 }
-    while Platform.ticks() < deadline {
-        let status = Platform.wait(child, 350)
-        if status == 0 {
-            let code: u32 = 1
-            return Platform.exit_code(child, mut code) != 0 && code == 0
-        }
-        if status != 258 || (!ticket.is_empty() && !login_is_current(ticket)) { return false }
-    }
-    false
-}
-
-priv fn codex_identify(exe: str, home: str) -> CodexCheck needs { Platform, std.sys.Clock } {
-    let rpc = rpc_open(exe, home)
-    if rpc.child == 0 { return CodexCheck {} }
-    defer rpc_close(rpc)
-    if !rpc_initialize(rpc) { return CodexCheck {} }
+priv fn codex_identify(exe: str, home: str) -> CodexCheck needs { Platform, std.sys.Clock, std.sys.Process } {
+    let .Some(rpc) = rpc_open(exe, home) else { return CodexCheck {} }
+    defer rpc_close(move rpc)
+    if !rpc_initialize(mut rpc) { return CodexCheck {} }
     let query = r#"{"id":2,"method":"account/read","params":{"refreshToken":false}}"#
-    codex_check(rpc_result(rpc, query, 2, 15000))
+    codex_check(rpc_result(mut rpc, query, 2, 15000))
 }
 
-priv fn login_worker(ticket: str) -> u8 needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn login_worker(ticket: str) -> u8 needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
     if !codex_id_ok(ticket) || !login_is_current(ticket) { return 1 }
     let pending = app_read_current().login
     if pending.kind != "codex" || pending.id != ticket { return 1 }

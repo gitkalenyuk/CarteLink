@@ -1,0 +1,61 @@
+namespace cartelink
+
+// Codex owns the OAuth transaction, workspace selection and refresh-token
+// rotation. The app-server transport is a private pair of inherited pipes.
+priv struct RpcRead {
+    open: bool = false
+    bytes: Vec<u8> = Vec.new<u8>()
+}
+
+priv fn rpc_result(mut channel: AppPipes, message: str, id: u64, timeout: u64) -> std.json.Value needs { Platform, std.sys.Clock, std.sys.Process } {
+    if !rpc_send(mut channel, "$message\n") { return .Null }
+    let deadline = platform_ticks() + timeout
+    let row = std.bytes.Bytes.new()
+    while platform_ticks() < deadline {
+        let chunk = rpc_read(mut channel)
+        if !chunk.open { return .Null }
+        if chunk.bytes.is_empty() {
+            std.sys.Clock.sleep(std.time.millis(20))
+            continue
+        }
+        let bytes = chunk.bytes
+        for i in 0..bytes.len() {
+            if bytes[i] == 10 {
+                // Notices and non-JSON stderr are never logged or returned.
+                let value = std.json.Value.parse_bytes(row.view_of()) ?? {
+                    row.clear()
+                    continue
+                }
+                row.clear()
+                let record = value.get("id") ?? continue
+                if record.as_u64() is .Some(sequence) && sequence == id {
+                    let result = value.get("result") ?? return .Null
+                    return result
+                }
+            } else {
+                if row.len() >= 1048576 { return .Null }
+                row.push_byte(bytes[i])
+            }
+        }
+    }
+    .Null
+}
+
+priv fn rpc_initialize(mut rpc: AppPipes) -> bool needs { Platform, std.sys.Clock, std.sys.Process } {
+    let init = r#"{"method":"initialize","id":1,"params":{"clientInfo":{"name":"cartelink","title":"CarteLink","version":"4.0.0"}}}"#
+    if !rpc_result(mut rpc, init, 1, 15000).is_object() { return false }
+    if !rpc_send(mut rpc, "{\"method\":\"initialized\",\"params\":{}}\n") { return false }
+    true
+}
+
+priv fn codex_account_read(exe: str, home: str, refresh: bool) -> bool needs { Platform, std.sys.Clock, std.sys.Process } {
+    let .Some(rpc) = rpc_open(exe, home) else { return false }
+    defer rpc_close(move rpc)
+    if !rpc_initialize(mut rpc) { return false }
+    let query = if refresh {
+        r#"{"id":2,"method":"account/read","params":{"refreshToken":true}}"#
+    } else {
+        r#"{"id":2,"method":"account/read","params":{"refreshToken":false}}"#
+    }
+    rpc_result(mut rpc, query, 2, 30000).is_object()
+}

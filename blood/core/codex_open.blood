@@ -18,18 +18,8 @@ priv fn codex_approval(p: Profile, cmd: str, args: Vec<str>) -> UiReply needs { 
     app_ok("")
 }
 
-priv fn codex_launch(mut p: Profile, i: u64, exe: str, cwd: str, home: str, console: bool) -> UiReply needs { Platform } {
-    let app = app_spawn_mode(exe, codex_args("open", p.codex_profiles[i].model), cwd,
-        app_codex_environment(home), AppStartup {}, console)
-    if app == 0 { return app_error("Не вдалося запустити Codex. Перевірте теку й установлення CLI.") }
-    defer app_close(app)
-    p.codex_profiles[i].pid = Platform.process_id(app)
-    p.codex_profiles[i].created = codex_start_time(app)
-    app_ok("Codex відкрито в окремому профілі.")
-}
-
 priv fn codex_manage(cmd: str, args: Vec<str>) -> UiReply
-    needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     if args.is_empty() || !codex_id_ok(args[0]) { return app_bad_args() }
     let id = args[0]
     let gate = platform_lock("codex-user.$id", 1000)

@@ -76,9 +76,7 @@ priv fn identity_portal_url(id: str) -> str {
 priv fn identity_browser(url: str) -> bool needs { Platform } {
     if !url.starts_with("https://") || url.len() > 2000 || !app_plain(url, false, true) ||
        url.contains("\"") || url.contains("\\") { return false }
-    let open = std.sys.utf8_to_utf16_nul("open")
-    let target = std.sys.utf8_to_utf16_nul(url)
-    Platform.browse(0, open.view_of(), target.view_of(), 0, 0, 1) > 32
+    platform_browser(url)
 }
 
 priv fn identity_portal(args: Vec<str>) -> UiReply needs { Platform } {

@@ -102,7 +102,7 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
     let route = reserve_for(mut read.config, i, now, !grant.is_empty())
     if !read.config.activity_id.is_empty() {
         route.activity_id = read.config.activity_id.clone()
-        route.started_ms = Platform.ticks()
+        route.started_ms = platform_ticks()
     }
     if !save_profile(read.config) {
         return AppReservation { route: EngineRoute { error: "Cannot save account state." } }
@@ -201,7 +201,7 @@ pub fn engine_measured_result(route: EngineRoute, status: u64, retry_after: u64,
         read.config.accounts[i].expires = now
         if delay == 0 { delay = 15 }
     }
-    app_activity_result(mut read.config, route, status, pinned, now, Platform.ticks())
+    app_activity_result(mut read.config, route, status, pinned, now, platform_ticks())
     let total = usage_result(read.config.accounts[i].usage, status, usage)
     read.config.accounts[i].usage = total
     let should_retry = record_attempt(mut read.config, id, status, delay, now, pinned)
@@ -230,15 +230,6 @@ test "renewals exclude stale Vertex callbacks while allowing a concurrent user m
     c.oauth_refresh = "other"
     assert !same_refresh_input(b, c)
     assert !refresh_due(Identity { kind: "compat" }, 1000)
-}
-
-priv fn engine_live(generation: str) -> bool needs { Platform } {
-    if generation.is_empty() { return false }
-    let name = std.sys.utf8_to_utf16_nul("Local\\CarteLink.Blood.alive.$generation")
-    let handle = Platform.open_mutex(0x00100000, 0, name.view_of())
-    if handle == 0 { return false }
-    defer app_close(handle)
-    Platform.wait(handle, 0) == 258
 }
 
 priv fn engine_exited(generation: str, code: u8) needs { Platform, std.sys.Fs, std.sys.Random } {

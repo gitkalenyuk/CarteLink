@@ -38,18 +38,18 @@ priv fn codex_collect_models(mut names: Vec<str>, page: std.json.Value) -> bool 
     true
 }
 
-priv fn codex_info_query(rpc: AppPipes, space: CodexSpace, quota: bool) -> CodexDetails needs { Platform, std.sys.Clock } {
+priv fn codex_info_query(mut rpc: AppPipes, space: CodexSpace, quota: bool) -> CodexDetails needs { Platform, std.sys.Clock, std.sys.Process } {
     let failed = CodexDetails { error: "Codex CLI не відповів. Перевірте вхід." }
-    if !rpc_initialize(rpc) { return failed }
+    if !rpc_initialize(mut rpc) { return failed }
     let query = r#"{"id":2,"method":"account/read","params":{"refreshToken":false}}"#
-    let check = rpc_result(rpc, query, 2, 15000)
+    let check = rpc_result(mut rpc, query, 2, 15000)
     if !check.is_object() { return failed }
     if !codex_matches(space.match_id, codex_check(check)) {
         return CodexDetails { error: "Увійдіть у потрібний профіль Codex ще раз.", signed_out: true }
     }
     if quota {
         let limits_query = r#"{"id":3,"method":"account/rateLimits/read"}"#
-        let limits = read_codex_limits(rpc_result(rpc, limits_query, 3, 30000))
+        let limits = read_codex_limits(rpc_result(mut rpc, limits_query, 3, 30000))
         if !limits.primary.known && !limits.secondary.known {
             return CodexDetails { error: "Codex CLI не повернув ліміти." }
         }
@@ -58,12 +58,12 @@ priv fn codex_info_query(rpc: AppPipes, space: CodexSpace, quota: bool) -> Codex
     }
     let names = Vec.new<str>()
     let cursor = "null"
-    let deadline = Platform.ticks() + 35000
+    let deadline = platform_ticks() + 35000
     for id in 3..11 {
-        let now = Platform.ticks()
+        let now = platform_ticks()
         if now >= deadline { return failed }
         let list = "{\"id\":$id,\"method\":\"model/list\",\"params\":{\"limit\":100,\"includeHidden\":false,\"cursor\":$cursor}}"
-        let page = rpc_result(rpc, list, id, deadline - now)
+        let page = rpc_result(mut rpc, list, id, deadline - now)
         if !codex_collect_models(mut names, page) { return failed }
         let next = app_field(page, "nextCursor")
         if next.is_empty() || names.len() >= 512 { break }
@@ -74,15 +74,14 @@ priv fn codex_info_query(rpc: AppPipes, space: CodexSpace, quota: bool) -> Codex
     CodexDetails { models: names }
 }
 
-priv fn codex_info_fetch(space: CodexSpace, quota: bool) -> CodexDetails needs { Platform, std.sys.Fs, std.sys.Clock } {
+priv fn codex_info_fetch(space: CodexSpace, quota: bool) -> CodexDetails needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let exe = app_codex_binary()
     if exe.is_empty() { return CodexDetails { error: "Встановіть Codex CLI." } }
     let home = codex_home(space.id, false)
     if home.is_empty() { return CodexDetails { error: "Перевірте теку окремого профілю Codex." } }
-    let rpc = rpc_open(exe, home)
-    if rpc.child == 0 { return CodexDetails { error: "Не вдалося запустити Codex CLI." } }
-    defer rpc_close(rpc)
-    codex_info_query(rpc, space, quota)
+    let .Some(rpc) = rpc_open(exe, home) else { return CodexDetails { error: "Не вдалося запустити Codex CLI." } }
+    defer rpc_close(move rpc)
+    codex_info_query(mut rpc, space, quota)
 }
 
 priv fn codex_ticket_owner(p: Profile, ticket: str, quota: bool) -> str {
@@ -115,7 +114,7 @@ priv fn codex_store_details(mut p: Profile, ticket: str, quota: bool, old: Codex
     true
 }
 
-priv fn codex_info_worker(ticket: str, quota: bool) -> u8 needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn codex_info_worker(ticket: str, quota: bool) -> u8 needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
     let owner = codex_ticket_owner(app_read_current(), ticket, quota)
     if !codex_id_ok(owner) { return 1 }
     let gate = platform_lock("codex-user.$owner", 15000)

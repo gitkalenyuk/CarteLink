@@ -155,7 +155,7 @@ priv fn ui_backend_for(cmd: str, args: Vec<str>, ctx: ClientContext) -> UiReply
     if cmd == "draft-models" || cmd == "codex-browse" || cmd == "codex-open" || cmd == "codex-check" || cmd == "codex-logout" {
         let reply = if cmd == "draft-models" { app_draft_models(args) }
         else if cmd == "codex-browse" {
-            if args.is_empty() && Platform.active_window() != 0 { codex_folder() } else { app_bad_args() }
+            if args.is_empty() && platform_can_browse() { codex_folder() } else { app_bad_args() }
         } else { codex_manage(cmd, args) }
         let current = app_locked_with("state", Vec.new<str>(), "", ctx)
         if !current.ok { return current }
@@ -190,8 +190,8 @@ priv fn ui_backend_for(cmd: str, args: Vec<str>, ctx: ClientContext) -> UiReply
     if !start.ok { return start }
     let p = app_read_current()
     if p.active && !engine_live(p.generation) {
-        let deadline = Platform.ticks() + 3200
-        while Platform.ticks() < deadline {
+        let deadline = platform_ticks() + 3200
+        while platform_ticks() < deadline {
             std.sys.Clock.sleep(std.time.millis(40))
             if engine_live(p.generation) { break }
             let check = app_read_current()

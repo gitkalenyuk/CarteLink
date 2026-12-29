@@ -98,24 +98,6 @@ priv fn app_join(base: str, child: str) -> str {
     std.path.join_in(std.path.host_flavor(), base, child)
 }
 
-priv fn app_home() -> str needs { Platform } {
-    let custom = platform_env("CARTELINK_HOME")
-    if !custom.is_empty() {
-        if std.path.is_fully_qualified_win(custom) { return custom.clone() }
-        return ""
-    }
-    let base = platform_env("LOCALAPPDATA")
-    if !std.path.is_fully_qualified_win(base) { return "" }
-    app_join(app_join(base, "CarteLink"), "Blood")
-}
-
-priv fn app_client_home() -> str needs { Platform } {
-    let override = platform_env("CARTELINK_CLIENT_HOME")
-    let path = if override.is_empty() { platform_env("USERPROFILE") } else { override.clone() }
-    if std.path.is_fully_qualified_win(path) { return path.clone() }
-    ""
-}
-
 priv fn app_now() -> u64 needs { std.sys.Clock } {
     let unix = std.sys.Clock.wall().ns
     if unix <= 0 { return 0 }
@@ -177,30 +159,4 @@ priv fn save_profile(p: Profile) -> bool needs { Platform, std.sys.Fs } {
 
 priv fn read_profile(create: bool) -> ProfileRead needs { Platform, std.sys.Fs, std.sys.Random } {
     read_profile_at(app_home(), create)
-}
-
-test "protected profile creates only once, persists changes and refuses corrupt data" {
-    provide { std.sys.Host, Platform } {
-        let temp = platform_env("TEMP")
-        assert std.path.is_fully_qualified_win(temp)
-        let root = app_join(temp, "CarteLink-тест-${app_nonce(16)}")
-        assert !std.sys.Fs.exists(root)?
-        let initial = read_profile_at(root, true)
-        assert initial.error == ""
-        assert initial.config.key.len() == 67
-        let config = initial.config.clone()
-        config.accounts.push(Identity { name: "Перевірка", token: "fake", kind: "api" })
-        assert save_profile_at(root, config)
-        let again = read_profile_at(root, false)
-        assert again.error.is_empty()
-        assert initial.config.key == again.config.key
-        assert again.config.accounts.len() == 1
-        assert again.config.accounts[0].name == "Перевірка"
-        let path = app_join(root, "profile.dat")
-        std.sys.Fs.write_atomic(path, "corrupt")?
-        let bad = read_profile_at(root, true)
-        assert !bad.error.is_empty()
-        assert std.sys.Fs.read_text(path)? == "corrupt"
-        std.sys.Fs.remove_tree(root)?
-    }
 }
