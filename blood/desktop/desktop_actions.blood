@@ -19,8 +19,12 @@ fn desk_secret_event(move event: ui.InputEvent) -> ui.Reply<DeskMsg> {
     }
 }
 
+priv fn desk_secret_field(s: Desk) -> bool {
+    s.page == .Key || (s.page == .AuthFields && identity_google(s.preset))
+}
+
 fn desk_secret_append(mut s: Desk, value: str) {
-    if s.page != .Key && s.page != .AuthFields { return }
+    if !desk_secret_field(s) { return }
     if value.len() > 16384 || s.key.len() + value.len() > 16384 {
         desk_alert(mut s, "Значення задовге. Перевірте, що ви вводите.", true)
         return
@@ -37,7 +41,7 @@ fn desk_secret_append(mut s: Desk, value: str) {
 }
 
 fn desk_key_from_clipboard(mut s: Desk, value: str) {
-    if s.page != .Key && s.page != .AuthFields { return }
+    if !desk_secret_field(s) { return }
     s.key = ""
     if value.len() > 16384 {
         desk_alert(mut s, "У буфері забагато тексту. Скопіюйте лише потрібне значення.", true)
@@ -72,7 +76,11 @@ fn desk_identity(mut s: Desk) {
         s.job.args.push(s.account.clone())
     } else if s.preset != "openrouter" {
         s.job.args.push(s.oauth_client.trim())
-        if identity_google(s.preset) {
+        if s.preset == "azure-entra" {
+            s.job.args.push(s.oauth_tenant.trim())
+            s.job.args.push(s.oauth_project.trim().ascii_lower_str())
+            s.job.args.push(s.model.trim())
+        } else if identity_google(s.preset) {
             s.job.args.push(s.oauth_project.trim())
             s.job.args.push(std.mem.replace(mut s.key, ""))
         }
@@ -290,6 +298,8 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
                 s.name = desk_unique_name(s.state, identity_name(s.preset))
                 s.oauth_client = ""
                 s.oauth_project = ""
+                s.oauth_tenant = ""
+                if s.preset == "azure-entra" { s.model = "" }
                 s.key = ""
                 s.renew = false
                 desk_go(mut s, .Authorization)
@@ -298,6 +308,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .Browser(enabled) => { s.via_browser = enabled; s.search = "" }
         .OAuthClient(value) => s.oauth_client = move value
         .OAuthProject(value) => s.oauth_project = move value
+        .OAuthTenant(value) => s.oauth_tenant = move value
         .Portal(id) => { desk_queue(mut s, "portal"); s.job.args.push(move id) }
         .CodexAccess => {
             if s.page != .Login || !s.setup || s.client != "codex" { return }
@@ -364,7 +375,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             let n = s.key.len()
             if n > 0 { s.key = s.key[0..n - 1].clone() }
         }
-        .Paste => desk_queue(mut s, "paste")
+        .Paste => { if desk_secret_field(s) { desk_queue(mut s, "paste") } }
         .ClearKey => { s.key = ""; s.notice = ""; s.problem = false }
         .SaveKey => desk_save_key(mut s)
         .DraftModels => desk_draft_models(mut s)

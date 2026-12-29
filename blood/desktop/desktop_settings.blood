@@ -52,7 +52,8 @@ fn desk_theme(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
 }
 
 fn desk_account_kind(a: UiAccount) -> str {
-    if a.oauth_kind == "vertex-service" { "Vertex AI · JSON" }
+    if a.oauth_kind == "azure-entra" { "Azure OpenAI · Microsoft Entra" }
+    else if a.oauth_kind == "vertex-service" { "Vertex AI · JSON" }
     else if a.oauth_kind == "vertex" || a.kind == "vertex" { "Google Cloud · Vertex AI" }
     else if a.kind == "anthropic" { "Anthropic API" }
     else if a.kind == "gemini" { "Gemini API" } else if a.kind == "compat" { "Chat Completions" }

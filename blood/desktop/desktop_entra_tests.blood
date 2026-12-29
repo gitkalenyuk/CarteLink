@@ -1,0 +1,47 @@
+namespace cartelink
+
+test "desktop compact Azure sign-in validates the deployment before entering Entra app details" {
+    let s = Desk { state: desk_test_state(), page: .Providers, via_browser: true }
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let choices = desk_test_body(.Providers).child("browser-choices")
+    assert desk_test_tab_enter(mut scene, mut s, choices.child("entra"))
+    assert s.preset == "azure-entra" && s.page == .Authorization && s.job.cmd == ""
+    desk_update(mut s, .Go(.AuthFields))
+    assert s.problem && s.page == .Authorization && s.job.cmd == ""
+    desk_update(mut s, .OAuthProject("https://my-team.openai.azure.com"))
+    desk_update(mut s, .Model("example"))
+    desk_update(mut s, .Go(.AuthFields))
+    assert s.problem && s.page == .Authorization
+    desk_update(mut s, .OAuthProject("My-Team"))
+    desk_update(mut s, .Name("Команда"))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let setup = desk_test_body(.Authorization).child("actions")
+    assert desk_test_click(mut scene, mut s, setup.child("settings"))
+    assert s.page == .AuthFields && !s.problem && s.notice.is_empty() && s.job.cmd == ""
+    let client = "11111111-2222-3333-4444-555555555555"
+    let tenant = "11111111-2222-3333-4444-666666666666"
+    desk_update(mut s, .OAuthClient(client.clone()))
+    desk_update(mut s, .OAuthTenant(tenant.clone()))
+    desk_update(mut s, .SecretText("unused"))
+    desk_update(mut s, .Paste)
+    assert s.key.is_empty() && s.job.cmd.is_empty()
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let form = desk_test_body(.AuthFields)
+    assert scene.rect_of(form.child("fields").child("tenant")) is .Some(_)
+    assert scene.rect_of(form.child("fields").child("secret")) is .None
+    assert desk_test_click(mut scene, mut s, form.child("actions").child("authorize"))
+    assert s.job.cmd == "identity" && s.job.args.len() == 6
+    assert s.job.args[0] == "azure-entra" && s.job.args[1] == "Команда"
+    assert s.job.args[2] == client && s.job.args[3] == tenant
+    assert s.job.args[4] == "my-team" && s.job.args[5] == "example"
+    let request = identity_request(Profile {}, s.job.args, 50)
+    assert identity_issue(request).is_empty() && request.oauth_secret.is_empty()
+    s.job = DeskJob {}
+    desk_home(mut s)
+    assert s.oauth_project.is_empty() && s.oauth_tenant.is_empty() && s.oauth_client.is_empty()
+}

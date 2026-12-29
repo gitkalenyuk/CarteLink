@@ -102,7 +102,7 @@ priv fn reserve_route(mut p: Profile, index: u64, now: u64) -> EngineRoute {
 
 priv fn reserve_for(mut p: Profile, index: u64, now: u64, pinned: bool) -> EngineRoute {
     if index >= p.accounts.len() || !p.accounts[index].enabled || (!pinned && p.accounts[index].private_only) ||
-       !gate_provider_kind(p.accounts[index].kind) || !p.accounts[index].managed_auth.is_empty() {
+       !gate_provider_kind(p.accounts[index].kind) || !p.accounts[index].managed_auth.is_empty() || !entra_bound(p.accounts[index]) {
         return EngineRoute { error: "No available account for this model." }
     }
     let wait = account_wait(p.accounts[index], now)

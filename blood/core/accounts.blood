@@ -220,6 +220,9 @@ priv fn app_set_model(mut p: Profile, id: str, value: str) -> UiReply {
     if index == p.accounts.len() { return app_error("Спершу виберіть акаунт.") }
     let model = value.trim()
     if !app_model_valid(model) { return app_error("Перевірте назву моделі.") }
+    if p.accounts[index].oauth_kind == "azure-entra" && !entra_deployment(model) {
+        return app_error("Укажіть назву розгортання моделі в Azure.")
+    }
     if model != p.accounts[index].model {
         p.accounts[index].revision += 1
         p.accounts[index].status = 0

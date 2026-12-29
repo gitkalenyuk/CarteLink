@@ -1,0 +1,78 @@
+namespace cartelink
+
+// Azure public cloud only. Neither an untrusted tenant nor a URL provided
+// by an OAuth response can alter the authorization or resource origin.
+priv fn entra_guid(value: str) -> bool {
+    if value.len() != 36 { return false }
+    let nonzero = false
+    for i in 0..36 {
+        let c = value.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else {
+            if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+            if c != '0' { nonzero = true }
+        }
+    }
+    nonzero
+}
+
+priv fn entra_resource(name: str) -> bool {
+    if name.is_empty() || name.len() > 63 || name.starts_with("-") || name.ends_with("-") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false }
+    }
+    true
+}
+
+priv fn entra_deployment(name: str) -> bool {
+    app_model_valid(name) && identity_client_id(name) && name != "." && name != ".."
+}
+
+priv fn entra_setup_issue(resource: str, deployment: str) -> str {
+    if !entra_resource(resource) { return "Введіть лише назву ресурсу Azure без адреси сайту. Наприклад, my-work." }
+    if !entra_deployment(deployment) { return "Укажіть назву розгортання моделі з кабінету Azure." }
+    ""
+}
+
+priv fn entra_issue(login: PendingLogin) -> str {
+    if !login.oauth_secret.is_empty() { return "Для публічного клієнта Microsoft не вводьте секрет." }
+    if !entra_guid(login.oauth_client) { return "Введіть Application (client) ID із реєстрації застосунку в Microsoft Entra." }
+    if !entra_guid(login.oauth_tenant) { return "Введіть Directory (tenant) ID вашої організації." }
+    entra_setup_issue(login.oauth_project, login.deployment)
+}
+
+priv fn entra_base(resource: str) -> str {
+    if !entra_resource(resource) { return "" }
+    "https://${resource}.openai.azure.com/openai/v1"
+}
+
+priv fn entra_source(login: PendingLogin) -> UiPreset {
+    if login.kind != "azure-entra" || !entra_issue(login).is_empty() { return UiPreset {} }
+    UiPreset { id: "azure-entra", name: "Azure OpenAI", kind: "api", base: entra_base(login.oauth_project),
+        model: login.deployment.clone() }
+}
+
+priv fn entra_authority(tenant: str) -> str {
+    if !entra_guid(tenant) { return "" }
+    "https://login.microsoftonline.com/$tenant/oauth2/v2.0"
+}
+
+priv fn entra_scope() -> str {
+    identity_component("https://cognitiveservices.azure.com/.default offline_access")
+}
+
+priv fn identity_token_url(login: PendingLogin) -> str {
+    if login.kind != "azure-entra" { return identity_exchange_url(login.kind) }
+    if !identity_issue(login).is_empty() { return "" }
+    let authority = entra_authority(login.oauth_tenant)
+    "$authority/token"
+}
+
+priv fn entra_bound(a: Identity) -> bool {
+    if a.oauth_kind != "azure-entra" && a.preset != "azure-entra" { return true }
+    a.oauth_kind == "azure-entra" && a.preset == "azure-entra" && a.kind == "api" &&
+        entra_guid(a.oauth_tenant) && entra_guid(a.oauth_client) && a.oauth_secret.is_empty() &&
+        !a.base.is_empty() && a.base == entra_base(a.oauth_project) && entra_deployment(a.model)
+}

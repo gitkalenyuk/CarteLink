@@ -20,6 +20,7 @@ priv struct Identity {
     oauth_kind: str = ""
     oauth_client: str = ""
     oauth_project: str = ""
+    oauth_tenant: str = ""
     oauth_secret: str = ""
     oauth_refresh: str = ""
     expires: u64 = 0
@@ -45,6 +46,8 @@ priv struct PendingLogin {
     replace: str = ""
     oauth_client: str = ""
     oauth_project: str = ""
+    oauth_tenant: str = ""
+    deployment: str = ""
     oauth_secret: str = ""
     started: u64 = 0
 

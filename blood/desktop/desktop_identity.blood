@@ -23,6 +23,7 @@ fn desk_browsers(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         desk_browser_card(mut v, p, m, "huggingface", "Hugging Face", "Через власний застосунок OAuth", .Authorization("huggingface"))
         desk_browser_card(mut v, p, m, "gemini", "Google Gemini", "Через власний проєкт Google Cloud", .Authorization("gemini-native"))
         desk_browser_card(mut v, p, m, "vertex", "Google Cloud · Vertex AI", "Через власний проєкт Google Cloud", .Authorization("vertex"))
+        desk_browser_card(mut v, p, m, "entra", "Azure OpenAI", "Через Microsoft Entra ID", .Authorization("azure-entra"))
     }
 }
 
@@ -38,6 +39,8 @@ fn desk_authorization(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSiz
         if s.preset == "openrouter" {
             desk_paragraph(mut v, "old-key", "Попередній ключ потрібно відкликати окремо в кабінеті OpenRouter.",
                 p.link, 14.0, w)
+        } else if s.preset == "azure-entra" {
+            desk_paragraph(mut v, "permission", "Виберіть акаунт вашої організації з доступом до цього ресурсу Azure.", p.link, 14.0, w)
         } else if identity_google(s.preset) {
             if vertex {
                 desk_paragraph(mut v, "billing",
@@ -55,6 +58,18 @@ fn desk_authorization(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSiz
             desk_field_title(mut v, p, "label", "Назва акаунта")
             v.field("name", "Назва акаунта", s.name, field) { move value => .Name(move value) }
         }
+    } else if s.preset == "azure-entra" {
+        desk_paragraph(mut v, "intro", "Запити оплачує власник ресурсу Azure. Скопіюйте назви ресурсу й розгортання з кабінету.", p.muted, 14.5, w)
+        let field = desk_field_style(mut v, p)
+        v.col("resource", ui.Box { gap: if m.compact { 3.0 } else { 6.0 } }) { mut v =>
+            desk_field_title(mut v, p, "label", "Назва акаунта в CarteLink")
+            v.field("name", "Назва акаунта", s.name, field) { move value => .Name(move value) }
+            desk_field_title(mut v, p, "resource-label", "Назва ресурсу Azure без .openai.azure.com")
+            v.field("resource", "my-work", s.oauth_project, field) { move value => .OAuthProject(move value) }
+            desk_field_title(mut v, p, "deployment-label", "Назва розгортання моделі")
+            v.field("deployment", "my-deployment", s.model, field) { move value => .Model(move value) }
+        }
+
     } else if s.preset == "huggingface" {
         desk_paragraph(mut v, "intro",
             "Створіть публічний застосунок OAuth без секрету. Дозвіл inference-api дає змогу надсилати запити до моделей.",
@@ -84,9 +99,13 @@ fn desk_authorization(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSiz
         if s.renew || s.preset == "openrouter" {
             desk_button(mut v, p, "authorize", "Відкрити браузер  →", .Primary, .Run("identity"))
         } else {
-            desk_button(mut v, p, "settings", "Ввести дані OAuth", .Primary, .Go(.AuthFields))
+            let label = if s.preset == "azure-entra" { "Далі до входу  →" } else { "Ввести дані OAuth" }
+            desk_button(mut v, p, "settings", label, .Primary, .Go(.AuthFields))
         }
         desk_back_button(mut v, p)
+        if s.preset == "azure-entra" && !s.renew {
+            desk_button(mut v, p, "resources", "Кабінет Azure ↗", .Link, .Portal("entra-resources"))
+        }
     }
     if vertex && !s.renew {
         v.row("more", ui.Box.row(7.0)) { mut v =>
@@ -96,7 +115,37 @@ fn desk_authorization(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSiz
     }
 }
 
+priv fn desk_entra_fields(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    desk_title(mut v, p, "Microsoft Entra ID", 28.0)
+    let w = m.column - 16.0
+    desk_line(mut v, "target", "${s.oauth_project}  ·  ${s.model}", p.link, 14.0, ui.FACE_SEMIBOLD, w)
+    desk_paragraph(mut v, "intro", "Виберіть публічний застосунок для ПК з адресою повернення http://localhost. Секрет не потрібен.", p.muted, 14.5, w)
+    let field = desk_field_style(mut v, p)
+    v.col("fields", ui.Box { gap: if m.compact { 3.0 } else { 6.0 } }) { mut v =>
+        desk_field_title(mut v, p, "client-label", "Application (client) ID")
+        v.field("client", "Ідентифікатор застосунку", s.oauth_client, field) { move value => .OAuthClient(move value) }
+        desk_field_title(mut v, p, "tenant-label", "Directory (tenant) ID")
+        v.field("tenant", "Ідентифікатор організації", s.oauth_tenant, field) { move value => .OAuthTenant(move value) }
+    }
+    desk_paragraph(mut v, "permission", "Дозвіл offline_access автоматично поновлює доступ.", p.muted, 14.0, w)
+}
+
 fn desk_auth_fields(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    if s.preset == "azure-entra" {
+        desk_entra_fields(s, mut v, p, m)
+    } else {
+        desk_oauth_fields(s, mut v, p, m)
+    }
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        let azure = s.preset == "azure-entra"
+        let label = if azure && m.compact { "У браузер  →" } else { "Відкрити браузер  →" }
+        desk_button(mut v, p, "authorize", label, .Primary, .Run("identity"))
+        desk_back_button(mut v, p)
+        if azure { desk_button(mut v, p, "setup", "Реєстрація ↗", .Link, .Portal("entra-application")) }
+    }
+}
+
+priv fn desk_oauth_fields(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let google = identity_google(s.preset)
     desk_title(mut v, p, identity_name(s.preset), 28.0)
     let field = desk_field_style(mut v, p)
@@ -111,9 +160,5 @@ fn desk_auth_fields(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
             desk_field_title(mut v, p, "secret-label", "Секрет клієнта OAuth")
             desk_secret(s, mut v, p)
         }
-    }
-    v.row("actions", ui.Box.row(9.0)) { mut v =>
-        desk_button(mut v, p, "authorize", "Відкрити браузер  →", .Primary, .Run("identity"))
-        desk_back_button(mut v, p)
     }
 }

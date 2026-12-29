@@ -9,10 +9,27 @@
 | [Hugging Face](https://huggingface.co/docs/hub/main/en/oauth) | Власний публічний застосунок OAuth без секрету. Додайте адресу повернення `http://127.0.0.1/callback`, дозвіл `inference-api` і введіть Client ID в CarteLink. |
 | [Google Gemini](https://ai.google.dev/gemini-api/docs/oauth) | Проєкт із Gemini API, клієнт OAuth типу [Desktop](https://developers.google.com/identity/protocols/oauth2/native-app), Client ID, Project ID і секрет клієнта, якщо його видано. |
 | [Google Cloud · Vertex AI](https://docs.cloud.google.com/gemini/platform/models/start/openai) | Проєкт Google Cloud із доступом до потрібної моделі та увімкненим білінгом. Потрібні ті самі поля OAuth, що й для Gemini. Використовується глобальний endpoint проєкту з протоколом Chat Completions. |
+| [Azure OpenAI](https://learn.microsoft.com/azure/developer/ai/how-to/switching-endpoints) | Обліковий запис організації в Microsoft Entra ID, зареєстрований застосунок для ПК і доступ до розгортання у публічній хмарі Azure. |
 | [Сервісний акаунт Vertex AI](../docs/clients.md#сервісний-акаунт-google-cloud-для-vertex-ai) | Для організацій, що дозволяють ключі службових акаунтів. Якщо є можливість, виберіть звичайний вхід через Google. Для ручного підключення виберіть локальний JSON того самого проєкту. |
 | Ключ API | Відкрийте **Інші способи → Ключ API**, знайдіть сервіс і звірте базову адресу з його документацією. Введіть ключ і модель, доступну у вашому тарифі. Локальний сервер на цьому комп’ютері може працювати без ключа. |
 
-Варіанти OpenRouter, Hugging Face, Google Gemini і Vertex AI відкриваються через **Інші способи → Вхід у браузері**. Для Google запитується широкий дозвіл `cloud-platform`. Для вужчих прав доступу використовуйте обмежений ключ Gemini API. Адміністратор проєкту чи організації може заборонити авторизацію.
+Варіанти OpenRouter, Hugging Face, Google Gemini, Vertex AI та Azure OpenAI відкриваються через **Інші способи → Вхід у браузері**. Для Google запитується широкий дозвіл `cloud-platform`. Для вужчих прав доступу використовуйте обмежений ключ Gemini API. Адміністратор проєкту чи організації може заборонити авторизацію.
+
+## Azure OpenAI через Microsoft Entra ID
+
+1. У кабінеті Azure відкрийте свій ресурс. Скопіюйте першу частину адреси `https://my-team.openai.azure.com`, у цьому прикладі це `my-team`. Знайдіть назву свого розгортання з підтримкою Responses API. Назва може відрізнятися від назви моделі.
+2. Перевірте, що ваш користувач має доступ до ресурсу, наприклад роль [Cognitive Services OpenAI User](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/ai-machine-learning#cognitive-services-openai-user).
+3. У Microsoft Entra використайте схвалений організацією [публічний застосунок для ПК](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration) з адресою повернення `http://localhost`. Дозвольте делегований доступ до Azure Cognitive Services за правилами вашої організації. Не створюйте секрет для CarteLink.
+4. У майстрі введіть назву акаунта, ресурсу й розгортання. На наступному екрані вставте **Application (client) ID** та **Directory (tenant) ID**, обидва у форматі GUID. Відкрийте браузер і виберіть користувача потрібної організації.
+5. Перевірте назву розгортання в **Змінити**. Для цього входу CarteLink не запитує список усіх моделей. Щоб перевірити доступ, явно запустіть перевірку моделі з картки підключеної програми. Це може використати ліміт і кошти проєкту.
+
+Варіант через CLI запускає той самий вхід у браузері.
+
+```powershell
+.\CarteLink-CLI.exe identity azure-entra "Команда" $ClientId $TenantId my-team my-deployment
+```
+
+CarteLink використовує [потік коду авторизації з PKCE](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow) із `https://cognitiveservices.azure.com/.default` і `offline_access`. Вхід і поновлення доступу проходять через `login.microsoftonline.com` для вказаної організації. Запити з токеном Bearer надходять на `https://<ресурс>.openai.azure.com/openai/v1`. Організація може обмежити дію токена або вимагати повторного входу. Національні хмари й власні домени не підтримуються.
 
 ## Як перевірити один акаунт
 
@@ -73,5 +90,7 @@ $cli = '.\CarteLink-CLI.exe'
 За замовчуванням профіль зберігається у `%LOCALAPPDATA%\CarteLink\Blood\profile.dat` із захистом Windows DPAPI. Локальний ключ CarteLink, резервні копії та налаштування клієнта теж можуть надавати доступ до сервісів. Не публікуйте ці файли, коди входу, URL повернення або вміст буфера обміну.
 
 [Локальні тести](identity_tests.blood) перевіряють формування PKCE, обробку відповідей, перевірку адреси й стану повернення, оновлення облікових даних і роботу сокета на `127.0.0.1`. Для повної перевірки кожного входу потрібна згода власника акаунта на сторінці сервісу. Реальні входи й платні запити до цих тестів не входять.
+
+[Перевірки Microsoft Entra](entra_tests.blood) використовують вигадані ідентифікатори й відповіді. Вони перевіряють також прив’язку токена до ресурсу, незмінність розгортання та відхилення сторонньої адреси. Реальний корпоративний вхід не перевіряли.
 
 Для службового акаунта CarteLink підписує запит на 10 хвилин через Windows CNG. Обмін на токен доступу відбувається лише на [адресі Google OAuth](https://developers.google.com/identity/protocols/oauth2/service-account). У запиті немає делегування від імені іншої людини. Підпис і строк дії перевірено локально на тимчасовому ключі. Реальний обмін, дозволи IAM та доступ до моделей залежать від налаштувань вашого проєкту.

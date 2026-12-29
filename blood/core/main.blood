@@ -13,6 +13,7 @@ priv fn console_usage() -> str {
     text.push("  codex-check <profile-id> <project-directory>  (preflight, no interactive window)\n")
     text.push("  codex-models <profile-id>  |  codex-model <profile-id> <model>  |  codex-logout <profile-id>\n")
     text.push("  identity openrouter <name>\n")
+    text.push("  identity azure-entra <name> <client-id> <tenant-id> <resource> <deployment>\n")
     text.push("  identity huggingface <name> <client-id>\n")
     text.push("  identity <gemini-native|vertex> <name> <client-id> <project>  (client secret via stdin)\n")
     text.push("  public-models <preset>                       (no key, built-in endpoints only)\n")
@@ -44,8 +45,10 @@ priv fn app_cli_args(argv: Vec<str>) -> UiReply
         return app_public_models(args[0], app_preset(args[0]).base)
     }
     if cmd == "identity" {
-        if args.is_empty() || args.len() > 4 { return app_bad_args() }
-        if identity_google(args[0]) {
+        if args.is_empty() { return app_bad_args() }
+        if args[0] == "azure-entra" {
+            if args.len() != 6 || args[2].is_empty() { return app_bad_args() }
+        } else if identity_google(args[0]) {
             if args.len() != 4 || std.sys.Stdio.is_tty(0) { return app_error("Передайте секрет клієнта Google через стандартний ввід.") }
             let input = std.sys.Stdio.read_all_bytes(4096) ?? return app_bad_args()
             let secret = input.to_str() ?? return app_bad_args()

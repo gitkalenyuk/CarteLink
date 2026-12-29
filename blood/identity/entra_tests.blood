@@ -1,0 +1,119 @@
+namespace cartelink
+
+priv fn entra_login_fixture() -> PendingLogin {
+    let args = "azure-entra|Azure|11111111-2222-3333-4444-555555555555|12345678-2222-3333-4444-666666666666|My-Team|my-gpt.1".split("|")
+    let login = identity_request(Profile {}, args, 111)
+    login.id = "ticket"
+    move login
+}
+
+priv fn entra_token_fixture(login: PendingLogin) -> Identity {
+    let reply = HttpReply { status: 200, body: r#"{"access_token":"sample","token_type":"Bearer","expires_in":3600,"refresh_token":"renewal"}"# }
+    identity_tokens(login, reply, 200)
+}
+
+test "Entra accepts an Azure resource and named deployment, not a configurable OAuth origin" {
+    let login = entra_login_fixture()
+    assert identity_issue(login).is_empty()
+    assert login.oauth_project == "my-team" && login.deployment == "my-gpt.1"
+    assert identity_source(login).base == "https://my-team.openai.azure.com/openai/v1"
+    for value in ["", "other.invalid", "a.azure.com/x", "/bad", "-edge", "trailing-", "x#y", "x:99", "x@domain", "a%2fb", "абв"] {
+        let wrong = login.clone()
+        wrong.oauth_project = value.clone()
+        assert identity_source(wrong).base.is_empty() && !entra_resource(value)
+        assert !identity_issue(wrong).is_empty() && identity_token_url(wrong).is_empty()
+    }
+    for value in ["", "common", "organizations", "00000000-0000-0000-0000-000000000000",
+        "12345678-2222-3333-4444-66666666666g", "12345678/2222-3333-4444-666666666666"] {
+        let wrong = login.clone()
+        wrong.oauth_tenant = value.clone()
+        assert !identity_issue(wrong).is_empty() && identity_token_url(wrong).is_empty()
+        wrong = login.clone()
+        wrong.oauth_client = value.clone()
+        assert !identity_issue(wrong).is_empty() && identity_token_url(wrong).is_empty()
+    }
+    for value in ["", ".", "..", "my model", "../unauthorized", "server/model", "x?api-version=1"] {
+        assert !entra_deployment(value)
+    }
+    login.oauth_secret = "unused"
+    assert !identity_issue(login).is_empty() && identity_token_url(login).is_empty()
+}
+
+test "Entra grants use a single tenant, desktop loopback, state, PKCE and Cognitive Services scopes" {
+    let login = entra_login_fixture()
+    let verifier = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    let state = "test-state-0123456789abcdef0123456789abcdef"
+    let grant = identity_authorize(login, 51443, verifier, state)
+    let authority = "https://login.microsoftonline.com/12345678-2222-3333-4444-666666666666/oauth2/v2.0"
+    assert grant.starts_with("$authority/authorize?response_type=code&client_id=")
+    assert identity_token_url(login) == "$authority/token"
+    assert grant.contains("response_mode=query") && grant.contains("prompt=select_account")
+    assert grant.contains("code_challenge_method=S256") && grant.contains(identity_challenge(verifier))
+    assert grant.contains("state=$state") && !grant.contains(verifier)
+    assert !grant.contains("secret") && !grant.contains("graph.microsoft")
+    let redirect = identity_redirect(login.kind, 51443)
+    assert redirect == "http://localhost:51443/" && grant.contains(identity_component(redirect))
+    let body = identity_exchange_body(login, 51443, verifier, "response+value/1")
+    assert body.contains("grant_type=authorization_code") && body.contains("code_verifier=$verifier")
+    assert body.contains(identity_component("response+value/1")) && body.contains(identity_component(redirect))
+    assert body.contains(entra_scope()) && grant.contains(entra_scope()) && !body.contains("client_secret")
+    let request = "GET /?code=example%2Fvalue&state=$state&session_state=x HTTP/1.1\r\nHost: localhost:51443\r\n\r\n"
+    assert identity_parse_callback(request, login.kind, 51443, state).code == "example/value"
+    assert identity_parse_callback(request, login.kind, 51444, state).code.is_empty()
+    assert identity_parse_callback(request, login.kind, 51443, verifier).code.is_empty()
+}
+
+test "Entra requires a valid bearer grant bound to the tenant, client, deployment and resource" {
+    let login = entra_login_fixture()
+    for data in [r#"{"access_token":"example","expires_in":3600}"#,
+                 r#"{"access_token":"example","token_type":"unknown","expires_in":3600}"#,
+                 r#"{"access_token":"example","token_type":"Bearer","expires_in":1}"#] {
+        assert identity_tokens(login, HttpReply { status: 200, body: data.clone() }, 100).token.is_empty()
+    }
+    let account = entra_token_fixture(login)
+    assert entra_bound(account) && account.expires == 3800 && account.oauth_refresh == "renewal"
+    let p = Profile { login: login.clone() }
+    let wrong = account.clone()
+    wrong.oauth_tenant = login.oauth_client.clone()
+    assert identity_complete(mut p, "ticket", wrong, "") && !p.login.ok
+    assert p.accounts.is_empty() && !p.login.note.contains(account.token)
+    p.login = login.clone()
+    wrong = account.clone()
+    wrong.model = "other"
+    assert identity_complete(mut p, "ticket", wrong, "") && !p.login.ok
+    assert p.accounts.is_empty()
+    p.login = login.clone()
+    assert identity_complete(mut p, "ticket", account, "") && p.login.ok
+    let route = reserve_route(mut p, 0, 201)
+    assert route.id == "ticket" && route.model == "my-gpt.1" && route.preset == "azure-entra"
+    let req = GateRequest {}
+    let target = GateTarget {}
+    let headers = gate_upstream_headers(req, target, route)
+    assert headers.contains("Authorization: Bearer sample\r\n") && !headers.contains("api-key:")
+    route.base = "https://my-team.openai.azure.com.evil.invalid/openai/v1"
+    assert gate_upstream_headers(req, target, route).is_empty()
+    p.accounts[0].base = "https://other.openai.azure.com/openai/v1"
+    assert reserve_route(mut p, 0, 202).token.is_empty()
+}
+
+test "Entra reauthorization keeps the chosen deployment and rejects a replaced client" {
+    let login = entra_login_fixture()
+    let p = Profile { login: login.clone() }
+    assert identity_complete(mut p, "ticket", entra_token_fixture(login), "") && p.login.ok
+    p.accounts[0].model = "production-2"
+    let form = "azure-entra|Alias||||ticket".split("|")
+    p.login = identity_request(p, form, 500)
+    assert p.login.name == "Azure" && p.login.deployment == "production-2" && p.login.replace == "ticket"
+    assert p.login.oauth_tenant == login.oauth_tenant && p.login.oauth_project == login.oauth_project
+    p.login.id = "renewal"
+    let next = entra_token_fixture(p.login)
+    next.token = "next-token"
+    let replacement = p.login.clone()
+    p.accounts[0].oauth_client = login.oauth_tenant.clone()
+    assert identity_complete(mut p, "renewal", next, "") && !p.login.ok && p.accounts[0].token == "sample"
+    p.accounts[0].oauth_client = login.oauth_client.clone()
+    p.login = replacement
+    assert identity_complete(mut p, "renewal", next, "") && p.login.ok && p.accounts.len() == 1
+    assert p.accounts[0].token == "next-token" && p.accounts[0].model == "production-2"
+    assert p.accounts[0].id == "ticket" && p.accounts[0].revision == 1 && p.selected == "ticket"
+}

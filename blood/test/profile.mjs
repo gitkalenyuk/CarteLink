@@ -124,6 +124,18 @@ try {
   assert.ok(initial.clients.every(c=>c.path.startsWith(user)))
   assert.equal(initial.policy,'drain')
   await run(['login','Example'],{ok:false})
+  const clientId='11111111-2222-3333-4444-555555555555'
+  const tenantId='11111111-2222-3333-4444-666666666666'
+  // Malformed fields must fail before starting any browser or saving a login.
+  for(const [tenant,resource,deployment,field] of [
+    ['common','my-team','prod','tenant'],
+    [tenantId,'my-team.invalid','prod','ресурсу'],
+    [tenantId,'my-team','bad/deployment','розгортання']
+  ]){
+    const denied=await run(['identity','azure-entra','Office',clientId,tenant,resource,deployment],{ok:false})
+    assert.ok(denied.message.includes(field),denied.message)
+    assert.equal((await run(['state'])).snapshot.signing_in,false)
+  }
   await run(['port','1023'],{ok:false})
   await run(['port',String(localPort)])
   await run(['add-key','Неприпустимо',`http://localhost:${localPort}/v1`,'alpha'],{ok:false,input:keys[0]})

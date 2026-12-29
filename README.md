@@ -54,7 +54,7 @@
 | Підключення вручну | [Ще 19 інструкцій](blood/docs/clients.md) |
 | Протоколи | [Responses, Chat Completions, Anthropic Messages, Gemini](blood/engine/README.md), звичайні й потокові відповіді |
 | Ключі API | Готові адреси та власний сумісний сервер. Модель і доступ залежать від провайдера |
-| Вхід для API | OpenRouter, Hugging Face, Google Gemini, Vertex AI. [Вимоги](blood/identity/README.md) |
+| Вхід для API | OpenRouter, Hugging Face, Google Gemini, Vertex AI та Azure OpenAI через Microsoft Entra. [Вимоги](blood/identity/README.md) |
 | Профілі Codex | Ручний запуск офіційного Codex CLI в теці проєкту, список моделей та ліміти ChatGPT. Потрібен доступ до сховища облікових даних Windows |
 | Сервісний акаунт | [Google Vertex AI через JSON](blood/docs/clients.md#сервісний-акаунт-google-cloud-для-vertex-ai) з переглядом проєкту й можливістю замінити ключ |
 | Перенесення з 3.x | Попередній перегляд та імпорт статичних ключів із JSON або YAML. Нові записи вимкнені. Для OAuth потрібен повторний вхід |

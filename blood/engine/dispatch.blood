@@ -161,6 +161,14 @@ priv fn gate_upstream_headers(req: GateRequest, target: GateTarget, route: Engin
     if !gate_ascii(route.token, false) || !gate_ascii(route.oauth_project, false) { return "" }
     let stream = !target.compact && !target.count && target.stream
     let out = if stream { "Accept: text/event-stream\r\n" } else { "Accept: application/json\r\n" }
+    if route.preset == "azure-entra" {
+        if route.kind != "api" || route.token.is_empty() || !route.oauth_project.is_empty() { return "" }
+        let host_path = route.base.strip_prefix("https://") ?? return ""
+        let resource = host_path.strip_suffix(".openai.azure.com/openai/v1") ?? return ""
+        if !entra_resource(resource) || route.base != entra_base(resource) { return "" }
+        out.push("Authorization: Bearer ${route.token}\r\n")
+        return out
+    }
     if gate_command_service(route.base, route.preset) {
         let headers = gate_command_headers(req, target, route)
         if headers.is_empty() { return "" }

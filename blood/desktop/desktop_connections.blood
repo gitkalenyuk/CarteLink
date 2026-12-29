@@ -174,12 +174,14 @@ fn desk_change(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         return
     }
     let owner = if pinned { "${desk_client_title(s.model_client)}  ·  ${desk_route_name(s.state, s.model_for)}" }
+                else if desk_azure_model(s) { "Розгортання в Azure · ${desk_active_name(s.state)}" }
                 else { "Модель для ${desk_active_name(s.state)}" }
     let field = desk_field_style(mut v, p)
     v.col("model", ui.Box { gap: 6.0 }) { mut v =>
         desk_line(mut v, "title", owner, p.muted, 14.0, ui.FACE_SEMIBOLD, m.column - 12.0)
         v.row("value", ui.Box.row(8.0)) { mut v =>
-            v.field("model", "Назва моделі", s.model, field) { move value => .Model(move value) }
+            let label = if desk_azure_model(s) { "Назва розгортання в Azure" } else { "Назва моделі" }
+            v.field("model", label, s.model, field) { move value => .Model(move value) }
             desk_button(mut v, p, "save", "Зберегти", .Primary, .Run("model"))
         }
         if desk_model_discoverable(s) || desk_model_names(s).len() > 1 {

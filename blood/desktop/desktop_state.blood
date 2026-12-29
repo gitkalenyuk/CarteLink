@@ -73,6 +73,7 @@ struct Desk {
     via_browser: bool = false
     oauth_client: str = ""
     oauth_project: str = ""
+    oauth_tenant: str = ""
     search: str = ""
     port: str = ""
 
@@ -109,6 +110,7 @@ enum DeskMsg {
     Browser(bool)
     OAuthClient(str)
     OAuthProject(str)
+    OAuthTenant(str)
     Portal(str)
     Account(str)
     CodexAccess
@@ -231,7 +233,7 @@ fn desk_active_id(state: UiState) -> str {
 fn desk_can_discover(state: UiState) -> bool {
     let .Some(i) = desk_active(state) else { return false }
     let a = state.accounts[i]
-    !a.id.is_empty() && !a.kind.is_empty() && !a.base.is_empty()
+    a.oauth_kind != "azure-entra" && !a.id.is_empty() && !a.kind.is_empty() && !a.base.is_empty()
 }
 
 fn desk_limits_busy(s: Desk) -> bool {
@@ -331,6 +333,7 @@ fn desk_home(mut s: Desk) {
     s.typing_key = false
     s.oauth_client = ""
     s.oauth_project = ""
+    s.oauth_tenant = ""
     s.revision = ""
     s.changes = ""
     s.all_apps = false
@@ -346,6 +349,14 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if to == .Test {
         let .Some(i) = desk_client_id(s.state, s.client) else { return }
         s.test_for = s.state.clients[i].account_id.clone()
+    }
+    if to == .AuthFields && s.preset == "azure-entra" {
+        if s.page != .Authorization || s.renew { return }
+        if !app_name_valid(s.name.trim()) { desk_alert(mut s, "Перевірте назву акаунта.", true); return }
+        let issue = entra_setup_issue(s.oauth_project.trim().ascii_lower_str(), s.model.trim())
+        if !issue.is_empty() { desk_alert(mut s, issue, true); return }
+        s.notice = ""
+        s.problem = false
     }
     if to == .VertexFile && !desk_vertex_begin(mut s) { return }
     if to == .VertexReview && (s.page != .VertexFile || !desk_vertex_ready(s)) { return }

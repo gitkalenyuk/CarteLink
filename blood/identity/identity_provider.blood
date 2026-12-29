@@ -3,7 +3,7 @@ namespace cartelink
 // The supported services below use an explicit desktop authorization
 // protocol. API keys and provider-specific login systems are separate choices.
 priv fn identity_supported(preset: str) -> bool {
-    preset == "openrouter" || preset == "huggingface" || identity_google(preset)
+    preset == "openrouter" || preset == "huggingface" || preset == "azure-entra" || identity_google(preset)
 }
 
 priv fn identity_google(kind: str) -> bool { kind == "gemini-native" || kind == "vertex" }
@@ -11,6 +11,7 @@ priv fn identity_google(kind: str) -> bool { kind == "gemini-native" || kind == 
 // Vertex uses Google desktop OAuth, but its OpenAI-compatible resource is
 // bound to the approved project and global location, not the Gemini API host.
 priv fn identity_source(login: PendingLogin) -> UiPreset {
+    if login.kind == "azure-entra" { return entra_source(login) }
     if login.kind != "vertex" { return app_preset(login.kind) }
     if !identity_project(login.oauth_project) { return UiPreset {} }
     let project = login.oauth_project
@@ -27,6 +28,7 @@ priv fn identity_name(preset: str) -> str {
         "huggingface" => "Hugging Face"
         "gemini-native" => "Google Gemini"
         "vertex" => "Google Cloud · Vertex AI"
+        "azure-entra" => "Azure OpenAI"
         _ => ""
     }
 }
@@ -36,6 +38,8 @@ priv fn identity_name(preset: str) -> str {
 priv fn identity_portal_url(id: str) -> str {
     match id {
         "openai" => "https://platform.openai.com/api-keys"
+        "entra-application" => "https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration"
+        "entra-resources" => "https://ai.azure.com/"
         "anthropic-native" | "anthropic" => "https://platform.claude.com/settings/keys"
         "gemini-native" | "gemini" => "https://aistudio.google.com/apikey"
         "kimi-code" | "kimi-code-chat" | "kimi-code-messages" => "https://www.kimi.ai/code/console"
@@ -111,6 +115,8 @@ priv fn identity_project(value: str) -> bool {
 priv fn identity_issue(login: PendingLogin) -> str {
     if !identity_supported(login.kind) { return "Виберіть підтримуваний спосіб входу." }
     if !app_name_valid(login.name) { return "Вкажіть коротку назву акаунта." }
+    if login.kind == "azure-entra" { return entra_issue(login) }
+    if !login.oauth_tenant.is_empty() || !login.deployment.is_empty() { return "Перевірте параметри входу." }
     if login.kind != "openrouter" && !identity_client_id(login.oauth_client) {
         return "Введіть ідентифікатор свого застосунку OAuth."
     }
@@ -141,11 +147,11 @@ priv fn identity_challenge(verifier: str) -> str {
 }
 
 priv fn identity_host(kind: str, port: u16) -> str {
-    if kind == "openrouter" { "localhost:${port}" } else { "127.0.0.1:${port}" }
+    if kind == "openrouter" || kind == "azure-entra" { "localhost:${port}" } else { "127.0.0.1:${port}" }
 }
 
 priv fn identity_callback_path(kind: str) -> str {
-    if identity_google(kind) { "/" } else { "/callback" }
+    if identity_google(kind) || kind == "azure-entra" { "/" } else { "/callback" }
 }
 
 priv fn identity_redirect(kind: str, port: u16) -> str {
@@ -161,6 +167,11 @@ priv fn identity_authorize(login: PendingLogin, port: u16, verifier: str, state:
     match login.kind {
         "openrouter" => "https://openrouter.ai/auth?callback_url=${callback}&key_label=CarteLink&${common}"
         "huggingface" => "https://huggingface.co/oauth/authorize?${grant}&scope=inference-api&${common}"
+        "azure-entra" => {
+            let authority = entra_authority(login.oauth_tenant)
+            let scope = entra_scope()
+            "$authority/authorize?$grant&response_mode=query&scope=$scope&prompt=select_account&$common"
+        }
         "gemini-native" | "vertex" => {
             let scope = identity_component("https://www.googleapis.com/auth/cloud-platform")
             "https://accounts.google.com/o/oauth2/v2/auth?${grant}&scope=${scope}&access_type=offline&prompt=consent&${common}"
@@ -180,6 +191,7 @@ priv fn identity_exchange_url(kind: str) -> str {
 
 priv fn identity_form_client(login: PendingLogin) -> str {
     let value = "client_id=${identity_component(login.oauth_client)}"
+    if login.kind == "azure-entra" { value.push("&scope=${entra_scope()}") }
     if identity_google(login.kind) && !login.oauth_secret.is_empty() {
         value.push("&client_secret=${identity_component(login.oauth_secret)}")
     }
@@ -196,7 +208,7 @@ priv fn identity_exchange_body(login: PendingLogin, port: u16, verifier: str, co
 }
 
 priv fn identity_exchange(login: PendingLogin, port: u16, verifier: str, code: str) -> HttpReply needs { GatewayWin } {
-    let url = identity_exchange_url(login.kind)
+    let url = identity_token_url(login)
     if url.is_empty() { return HttpReply {} }
     let headers = if login.kind == "openrouter" { "Content-Type: application/json" }
                   else { "Content-Type: application/x-www-form-urlencoded" }
@@ -220,7 +232,7 @@ priv fn identity_tokens(login: PendingLogin, reply: HttpReply, now: u64) -> Iden
     let expires = 0u64
     if login.kind != "openrouter" {
         let ty = app_field(doc, "token_type")
-        if !ty.is_empty() && !ty.eq_ignore_ascii_case("bearer") { return Identity {} }
+        if (login.kind == "azure-entra" || !ty.is_empty()) && !ty.eq_ignore_ascii_case("bearer") { return Identity {} }
         refresh = app_field(doc, "refresh_token")
         if refresh.len() > 16384 || !app_plain(refresh, false, true) { return Identity {} }
         let seconds = app_number(doc, "expires_in")
@@ -231,20 +243,26 @@ priv fn identity_tokens(login: PendingLogin, reply: HttpReply, now: u64) -> Iden
         id: login.id.clone(), name: login.name.clone(), kind: source.kind.clone(), preset: source.id.clone(),
         base: source.base.clone(), model: source.model.clone(), token, expires,
         oauth_kind: login.kind.clone(), oauth_client: login.oauth_client.clone(),
-        oauth_project: login.oauth_project.clone(), oauth_secret: login.oauth_secret.clone(), oauth_refresh: refresh
+        oauth_project: login.oauth_project.clone(), oauth_tenant: login.oauth_tenant.clone(),
+        oauth_secret: login.oauth_secret.clone(), oauth_refresh: refresh
     }
 }
 
 priv fn identity_refresh(current: Identity) -> Identity needs { std.sys.Clock, GatewayWin } {
-    if !identity_google(current.oauth_kind) && current.oauth_kind != "huggingface" { return Identity {} }
+    if !identity_google(current.oauth_kind) && current.oauth_kind != "huggingface" && current.oauth_kind != "azure-entra" {
+        return Identity {}
+    }
+    if !entra_bound(current) { return Identity {} }
     if current.oauth_refresh.is_empty() || current.oauth_refresh.len() > 16384 { return Identity {} }
     let login = PendingLogin {
         kind: current.oauth_kind.clone(), name: current.name.clone(), oauth_client: current.oauth_client.clone(),
-        oauth_project: current.oauth_project.clone(), oauth_secret: current.oauth_secret.clone()
+        oauth_project: current.oauth_project.clone(), oauth_secret: current.oauth_secret.clone(),
+        oauth_tenant: current.oauth_tenant.clone(), deployment: if current.oauth_kind == "azure-entra" { current.model.clone() } else { "" }
     }
     if !identity_issue(login).is_empty() || identity_source(login).base != current.base { return Identity {} }
     let grant = "grant_type=refresh_token&refresh_token=${identity_component(current.oauth_refresh)}"
-    let url = identity_exchange_url(login.kind)
+    let url = identity_token_url(login)
+    if url.is_empty() { return Identity {} }
     let reply = http_json("POST", url, "Content-Type: application/x-www-form-urlencoded",
         "${grant}&${identity_form_client(login)}")
     let next = identity_tokens(login, reply, app_now())

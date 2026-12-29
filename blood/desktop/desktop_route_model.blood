@@ -35,7 +35,12 @@ fn desk_model_discoverable(s: Desk) -> bool {
     if !desk_model_link_ok(s) { return false }
     let .Some(i) = desk_account_id(s.state, s.model_for) else { return false }
     let a = s.state.accounts[i]
-    !a.kind.is_empty() && !a.base.is_empty()
+    a.oauth_kind != "azure-entra" && !a.kind.is_empty() && !a.base.is_empty()
+}
+
+fn desk_azure_model(s: Desk) -> bool {
+    let .Some(i) = desk_account_id(s.state, desk_model_owner(s)) else { return false }
+    s.state.accounts[i].oauth_kind == "azure-entra"
 }
 
 fn desk_discovering(s: Desk) -> bool {

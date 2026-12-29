@@ -147,6 +147,9 @@ pub fn gateway_models(account: Identity) -> GatewayModels needs { GatewayWin } {
     if !gate_provider_kind(account.kind) {
         return GatewayModels { error: "Виберіть підтримуваний API-сервіс для оновлення списку моделей." }
     }
+    if account.oauth_kind == "azure-entra" || account.preset == "azure-entra" {
+        return GatewayModels { error: "Укажіть назву розгортання моделі в Azure." }
+    }
     if !gate_public_url(account.preset, account.base).is_empty() {
         return gateway_public_models(account.preset, account.base)
     }

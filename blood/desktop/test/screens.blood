@@ -193,6 +193,15 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_frame(mut win, mut s, .Providers, "compact-providers") { return 15 }
     s.via_browser = true
     if !public_frame(mut win, mut s, .Providers, "compact-browser") { return 16 }
+    let az = s.clone()
+    desk_update(mut az, .Authorization("azure-entra"))
+    desk_update(mut az, .OAuthProject("my-work"))
+    desk_update(mut az, .Model("office-assistant"))
+    if !public_frame(mut win, mut az, .Authorization, "compact-entra-setup") { return 93 }
+    desk_update(mut az, .Go(.AuthFields))
+    desk_update(mut az, .OAuthClient("11111111-2222-3333-4444-555555555555"))
+    desk_update(mut az, .OAuthTenant("11111111-2222-3333-4444-666666666666"))
+    if !public_frame(mut win, mut az, .AuthFields, "compact-entra-fields") { return 94 }
     desk_choose_preset(mut s, "openai")
     s.notice = "Спочатку введіть ключ API."
     s.problem = true

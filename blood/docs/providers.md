@@ -11,6 +11,7 @@
 | Ключ Anthropic | **Anthropic · Messages**. Для сумісного з OpenAI інтерфейсу є окремий варіант |
 | Ключ Google Gemini | **Google Gemini · API** для generateContent або сумісний із OpenAI варіант |
 | Власний Google OAuth-клієнт | Вхід через браузер. **Google Gemini** звертається до Gemini API. **Google Cloud · Vertex AI** використовує глобальний endpoint вибраного проєкту |
+| Ресурс Azure OpenAI | **Вхід у браузері → Azure OpenAI** для [Microsoft Entra ID](../identity/README.md#azure-openai-через-microsoft-entra-id) або шаблон **Azure OpenAI** для ключа API. В обох випадках введіть назву розгортання з вашого ресурсу |
 | Службовий акаунт Vertex AI | Відкрийте **Інші способи**, знайдіть **Vertex AI** та виберіть [сервісний акаунт JSON](clients.md#сервісний-акаунт-google-cloud-для-vertex-ai). Перевірте проєкт, адресу й права перед підтвердженням |
 | OpenRouter або Hugging Face | Ключ API або [вхід через браузер](../identity/README.md) |
 | OpenCode Go чи Console | Виберіть окремий варіант для потрібного протоколу. Звірте [план](https://opencode.ai/docs/console/go/) та [доступні моделі](https://opencode.ai/docs/console/models/) |
