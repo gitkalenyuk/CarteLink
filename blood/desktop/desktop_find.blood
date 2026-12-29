@@ -1,0 +1,113 @@
+namespace cartelink
+
+// Both filters are ephemeral window state. Account numbers and click targets
+// always come from the original snapshot, never from a position in the result.
+struct DeskFindRows {
+    total: u64 = 0
+    indices: Vec<u64> = Vec.new<u64>()
+    hidden: u64 = 0
+}
+
+priv fn desk_find_match(state: UiState, a: UiAccount, query: str) -> bool {
+    if query.is_empty() { return true }
+    if (!app_credential_like(a.name) && std.text.lower(a.name).contains(query)) ||
+       (!app_credential_like(a.model) && std.text.lower(a.model).contains(query)) ||
+       std.text.lower(desk_account_kind(a)).contains(query) { return true }
+    if !a.preset.is_empty() {
+        for preset in state.presets {
+            if preset.id != a.preset { continue }
+            if !app_credential_like(preset.name) && std.text.lower(preset.name).contains(query) { return true }
+            break
+        }
+    }
+    // Never index account identifiers, credentials, the path, or URL parameters.
+    if a.base.is_empty() || !app_endpoint_issue(a.base, state.port, true).is_empty() { return false }
+    let parts = std.url.parse(a.base) ?? return false
+    parts.host.ascii_lower_str().contains(query)
+}
+
+priv fn desk_find_rows(s: Desk) -> DeskFindRows {
+    let members = s.page == .PoolEdit
+    let query = if members { std.text.lower(s.pool.query.trim()) } else { std.text.lower(s.account_query.trim()) }
+    let rows = DeskFindRows {}
+    for i in 0..s.state.accounts.len() {
+        let a = s.state.accounts[i]
+        if members && !desk_pool_member(a) { continue }
+        rows.total += 1
+        if desk_find_match(s.state, a, query) {
+            rows.indices.push(i)
+        } else if members {
+            for id in s.pool.members {
+                if id == a.id { rows.hidden += 1; break }
+            }
+        }
+    }
+    move rows
+}
+
+priv fn desk_find_active(s: Desk) -> bool {
+    (s.page == .Accounts && !s.account_query.is_empty()) || (s.page == .PoolEdit && !s.pool.query.is_empty())
+}
+
+priv fn desk_find_available(s: Desk) -> bool {
+    if s.page == .Accounts { return !s.account_query.is_empty() || s.state.accounts.len() >= 5 }
+    s.page == .PoolEdit && desk_pool_editable(s) && (!s.pool.query.is_empty() || desk_pool_options(s.state) >= 5)
+}
+
+priv fn desk_find_keys(s: Desk, mut v: ui.View<DeskMsg>) {
+    let available = desk_find_available(s)
+    if available && desk_find_active(s) {
+        v.key(.Escape, ui.Mods {}, .FindFocus(s.page, true))
+    } else { v.key(.Escape, ui.Mods {}, .Back) }
+    if !available { return }
+    v.key(.Char { ch: 102 }, ui.Mods { ctrl: true }, .FindFocus(s.page, false))
+    v.key(.Char { ch: 102 }, ui.Mods { cmd: true }, .FindFocus(s.page, false))
+}
+
+priv fn desk_find_bar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, rows: DeskFindRows, width: f32) {
+    let active = desk_find_active(s)
+    if rows.total < 5 && !active { return }
+    let page = s.page
+    let query = if page == .PoolEdit { s.pool.query.clone() } else { s.account_query.clone() }
+    v.row("find", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        let field = desk_field_style(mut v, p)
+        v.field("query", "Пошук за назвою, моделлю чи сервісом", query, field) { move value => .Find(page, move value) }
+        v.describe_label("Пошук за назвою акаунта, моделлю, сервісом або хостом")
+        if active {
+            desk_label(mut v, "count", "Знайдено ${rows.indices.len()} із ${rows.total}", p.muted, 13.5, ui.FACE_SEMIBOLD)
+            desk_button(mut v, p, "clear", "Очистити", .Link, .FindFocus(page, true))
+        } else {
+            desk_label(mut v, "shortcut", if std.os.macos() { "Cmd+F" } else { "Ctrl+F" }, p.muted, 13.0, ui.FACE_SEMIBOLD)
+        }
+    }
+    if active && rows.indices.is_empty() {
+        let note = if page == .PoolEdit && rows.hidden > 0 { "Збігів немає. Вибрані акаунти залишилися в черзі." }
+                   else { "Збігів немає. Змініть запит або очистьте пошук." }
+        desk_paragraph(mut v, "no-results", note, p.ink, 15.0, width - 18.0)
+    }
+}
+
+// Blood only grants focus to a field inside its visible viewport. A shortcut
+// from the bottom of a long list needs a layout pass after scrolling first.
+@derive(Copy)
+enum DeskFindStep { Idle, Reveal(DeskPage), Focus(DeskPage) }
+
+priv fn desk_find_focus(mut scene: ui.Scene<DeskMsg>, mut s: Desk, id: ui.Id) -> bool {
+    let step = std.mem.replace(mut s.find_step, .Idle)
+    if !desk_find_available(s) { return false }
+    let input = id.child("find").child("query")
+    if step is .Reveal(page) {
+        if page != s.page { return false }
+        let .Some(box) = scene.rect_of(input) else { return false }
+        let .Some(view) = scene.rect_of(id) else { return false }
+        if box.y < view.y || box.y + box.h > view.y + view.h {
+            scene.input_with(mut s, .Wheel {
+                x: view.x + 1.0, y: view.y + view.h * 0.5, dy: box.y - view.y - 42.0
+            }, desk_draw, desk_on)
+            s.find_step = .Focus(page)
+            return true
+        }
+    } else if step is .Focus(page) && page != s.page { return false }
+    scene.input_with(mut s, .Focus { id: input }, desk_draw, desk_on)
+    true
+}

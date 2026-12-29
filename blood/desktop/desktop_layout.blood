@@ -247,7 +247,7 @@ fn desk_draw(s: Desk, mut v: ui.View<DeskMsg>) {
         v.describe_locale("uk-UA")
         return
     }
-    v.key(.Escape, ui.Mods {}, .Back)
+    desk_find_keys(s, mut v)
     v.key(.PageDown, ui.Mods {}, .Scroll(true))
     v.key(.PageUp, ui.Mods {}, .Scroll(false))
     if s.page != .Waiting && s.page != .AuthFields && s.page != .GitLab && s.page != .GitLabToken && s.page != .Key && s.page != .KeyModels && s.page != .Notice && s.page != .HelpDetail &&

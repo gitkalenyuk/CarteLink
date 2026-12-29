@@ -80,7 +80,7 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         desk_button(mut v, p, "import", if width < 525.0 { "Імпорт" } else { "Імпорт із версії 3" }, .Link, .Go(.Import))
         desk_button(mut v, p, "add", "+  Додати акаунт", .Primary, .StartAdd)
     }
-    if s.state.accounts.is_empty() {
+    if s.state.accounts.is_empty() && s.account_query.is_empty() {
         desk_paragraph(mut v, "empty",
             "Додайте ключ API або увійдіть у сумісний сервіс. За наявності кількох акаунтів можна ввімкнути автоматичне перемикання.",
             p.muted, 16.0, width - 24.0)
@@ -100,7 +100,10 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         let policy = desk_policy_name(s.state.policy)
         desk_button(mut v, p, "choose", "Перемикання · ${policy}  →", .Link, .Tab(.Policy))
     }
-    for i in 0..s.state.accounts.len() {
+    let rows = desk_find_rows(s)
+    desk_find_bar(s, mut v, p, rows, width)
+    if rows.indices.is_empty() { return }
+    for i in rows.indices {
         let a = s.state.accounts[i]
         let shared = desk_shared_account(a)
         let in_use = a.active && a.enabled && shared

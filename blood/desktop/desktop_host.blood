@@ -109,6 +109,7 @@ priv fn desk_scroll_controls(mut scene: ui.Scene<DeskMsg>, mut s: Desk) -> bool 
     let extent = if scene.scroll_range_of(id) is .Some(range) { range.most } else { 0.0 }
     let up = offset > 1.0 && extent > 1.0
     let down = offset + 1.0 < extent
+    if !(s.find_step is .Idle) && desk_find_focus(mut scene, mut s, id) { return true }
     let request = std.mem.replace(mut s.page_scroll, .None)
     if request is .Some(forward) {
         if (forward && down) || (!forward && up) {

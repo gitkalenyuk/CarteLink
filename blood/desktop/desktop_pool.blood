@@ -10,6 +10,7 @@ struct DeskPool {
     name: str = ""
     policy: str = "drain"
     members: Vec<str> = Vec.new<str>()
+    query: str = ""
     rotated: bool = false
 }
 

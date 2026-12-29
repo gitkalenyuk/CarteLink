@@ -450,6 +450,23 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
                 s.import_path = move value
             }
         }
+        .Find(page, value) => {
+            if page != s.page || !desk_find_available(s) { return }
+            if desk_bad_paste(mut s, value) {
+                if page == .PoolEdit { s.pool.query = "" } else { s.account_query = "" }
+                return
+            }
+            if value.len() > 320 || !app_plain(value, true, false) { return }
+            if page == .PoolEdit { s.pool.query = move value } else { s.account_query = move value }
+        }
+        .FindFocus(page, clear) => {
+            if page != s.page || !desk_find_available(s) { return }
+            s.find_step = .Reveal(page)
+            if clear {
+                if page == .PoolEdit { s.pool.query = "" }
+                if page == .Accounts { s.account_query = "" }
+            }
+        }
         .Search(value) => {
             if desk_bad_paste(mut s, value) { s.search = ""; return }
             s.search = move value
@@ -493,6 +510,7 @@ fn desk_on(mut s: Desk, move msg: DeskMsg, move cmds: ui.Cmds<DeskMsg>) -> ui.Cm
 }
 
 fn desk_after_add(mut s: Desk) {
+    s.account_query = ""
     s.key = ""
     s.more_key = DeskMoreKey {}
     if desk_added_access(mut s) { return }
@@ -666,6 +684,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         s.import_revision = move reply.revision
         desk_go(mut s, .ImportReview)
     } else if cmd == "import" {
+        s.account_query = ""
         desk_clear_import(mut s)
         s.back.clear()
         s.page = .Accounts

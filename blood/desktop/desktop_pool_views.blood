@@ -159,17 +159,20 @@ priv fn desk_pool_edit(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
     let hint = if rotate { "Кожен запит переходить до наступного доступного акаунта." }
                else { "Коли акаунт досягне ліміту, запит перейде до наступного." }
     desk_paragraph(mut v, "rule-hint", hint, p.muted, 14.0, width - 16.0)
+    let rows = desk_find_rows(s)
     v.row("selection", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_label(mut v, "members", "Виберіть акаунти по черзі", p.ink, 16.0, ui.FACE_SEMIBOLD)
-        desk_badge(mut v, "count", "Вибрано $count", p.link, p.tint)
+        let picked = if rows.hidden > 0 { "Вибрано $count · приховано ${rows.hidden}" } else { "Вибрано $count" }
+        desk_badge(mut v, "count", picked, p.link, p.tint)
     }
+    desk_find_bar(s, mut v, p, rows, width)
     v.col("members", ui.Box { gap: 6.0 }) { mut v =>
         for id in s.pool.members {
             if desk_account_id(s.state, id) is .Some(i) && desk_pool_member(s.state.accounts[i]) { continue }
             desk_button(mut v, p, "stale-$id", "Прибрати недоступний акаунт", .Normal, .PoolMember(id.clone()))
         }
-        for a in s.state.accounts {
-            if !desk_pool_member(a) { continue }
+        for index in rows.indices {
+            let a = s.state.accounts[index]
             let position = 0u64
             for i in 0..count {
                 if s.pool.members[i] == a.id { position = i + 1; break }
@@ -177,7 +180,7 @@ priv fn desk_pool_edit(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
             desk_pool_member_row(mut v, p, a, width, position, true, false)
         }
     }
-    if desk_pool_options(s.state) == 0 {
+    if rows.total == 0 {
         desk_paragraph(mut v, "empty", "У картці акаунта відкрийте «Доступ» і дозвольте участь у чергах.", p.muted, 14.5, width - 16.0)
         desk_button(mut v, p, "accounts", "До акаунтів", .Normal, .Tab(.Accounts))
         return

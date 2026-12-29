@@ -36,6 +36,7 @@ struct Desk {
     topic: DeskTopic = .Setup
     check: UiCheck = UiCheck {}
     page_scroll: Option<bool> = .None
+    find_step: DeskFindStep = .Idle
     last_focus: ui.Id = ui.Id.none()
     can_scroll_up: bool = false
     can_scroll_down: bool = false
@@ -86,6 +87,7 @@ struct Desk {
     oauth_project: str = ""
     oauth_tenant: str = ""
     search: str = ""
+    account_query: str = ""
     port: str = ""
 
     notice: str = ""
@@ -150,6 +152,8 @@ enum DeskMsg {
     ResetLimit
     ImportPath(str)
     Search(str)
+    Find(DeskPage, str)
+    FindFocus(DeskPage, bool)
     SecretFocus(bool)
     SecretText(str)
     SecretErase
@@ -344,6 +348,7 @@ priv fn desk_has_accounts_for_resume(state: UiState) -> bool {
 }
 
 fn desk_home(mut s: Desk) {
+    s.account_query = ""
     s.billing = DeskBillingTarget {}
     s.access = DeskAccess {}
     s.added = DeskAdded {}
@@ -424,6 +429,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if s.page == .Usage { desk_balance_clear(mut s) }
     s.back.push(s.page)
     s.page = to
+    if to == .Accounts { s.account_query = "" }
     if to == .Activity { s.logging_choice = "" }
     if to == .Change { desk_model_reset(mut s) }
     if to == .Import { desk_clear_import(mut s) }
@@ -433,6 +439,8 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 }
 
 fn desk_back(mut s: Desk) {
+    if s.page == .Accounts { s.account_query = "" }
+    if s.page == .PoolEdit { s.pool.query = "" }
     if s.page == .Billing { s.billing = DeskBillingTarget {} }
     if s.page == .AccessReview { s.access = DeskAccess {} }
     if s.page == .Usage { desk_balance_clear(mut s) }
