@@ -38,8 +38,11 @@ priv fn identity_name(preset: str) -> str {
 priv fn identity_portal_url(id: str) -> str {
     match id {
         "openai" => "https://platform.openai.com/api-keys"
+        "gitlab-token" => "https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens/#create-a-fine-grained-personal-access-token"
         "entra-application" => "https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration"
-        "entra-resources" => "https://ai.azure.com/"
+        "entra-resources" | "azure" | "azure-responses" => "https://ai.azure.com/"
+        "bedrock-runtime" | "bedrock-mantle-responses" | "bedrock-mantle" => "https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html"
+        "ollama-cloud" | "ollama-cloud-chat" | "ollama-cloud-messages" => "https://ollama.com/settings/keys"
         "anthropic-native" | "anthropic" => "https://platform.claude.com/settings/keys"
         "gemini-native" | "gemini" => "https://aistudio.google.com/apikey"
         "kimi-code" | "kimi-code-chat" | "kimi-code-messages" => "https://www.kimi.ai/code/console"

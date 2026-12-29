@@ -70,7 +70,10 @@ priv fn app_catalog() -> Vec<UiPreset> {
     list.push(UiPreset { id: "scaleway", name: "Scaleway Generative APIs", kind: "compat", base: "https://api.scaleway.ai/v1", model: "llama-3.3-70b-instruct" })
     list.push(UiPreset { id: "cloudflare", name: "Cloudflare Workers AI", kind: "compat", base: "https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" })
     list.push(UiPreset { id: "azure", name: "Azure OpenAI (v1 API)", kind: "compat", base: "https://<RESOURCE>.openai.azure.com/openai/v1", model: "gpt-4.1" })
+    list.push(UiPreset { id: "azure-responses", name: "Azure OpenAI · Responses", kind: "api", base: "https://<RESOURCE>.openai.azure.com/openai/v1", model: "gpt-4.1" })
     list.push(UiPreset { id: "bedrock-mantle", name: "Amazon Bedrock (OpenAI compat)", kind: "compat", base: "https://bedrock-mantle.us-east-1.api.aws/v1", model: "openai.gpt-oss-120b-1:0" })
+    list.push(UiPreset { id: "bedrock-runtime", name: "Amazon Bedrock Runtime · Responses", kind: "api", base: "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1", model: "global.openai.gpt-5.6-sol" })
+    list.push(UiPreset { id: "bedrock-mantle-responses", name: "Amazon Bedrock Mantle · Responses", kind: "api", base: "https://bedrock-mantle.us-east-1.api.aws/v1", model: "openai.gpt-oss-120b" })
     list.push(UiPreset { id: "databricks", name: "Databricks Model Serving", kind: "compat", base: "https://<WORKSPACE>.cloud.databricks.com/serving-endpoints", model: "databricks-claude-sonnet-4" })
     list.push(UiPreset { id: "kimi-code", name: "Kimi Code · Responses", kind: "api", base: "https://api.kimi.ai/coding/v1", model: "k3.2-flash" })
     list.push(UiPreset { id: "kimi-code-chat", name: "Kimi Code · Chat", kind: "compat", base: "https://api.kimi.ai/coding/v1", model: "k3.2-flash" })
@@ -93,6 +96,9 @@ priv fn app_catalog() -> Vec<UiPreset> {
     list.push(UiPreset { id: "modelscope", name: "ModelScope API-Inference", kind: "compat", base: "https://api-inference.modelscope.cn/v1", model: "deepseek-ai/DeepSeek-V3.1" })
     list.push(UiPreset { id: "gitee", name: "Gitee AI (Serverless)", kind: "compat", base: "https://ai.gitee.com/v1", model: "DeepSeek-V3" })
     list.push(UiPreset { id: "ollama", name: "Ollama (локально)", kind: "compat", base: "http://127.0.0.1:11434/v1", model: "llama3.3" })
+    list.push(UiPreset { id: "ollama-cloud", name: "Ollama Cloud · Responses", kind: "api", base: "https://ollama.com/v1", model: "gemma4:31b" })
+    list.push(UiPreset { id: "ollama-cloud-chat", name: "Ollama Cloud · Chat", kind: "compat", base: "https://ollama.com/v1", model: "gemma4:31b" })
+    list.push(UiPreset { id: "ollama-cloud-messages", name: "Ollama Cloud · Messages", kind: "anthropic", base: "https://ollama.com/v1", model: "gemma4:31b" })
     list.push(UiPreset { id: "lmstudio", name: "LM Studio (локально)", kind: "compat", base: "http://127.0.0.1:1234/v1", model: "qwen2.5-coder-32b-instruct" })
     list.push(UiPreset { id: "llamacpp", name: "llama.cpp server (локально)", kind: "compat", base: "http://127.0.0.1:8080/v1", model: "default" })
     list.push(UiPreset { id: "vllm", name: "vLLM (локально / свій сервер)", kind: "compat", base: "http://127.0.0.1:8000/v1", model: "Qwen/Qwen3-Coder-30B-A3B-Instruct" })
@@ -170,7 +176,10 @@ priv fn app_models(preset: str) -> Vec<str> {
         "scaleway" => "llama-3.3-70b-instruct|deepseek-r1-distill-llama-70b|qwen3-coder-30b-a3b-instruct|gpt-oss-120b|mistral-small-3.2-24b-instruct-2506",
         "cloudflare" => "@cf/meta/llama-3.3-70b-instruct-fp8-fast|@cf/meta/llama-4-scout-17b-16e-instruct|@cf/qwen/qwen2.5-coder-32b-instruct|@cf/openai/gpt-oss-120b",
         "azure" => "gpt-4.1|gpt-4o|o4-mini",
+        "azure-responses" => "gpt-4.1|gpt-4o",
         "bedrock-mantle" => "openai.gpt-oss-120b-1:0|openai.gpt-oss-20b-1:0|qwen.qwen3-coder-480b-a35b-v1:0|deepseek.v3-v1:0",
+        "bedrock-runtime" => "global.openai.gpt-5.6-sol|us.openai.gpt-5.6-sol",
+        "bedrock-mantle-responses" => "openai.gpt-oss-120b|openai.gpt-oss-20b",
         "databricks" => "databricks-claude-sonnet-4|databricks-meta-llama-3-3-70b-instruct|databricks-gpt-oss-120b",
         "kimi-code" | "kimi-code-chat" | "kimi-code-messages" => "k3.2-flash|k3.1-pro|k3.1-pro-highspeed|kimi-for-coding",
         "moonshot" => "kimi-k3.1-pro|kimi-k3|kimi-k3.1-pro-highspeed",
@@ -190,6 +199,9 @@ priv fn app_models(preset: str) -> Vec<str> {
         "modelscope" => "deepseek-ai/DeepSeek-V3.1|Qwen/Qwen3-Coder-480B-A35B-Instruct|ZhipuAI/GLM-4.5",
         "gitee" => "DeepSeek-V3|Qwen3-235B-A22B|GLM-4.5",
         "ollama" => "llama3.3|qwen3:32b|qwen2.5-coder:32b|deepseek-r1:32b|gpt-oss:20b|gemma3:27b",
+        "ollama-cloud" => "gemma4:31b",
+        "ollama-cloud-chat" => "gemma4:31b",
+        "ollama-cloud-messages" => "gemma4:31b",
         "lmstudio" => "qwen2.5-coder-32b-instruct|llama-3.3-70b-instruct|gpt-oss-20b",
         "llamacpp" => "default",
         "vllm" => "Qwen/Qwen3-Coder-30B-A3B-Instruct",
@@ -219,7 +231,7 @@ test "all provider templates have distinct IDs and usable model suggestions" {
         seen.push(row.id.clone())
         if !row.model.is_empty() { assert app_models(row.id).contains(row.model) }
     }
-    assert seen.len() == 97
+    assert seen.len() == 103
     assert app_preset("not-a-provider").id == ""
 }
 
@@ -234,4 +246,52 @@ test "Kimi Code membership endpoints are distinct from the Moonshot developer AP
     assert identity_portal_url(a.id) == "https://www.kimi.ai/code/console"
     assert identity_portal_url(a.id) == identity_portal_url(b.id)
     assert identity_portal_url(b.id) == identity_portal_url(c.id)
+}
+
+test "cloud Ollama requires a key and keeps local model traffic separate" {
+    let a = app_preset("ollama-cloud")
+    let b = app_preset("ollama-cloud-chat")
+    let c = app_preset("ollama-cloud-messages")
+    let local = app_preset("ollama")
+    assert app_endpoint_issue(local.base, 8317, false).is_empty()
+    assert a.base != local.base && a.base == b.base && b.base == c.base
+    assert !app_endpoint_issue(a.base, 8317, false).is_empty()
+    assert app_endpoint_issue(a.base, 8317, true).is_empty()
+    assert gate_url(a.base, GateTarget {}, gate_wire(a.kind, "responses"), a.model) == "https://ollama.com/v1/responses"
+    assert gate_url(b.base, GateTarget {}, gate_wire(b.kind, "responses"), b.model) == "https://ollama.com/v1/chat/completions"
+    assert gate_url(c.base, GateTarget {}, gate_wire(c.kind, "responses"), c.model) == "https://ollama.com/v1/messages"
+    assert !a.model.ends_with(":cloud")
+    assert identity_portal_url(b.id) == "https://ollama.com/settings/keys"
+    let ha = gate_upstream_headers(GateRequest {}, GateTarget {}, EngineRoute { kind: a.kind.clone(), base: a.base.clone(), token: "fixture" })
+    let hc = gate_upstream_headers(GateRequest {}, GateTarget {}, EngineRoute { kind: c.kind.clone(), base: c.base.clone(), token: "fixture" })
+    assert ha.contains("Authorization: Bearer fixture\r\n") && hc.contains("x-api-key: fixture\r\n")
+}
+
+test "Azure Responses uses a deployment and never routes unfilled resource placeholders" {
+    let a = app_preset("azure-responses")
+    assert !app_endpoint_issue(a.base, 8317, true).is_empty()
+    let base = entra_base("cartelink-demo")
+    let url = gate_url(base, GateTarget {}, gate_wire(a.kind, "responses"), "my-deployment")
+    assert url == "https://cartelink-demo.openai.azure.com/openai/v1/responses"
+    let h = gate_upstream_headers(GateRequest {}, GateTarget {}, EngineRoute { base: base.clone(), kind: a.kind.clone(), token: "fixture", preset: a.id.clone() })
+    assert h.contains("api-key: fixture\r\n") && !h.contains("Authorization:")
+    assert identity_portal_url(a.id) == "https://ai.azure.com/"
+}
+
+test "Bedrock runtime and mantle expose separate regional responses routes" {
+    let runtime = app_preset("bedrock-runtime")
+    let mantle = app_preset("bedrock-mantle-responses")
+    assert runtime.model != mantle.model
+    assert gate_url(runtime.base, GateTarget {}, gate_wire(runtime.kind, "responses"), runtime.model) ==
+        "https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1/responses"
+    assert gate_url(mantle.base, GateTarget {}, gate_wire(mantle.kind, "responses"), mantle.model) ==
+        "https://bedrock-mantle.us-east-1.api.aws/v1/responses"
+    assert identity_portal_url(mantle.id) == identity_portal_url(runtime.id)
+    for service in [runtime, mantle] {
+        assert !app_endpoint_issue(service.base, 8317, false).is_empty()
+        let h = gate_upstream_headers(GateRequest {}, GateTarget {}, EngineRoute {
+            base: service.base.clone(), kind: service.kind.clone(), token: "fixture", preset: service.id.clone()
+        })
+        assert h.contains("Authorization: Bearer fixture\r\n")
+    }
 }

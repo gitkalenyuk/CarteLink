@@ -11,7 +11,9 @@
 | Ключ Anthropic | **Anthropic · Messages**. Для сумісного з OpenAI інтерфейсу є окремий варіант |
 | Ключ Google Gemini | **Google Gemini · API** для generateContent або сумісний із OpenAI варіант |
 | Власний Google OAuth-клієнт | Вхід через браузер. **Google Gemini** звертається до Gemini API. **Google Cloud · Vertex AI** використовує глобальний endpoint вибраного проєкту |
-| Ресурс Azure OpenAI | **Вхід у браузері → Azure OpenAI** для [Microsoft Entra ID](../identity/README.md#azure-openai-через-microsoft-entra-id) або шаблон **Azure OpenAI** для ключа API. В обох випадках введіть назву розгортання з вашого ресурсу |
+| Ресурс Azure OpenAI | **Вхід у браузері → Azure OpenAI** для [Microsoft Entra ID](../identity/README.md#azure-openai-через-microsoft-entra-id). З ключем API виберіть **Azure OpenAI · Responses** або сумісний Chat. В обох випадках вкажіть назву розгортання з вашого ресурсу |
+| Ключ Amazon Bedrock | Для нового підключення через Responses виберіть **Amazon Bedrock Runtime**. **Mantle** має окремі налаштування для Chat і Responses. Замініть регіон відповідно до вашого ключа |
+| Ключ Ollama для хмарних моделей | Виберіть **Ollama Cloud** з потрібним форматом запитів. Локальний сервер не потрібен |
 | Службовий акаунт Vertex AI | Відкрийте **Інші способи**, знайдіть **Vertex AI** та виберіть [сервісний акаунт JSON](clients.md#сервісний-акаунт-google-cloud-для-vertex-ai). Перевірте проєкт, адресу й права перед підтвердженням |
 | OpenRouter або Hugging Face | Ключ API або [вхід через браузер](../identity/README.md) |
 | OpenCode Go чи Console | Виберіть окремий варіант для потрібного протоколу. Звірте [план](https://opencode.ai/docs/console/go/) та [доступні моделі](https://opencode.ai/docs/console/models/) |
@@ -33,6 +35,12 @@ $catalog | Select-Object id, name, kind, base, model
 Каталог — набір редагованих варіантів. У конкретному регіоні, тарифі або проєкті адреса й модель можуть відрізнятися. Деякі адреси містять місця для власного ідентифікатора. Заповніть їх, звірте домен і лише тоді вставляйте ключ. Наявність запису в каталозі не засвідчує проходження платного запиту.
 
 Якщо у формі є кнопка **Відкритий список**, для перегляду моделей ключ не потрібен. Це працює лише для точних адрес у шаблонах OpenCode Console, OpenCode Go, Command Code та OpenRouter. На інших адресах натискання **Запитати список** надішле введений ключ для авторизації. Остаточний доступ підтверджує окрема перевірка моделі.
+
+### Адреса та модель для хмарного API
+
+- **Azure**. Замініть `<RESOURCE>` у шаблоні на назву ресурсу. Наприклад, для `team-east` базова адреса буде `https://team-east.openai.azure.com/openai/v1`. У полі «Модель» укажіть назву [розгортання](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/responses). Вона може відрізнятися від публічної назви моделі.
+- **Bedrock**. Виберіть [адресу й модель](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html), доступні в потрібному регіоні. Для Runtime прикладом є `https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1`. Зверніть увагу на регіони обробки даних, якщо модель починається з `global.`. [Короткостроковий ключ Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html) діє лише в одному регіоні. Після завершення строку дії оновіть його в картці акаунта.
+- **Ollama**. Для прямого виклику [хмарного API](https://docs.ollama.com/api/authentication) використовуйте `https://ollama.com/v1` і ключ. Наприклад, укажіть `gemma4:31b`. Для [Responses](https://docs.ollama.com/api/openai-responses) клієнт передає історію в кожному запиті. Щоб працювати через встановлений на комп’ютері Ollama, виберіть окремий варіант **Ollama (локально)**.
 
 ### OpenCode Console та Go
 
