@@ -1,6 +1,6 @@
 namespace cartelink
 
-// A manual client may be pinned to exactly one account. The grant nonce is
+// Any client may be pinned to exactly one account. The grant nonce is
 // independent of both the account ID and its key, so revoking and recreating
 // a grant also invalidates a request still waiting to reserve its first route.
 priv fn account_for_grant(p: Profile, model: str, excluded: Vec<str>, now: u64, grant: str) -> u64 {
@@ -48,6 +48,42 @@ priv fn app_grant_action(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply ne
     p.accounts[i].grant_key = ""
     p.accounts[i].grant_id = ""
     app_ok("Цей ключ більше не приймає нових запитів.")
+}
+
+test "private accounts reject every shared policy and stay private after revoke, disable and re-enable" {
+    provide { std.sys.Host, Platform } {
+        for policy in ["manual", "drain", "round-robin"] {
+            let p = route_fixture(policy)
+            let none = Vec.new<str>()
+            p.accounts[0].model = "only-first"
+            p.accounts[0].grant_id = "one"
+            p.accounts[0].grant_key = "private"
+            assert app_account_action(mut p, "scope", "a|private".split("|"), 1).ok
+            assert p.accounts[0].private_only && p.selected != "a"
+            assert !app_model_names(p).contains("only-first")
+            assert !app_account_action(mut p, "choose", "a".split("|"), 1).ok
+            assert next_route(p, "only-first", none, 1) == 3
+            assert reserve_route(mut p, 0, 1).id.is_empty()
+            assert account_for_grant(p, "cartelink-main", none, 1, "one") == 0
+            assert !app_account_action(mut p, "scope", "a|invalid".split("|"), 1).ok
+            assert app_account_action(mut p, "scope", "b|private".split("|"), 1).ok
+            assert app_account_action(mut p, "scope", "c|private".split("|"), 1).ok
+            assert p.selected.is_empty() && next_route(p, "cartelink-main", none, 1) == 3
+            let id = "a".split("|")
+            assert app_account_action(mut p, "toggle", id, 1).ok
+            assert app_account_action(mut p, "toggle", id, 1).ok
+            assert p.selected.is_empty()
+            assert app_grant_action(mut p, "grant-revoke", id).ok
+            assert account_for_grant(p, "cartelink-main", none, 1, "one") == 3
+            assert next_route(p, "", none, 1) == 3 && p.accounts[0].private_only
+            assert app_account_action(mut p, "scope", "a|shared".split("|"), 1).ok
+            if policy == "manual" {
+                assert next_route(p, "", none, 1) == 3
+                assert app_account_action(mut p, "choose", id, 1).ok
+            }
+            assert next_route(p, "", none, 1) == 0
+        }
+    }
 }
 
 test "account grant never changes the chosen account or round-robin cursor" {

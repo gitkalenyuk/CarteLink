@@ -67,7 +67,7 @@ priv fn app_choose_remaining(mut p: Profile, now: u64) {
     p.selected = ""
     if p.policy == "manual" { return }
     for a in p.accounts {
-        if a.enabled {
+        if a.enabled && !a.private_only {
             if p.selected.is_empty() { p.selected = a.id.clone() }
             if a.cooldown_until <= now {
                 p.selected = a.id.clone()
@@ -142,7 +142,7 @@ priv fn app_key_change(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply ne
 }
 
 priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply {
-    let count: u64 = if cmd == "rename" || cmd == "move" { 2 } else { 1 }
+    let count: u64 = if cmd == "rename" || cmd == "move" || cmd == "scope" { 2 } else { 1 }
     if args.len() != count { return app_bad_args() }
     let i = account_index(p, args[0])
     if i == p.accounts.len() { return app_bad_id() }
@@ -162,7 +162,20 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
             if p.cursor == args[0] { p.cursor = "" }
             app_ok("Акаунт видалено з CarteLink.")
         },
+        "scope" => {
+            if args[1] != "private" && args[1] != "shared" { return app_bad_args() }
+            let restricted = args[1] == "private"
+            p.accounts[i].private_only = restricted
+            if restricted {
+                if p.selected == args[0] { app_choose_remaining(mut p, now) }
+                if p.cursor == args[0] { p.cursor = "" }
+                return app_ok("Акаунт поза чергою. Доступ лише за його окремим ключем.")
+            }
+            if p.selected.is_empty() && p.accounts[i].enabled && p.policy != "manual" { app_choose_remaining(mut p, now) }
+            app_ok("Акаунт повернуто до спільної черги.")
+        },
         "choose" => {
+            if p.accounts[i].private_only { return app_error("Акаунт поза чергою. Поверніть його до спільної черги для вибору.") }
             if !p.accounts[i].enabled { return app_error("Спершу ввімкніть цей акаунт.") }
             if p.accounts[i].cooldown_until > now { return app_error("Цей акаунт ще на паузі. Виберіть інший.") }
             app_activate(mut p, args[0])
@@ -171,7 +184,7 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
         "toggle" => {
             p.accounts[i].enabled = !p.accounts[i].enabled
             if !p.accounts[i].enabled && p.selected == args[0] { app_choose_remaining(mut p, now) }
-            if p.selected.is_empty() && p.accounts[i].enabled && p.policy != "manual" { app_activate(mut p, args[0]) }
+            if p.selected.is_empty() && p.accounts[i].enabled && !p.accounts[i].private_only && p.policy != "manual" { app_activate(mut p, args[0]) }
             app_ok(if p.accounts[i].enabled { "Акаунт увімкнено." } else { "Акаунт вимкнено." })
         },
         "move" => {
@@ -182,6 +195,19 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
         },
         _ => app_bad_args()
     }
+}
+
+priv fn app_set_model(mut p: Profile, id: str, value: str) -> UiReply {
+    let index = account_index(p, id)
+    if index == p.accounts.len() { return app_error("Спершу виберіть акаунт.") }
+    let model = value.trim()
+    if !app_model_valid(model) { return app_error("Перевірте назву моделі.") }
+    if model != p.accounts[index].model {
+        p.accounts[index].revision += 1
+        p.accounts[index].status = 0
+    }
+    p.accounts[index].model = model
+    app_ok("Модель змінено. Нові запити підуть до неї.")
 }
 
 priv fn app_preference(mut p: Profile, cmd: str, value: str) -> UiReply {
@@ -198,16 +224,8 @@ priv fn app_preference(mut p: Profile, cmd: str, value: str) -> UiReply {
             app_ok("Оформлення оновлено.")
         },
         "model" => {
-            let index = account_index(p, p.selected)
-            if index == p.accounts.len() { return app_error("Спершу виберіть акаунт.") }
-            let model = value.trim()
-            if !app_model_valid(model) { return app_error("Перевірте назву моделі.") }
-            if model != p.accounts[index].model {
-                p.accounts[index].revision += 1
-                p.accounts[index].status = 0
-            }
-            p.accounts[index].model = model
-            app_ok("Модель змінено. Нові запити підуть до неї.")
+            let id = p.selected.clone()
+            app_set_model(mut p, id, value)
         },
         "port" => {
             let n = value.parse_u64() ?? return app_error("Введіть номер порту.")

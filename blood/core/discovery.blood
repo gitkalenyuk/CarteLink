@@ -5,14 +5,19 @@ namespace cartelink
 priv fn app_discovery_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs { Platform, std.sys.Process, std.sys.Random } {
     if args.len() > 1 { return app_bad_args() }
     if !args.is_empty() && p.selected != args[0] { return app_error("Акаунт змінився. Перевірте вибір.") }
-    let i = account_index(p, p.selected)
+    let id = p.selected.clone()
+    app_discover_for(mut p, id, now)
+}
+
+priv fn app_discover_for(mut p: Profile, id: str, now: u64) -> UiReply needs { Platform, std.sys.Process, std.sys.Random } {
+    let i = account_index(p, id)
     if i == p.accounts.len() || !p.accounts[i].enabled { return app_error("Спершу виберіть активний акаунт.") }
-    if p.accounts[i].kind == "codex" && !p.limits_id.is_empty() && p.limits_account == p.selected { return app_error("Зачекайте, поки Codex оновить ліміти.") }
+    if p.accounts[i].kind == "codex" && !p.limits_id.is_empty() && p.limits_account == id { return app_error("Зачекайте, поки Codex оновить ліміти.") }
     if !p.discover_id.is_empty() { return app_error("Оновлення списку вже триває.") }
     let ticket = app_nonce(16)
     if ticket.is_empty() || !app_worker("--discover", ticket) { return app_error("Не вдалося почати пошук моделей.") }
     p.discover_id = ticket
-    p.discover_account = p.selected.clone()
+    p.discover_account = id.clone()
     p.discover_since = now
     p.accounts[i].discovery_note = "Запитуємо список у сервісу…"
     p.accounts[i].discovery_ok = false
@@ -59,7 +64,7 @@ priv fn app_discovery_worker(ticket: str) -> u8 needs { Platform, GatewayWin, st
     if i == source.accounts.len() || !source.accounts[i].enabled { return 1 }
     if source.accounts[i].kind == "codex" { return codex_info_worker(ticket, false) }
     let account = source.accounts[i].clone()
-    if refresh_due(account, app_now()) && app_refresh_once(account.id, false) {
+    if refresh_due(account, app_now()) && app_refresh_once(account.id, false, "") {
         let fresh = current_identity(account.id, false)
         if fresh.id == account.id { account = move fresh }
     }

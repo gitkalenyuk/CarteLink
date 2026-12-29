@@ -130,6 +130,7 @@ fn desk_run(mut s: Desk, cmd: str) {
         return
     }
     if (cmd == "start" || cmd == "port") && !desk_stopped(s) { return }
+    if cmd == "grant-create" && s.page == .RouteGrant { desk_route_grant_create(mut s); return }
     if cmd == "grant-create" || cmd == "grant-copy" || cmd == "grant-revoke" {
         desk_grant_command(mut s, cmd)
         return
@@ -150,23 +151,21 @@ fn desk_run(mut s: Desk, cmd: str) {
         s.job.args.push(s.account.clone())
         return
     }
-    if cmd == "model" || cmd == "discover" {
-        if cmd == "model" && s.page != .Change { return }
-        if cmd == "discover" && (s.page != .Models || !desk_can_discover(s.state) || s.state.discovering) { return }
-        if s.model_owner == "" || s.model_owner != desk_active_id(s.state) || s.saved_model != s.state.model {
-            if s.page == .Models { desk_back(mut s) }
-            desk_model_reset(mut s)
-            desk_alert(mut s, "Активний акаунт або модель змінилися. Перевірте вибір.", true)
-            return
-        }
+    if cmd == "model" || cmd == "discover" || cmd == "model-for" || cmd == "discover-for" {
+        desk_model_command(mut s, cmd)
+        return
     }
-    if cmd == "connect" && (s.page != .Preview || s.revision == "") {
+    if cmd == "connect" && (s.page != .Preview || !desk_binding_reviewed(s)) {
         desk_alert(mut s, "Спочатку перегляньте зміни.", true)
         return
     }
     if (cmd == "test" && s.page != .Test) ||
        (cmd == "delete" && s.page != .Delete) ||
        (cmd == "undo" && s.page != .Undo) { return }
+    if cmd == "test" && !desk_can_test(s) {
+        desk_alert(mut s, "Перевірте підключення програми перед тестом.", true)
+        return
+    }
     desk_queue(mut s, cmd)
     if cmd == "login" {
         if s.page == .Providers {
@@ -181,12 +180,10 @@ fn desk_run(mut s: Desk, cmd: str) {
         if cmd == "rename" { s.job.args.push(std.text.trim(s.name)) }
     } else if cmd == "connect" || cmd == "undo" || cmd == "test" {
         s.job.args.push(s.client.clone())
-        if cmd == "connect" { s.job.args.push(s.revision.clone()) }
-    } else if cmd == "model" {
-        s.job.args.push(std.text.trim(s.model))
-        s.job.args.push(s.model_owner.clone())
-    } else if cmd == "discover" {
-        s.job.args.push(s.model_owner.clone())
+        if cmd == "connect" {
+            s.job.args.push(s.revision.clone())
+            if !s.binding.owner.is_empty() { s.job.args.push(s.binding.owner.clone()) }
+        }
     } else if cmd == "port" {
         s.job.args.push(std.text.trim(s.port))
     }
@@ -197,7 +194,10 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
     // pending operation until the host delivers its result.
     if s.job.cmd != "" { return }
     match move msg {
-        .Go(page) => desk_go(mut s, page)
+        .Go(page) => {
+            if page == .Change { s.model_for = ""; s.model_client = "" }
+            desk_go(mut s, page)
+        }
         .Topic(topic) => { s.topic = topic; desk_go(mut s, .HelpDetail) }
         .Scroll(down) => s.page_scroll = .Some(down)
         .Tab(page) => {
@@ -217,6 +217,9 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             s.client = move id
             desk_go(mut s, .Client)
         }
+        .Routes(id) => desk_client_setup(mut s, id, true)
+        .Bind(id) => desk_route_select(mut s, id)
+        .ClientModel(id) => desk_client_model(mut s, id)
         .Guide(id) => {
             s.guide = move id
             desk_go(mut s, .Guide)
@@ -225,16 +228,10 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             s.client = move id
             desk_go(mut s, .Undo)
         }
-        .Setup(id) => {
-            s.client = move id
-            s.setup = true
-            if desk_active(s.state) is .Some(_) { desk_preview(mut s) }
-            else if desk_any_enabled(s.state) { desk_go(mut s, .PickAccount) }
-            else { desk_add(mut s, true) }
-        }
+        .Setup(id) => desk_client_setup(mut s, id, false)
         .StartAdd => desk_add(mut s, false)
         .AddForSetup => {
-            if s.page == .PickAccount && s.setup { desk_add(mut s, true) }
+            if (s.page == .PickAccount || s.page == .Routes) && s.setup { desk_add(mut s, true) }
         }
         .Renew => {
             if desk_account_id(s.state, s.account) is .Some(i) {
@@ -291,7 +288,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         }
         .Model(value) => s.model = move value
         .PickModel(value) => {
-            if s.page == .Models && s.state.models.contains(value) {
+            if s.page == .Models && desk_model_names(s).contains(value) && !desk_editor_changed(s) {
                 s.model = move value
                 desk_back(mut s)
             }
@@ -313,7 +310,13 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .Paste => desk_queue(mut s, "paste")
         .ClearKey => { s.key = ""; s.notice = ""; s.problem = false }
         .SaveKey => desk_save_key(mut s)
-        .Select(id) => { desk_queue(mut s, "choose"); s.job.args.push(move id) }
+        .Select(id) => {
+            let .Some(i) = desk_account_id(s.state, id) else { return }
+            if !s.state.accounts[i].enabled || s.state.accounts[i].private_only || s.state.accounts[i].cooldown > 0 { return }
+            desk_queue(mut s, "choose")
+            s.job.args.push(move id)
+        }
+        .Scope(value) => desk_scope(mut s, value)
         .Move(direction) => {
             desk_queue(mut s, "move")
             s.job.args.push(s.account.clone())
@@ -360,7 +363,7 @@ fn desk_finished_login(mut s: Desk) {
 fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     let signing_in = s.state.signing_in
     let testing = s.state.testing
-    let discovering = s.state.discovering
+    let discovering = desk_discovering(s)
     let stopping = s.state.stopping
     let limits = desk_limits_busy(s)
     if cmd == "vertex-preview" || cmd == "vertex-add" {
@@ -379,7 +382,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         if s.page == .VertexReview { desk_back(mut s) }
         s.sync_failed = true
         s.state.error = reply.message.clone()
-        if cmd == "connect" { s.revision = "" }
+        if cmd == "connect" || s.page == .Preview || s.page == .Changes { s.revision = "" }
         desk_alert(mut s, reply.message, true)
         return
     }
@@ -393,19 +396,20 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
             desk_alert(mut s, "Акаунт змінився. Перегляньте дані сервісного акаунта знову.", true)
         } else if s.page == .Waiting && signing_in && !s.state.signing_in {
             desk_finished_login(mut s)
-        } else if (s.page == .Change || s.page == .Models) &&
-            (s.model_owner != desk_active_id(s.state) || s.saved_model != s.state.model) {
-            if s.page == .Models { desk_back(mut s) }
-            desk_model_reset(mut s)
-            desk_alert(mut s, "Активний акаунт або модель змінилися. Перевірте вибір.", true)
+        } else if (s.page == .Change || s.page == .Models) && desk_editor_changed(s) {
+            desk_editor_refresh(mut s)
+        } else if (s.page == .Preview || s.page == .Changes) && !s.revision.is_empty() && !desk_binding_reviewed(s) {
+            s.revision = ""
+            s.changes = ""
+            desk_alert(mut s, "Підключення змінилося. Виберіть акаунт для програми ще раз.", true)
         } else if testing && !s.state.testing && !s.state.test_note.is_empty() && s.page != .Notice {
             let note = s.state.test_note.clone()
             let problem = !s.state.test_ok
             desk_alert(mut s, note, problem)
-        } else if discovering && !s.state.discovering && !s.state.discovery_note.is_empty() &&
+        } else if discovering && !desk_discovering(s) && !desk_discovery_note(s).is_empty() &&
                   (s.page == .Models || s.page == .Change) {
-            let note = s.state.discovery_note.clone()
-            let problem = !s.state.discovery_ok
+            let note = desk_discovery_note(s)
+            let problem = !desk_discovery_ok(s)
             desk_alert(mut s, note, problem)
         } else if limits && !desk_limits_busy(s) {
             if desk_account_id(s.state, s.account) is .Some(i) {
@@ -454,7 +458,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     } else if cmd == "preview" {
         s.changes = move reply.detail
         s.revision = move reply.revision
-        desk_go(mut s, .Preview)
+        desk_route_previewed(mut s)
     } else if cmd == "connect" {
         s.revision = ""
         s.changes = ""
@@ -481,6 +485,8 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
             else if !s.back.is_empty() && s.back[s.back.len() - 1] == .Guide { desk_back(mut s) }
             else { desk_home(mut s) }
         }
+    } else if cmd == "grant-create" && s.page == .RouteGrant {
+        desk_route_granted(mut s)
     } else if cmd == "grant-revoke" {
         desk_back(mut s)
     } else if cmd == "rotate-key" {
@@ -489,7 +495,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         s.page = .KeyChanged
         s.revision = ""
         s.changes = ""
-    } else if cmd == "model" {
+    } else if cmd == "model" || cmd == "model-for" {
         desk_back(mut s)
     } else if cmd == "theme" {
         desk_back(mut s)

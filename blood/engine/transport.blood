@@ -202,7 +202,7 @@ priv fn gate_http(call: GateCall, client: u64, halt: std.sync.Atomic<bool>, mut 
 
     let status = std.num.parse_u64(gate_http_header(req, 19)) ?? 0
     if status < 200 || status > 599 { return HttpReply { error: "invalid_response" } }
-    let retry_after = if status >= 300 { gate_retry_headers(req, call.local_epoch) } else { 0u64 }
+    let retry_after = if status >= 300 { gate_retry_headers(req, call.local_epoch, status) } else { 0u64 }
     let sse = gate_http_header(req, 1).ascii_lower_str().starts_with("text/event-stream")
     let stream = sse && status < 300 && client != 0
     // Keep an observed provider rejection even when its optional error

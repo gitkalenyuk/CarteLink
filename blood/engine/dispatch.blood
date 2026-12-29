@@ -35,6 +35,14 @@ priv fn gate_target(path: str, root: std.json.DocNode) -> GateTarget {
     GateTarget {}
 }
 
+priv fn gate_active_grant(settings: EngineSettings, id: str) -> bool {
+    if id.is_empty() { return !settings.key.is_empty() }
+    for grant in settings.grants {
+        if grant.id == id { return !grant.key.is_empty() }
+    }
+    false
+}
+
 priv fn gate_visible_models(settings: EngineSettings, grant_id: str) -> Vec<str> {
     let models = Vec.new<str>()
     if grant_id.is_empty() {
@@ -258,6 +266,12 @@ priv fn gate_inspect_reply(mut relay: GateRelay, target: GateTarget, reply: Http
 }
 
 priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, settings: EngineSettings, memo: std.sync.Mutex<GateSignatures>, mut sessions: GateSessions) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    // The listener's header snapshot may predate a disable or revocation.
+    // Revalidate the exact grant with the worker's fresh profile before parsing.
+    if !gate_active_grant(settings, req.grant_id) {
+        gate_failure(fd, halt, 401, gate_status_text(401), 0)
+        return
+    }
     let doc = gate_document(req.body) ?? {
         gate_failure(fd, halt, 400, "Invalid JSON request.", 0)
         return
@@ -289,7 +303,7 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         let route = engine_route_for(target.model, excluded, req.grant_id)
         if route.id.is_empty() {
             if excluded.len() == 0 && !route.error.is_empty() && !gate_contains_key(route.error, settings) {
-                gate_failure(fd, halt, 503, route.error, 0)
+                gate_failure(fd, halt, if route.limited { 429 } else { 503 }, route.error, route.retry_after)
                 return
             }
             break
@@ -329,7 +343,7 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         if gate_cancelled(fd, halt) { return }
         let status = gate_inspect_reply(mut relay, target, reply)
         if status >= 200 && status < 300 { gate_cache_signatures(memo, route, relay) }
-        let retry = engine_result(route.id, status, relay.retry_after, route.revision)
+        let retry = engine_result(route.id, status, relay.retry_after, route.revision, !req.grant_id.is_empty())
         if status >= 200 && status < 300 {
             if !relay.started {
                 if !relay.response.is_empty() {

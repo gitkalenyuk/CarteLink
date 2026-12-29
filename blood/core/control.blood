@@ -18,6 +18,7 @@ priv fn app_snapshot(p: Profile, now: u64) -> UiState needs { Platform, std.sys.
         login_note: p.login.note.clone(),
         login_ok: p.login.ok,
         testing: !p.test_id.is_empty(),
+        test_client: p.test_client.clone(),
         test_note: p.test_note.clone(),
         test_ok: p.test_ok,
         error: p.engine_error.clone(),
@@ -27,20 +28,26 @@ priv fn app_snapshot(p: Profile, now: u64) -> UiState needs { Platform, std.sys.
         let active = a.id == p.selected
         let card = identity_snapshot(a, active, now)
         if a.kind == "codex" { show_limits(mut card, a.limits, now, !p.limits_id.is_empty() && p.limits_account == a.id) }
-        view.accounts.push(card)
+        if active || card.grant {
+            card.models = if a.model_list.is_empty() { app_models(a.preset) } else { a.model_list.clone() }
+            if !card.models.contains(a.model) { card.models.push(a.model.clone()) }
+        }
+        card.discovering = p.discover_account == a.id && !p.discover_id.is_empty()
+        card.discovery_note = a.discovery_note.clone()
+        card.discovery_ok = a.discovery_ok
         if active {
             view.model = a.model.clone()
-            view.models = if a.model_list.is_empty() { app_models(a.preset) } else { a.model_list.clone() }
-            view.discovering = p.discover_account == a.id && !p.discover_id.is_empty()
-            view.discovery_note = a.discovery_note.clone()
-            view.discovery_ok = a.discovery_ok
-            if !view.models.contains(a.model) { view.models.push(a.model.clone()) }
+            view.models = card.models.clone()
+            view.discovering = card.discovering
+            view.discovery_note = card.discovery_note.clone()
+            view.discovery_ok = card.discovery_ok
         }
+        view.accounts.push(card)
     }
     let home = app_client_home()
     if !home.is_empty() {
         let base = app_base(p.port)
-        for id in app_clients() { view.clients.push(client_info(id, home, base, p.key)) }
+        for id in app_clients() { view.clients.push(client_scoped_info(id, home, base, p)) }
     } else { view.error = "Перевірте домашню теку Windows." }
     view
 }
@@ -95,24 +102,31 @@ priv fn app_client_cmd(p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiRepl
     let home = app_client_home()
     if home.is_empty() { return app_error("Не вдалося знайти домашню теку користувача.") }
     let base = app_base(p.port)
-    if cmd == "preview" || cmd == "undo" {
+    if cmd == "undo" {
+        if args.len() != 1 { return app_bad_args() }
         return client_reply(client_action(cmd, id, home, base, p.key, ""))
     }
-    if cmd != "connect" || args.len() != 2 || args[1].is_empty() {
-        return app_error("Спершу перегляньте й підтвердьте зміни.")
+    let access = app_access_args(p, args, if cmd == "preview" { 1 } else { 2 }, now)
+    if !access.error.is_empty() { return app_error(access.error) }
+    let key = access.key
+    let preview = client_action("preview", id, home, base, key, "")
+    let review = app_access_preview(p, access, preview)
+    if cmd == "preview" || !review.ok { return review }
+    if cmd != "connect" || args.len() < 2 || args[1].is_empty() || args[1] != review.revision {
+        return app_error("Файл або акаунт змінився. Перегляньте й підтвердьте зміни ще раз.")
     }
     if !engine_live(p.generation) || !p.active { return app_error("Запустіть сервер і повторіть підключення.") }
-    if next_route(p, "", Vec.new<str>(), now) >= p.accounts.len() {
+    if account_for_grant(p, "", Vec.new<str>(), now, access.grant) >= p.accounts.len() {
         return app_error("Немає доступного акаунта. Додайте або ввімкніть акаунт.")
     }
-    let draft = client_action("apply", id, home, base, p.key, args[1])
+    let draft = client_action("apply", id, home, base, key, preview.revision)
     if !draft.ok { return client_reply(draft) }
-    let info = client_info(id, home, base, p.key)
+    let info = client_info(id, home, base, key)
     if info.connected && engine_live(p.generation) {
-        let result = client_action("commit", id, home, base, p.key, draft.revision)
+        let result = client_action("commit", id, home, base, key, draft.revision)
         if result.ok { return client_reply(result) }
     }
-    let restored = client_action("rollback", id, home, base, p.key, draft.revision)
+    let restored = client_action("rollback", id, home, base, key, draft.revision)
     if !restored.ok { return app_error("Не вдалося завершити перевірку. Файли змінилися. Перегляньте резервну копію і скасуйте зміни.") }
     app_error("Не вдалося перевірити підключення. Попередні налаштування відновлено.")
 }
@@ -120,16 +134,23 @@ priv fn app_client_cmd(p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiRepl
 priv fn app_test_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
     if !p.test_id.is_empty() { return app_error("Перевірка вже триває.") }
     if args.len() > 1 { return app_bad_args() }
-    if args.len() == 1 && !args[0].is_empty() {
-        if !app_clients().contains(args[0]) { return app_bad_args() }
-        let info = client_info(args[0], app_client_home(), app_base(p.port), p.key)
-        if !info.connected { return app_error("Спершу підключіть програму.") }
+    let client = if args.is_empty() { "" } else { args[0].clone() }
+    let target = ""
+    if !client.is_empty() {
+        if !app_clients().contains(client) { return app_bad_args() }
+        let info = client_scoped_info(client, app_client_home(), app_base(p.port), p)
+        if !info.connected || info.stale_route || !info.error.is_empty() { return app_error("Спершу перевірте підключення програми.") }
+        target = info.account_id.clone()
     }
+    let access = app_access(p, target, now)
+    if !access.error.is_empty() { return app_error(access.error) }
     if !p.active || !engine_live(p.generation) { return app_error("Запустіть локальний сервер.") }
-    if next_route(p, "", Vec.new<str>(), now) >= p.accounts.len() { return app_error("Немає доступного акаунта.") }
+    if account_for_grant(p, "", Vec.new<str>(), now, access.grant) >= p.accounts.len() { return app_error("Немає доступного акаунта.") }
     let ticket = app_nonce(16)
     if ticket.is_empty() || !app_worker("--test-model", ticket) { return app_error("Не вдалося почати перевірку.") }
     p.test_id = ticket
+    p.test_client = client
+    p.test_grant = access.grant.clone()
     p.test_since = now
     p.test_ok = false
     p.test_note = "Чекаємо на відповідь моделі…"
@@ -150,9 +171,9 @@ priv fn app_test_worker(ticket: str) -> u8 needs { Platform, std.sys.Fs, std.sys
     if p.test_id.is_empty() { return 1 }
     let ok = false
     let note = "Зв’язок із сервером втрачено. Запустіть CarteLink знову."
-    if engine_verify(p).ok {
+    let key = app_test_key(p)
+    if engine_verify_key(p, key).ok {
         let url = app_base(p.port)
-        let key = p.key
         let question = r#"{"model":"cartelink-main","input":"Reply only with OK.","store":false,"stream":false}"#
         let response = http_json("POST", "$url/v1/responses", "Authorization: Bearer $key\r\nContent-Type: application/json\r\n", question)
         if response.status >= 200 && response.status < 300 {

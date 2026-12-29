@@ -49,6 +49,16 @@ test "gateway rounds provider cooldowns up and bounds overflow and malformed dat
     let start = "Sat, 31 Jan 2026 23:59:54 GMT"
     let end = "Sun, 01 Feb 2026 00:00:15 GMT"
     assert gate_date_delay(end, start, 1) == 21
+    assert gate_reset_time("2026-02-01T00:00:15.05Z", gate_http_epoch(start)) == 22
+    assert gate_reset_time("invalid", 1) == 0 && gate_reset_time("2026-02-01T00:00:15Z", 0) == 0
+    assert gate_reset_duration("6m0s") == 360
+    assert gate_reset_duration("1h1m1s1ms") == 3662
+    assert gate_reset_duration("1.25s") == 2 && gate_reset_duration("1ms") == 1
+    assert gate_reset_duration("1001ms") == 2 && gate_reset_duration("90m") == 5400
+    assert gate_reset_duration("18446744073709551616h") == GATE_MAX_DELAY
+    for bad in ["12", "1.1.1s", "-1h", "2msx", "~", "1s1s", "1m1h", "0m", "1.2m3s", "h", "1m-2s"] {
+        assert gate_reset_duration(bad) == 0
+    }
     assert gate_date_delay(end, "", gate_http_epoch(start)) == 21
     assert gate_date_delay(start, end, 0) == 0
     assert gate_date_delay(end, "invalid", 0) == 0
@@ -104,6 +114,10 @@ test "gateway scopes local keys on every input channel and filters both model ca
     assert names.len() == 4 && names.contains("red") && !names.contains("blue")
     assert names.contains("cartelink-main") && names.contains("cartelink-fast") && names.contains("cartelink-max")
     assert gate_visible_models(s, "revoked").len() == 0
+    assert gate_active_grant(s, "") && gate_active_grant(s, red.grant_id)
+    assert !gate_active_grant(s, "revoked")
+    let paused = EngineSettings { key: s.key.clone() }
+    assert !gate_active_grant(paused, red.grant_id)
     let all = gate_visible_models(s, "")
     assert all.len() == 3 && all.contains("red") && all.contains("blue")
     s.grants.push(EngineGrant { id: "", key: "bad-grant", model: "blue" })

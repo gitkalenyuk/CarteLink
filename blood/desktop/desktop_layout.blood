@@ -48,10 +48,11 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "vertex-add" { "Зберігаю дані сервісного акаунта…" }
     else if cmd == "import-preview" { "Перевіряю попередні налаштування…" }
     else if cmd == "import" { "Зберігаю вимкнені акаунти…" }
-    else if cmd == "discover" { "Запитую список моделей…" }
+    else if cmd == "discover" || cmd == "discover-for" { "Запитую список моделей…" }
     else if cmd == "limits" { "Запитую ліміти ChatGPT…" }
     else if cmd == "rotate-key" { "Замінюю спільний ключ…" }
     else if cmd == "grant-create" { "Створюю окремий ключ…" }
+    else if cmd == "scope" { "Змінюю доступ спільної черги…" }
     else if cmd == "grant-revoke" { "Відкликаю окремий ключ…" }
     else if cmd == "grant-copy" || cmd == "copy-key" { "Копіюю локальний ключ…" }
     else if cmd == "preview" { "Перевіряю налаштування програми…" }
@@ -70,9 +71,9 @@ fn desk_footer_text(s: Desk) -> str {
     if s.state.error != "" { return s.state.error.clone() }
     if s.state.signing_in { return "Очікую на вхід у браузері." }
     if s.state.testing { return "Очікую на відповідь моделі." }
-    if s.state.discovering { return "Очікую на список моделей від сервісу." }
+    if desk_discovering(s) { return "Очікую на список моделей від сервісу." }
     if desk_limits_busy(s) { return "Очікую на ліміти ChatGPT від Codex CLI." }
-    if s.page == .Models && !s.state.discovery_note.is_empty() { return s.state.discovery_note.clone() }
+    if s.page == .Models && !desk_discovery_note(s).is_empty() { return desk_discovery_note(s) }
     if s.state.starting { return "Запускаю локальний сервер…" }
     if s.state.running { return "Сервер на порту ${s.state.port} працюватиме й після закриття вікна." }
     "Налаштування зберігаються на цьому комп’ютері."
@@ -81,10 +82,10 @@ fn desk_footer_text(s: Desk) -> str {
 fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let rule = v.style(ui.Style { bg: .Some(p.rule) })
     let text = desk_footer_text(s)
-    let discovery_failed = s.page == .Models && !s.state.discovering && !s.state.discovery_ok && !s.state.discovery_note.is_empty()
+    let discovery_failed = s.page == .Models && !desk_discovering(s) && !desk_discovery_ok(s) && !desk_discovery_note(s).is_empty()
     let problem = s.problem || (s.notice == "" && (s.state.error != "" || discovery_failed))
     let busy = s.job.cmd != "" || s.state.testing || s.state.starting || s.state.stopping ||
-        s.state.discovering || desk_limits_busy(s)
+        desk_discovering(s) || desk_limits_busy(s)
     let color = if problem { p.danger } else if busy { p.link } else if s.notice != "" { p.good } else { p.muted }
     let interactive = s.page != .Waiting && (problem || s.notice.len() > 100)
     let tools = s.page == .Programs || desk_settings_page(s.page) || s.page == .Home

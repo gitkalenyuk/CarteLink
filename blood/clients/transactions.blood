@@ -139,29 +139,44 @@ priv fn client_write_pair(s: ClientSession, main: ClientFile, extra: ClientFile)
     }
 }
 
-priv fn client_info_read(id: str, path: str, base: str, key: str) -> ClientInfo
-    needs { std.sys.Fs, Platform } fails { std.sys.IoError, std.Malformed, std.json.Bad, ClientProblem } {
-    let s = client_load(path, id)?
+// Resolve the exact route of the bytes currently on disk. A profile can have
+// many grants, but each client config and protected journal is read only once.
+// Unknown or disabled grants never fall back to the shared key.
+priv fn client_binding(s: ClientSession, base: str, p: Profile) -> ClientInfo {
+    let info = ClientInfo { backup: s.saved.exists }
     let pending = client_has_pending(s)
-    let route = client_route(base, key)
-    let committed = client_matches_last(s)
-    let connected = if pending { s.journal.next_route == route } else { committed && s.journal.route == route }
-    let error = if pending {
-        "Перевірка підключення не завершена. Можна скасувати зміни."
-    } else if s.saved.exists && !committed && !client_matches_original(s) {
-        client_changed().message
-    } else if committed && !connected {
-        "Адреса або локальний ключ змінилися. Підключіть програму ще раз."
-    } else { "" }
-    ClientInfo { id: id.clone(), path: path.clone(), connected, backup: s.saved.exists, error: move error }
+    if !pending && !client_matches_last(s) {
+        if s.saved.exists && !client_matches_original(s) { info.error = client_changed().message }
+        return info
+    }
+    let route = if pending { s.journal.next_route.clone() } else { s.journal.route.clone() }
+    if pending { info.error = "Перевірка підключення не завершена. Можна скасувати зміни." }
+    if !p.key.is_empty() && client_route(base, p.key) == route {
+        info.connected = true
+        return info
+    }
+    for account in p.accounts {
+        if account.id.is_empty() || account.grant_key.is_empty() || account.grant_id.is_empty() { continue }
+        if client_route(base, account.grant_key) != route { continue }
+        info.account_id = account.id.clone()
+        info.connected = account.enabled
+        if !account.enabled {
+            info.error = "Цей акаунт вимкнено. Увімкніть його або виберіть інший."
+        }
+        return info
+    }
+    info.stale_route = true
+    info.error = "Порт або ключ змінився. Підключіть програму ще раз."
+    info
 }
 
-pub fn client_info(id: str, home: str, base: str, key: str) -> ClientInfo needs { std.sys.Fs, std.sys.Env, Platform } {
+priv fn client_scoped_info(id: str, home: str, base: str, p: Profile) -> ClientInfo
+    needs { std.sys.Fs, std.sys.Env, Platform } {
     let found = client_detected(id, home)
     let path = ""
     let info = try {
         path = client_path(id, home)?
-        let current = client_info_read(id, path, base, key)?
+        let current = client_binding(client_load(path, id)?, base, p)
         if client_shadowed(id, path)? {
             current.connected = false
             current.error = client_shadow_warning()
@@ -177,6 +192,12 @@ pub fn client_info(id: str, home: str, base: str, key: str) -> ClientInfo needs 
     info.path = move path
     info.found = found
     info
+}
+
+// Keep the single-key check for the verify/commit transaction and callers
+// which intentionally know only the selected local key.
+pub fn client_info(id: str, home: str, base: str, key: str) -> ClientInfo needs { std.sys.Fs, std.sys.Env, Platform } {
+    client_scoped_info(id, home, base, Profile { key: key.clone() })
 }
 
 priv fn client_description(id: str, s: ClientSession, base: str) -> str {

@@ -26,6 +26,8 @@ pub struct EngineRoute {
     pub token: str = ""
     pub account_id: str = ""
     pub oauth_project: str = ""
+    pub retry_after: u64 = 0
+    pub limited: bool = false
     pub error: str = ""
 }
 
@@ -34,6 +36,8 @@ pub struct ClientInfo {
     pub id: str = ""
     pub found: bool = false
     pub connected: bool = false
+    pub account_id: str = ""
+    pub stale_route: bool = false
     pub backup: bool = false
     pub path: str = ""
     pub error: str = ""
@@ -58,6 +62,11 @@ pub struct UiAccount {
     pub enabled: bool = true
     pub active: bool = false
     pub grant: bool = false
+    pub private_only: bool = false
+    pub models: Vec<str> = Vec.new<str>()
+    pub discovering: bool = false
+    pub discovery_note: str = ""
+    pub discovery_ok: bool = false
     pub limits_busy: bool = false
     pub limits_ok: bool = false
     pub limits_note: str = ""
@@ -98,6 +107,7 @@ pub struct UiState {
     pub login_note: str = ""
     pub testing: bool = false
     pub test_note: str = ""
+    pub test_client: str = ""
     pub test_ok: bool = false
     pub discovering: bool = false
     pub discovery_note: str = ""

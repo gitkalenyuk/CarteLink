@@ -1,0 +1,308 @@
+namespace cartelink
+
+// Drafts belong to one client, never to the global queue. A stale connection
+// needs an explicit choice even when its previous account ID is unavailable.
+struct DeskBinding {
+    client: str = ""
+    original: str = ""
+    stale: bool = false
+    owner: str = ""
+    explicit: bool = false
+    pending: str = ""
+    reviewed: str = ""
+}
+
+fn desk_client_known(c: ClientInfo) -> bool {
+    c.connected || c.stale_route || !c.account_id.is_empty()
+}
+
+fn desk_has_routes(state: UiState) -> bool {
+    for c in state.clients { if c.stale_route || !c.account_id.is_empty() { return true } }
+    false
+}
+
+fn desk_ready_grant(state: UiState, id: str) -> bool {
+    let .Some(i) = desk_account_id(state, id) else { return false }
+    state.accounts[i].enabled && state.accounts[i].grant
+}
+
+fn desk_client_issue(state: UiState, c: ClientInfo) -> str {
+    if !c.found && desk_client_known(c) { return "Програму не знайдено" }
+    if c.stale_route { return "Потрібне нове підключення" }
+    if c.account_id.is_empty() { return "" }
+    let .Some(i) = desk_account_id(state, c.account_id) else { return "Акаунт недоступний" }
+    if !state.accounts[i].grant { return "Ключ відкликано" }
+    if !state.accounts[i].enabled { return "Акаунт вимкнено" }
+    if !c.connected { return "Потрібне нове підключення" }
+    ""
+}
+
+fn desk_client_owner(state: UiState, c: ClientInfo) -> Option<u64> {
+    if !c.connected || !desk_client_issue(state, c).is_empty() { return .None }
+    if c.account_id.is_empty() { return desk_active(state) }
+    desk_account_id(state, c.account_id)
+}
+
+fn desk_can_test(s: Desk) -> bool {
+    let .Some(i) = desk_client_id(s.state, s.client) else { return false }
+    let c = s.state.clients[i]
+    !s.sync_failed && !s.state.testing && c.account_id == s.test_for &&
+        desk_client_owner(s.state, c) is .Some(_)
+}
+
+fn desk_client_verified(state: UiState, c: ClientInfo) -> bool {
+    let .Some(i) = desk_client_owner(state, c) else { return false }
+    let a = state.accounts[i]
+    state.running && state.error.is_empty() && c.error.is_empty() && a.status >= 200 && a.status < 300 &&
+        a.enabled && a.cooldown == 0 && a.error.is_empty() && !a.model.is_empty() &&
+        (!c.account_id.is_empty() || a.model == state.model)
+}
+
+fn desk_route_name(state: UiState, owner: str) -> str {
+    if owner.is_empty() { return "Спільна черга" }
+    let .Some(i) = desk_account_id(state, owner) else { return "Акаунт недоступний" }
+    "Лише ${state.accounts[i].name}"
+}
+
+fn desk_route_model(state: UiState, owner: str) -> str {
+    if owner.is_empty() {
+        if desk_active(state) is .None { return "Активний акаунт не вибрано" }
+        return "${desk_active_name(state)}  ·  ${state.model}"
+    }
+    let .Some(i) = desk_account_id(state, owner) else { return "Акаунт недоступний" }
+    state.accounts[i].model.clone()
+}
+
+fn desk_binding_reset(mut s: Desk) {
+    s.binding = DeskBinding {}
+    let .Some(i) = desk_client_id(s.state, s.client) else { return }
+    let c = s.state.clients[i]
+    s.binding = DeskBinding {
+        client: c.id.clone(), original: c.account_id.clone(), owner: c.account_id.clone(), stale: c.stale_route
+    }
+}
+
+fn desk_binding_ok(s: Desk) -> bool {
+    if !desk_binding_source(s) { return false }
+    let .Some(i) = desk_client_id(s.state, s.client) else { return false }
+    let c = s.state.clients[i]
+    if !s.binding.explicit && (!desk_client_issue(s.state, c).is_empty() || s.binding.owner != c.account_id) {
+        return false
+    }
+    if s.binding.owner.is_empty() { return desk_active(s.state) is .Some(_) }
+    desk_ready_grant(s.state, s.binding.owner)
+}
+
+priv fn desk_binding_source(s: Desk) -> bool {
+    let .Some(i) = desk_client_id(s.state, s.client) else { return false }
+    let c = s.state.clients[i]
+    c.found && !s.sync_failed && s.binding.client == c.id && s.binding.stale == c.stale_route &&
+        s.binding.original == c.account_id
+}
+
+fn desk_binding_reviewed(s: Desk) -> bool {
+    !s.revision.is_empty() && s.binding.reviewed == s.binding.owner && desk_binding_ok(s)
+}
+
+fn desk_client_setup(mut s: Desk, id: str, routes: bool) {
+    let .Some(i) = desk_client_id(s.state, id) else { return }
+    if !s.state.clients[i].found { return }
+    s.client = id.clone()
+    s.setup = true
+    s.revision = ""
+    s.changes = ""
+    desk_binding_reset(mut s)
+    if routes || !desk_client_issue(s.state, s.state.clients[i]).is_empty() ||
+       (s.binding.owner.is_empty() && !desk_any_enabled(s.state) && desk_route_enabled(s.state)) {
+        desk_go(mut s, .Routes)
+    } else if !s.binding.owner.is_empty() || desk_active(s.state) is .Some(_) {
+        desk_preview(mut s)
+    } else if desk_any_enabled(s.state) {
+        desk_go(mut s, .PickAccount)
+    } else { desk_add(mut s, true) }
+}
+
+priv fn desk_route_select(mut s: Desk, owner: str) {
+    if s.page != .Routes || s.sync_failed { return }
+    let .Some(i) = desk_client_id(s.state, s.client) else { return }
+    if !s.state.clients[i].found { return }
+    if owner.is_empty() && !desk_any_enabled(s.state) && desk_route_enabled(s.state) {
+        desk_alert(mut s, "Спільна черга порожня. Виберіть окремий акаунт або поверніть акаунт у чергу.", true)
+        return
+    }
+    if !owner.is_empty() {
+        let .Some(index) = desk_account_id(s.state, owner) else { return }
+        let a = s.state.accounts[index]
+        if !a.enabled { return }
+        if !a.grant {
+            if !desk_binding_source(s) {
+                s.revision = ""
+                s.changes = ""
+                desk_binding_reset(mut s)
+            }
+            s.binding.pending = owner.clone()
+            desk_go(mut s, .RouteGrant)
+            return
+        }
+    }
+    desk_binding_reset(mut s)
+    s.binding.owner = owner.clone()
+    s.binding.explicit = true
+    s.changes = ""
+    s.revision = ""
+    if owner.is_empty() && desk_active(s.state) is .None {
+        if desk_any_enabled(s.state) { desk_go(mut s, .PickAccount) }
+        else { desk_add(mut s, true) }
+        return
+    }
+    desk_preview(mut s)
+}
+
+priv fn desk_route_grant_create(mut s: Desk) {
+    if s.page != .RouteGrant || !desk_binding_source(s) { return }
+    let .Some(i) = desk_account_id(s.state, s.binding.pending) else { return }
+    if !s.state.accounts[i].enabled || s.state.accounts[i].grant { return }
+    desk_queue(mut s, "grant-create")
+    s.job.args.push(s.binding.pending.clone())
+}
+
+priv fn desk_route_granted(mut s: Desk) {
+    let id = s.binding.pending.clone()
+    let current = desk_binding_source(s) && desk_ready_grant(s.state, id)
+    desk_back(mut s)
+    if !current || s.page != .Routes {
+        desk_alert(mut s, "Акаунт змінився. Перевірте його й виберіть знову.", true)
+        return
+    }
+    desk_route_select(mut s, id)
+}
+
+priv fn desk_route_previewed(mut s: Desk) {
+    if s.binding.client.is_empty() { desk_binding_reset(mut s) }
+    if !desk_binding_ok(s) {
+        s.revision = ""
+        s.changes = ""
+        desk_alert(mut s, "Підключення змінилося. Виберіть акаунт для програми ще раз.", true)
+        desk_go(mut s, .Routes)
+        return
+    }
+    s.binding.reviewed = s.binding.owner.clone()
+    // Replace the chooser, not the underlying program page. Repeated changes
+    // must not leave older approvals reachable with Back.
+    while (s.page == .Routes || s.page == .PickAccount) && !s.back.is_empty() {
+        let last = s.back[s.back.len() - 1]
+        if last != .Preview && last != .Routes && last != .PickAccount { break }
+        s.page = s.back.pop() ?? .Programs
+    }
+    if s.page == .Routes { s.page = .Preview } else { desk_go(mut s, .Preview) }
+}
+
+priv fn desk_route_line(mut v: ui.View<DeskMsg>, p: DeskPaint, label: str, detail: str,
+                        width: f32, move msg: DeskMsg) {
+    let style = v.style(ui.Style { hover_bg: .Some(p.soft), pressed_bg: .Some(p.tint), radius: 10.0 })
+    v.row("route", ui.Box { align: .Center, gap: 11.0, style }) { mut v =>
+        desk_icon_tile(mut v, "tile", .Account, p.link, p.tint, 34.0)
+        v.col("labels", ui.Box { gap: 2.0 }) { mut v =>
+            v.row("title", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
+                desk_line(mut v, "name", label, p.link, 15.5, ui.FACE_SEMIBOLD, width - 95.0)
+                desk_label(mut v, "change", "›", p.link, 17.0, ui.FACE_BOLD)
+            }
+            desk_line(mut v, "detail", detail, p.muted, 13.5, ui.FACE_REGULAR, width - 61.0)
+        }
+    }
+    v.on_click(move msg)
+    v.describe_label("${label}. ${detail}. Змінити прив’язку програми.")
+}
+
+fn desk_routes(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let .Some(i) = desk_client_id(s.state, s.client) else {
+        desk_title(mut v, p, "Програма недоступна", 28.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    let c = s.state.clients[i]
+    let name = desk_client_title(s.client)
+    v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Акаунт програми", 27.0)
+        desk_back_button(mut v, p)
+    }
+    if !c.found || s.sync_failed {
+        desk_paragraph(mut v, "missing", "Перевірте, чи встановлено ${name}, і оновіть список програм.",
+            p.muted, 15.0, m.column - 16.0)
+        return
+    }
+    let issue = desk_client_issue(s.state, c)
+    let explain = if issue.is_empty() && !desk_any_enabled(s.state) {
+        "Виберіть акаунт для ${name}."
+    } else if issue.is_empty() {
+        "Виберіть спільну чергу або один акаунт для ${name}. Окремий акаунт не перемикається з чергою."
+    } else { "${issue}. Виберіть, через який акаунт має працювати ${name}." }
+    desk_paragraph(mut v, "explain", explain, if issue.is_empty() { p.muted } else { p.danger }, 14.5, m.column - 16.0)
+    let current = desk_binding_ok(s)
+    let policy = desk_policy_name(s.state.policy)
+    if !desk_any_enabled(s.state) && desk_route_enabled(s.state) {
+        desk_paragraph(mut v, "empty-queue", "Спільна черга порожня. Виберіть окремий акаунт або поверніть акаунт у чергу.",
+            p.muted, 14.0, m.column - 16.0)
+    } else {
+        desk_option(mut v, p, "shared", "Спільна черга", "Правило перемикання «${policy}»",
+            m.column, current && s.binding.owner.is_empty(), .Bind(""))
+    }
+    v.col("options", ui.Box { gap: if m.compact { 6.0 } else { 9.0 } }) { mut v =>
+        for a in s.state.accounts {
+            if a.enabled {
+                let selected = current && s.binding.owner == a.id
+                let style = desk_card(mut v, p, true, selected)
+                let label = "Лише ${a.name}"
+                let note = if a.private_only { "Поза чергою" } else if !a.grant { "Створити ключ ›" } else { "Окремий ключ" }
+                v.row(a.id, ui.Box {
+                    style, h: .Fixed(if m.compact { 48.0 } else { 56.0 }), align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0)
+                }) { mut v =>
+                    desk_icon(mut v, "state", if selected { .Check } else { .Circle }, if selected { p.link } else { p.muted })
+                    v.col("text", ui.Box { gap: 1.0, w: .Fill }) { mut v =>
+                        desk_line(mut v, "name", label, p.ink, 15.0, ui.FACE_SEMIBOLD, m.column - 201.0)
+                        desk_line(mut v, "model", a.model, p.muted, 13.0, ui.FACE_REGULAR, m.column - 201.0)
+                    }
+                    desk_label(mut v, "key", note, if a.grant { p.muted } else { p.link }, 13.0, ui.FACE_REGULAR)
+                }
+                v.on_click(.Bind(a.id.clone()))
+                v.describe_label("${label}. ${a.model}. ${note}")
+                v.describe_radio(selected)
+            }
+        }
+    }
+    if !desk_route_enabled(s.state) {
+        desk_paragraph(mut v, "none", "Немає ввімкнених акаунтів. Додайте акаунт або ввімкніть наявний.",
+            p.muted, 15.0, m.column - 16.0)
+        desk_button(mut v, p, "add", "Додати акаунт", .Normal, .AddForSetup)
+        desk_button(mut v, p, "accounts", "До акаунтів", .Link, .Tab(.Accounts))
+    } else if !desk_any_enabled(s.state) {
+        desk_button(mut v, p, "accounts", "Керувати акаунтами  →", .Link, .Tab(.Accounts))
+    }
+}
+
+fn desk_route_grant(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let .Some(i) = desk_account_id(s.state, s.binding.pending) else {
+        desk_title(mut v, p, "Акаунт недоступний", 28.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    let a = s.state.accounts[i]
+    if !a.enabled || a.grant || !desk_binding_source(s) {
+        desk_title(mut v, p, "Стан акаунта змінився", 27.0)
+        desk_paragraph(mut v, "refresh", "Поверніться до списку та виберіть акаунт знову.",
+            p.muted, 15.0, m.column - 18.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    desk_title(mut v, p, "Створити окремий ключ?", if m.compact { 26.0 } else { 29.0 })
+    desk_line(mut v, "owner", "${desk_client_title(s.client)}  ·  Лише ${a.name}", p.ink, 16.0, ui.FACE_SEMIBOLD, m.column - 16.0)
+    desk_paragraph(mut v, "purpose", "Цей локальний ключ дає доступ лише до вибраного акаунта. Спільна черга не зміниться.",
+        p.muted, 15.0, m.column - 18.0)
+    desk_paragraph(mut v, "stored",
+        "Ключ збережеться в зашифрованому профілі, навіть якщо ви не завершите підключення. Його можна відкликати в картці акаунта.",
+        p.muted, 15.0, m.column - 18.0)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "create", "Створити ключ і вибрати", .Primary, .Run("grant-create"))
+        desk_back_button(mut v, p)
+    }
+}

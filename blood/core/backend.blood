@@ -26,12 +26,20 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply
             app_ok("Вхід скасовано.")
         },
         "grant-create" | "grant-copy" | "grant-revoke" => app_grant_action(mut p, cmd, args),
-        "rename" | "delete" | "toggle" | "choose" | "move" => app_account_action(mut p, cmd, args, now),
+        "rename" | "delete" | "toggle" | "choose" | "move" | "scope" => app_account_action(mut p, cmd, args, now),
         "policy" | "theme" | "model" | "port" => {
             if cmd == "model" && args.len() == 2 {
                 if p.selected != args[1] { return app_error("Активний акаунт змінився. Перевірте його й повторіть вибір моделі.") }
             } else if args.len() != 1 { return app_bad_args() }
             app_preference(mut p, cmd, args[0])
+        },
+        "model-for" => {
+            if args.len() != 2 || args[0].is_empty() { return app_bad_args() }
+            app_set_model(mut p, args[0], args[1])
+        },
+        "discover-for" => {
+            if args.len() != 1 || args[0].is_empty() { return app_bad_args() }
+            app_discover_for(mut p, args[0], now)
         },
         "preview" | "connect" | "undo" => app_client_cmd(p, cmd, args, now),
         "test" => app_test_begin(mut p, args, now),
@@ -82,12 +90,18 @@ priv fn app_locked(cmd: str, args: Vec<str>, generation: str) -> UiReply
     if !generation.is_empty() && (generation != read.config.generation || !read.config.active) {
         return UiReply { message: "Сервер змінився. Перевірте налаштування ще раз.", snapshot: app_snapshot(read.config, now) }
     }
+    // Invalidate a pending client test before changing a file. A stale
+    // worker must never report success for its successor's route.
+    if (cmd == "connect" || cmd == "undo") && !args.is_empty() &&
+       !read.config.test_client.is_empty() && read.config.test_client == args[0] {
+        app_forget_test(mut read.config)
+        if !save_profile(read.config) { return app_serialize_error() }
+    }
     let result = app_apply(mut read.config, cmd, args, now)
     if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" ||
-       cmd == "edit-key" || cmd == "model" || cmd == "policy" || cmd == "login" || cmd == "identity" || cmd == "vertex-add") {
-        read.config.test_id = ""
-        read.config.test_note = ""
-        read.config.test_ok = false
+       cmd == "edit-key" || cmd == "model" || cmd == "policy" || cmd == "login" || cmd == "identity" ||
+       cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "rotate-key" || cmd == "stop" || cmd == "scope") {
+        app_forget_test(mut read.config)
     }
     let persist = cmd != "state" && cmd != "preview" && cmd != "connect" && cmd != "undo" &&
         cmd != "copy-key" && cmd != "grant-copy" && cmd != "manual" && cmd != "portal" &&
@@ -120,14 +134,25 @@ pub fn ui_backend(cmd: str, args: Vec<str>) -> UiReply
         return app_locked(cmd, args, "")
     }
     if cmd == "connect" {
-        let preview = app_locked("preview", args, "")
+        if args.len() < 2 || args.len() > 3 || args[1].is_empty() { return app_bad_args() }
+        let query = Vec.new<str>()
+        query.push(args[0].clone())
+        if args.len() == 3 { query.push(args[2].clone()) }
+        let preview = app_locked("preview", query, "")
         if !preview.ok { return preview }
-        if args.len() != 2 || preview.revision != args[1] {
-            return UiReply { message: "Файл змінився. Перегляньте й підтвердьте зміни ще раз.", snapshot: preview.snapshot }
+        if preview.revision != args[1] {
+            return UiReply { message: "Файл або акаунт змінився. Перегляньте й підтвердьте зміни ще раз.", snapshot: preview.snapshot }
         }
         let has_active = false
-        for a in preview.snapshot.accounts { if a.enabled && a.cooldown == 0 { has_active = true } }
-        if !has_active { return UiReply { message: "Додайте або ввімкніть акаунт.", snapshot: preview.snapshot } }
+        for a in preview.snapshot.accounts {
+            if !a.enabled || a.cooldown != 0 { continue }
+            if args.len() == 3 {
+                if a.id == args[2] && a.grant { has_active = true }
+            } else if !a.private_only && (preview.snapshot.policy != "manual" || a.active) { has_active = true }
+        }
+        if !has_active {
+            return UiReply { message: "Виберіть доступний акаунт або закріпіть програму за одним акаунтом.", snapshot: preview.snapshot }
+        }
     }
     let start = app_locked(if cmd == "verify" { "state" } else { "start" }, Vec.new<str>(), "")
     if !start.ok { return start }
@@ -141,7 +166,11 @@ pub fn ui_backend(cmd: str, args: Vec<str>) -> UiReply
             if !check.active || check.generation != p.generation { break }
         }
     }
-    let check = engine_verify(p)
+    let check = if cmd == "connect" {
+        let access = app_access_args(p, args, 2, app_now())
+        if !access.error.is_empty() { return app_error(access.error) }
+        engine_verify_key(p, access.key)
+    } else { engine_verify(p) }
     if check.ok && cmd == "connect" { return app_locked("connect", args, p.generation) }
     let current = app_locked("state", Vec.new<str>(), "")
     if !current.ok { return current }

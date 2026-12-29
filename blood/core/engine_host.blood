@@ -49,7 +49,7 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str) -> AppReservation
     let now = app_now()
     let i = account_for_grant(read.config, want, excluded, now, grant)
     if i == read.config.accounts.len() {
-        return AppReservation { route: EngineRoute { error: "No available account for this model. Check accounts and limits in CarteLink." } }
+        return AppReservation { route: unavailable_route(read.config, want, now, grant) }
     }
     let account = read.config.accounts[i]
     if refresh_due(account, now) {
@@ -75,12 +75,13 @@ priv fn current_identity(id: str, gateway: bool) -> Identity needs { Platform, s
 
 // Refreshes serialize per identity, never across providers. Re-read inside
 // the lock and compare the old token before publishing a rotated one.
-priv fn app_refresh_once(id: str, gateway: bool) -> bool needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn app_refresh_once(id: str, gateway: bool, grant: str) -> bool needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let gate = platform_lock("renew.$id", 53000)
     if gate == 0 { return false }
     defer platform_unlock(gate)
     let current = current_identity(id, gateway)
     if current.id.is_empty() || !current.enabled || current.cooldown_until > app_now() { return false }
+    if gateway && ((grant.is_empty() && current.private_only) || (!grant.is_empty() && grant != current.grant_id)) { return false }
     if !refresh_due(current, app_now()) { return true }
     let renewed = if current.kind == "codex" {
         codex_refresh(current)
@@ -97,7 +98,7 @@ priv fn app_refresh_once(id: str, gateway: bool) -> bool needs { Platform, Gatew
     if !same_refresh_input(current, read.config.accounts[i]) { return gateway }
     if renewed.token.is_empty() || refresh_due(renewed, app_now()) {
         if !gateway || !read.config.active || !read.config.accounts[i].enabled { return false }
-        let _ = record_route(mut read.config, id, 401, 90, app_now())
+        let _ = record_attempt(mut read.config, id, 401, 90, app_now(), !grant.is_empty())
         let _ = save_profile(read.config)
         return false
     }
@@ -120,12 +121,12 @@ pub fn engine_route_for(want: str, exclude: Vec<str>, grant: str) -> EngineRoute
     for _pass in 0..128 {
         let chosen = try_reserve(want, skipped, grant)
         if chosen.refresh.is_empty() { return chosen.route }
-        if !app_refresh_once(chosen.refresh, true) { skipped.push(chosen.refresh.clone()) }
+        if !app_refresh_once(chosen.refresh, true, grant) { skipped.push(chosen.refresh.clone()) }
     }
     EngineRoute { error: "Sign in again in CarteLink." }
 }
 
-pub fn engine_result(id: str, status: u64, retry_after: u64, revision: u64) -> bool needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+pub fn engine_result(id: str, status: u64, retry_after: u64, revision: u64, pinned: bool) -> bool needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return false }
     defer platform_unlock(lock)
@@ -142,7 +143,7 @@ pub fn engine_result(id: str, status: u64, retry_after: u64, revision: u64) -> b
         read.config.accounts[i].expires = now
         if delay == 0 { delay = 15 }
     }
-    let should_retry = record_route(mut read.config, id, status, delay, now)
+    let should_retry = record_attempt(mut read.config, id, status, delay, now, pinned)
     if !save_profile(read.config) { return false }
     read.config.active && should_retry
 }
@@ -212,6 +213,11 @@ priv fn engine_start_locked(mut p: Profile, now: u64) -> UiReply needs { Platfor
 }
 
 priv fn engine_verify(p: Profile) -> UiReply needs { Platform, GatewayWin } {
+    engine_verify_key(p, p.key)
+}
+
+priv fn engine_verify_key(p: Profile, key: str) -> UiReply needs { Platform, GatewayWin } {
+    if key.is_empty() { return app_error("Локальний ключ більше не діє. Перевірте доступ програми.") }
     if !p.active || !engine_live(p.generation) { return app_error("Локальний сервер не працює.") }
     let url = app_base(p.port)
     let health = http_json("GET", "$url/healthz", "", "")
@@ -219,7 +225,6 @@ priv fn engine_verify(p: Profile) -> UiReply needs { Platform, GatewayWin } {
     if health.status != 200 { return app_error(failure) }
     let report = std.json.Value.parse(health.body) ?? return app_error(failure)
     if app_field(report, "generation") != p.generation { return app_error(failure) }
-    let key = p.key
     let models = http_json("GET", "$url/v1/models", "Authorization: Bearer $key\r\n", "")
     if models.status != 200 || !models.body.contains("\"cartelink-main\"") {
         return app_error("Локальний сервер не підтвердив ключ і список моделей.")

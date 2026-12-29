@@ -1,0 +1,303 @@
+namespace cartelink
+
+// Account IDs and revisions are synthetic. No clipboard, files, service
+// or external requests are touched when exercising these UI workflows.
+priv fn desk_route_fixture() -> UiState {
+    let state = desk_test_connected()
+    state.clients[0].account_id = "two"
+    state.clients[1].connected = true
+    state.clients[2].found = true
+    state.clients.push(ClientInfo { id: "claude", found: true })
+    state.clients.push(ClientInfo { id: "qwen", found: true })
+    state.accounts[1].grant = true
+    state.accounts[1].model = "bound-model"
+    state.accounts[1].models = "bound-model|another-model".split("|")
+    state.models = "example|queue-only".split("|")
+    move state
+}
+
+priv fn desk_route_reply(mut s: Desk, revision: str) {
+    s.job = DeskJob {}
+    let result = UiReply { ok: true, snapshot: s.state.clone(), revision: revision.clone(), detail: "Приклад" }
+    desk_reply(mut s, "preview", move result)
+}
+
+test "desktop compact route selection creates a grant only after confirmation and refreshes the preview" {
+    let s = Desk { state: desk_test_connected(), page: .Programs }
+    desk_update(mut s, .Setup("opencode"))
+    assert s.job.cmd == "preview" && s.job.args.len() == 1 && s.job.args[0] == "opencode"
+    desk_route_reply(mut s, "queue-before")
+    assert s.page == .Preview && desk_binding_reviewed(s)
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let edit = desk_test_body(.Preview).child("plan").child("route")
+    assert desk_test_tab_enter(mut scene, mut s, edit)
+    assert s.page == .Routes && s.job.cmd == ""
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let option = desk_test_body(.Routes).child("options").child("two")
+    assert desk_test_tab_enter(mut scene, mut s, option)
+    assert s.page == .RouteGrant && s.job.cmd == "" && !s.state.accounts[1].grant
+    desk_update(mut s, .Back)
+    assert s.page == .Routes && s.binding.pending == "" && s.job.cmd == ""
+    desk_update(mut s, .Bind("two"))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let create = desk_test_body(.RouteGrant).child("actions").child("create")
+    assert desk_test_tab_enter(mut scene, mut s, create)
+    assert s.job.cmd == "grant-create" && s.job.args.len() == 1 && s.job.args[0] == "two"
+    let created = s.state.clone()
+    created.accounts[1].grant = true
+    s.job = DeskJob {}
+    desk_reply(mut s, "grant-create", UiReply { ok: true, snapshot: move created })
+    assert s.job.cmd == "preview" && s.job.args.len() == 2 && s.job.args[1] == "two"
+    assert s.revision.is_empty() && desk_active_id(s.state) == "one"
+    desk_route_reply(mut s, "bound-after")
+    assert s.page == .Preview && s.binding.owner == "two" && s.back.len() == 1
+    desk_update(mut s, .Run("connect"))
+    assert s.job.cmd == "connect" && s.job.args.len() == 3 && s.job.args[0] == "opencode"
+    assert s.job.args[1] == "bound-after" && s.job.args[2] == "two"
+    s.job = DeskJob {}
+    desk_update(mut s, .Go(.Routes))
+    desk_update(mut s, .Bind(""))
+    assert s.job.cmd == "preview" && s.job.args.len() == 1 && s.revision == ""
+    desk_route_reply(mut s, "queue-after")
+    assert s.binding.owner == "" && s.back.len() == 1 && desk_active_id(s.state) == "one"
+    desk_update(mut s, .Run("connect"))
+    assert s.job.cmd == "connect" && s.job.args.len() == 2 && s.job.args[1] == "queue-after"
+    s.job = DeskJob {}
+    desk_update(mut s, .Back)
+    assert s.page == .Programs && s.revision == ""
+}
+
+test "desktop automatic clients keep an assigned private account with no shared queue" {
+    for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+        let s = Desk { state: desk_route_fixture(), page: .Clients }
+        let index = desk_client_id(s.state, id) ?? 99
+        assert index < s.state.clients.len()
+        s.state.clients[index].connected = true
+        s.state.clients[index].account_id = "two"
+        s.state.accounts[0].enabled = false
+        s.state.accounts[0].active = false
+        s.state.accounts[1].private_only = true
+        s.state.model = ""
+        desk_update(mut s, .Setup(id.clone()))
+        assert s.job.cmd == "preview" && s.job.args.len() == 2 && s.job.args[0] == id && s.job.args[1] == "two"
+        desk_route_reply(mut s, "approved")
+        desk_update(mut s, .Run("connect"))
+        assert s.job.cmd == "connect" && s.job.args[0] == id && s.job.args[1] == "approved" && s.job.args[2] == "two"
+        assert desk_active(s.state) is .None
+        s.job = DeskJob {}
+        desk_update(mut s, .Client(id.clone()))
+        desk_update(mut s, .Go(.Test))
+        assert s.test_for == "two" && desk_can_test(s)
+        desk_update(mut s, .Run("test"))
+        assert s.job.cmd == "test" && s.job.args.len() == 1 && s.job.args[0] == id
+        s.job = DeskJob {}
+        desk_update(mut s, .UndoClient(id.clone()))
+        desk_update(mut s, .Run("undo"))
+        assert s.job.cmd == "undo" && s.job.args.len() == 1 && s.job.args[0] == id
+    }
+}
+
+test "desktop revoked or disabled routes never fall through to a healthy shared queue" {
+    let s = Desk { state: desk_route_fixture(), page: .Home }
+    s.state.accounts[0].status = 200
+    s.state.accounts[1].status = 200
+    assert desk_verified(s.state)
+    s.state.accounts[1].status = 429
+    assert !desk_verified(s.state) && desk_route_attention(s.state, s.state.clients[0])
+    s.state.accounts[1].status = 200
+    s.state.accounts[1].enabled = false
+    s.state.clients[0].connected = false
+    assert !desk_verified(s.state) && desk_client_owner(s.state, s.state.clients[0]) is .None
+    desk_update(mut s, .Setup("codex"))
+    assert s.page == .Routes && s.job.cmd == ""
+    desk_update(mut s, .Bind("two"))
+    assert s.page == .Routes && s.job.cmd == ""
+    s.state.accounts[1].enabled = true
+    s.state.accounts[1].grant = false
+    assert !desk_verified(s.state)
+    s.state.clients[0].account_id = ""
+    s.state.clients[0].stale_route = true
+    desk_update(mut s, .Home)
+    assert s.page == .Home && !desk_verified(s.state)
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let row = desk_test_body(.Home).child("routes").child("codex")
+    assert scene.rect_of(row.child("change")) is .None
+    assert desk_test_click(mut scene, mut s, row.child("repair"))
+    assert s.page == .Routes && s.job.cmd == "" && !desk_binding_ok(s)
+    desk_update(mut s, .Run("preview"))
+    assert s.job.cmd == "" && s.page == .Routes
+    desk_update(mut s, .Bind(""))
+    assert s.job.cmd == "preview" && s.job.args.len() == 1 && s.binding.explicit
+    desk_route_reply(mut s, "reviewed")
+    assert desk_binding_reviewed(s)
+    let updated = desk_route_fixture()
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move updated })
+    assert s.revision.is_empty() && s.problem
+    desk_update(mut s, .Run("connect"))
+    assert s.job.cmd == ""
+}
+
+test "desktop stale scoped account invalidates an edit and paid test instead of targeting the queue" {
+    let s = Desk { state: desk_route_fixture(), page: .Home }
+    desk_update(mut s, .Client("codex"))
+    desk_update(mut s, .Go(.Test))
+    let rotated = desk_route_fixture()
+    rotated.clients[0].account_id = ""
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move rotated })
+    desk_update(mut s, .Run("test"))
+    assert s.job.cmd == "" && s.problem
+    s.state = desk_route_fixture()
+    desk_update(mut s, .Back)
+    desk_update(mut s, .ClientModel("codex"))
+    desk_update(mut s, .Model("new-name"))
+    s.state.accounts[1].grant = false
+    desk_update(mut s, .Run("model"))
+    assert s.job.cmd == "" && s.page == .Client && s.problem && s.model_for.is_empty()
+    assert desk_active_id(s.state) == "one" && s.state.model == "example"
+}
+
+test "desktop compact scoped model discovery and editing remain independent of an empty queue" {
+    let s = Desk { state: desk_route_fixture(), page: .Home }
+    s.state.accounts[0].active = false
+    s.state.accounts[0].enabled = false
+    s.state.accounts[1].private_only = true
+    s.state.accounts[1].status = 200
+    s.state.clients[1].connected = false
+    s.state.model = ""
+    assert desk_verified(s.state) && desk_active(s.state) is .None
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let row = desk_test_body(.Home).child("routes").child("codex")
+    assert desk_test_tab_enter(mut scene, mut s, row.child("change"))
+    assert s.page == .Change && s.model == "bound-model" && s.model_for == "two"
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let editor = desk_test_body(.Change)
+    assert scene.rect_of(editor.child("switch")) is .None
+    assert desk_test_tab_enter(mut scene, mut s, editor.child("model").child("models"))
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let list = desk_test_body(.Models)
+    assert scene.rect_of(list.child("choices").child("queue-only")) is .None
+    assert scene.rect_of(list.child("choices").child("bound-model")) is .Some(_)
+    assert desk_test_tab_enter(mut scene, mut s, list.child("lookup").child("discover"))
+    assert s.job.cmd == "discover-for" && s.job.args.len() == 1 && s.job.args[0] == "two"
+    s.job = DeskJob {}
+    s.state.accounts[1].discovering = true
+    desk_update(mut s, .Run("discover"))
+    assert s.job.cmd == ""
+    let done = s.state.clone()
+    done.accounts[1].discovering = false
+    done.accounts[1].discovery_note = "Список оновлено."
+    done.accounts[1].discovery_ok = true
+    done.accounts[1].models.push("loaded-for-two")
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move done })
+    assert s.notice == "Список оновлено." && !s.problem
+    desk_update(mut s, .PickModel("queue-only"))
+    assert s.page == .Models && s.model == "bound-model"
+    desk_update(mut s, .PickModel("loaded-for-two"))
+    assert s.page == .Change && s.model == "loaded-for-two"
+    desk_update(mut s, .Run("model"))
+    assert s.job.cmd == "model-for" && s.job.args.len() == 2 && s.job.args[0] == "two" && s.job.args[1] == "loaded-for-two"
+    let saved = s.state.clone()
+    saved.accounts[1].model = "loaded-for-two"
+    s.job = DeskJob {}
+    desk_reply(mut s, "model-for", UiReply { ok: true, snapshot: move saved })
+    assert s.page == .Home && s.model_for == "" && desk_active(s.state) is .None
+    assert desk_route_model(s.state, "two") == "loaded-for-two" && s.state.model == ""
+}
+
+test "desktop an unrelated queue rotation cannot change a pinned model target" {
+    let s = Desk { state: desk_route_fixture(), page: .Home }
+    desk_update(mut s, .ClientModel("codex"))
+    desk_update(mut s, .Model("next"))
+    let state = s.state.clone()
+    state.accounts[0].active = false
+    state.accounts.push(UiAccount { id: "third", active: true, model: "queue-three" })
+    state.model = "queue-three"
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move state })
+    assert !s.problem && s.model_for == "two" && s.model == "next"
+    desk_update(mut s, .Run("model"))
+    assert s.job.cmd == "model-for" && s.job.args[0] == "two" && s.job.args[1] == "next"
+    assert desk_active_id(s.state) == "third"
+}
+
+test "desktop compact scope stays private after revocation and requires an explicit return to the queue" {
+    let s = Desk { state: desk_route_fixture(), page: .Accounts }
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Scope("private"))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Go(.Grant))
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let grant = desk_scroller(s)
+    assert desk_test_tab_enter(mut scene, mut s, grant.child("scope").child("private"))
+    assert s.job.cmd == "scope" && s.job.args.len() == 2 && s.job.args[0] == "two" && s.job.args[1] == "private"
+    let isolated = s.state.clone()
+    isolated.accounts[1].private_only = true
+    s.job = DeskJob {}
+    desk_reply(mut s, "scope", UiReply { ok: true, snapshot: move isolated })
+    assert s.page == .Grant && s.state.accounts[1].private_only && desk_active_id(s.state) == "one"
+    desk_update(mut s, .Go(.Revoke))
+    desk_update(mut s, .Run("grant-revoke"))
+    assert s.job.cmd == "grant-revoke"
+    let revoked = s.state.clone()
+    revoked.accounts[1].grant = false
+    revoked.clients[0].connected = false
+    revoked.clients[0].account_id = ""
+    revoked.clients[0].stale_route = true
+    s.job = DeskJob {}
+    desk_reply(mut s, "grant-revoke", UiReply { ok: true, snapshot: move revoked })
+    assert s.page == .Grant && s.job.cmd == "" && desk_account_note(s.state.accounts[1], "drain") == "Поза чергою"
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(grant.child("actions").child("create")) is .Some(_)
+    assert scene.rect_of(grant.child("actions").child("copy")) is .None
+    desk_update(mut s, .Back)
+    assert s.page == .Account && s.state.accounts[1].private_only
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let controls = desk_scroller(s).child("actions")
+    assert scene.rect_of(controls.child("choose")) is .None && scene.rect_of(controls.child("share")) is .Some(_)
+    desk_update(mut s, .Select("two"))
+    assert s.job.cmd == "" && desk_active_id(s.state) == "one"
+    desk_update(mut s, .Go(.Grant))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, grant.child("scope").child("share"))
+    assert s.job.cmd == "scope" && s.job.args[0] == "two" && s.job.args[1] == "shared"
+    let shared = s.state.clone()
+    shared.accounts[1].private_only = false
+    s.job = DeskJob {}
+    desk_reply(mut s, "scope", UiReply { ok: true, snapshot: move shared })
+    desk_update(mut s, .Scope("private"))
+    assert s.job.cmd == "" && !s.state.accounts[1].private_only
+}
+
+test "desktop new client can use the only private account without choosing it for shared use" {
+    let s = Desk { state: desk_route_fixture(), page: .Programs }
+    s.state.accounts[0].enabled = false
+    s.state.accounts[0].active = false
+    s.state.accounts[1].private_only = true
+    s.state.model = ""
+    assert !desk_any_enabled(s.state) && desk_route_enabled(s.state)
+    desk_update(mut s, .Setup("gemini"))
+    assert s.page == .Routes && s.job.cmd == ""
+    desk_update(mut s, .Bind(""))
+    assert s.job.cmd == "" && s.problem
+    desk_update(mut s, .Bind("two"))
+    assert s.job.cmd == "preview" && s.job.args[0] == "gemini" && s.job.args[1] == "two"
+    desk_route_reply(mut s, "private-preview")
+    assert s.page == .Preview && desk_binding_reviewed(s)
+    desk_update(mut s, .Run("connect"))
+    assert s.job.cmd == "connect" && s.job.args[2] == "two" && desk_active(s.state) is .None
+}

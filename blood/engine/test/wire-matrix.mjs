@@ -38,7 +38,19 @@ const cooldowns = [
   [{ 'Retry-After-Ms': '2001', 'Retry-After': '2' }, '3'],
   [{ 'Retry-After-Ms': '0', 'Retry-After': '-42' }, null],
   [{ 'Retry-After-Ms': '9999999999999999999999' }, '2592000'],
-  [{ 'Retry-After': '2.1' }, '3']
+  [{ 'Retry-After': '2.1' }, '3'],
+  [{ 'X-RateLimit-Remaining-Requests': '0', 'X-RateLimit-Reset-Requests': '1m2.5s',
+     'X-RateLimit-Remaining-Tokens': '450', 'X-RateLimit-Reset-Tokens': '1h' }, '63'],
+  [{ 'X-RateLimit-Remaining-Requests': '9', 'X-RateLimit-Reset-Requests': '12s' }, null],
+  [{ 'X-RateLimit-Remaining-Project-Tokens': '0', 'X-RateLimit-Reset-Project-Tokens': '9001ms' }, '10'],
+  [{ 'X-RateLimit-Remaining-Tokens': '0', 'X-RateLimit-Reset-Tokens': '3m',
+     'X-RateLimit-Remaining-Requests': '0', 'X-RateLimit-Reset-Requests': '40s' }, '180'],
+  [{ 'X-RateLimit-Remaining-Tokens': '0', 'X-RateLimit-Reset-Tokens': 'unclear' }, null],
+  [{ Date: 'Sat, 31 Jan 2026 23:59:54 GMT', 'Anthropic-RateLimit-Requests-Remaining': '0',
+     'Anthropic-RateLimit-Requests-Reset': '2026-02-01T00:00:15.01Z' }, '22'],
+  [{ 'Retry-After': '17', 'X-RateLimit-Remaining-Tokens': '0', 'X-RateLimit-Reset-Tokens': '3m' }, '17'],
+  [{ Date: 'Sat, 31 Jan 2026 23:59:54 GMT', 'Anthropic-RateLimit-Output-Tokens-Remaining': '0',
+     'Anthropic-RateLimit-Output-Tokens-Reset': '2026-02-01T00:00:10Z' }, '16']
 ]
 const records = []
 const connectionOwners = new WeakMap()
@@ -396,6 +408,14 @@ async function run() {
     const seconds = cli(['state']).snapshot.accounts[0].cooldown
     if (expected === null) assert(seconds > 0, 'Invalid delay bypassed the default cooldown')
     else assert(seconds <= Number(expected) && seconds >= Number(expected) - 2)
+    if (seconds > 4) {
+      const idle = await request('blocked-while-cooling')
+      assert.equal(idle.status, 429)
+      const wait = Number(idle.headers.get('retry-after'))
+      assert(wait > 0 && wait <= seconds && wait >= seconds - 3)
+      assert(!(await idle.text()).includes('private fixture'))
+      assert.equal(records.length, before + 1, 'Paused credential leaked a request')
+    }
     cli(['edit-key', id, 'fixture 1', upstream + '/v1', 'fixture-model', 'custom'], i % 2 ? keys[0] : replacement)
   }
 

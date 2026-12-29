@@ -51,7 +51,9 @@ try {
     Invoke-CarteNode 'gateway on one worker' @('blood/engine/test/wire-matrix.mjs','--threads','1')
     if ($checkClients) {
         Invoke-CarteNode 'installed clients and fallback' @('blood/clients/test/round-trip.mjs','--clients',$clientList,'--from-v3','--rotation','--backup')
+        Invoke-CarteNode 'pinned clients, disabled and revoked access' @('blood/clients/test/scoped-clients.mjs','--clients',$clientList)
         Invoke-CarteNode 'installed clients across wire formats' @('blood/engine/test/cli-matrix.mjs','--clients',$clientList)
+        Invoke-CarteNode 'tool calls across providers' @('blood/engine/test/tool-loop.mjs','--clients','codex,opencode')
     }
     if ($Screens) {
         Invoke-CarteScript 'native screens' (@('blood/desktop/test/render.ps1') + $extra)

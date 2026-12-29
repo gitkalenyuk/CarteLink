@@ -1,0 +1,75 @@
+namespace cartelink
+
+// Different clients can use different models simultaneously. Show each
+// configured client and its own health instead of one queue-wide indicator.
+priv fn desk_route_attention(state: UiState, c: ClientInfo) -> bool {
+    let .Some(i) = desk_client_owner(state, c) else { return true }
+    let a = state.accounts[i]
+    a.status >= 400 || a.cooldown > 0 || !a.error.is_empty() || !c.error.is_empty()
+}
+
+priv fn desk_route_home_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize, c: ClientInfo) {
+    let owner = desk_client_owner(s.state, c)
+    let issue = desk_client_issue(s.state, c)
+    let verified = desk_client_verified(s.state, c)
+    let missing = owner is .None
+    let route = if !issue.is_empty() { issue.clone() }
+                else if c.account_id.is_empty() { "Черга · ${desk_active_name(s.state)}" }
+                else { desk_route_name(s.state, c.account_id) }
+    let label = if owner is .Some(i) { s.state.accounts[i].model.clone() }
+                else if c.stale_route { "Виберіть акаунт знову" }
+                else if !c.account_id.is_empty() { desk_route_name(s.state, c.account_id) }
+                else { "Виберіть акаунт" }
+    let problem = desk_route_attention(s.state, c)
+    let style = desk_card(mut v, p, false, false)
+    let w = m.column - 201.0
+    let fg = if problem { p.danger } else if verified { p.good } else { p.link }
+    let bg = if problem { p.danger_bg } else if verified { p.good_bg } else { p.tint }
+    let name = desk_client_title(c.id)
+    v.row(c.id, ui.Box {
+        style, align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, if m.compact { 9.0 } else { 13.0 })
+    }) { mut v =>
+        desk_icon_tile(mut v, "icon", if problem { .Warning } else if verified { .Check } else { .Terminal }, fg, bg, 32.0)
+        v.col("summary", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+            desk_label(mut v, "client", name, p.ink, 15.5, ui.FACE_SEMIBOLD)
+            desk_line(mut v, "account", route, if problem { p.danger } else { p.muted }, 13.5, ui.FACE_REGULAR, w)
+            desk_line(mut v, "model", label, p.ink, 14.5, ui.FACE_SEMIBOLD, w)
+        }
+        if missing {
+            if c.found { desk_button(mut v, p, "repair", "Виправити", .Normal, .Routes(c.id.clone())) }
+            else { desk_button(mut v, p, "details", "Докладніше", .Normal, .Client(c.id.clone())) }
+        } else {
+            desk_button(mut v, p, "change", "Змінити", .Normal, .ClientModel(c.id.clone()))
+        }
+        v.describe_label("${name}. ${route}. ${label}. Змінити підключення.")
+    }
+}
+
+fn desk_route_home(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let verified = desk_verified(s.state)
+    let needs_attention = false
+    for c in s.state.clients {
+        if desk_client_known(c) && desk_route_attention(s.state, c) { needs_attention = true }
+    }
+    v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Мої програми", if m.compact { 27.0 } else { 32.0 })
+        desk_button(mut v, p, "more", "•••  Ще", .Normal, .Go(.Accounts))
+    }
+    if s.state.stopping || s.state.starting {
+        desk_status(mut v, p, false, if s.state.stopping { "Зупинка сервера" } else { "Запуск сервера" })
+    } else if desk_stopped(s) {
+        desk_button(mut v, p, "start", "Запустити сервер", .Primary, .Run("start"))
+    } else if s.sync_failed || !s.state.error.is_empty() {
+        desk_button(mut v, p, "inspect", "Перевірити сервер  →", .Link, .Go(.Server))
+    } else if needs_attention {
+        desk_status(mut v, p, false, "Перевірте підключення")
+    } else {
+        desk_status(mut v, p, true, if verified { "Готово до роботи" } else { "Підключено локально" })
+    }
+    v.col("routes", ui.Box { gap: if m.compact { 7.0 } else { 10.0 } }) { mut v =>
+        for c in s.state.clients {
+            if desk_client_known(c) { desk_route_home_row(s, mut v, p, m, c) }
+        }
+    }
+    desk_button(mut v, p, "programs", "Керувати програмами  →", .Link, .Go(.Clients))
+}

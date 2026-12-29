@@ -3,8 +3,9 @@ namespace cartelink
 priv fn console_usage() -> str {
     let text = "CarteLink 4 · Windows x64 · Blood\n\n"
     text.push("CarteLink-CLI.exe  state | catalog | start | stop | verify | version\n")
-    text.push("  preview <codex|opencode|claude|gemini|qwen>\n")
-    text.push("  connect <client> <revision>  |  undo <client>  |  manual <id>\n")
+    text.push("  preview <codex|opencode|claude|gemini|qwen> [account-id]\n")
+    text.push("  connect <client> <revision> [account-id]  |  undo <client>  |  manual <id>\n")
+    text.push("  To pin a client, first use grant-create <account-id>. Without an ID you choose the shared policy.\n")
     text.push("  login [name] [account-id]  |  cancel-login\n")
     text.push("  identity openrouter <name>\n")
     text.push("  identity huggingface <name> <client-id>\n")
@@ -16,7 +17,9 @@ priv fn console_usage() -> str {
     text.push("  choose <id> | toggle <id> | move <id> <up|down> | delete <id>\n")
     text.push("  rename <id> <name> | policy <drain|round-robin|manual>\n")
     text.push("  discover [expected-id] | limits <codex-id> | model <model> [expected-id] | port <port>\n")
+    text.push("  discover-for <account-id> | model-for <account-id> <model>\n")
     text.push("  grant-create <id> | grant-copy <id> | grant-revoke <id>\n")
+    text.push("  scope <id> <private|shared>   Keep an account out of the shared queue, or enable sharing.\n")
     text.push("  rotate-key confirm   Replaces the shared key after stop. Reconnect your clients.\n")
     text.push("  theme <system|light|dark>\n")
     text.push("  test [client]   Sends a real request. Provider usage may be billed.\n")

@@ -37,10 +37,13 @@ fn desk_client_maker(id: str) -> str {
     else if id == "qwen" { "Alibaba" } else { "CLI" }
 }
 
-fn desk_app_card(mut v: ui.View<DeskMsg>, p: DeskPaint, c: ClientInfo, manage: bool) {
+fn desk_app_card(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState, c: ClientInfo, manage: bool) {
     let name = desk_client_title(c.id)
     let style = desk_card(mut v, p, true, false)
+    let issue = desk_client_issue(state, c)
     let subtitle = if !c.found { "Не знайдено" }
+                   else if !issue.is_empty() { issue.clone() }
+                   else if c.connected && !c.account_id.is_empty() { desk_route_name(state, c.account_id) }
                    else if c.connected { "Підключено" } else { desk_client_maker(c.id) }
     let icon: DeskIcon = if c.id == "opencode" { .Open } else { .Terminal }
     v.row(c.id, ui.Box {
@@ -50,12 +53,13 @@ fn desk_app_card(mut v: ui.View<DeskMsg>, p: DeskPaint, c: ClientInfo, manage: b
         desk_icon_tile(mut v, "icon", icon, p.ink, p.soft, 38.0)
         v.col("labels", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
             desk_label(mut v, "client", name, p.ink, 17.0, ui.FACE_SEMIBOLD)
-            desk_label(mut v, "maker", subtitle, if c.connected { p.good } else { p.muted }, 13.0, ui.FACE_REGULAR)
+            let color = if !issue.is_empty() { p.danger } else if c.connected { p.good } else { p.muted }
+            desk_line(mut v, "maker", subtitle, color, 13.0, ui.FACE_REGULAR, if manage && c.backup { 220.0 } else { 250.0 })
         }
         if manage && c.backup { desk_badge(mut v, "backup", "Є копія", p.good, p.good_bg) }
         desk_icon_tile(mut v, "next", .Arrow, p.muted, p.soft, 29.0)
     }
-    let msg: DeskMsg = if manage || !c.found || c.connected { .Client(c.id.clone()) } else { .Setup(c.id.clone()) }
+    let msg: DeskMsg = if manage || !c.found || desk_client_known(c) { .Client(c.id.clone()) } else { .Setup(c.id.clone()) }
     v.on_click(move msg)
     v.describe_label("${name}. ${subtitle}")
 }
@@ -97,7 +101,7 @@ fn desk_programs(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         desk_label(mut v, "intro", text, p.muted, 15.0, ui.FACE_REGULAR)
         v.col("programs", ui.Box { gap: 10.0 }) { mut v =>
             for c in s.state.clients {
-                if c.found || s.all_apps { desk_app_card(mut v, p, c, false) }
+                if c.found || s.all_apps { desk_app_card(mut v, p, s.state, c, false) }
             }
         }
     }

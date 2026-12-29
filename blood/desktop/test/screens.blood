@@ -29,6 +29,7 @@ priv fn public_accounts(mut s: Desk) {
         id: "spare", name: "Резервний", model: "gpt-6.2-sol", kind: "codex"
     })
     s.revision = "preview"
+    desk_binding_reset(mut s)
 }
 
 priv fn public_frame(mut surface: ui.Window, mut s: Desk, page: DeskPage, label: str) -> bool needs { ui.WindowHost } {
@@ -197,6 +198,67 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !desk_vertex_ready(s) { return 47 }
     if !public_frame(mut win, mut s, .VertexFile, "compact-service-replace") { return 48 }
     if !public_frame(mut win, mut s, .VertexReview, "compact-service-replace-review") { return 49 }
+    let r = public_wizard(dark, art)
+    public_accounts(mut r)
+    r.state.running = true
+    r.state.accounts[0].status = 200
+    r.state.accounts[1].model = "gpt-6.3-astra"
+    r.state.accounts[1].models = app_models("openai")
+    r.state.accounts[1].grant = true
+    if !public_frame(mut win, mut r, .Preview, "compact-preview-queue") { return 50 }
+    if !public_frame(mut win, mut r, .Routes, "compact-route-choice") { return 51 }
+    r.binding.pending = "spare"
+    if !public_frame(mut win, mut r, .RouteGrant, "compact-route-grant") { return 52 }
+    r.binding.pending = ""
+    r.binding.owner = "work"
+    r.binding.reviewed = "work"
+    r.binding.explicit = true
+    if !desk_binding_reviewed(r) { return 53 }
+    if !public_frame(mut win, mut r, .Preview, "compact-preview-account") { return 54 }
+    r.setup = false
+    r.state.clients[0].connected = true
+    r.state.clients[0].account_id = "work"
+    r.state.clients[0].backup = true
+    r.state.clients[0].path = "C:\\Demo\\.codex\\config.toml"
+    r.state.clients[1].connected = true
+    if !public_frame(mut win, mut r, .Client, "compact-route-client") { return 55 }
+    if !public_frame(mut win, mut r, .Home, "compact-route-home") { return 56 }
+    desk_client_model(mut r, "codex")
+    if !public_frame(mut win, mut r, .Change, "compact-route-change") { return 57 }
+    if !public_frame(mut win, mut r, .Models, "compact-route-models") { return 58 }
+    r.test_for = "work"
+    if !public_frame(mut win, mut r, .Test, "compact-route-test") { return 59 }
+    r.state.accounts[1].enabled = false
+    r.state.clients[0].connected = false
+    if !public_frame(mut win, mut r, .Client, "compact-route-disabled") { return 60 }
+    r.state.clients[0].account_id = ""
+    r.state.clients[0].stale_route = true
+    desk_binding_reset(mut r)
+    if !public_frame(mut win, mut r, .Home, "compact-route-stale") { return 61 }
+    if !public_frame(mut win, mut r, .Routes, "compact-route-repair") { return 62 }
+    r.state.accounts[0].active = false
+    r.state.accounts[0].enabled = false
+    r.state.accounts[1].enabled = true
+    r.state.accounts[1].private_only = true
+    r.state.accounts[1].status = 200
+    r.state.accounts[2].enabled = false
+    r.state.model = ""
+    r.account = "work"
+    r.name = r.state.accounts[1].name.clone()
+    if !public_frame(mut win, mut r, .Routes, "compact-route-private-only") { return 63 }
+    r.state.clients[0].account_id = "work"
+    r.state.clients[0].connected = true
+    r.state.clients[0].stale_route = false
+    r.state.clients[1].connected = false
+    if !public_frame(mut win, mut r, .Home, "compact-private-home") { return 64 }
+    if !public_frame(mut win, mut r, .Grant, "compact-private-key") { return 65 }
+    r.state.accounts[1].grant = false
+    r.state.clients[0].account_id = ""
+    r.state.clients[0].connected = false
+    r.state.clients[0].stale_route = true
+    r.state.running = false
+    if !public_frame(mut win, mut r, .Grant, "compact-private-revoked") { return 66 }
+    if !public_frame(mut win, mut r, .Account, "compact-private-account") { return 67 }
     0
 }
 

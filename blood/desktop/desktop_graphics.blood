@@ -154,7 +154,7 @@ fn desk_illustration_id(s: Desk) -> ui.ImageId {
     match s.page {
         .Login | .Providers | .Authorization | .AuthFields | .Waiting | .Key | .Change | .Models | .Account | .PickAccount => s.art.account
         .Preview | .Undo | .Changes | .Delete | .Import | .ImportReview | .Revoke | .RotateKey => s.art.backup
-        .VertexFile | .VertexReview => s.art.account
+        .VertexFile | .VertexReview | .Routes | .RouteGrant => s.art.account
         .Ready | .KeyChanged => s.art.ready
         .Home => if desk_verified(s.state) { s.art.ready } else { s.art.portal }
         .Result => if s.state.test_ok && !s.state.testing { s.art.ready } else { s.art.portal }

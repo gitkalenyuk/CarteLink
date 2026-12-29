@@ -1,0 +1,97 @@
+namespace cartelink
+
+// A model editor opened from a program keeps its client and saved route.
+// Rotating the shared queue must never retarget an edit for a scoped key.
+priv fn desk_model_link_ok(s: Desk) -> bool {
+    if s.model_client.is_empty() { return s.model_for.is_empty() }
+    let .Some(i) = desk_client_id(s.state, s.model_client) else { return false }
+    let c = s.state.clients[i]
+    c.connected && c.account_id == s.model_for && desk_client_issue(s.state, c).is_empty()
+}
+
+fn desk_model_owner(s: Desk) -> str {
+    if !desk_model_link_ok(s) { return "" }
+    if !s.model_for.is_empty() { return s.model_for.clone() }
+    desk_active_id(s.state)
+}
+
+fn desk_model_current(s: Desk) -> str {
+    if !desk_model_link_ok(s) { return "" }
+    if s.model_for.is_empty() { return s.state.model.clone() }
+    let .Some(i) = desk_account_id(s.state, s.model_for) else { return "" }
+    s.state.accounts[i].model.clone()
+}
+
+fn desk_model_names(s: Desk) -> Vec<str> {
+    if s.model_for.is_empty() { return s.state.models.clone() }
+    let .Some(i) = desk_account_id(s.state, s.model_for) else { return Vec.new<str>() }
+    s.state.accounts[i].models.clone()
+}
+
+fn desk_model_discoverable(s: Desk) -> bool {
+    if s.model_for.is_empty() { return desk_can_discover(s.state) }
+    if !desk_model_link_ok(s) { return false }
+    let .Some(i) = desk_account_id(s.state, s.model_for) else { return false }
+    let a = s.state.accounts[i]
+    !a.kind.is_empty() && (a.kind == "codex" || !a.base.is_empty())
+}
+
+fn desk_discovering(s: Desk) -> bool {
+    if s.model_for.is_empty() || (s.page != .Models && s.page != .Change) { return s.state.discovering }
+    let .Some(i) = desk_account_id(s.state, s.model_for) else { return false }
+    s.state.accounts[i].discovering
+}
+
+fn desk_discovery_note(s: Desk) -> str {
+    if s.model_for.is_empty() { return s.state.discovery_note.clone() }
+    let .Some(i) = desk_account_id(s.state, s.model_for) else { return "" }
+    s.state.accounts[i].discovery_note.clone()
+}
+
+fn desk_discovery_ok(s: Desk) -> bool {
+    if s.model_for.is_empty() { return s.state.discovery_ok }
+    let .Some(i) = desk_account_id(s.state, s.model_for) else { return false }
+    s.state.accounts[i].discovery_ok
+}
+
+fn desk_client_model(mut s: Desk, id: str) {
+    let .Some(i) = desk_client_id(s.state, id) else { return }
+    if desk_client_owner(s.state, s.state.clients[i]) is .None { return }
+    s.model_for = s.state.clients[i].account_id.clone()
+    s.model_client = id.clone()
+    desk_go(mut s, .Change)
+}
+
+fn desk_editor_changed(s: Desk) -> bool {
+    s.model_owner != desk_model_owner(s) || s.saved_model != desk_model_current(s) || !desk_model_link_ok(s)
+}
+
+fn desk_editor_refresh(mut s: Desk) {
+    if s.page == .Models { desk_back(mut s) }
+    if !desk_model_link_ok(s) {
+        if s.page == .Change { desk_back(mut s) }
+        desk_alert(mut s, "Підключення програми змінилося. Перевірте його й відкрийте модель знову.", true)
+        return
+    }
+    desk_model_reset(mut s)
+    desk_alert(mut s, "Акаунт або модель змінилися. Перевірте вибір.", true)
+}
+
+fn desk_model_command(mut s: Desk, cmd: str) {
+    let discover = cmd == "discover" || cmd == "discover-for"
+    if (discover && s.page != .Models) || (!discover && s.page != .Change) || s.sync_failed { return }
+    if s.model_owner.is_empty() || desk_editor_changed(s) {
+        desk_editor_refresh(mut s)
+        return
+    }
+    if discover && (!desk_model_discoverable(s) || desk_discovering(s)) { return }
+    if !s.model_for.is_empty() {
+        desk_queue(mut s, if discover { "discover-for" } else { "model-for" })
+        s.job.args.push(s.model_for.clone())
+        if !discover { s.job.args.push(s.model.trim()) }
+    } else if cmd == "model" || cmd == "discover" {
+        desk_queue(mut s, cmd)
+        if !discover { s.job.args.push(s.model.trim()) }
+        s.job.args.push(s.model_owner.clone())
+    }
+}

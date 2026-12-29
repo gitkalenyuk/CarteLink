@@ -22,7 +22,7 @@ priv fn route_alias(model: str) -> bool {
 priv fn app_model_names(p: Profile) -> Vec<str> {
     let names = "cartelink-main|cartelink-fast|cartelink-max".split("|")
     for a in p.accounts {
-        if a.enabled && !a.model.is_empty() && !names.contains(a.model) { names.push(a.model.clone()) }
+        if a.enabled && !a.private_only && !a.model.is_empty() && !names.contains(a.model) { names.push(a.model.clone()) }
     }
     names
 }
@@ -60,11 +60,37 @@ priv fn next_route(p: Profile, want: str, exclude: Vec<str>, now: u64) -> u64 {
         let index = (start + offset) % count
         if p.policy == "manual" && index != selected { continue }
         let a = p.accounts[index]
-        if !a.enabled || a.cooldown_until > now || exclude.contains(a.id) { continue }
+        if !a.enabled || a.private_only || a.cooldown_until > now || exclude.contains(a.id) { continue }
         if !alias && want != a.model { continue }
         return index
     }
     count
+}
+
+// A caller arriving while every matching account is paused can schedule
+// its next attempt locally. Never reveal timers for a different client scope.
+priv fn unavailable_route(p: Profile, want: str, now: u64, grant: str) -> EngineRoute {
+    let delay = 0u64
+    let limited = false
+    for a in p.accounts {
+        if !a.enabled || a.cooldown_until <= now || (!route_alias(want) && a.model != want) { continue }
+        if grant.is_empty() {
+            if a.private_only || (p.policy == "manual" && a.id != p.selected) { continue }
+        } else if a.grant_id != grant || a.grant_key.is_empty() { continue }
+        let remaining = a.cooldown_until - now
+        if delay == 0 || remaining < delay {
+            delay = remaining
+            limited = a.status == 429
+        }
+    }
+    if delay == 0 {
+        return EngineRoute { error: "No available account for this model. Check accounts and limits in CarteLink." }
+    }
+    EngineRoute {
+        retry_after: std.num.min(delay, 2_592_000), limited,
+        error: if limited { "Account limit reached. Retry after the indicated delay." }
+               else { "No available account right now. Check account status in CarteLink." }
+    }
 }
 
 // Selection and the cursor advance are one transaction under a cross-process
@@ -74,7 +100,9 @@ priv fn reserve_route(mut p: Profile, index: u64, now: u64) -> EngineRoute {
 }
 
 priv fn reserve_for(mut p: Profile, index: u64, now: u64, pinned: bool) -> EngineRoute {
-    if index >= p.accounts.len() { return EngineRoute { error: "No available account for this model." } }
+    if index >= p.accounts.len() || !p.accounts[index].enabled || (!pinned && p.accounts[index].private_only) {
+        return EngineRoute { error: "No available account for this model." }
+    }
     let id = p.accounts[index].id.clone()
     if !pinned {
         p.cursor = id.clone()
@@ -109,6 +137,10 @@ priv fn route_delay(code: u64, suggested: u64, streak: u64) -> u64 {
 }
 
 priv fn record_route(mut p: Profile, id: str, code: u64, retry_after: u64, now: u64) -> bool {
+    record_attempt(mut p, id, code, retry_after, now, false)
+}
+
+priv fn record_attempt(mut p: Profile, id: str, code: u64, retry_after: u64, now: u64, pinned: bool) -> bool {
     let i = account_index(p, id)
     if i == p.accounts.len() { return false }
     if code >= 200 && code < 300 {
@@ -129,7 +161,7 @@ priv fn record_route(mut p: Profile, id: str, code: u64, retry_after: u64, now: 
     p.accounts[i].streak += 1
     let until = now + route_delay(code, retry_after, p.accounts[i].streak)
     if until > p.accounts[i].cooldown_until { p.accounts[i].cooldown_until = until }
-    if p.policy == "manual" { return false }
+    if pinned || p.policy == "manual" { return false }
     if p.policy == "drain" && p.selected == id {
         let next = next_route(p, "", Vec.new<str>(), now)
         if next < p.accounts.len() { p.selected = p.accounts[next].id.clone() }
@@ -159,6 +191,7 @@ priv fn identity_snapshot(a: Identity, active: bool, now: u64) -> UiAccount {
         base: a.base.clone(),
         model: a.model.clone(),
         enabled: a.enabled,
+        private_only: a.private_only,
         active,
         grant: !a.grant_id.is_empty() && !a.grant_key.is_empty(),
         cooldown: if a.cooldown_until > now { a.cooldown_until - now } else { 0 },
@@ -175,6 +208,30 @@ priv fn route_fixture(policy: str) -> Profile {
         p.accounts.push(Identity { id: name.clone(), model: "same", kind: "api", token: "fake" })
     }
     p
+}
+
+test "paused routes report the first relevant window without revealing private accounts" {
+    let p = route_fixture("drain")
+    p.accounts[2].private_only = true
+    p.accounts[2].grant_id = "private"
+    p.accounts[2].grant_key = "private-key"
+    p.accounts[2].model = "pin-model"
+    assert !record_attempt(mut p, "c", 429, 5, 100, true)
+    assert !record_attempt(mut p, "a", 429, 50, 100, true)
+    assert p.selected == "a"
+    assert record_route(mut p, "b", 503, 15, 100)
+    let common = unavailable_route(p, "cartelink-main", 101, "")
+    assert !common.limited && common.retry_after == 14
+    let private = unavailable_route(p, "cartelink-main", 101, "private")
+    assert private.limited && private.retry_after == 4
+    assert unavailable_route(p, "pin-model", 101, "").retry_after == 0
+    assert unavailable_route(p, "same", 101, "private").retry_after == 0
+    assert unavailable_route(p, "same", 101, "revoked").retry_after == 0
+    p.policy = "manual"
+    let manual = unavailable_route(p, "", 101, "")
+    assert manual.limited && manual.retry_after == 49
+    p.accounts[0].enabled = false
+    assert unavailable_route(p, "", 101, "").retry_after == 0
 }
 
 test "drain stays with one account, honors retry-after and does not jump back prematurely" {

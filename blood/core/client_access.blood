@@ -1,0 +1,101 @@
+namespace cartelink
+
+// An omitted account means the shared queue. A requested pin is an exact
+// binding and can never fall back to that queue, including after revocation.
+priv struct AppAccess {
+    key: str = ""
+    grant: str = ""
+    account: str = ""
+    error: str = ""
+}
+
+priv fn app_access(p: Profile, id: str, now: u64) -> AppAccess {
+    if id.is_empty() { return AppAccess { key: p.key.clone() } }
+    let i = account_index(p, id)
+    if i == p.accounts.len() { return AppAccess { error: "Акаунт видалено. Виберіть інший спосіб підключення." } }
+    let a = p.accounts[i]
+    if !a.enabled { return AppAccess { error: "Увімкніть вибраний акаунт або виберіть інший." } }
+    if a.grant_id.is_empty() || a.grant_key.is_empty() {
+        return AppAccess { error: "Спершу створіть окремий ключ для вибраного акаунта." }
+    }
+    if a.cooldown_until > now {
+        return AppAccess { error: "Цей акаунт на паузі. Зачекайте або виберіть інший." }
+    }
+    AppAccess { key: a.grant_key.clone(), grant: a.grant_id.clone(), account: a.id.clone() }
+}
+
+priv fn app_access_args(p: Profile, args: Vec<str>, offset: u64, now: u64) -> AppAccess {
+    if args.len() == offset { return app_access(p, "", now) }
+    if args.len() != offset + 1 || args[offset].is_empty() {
+        return AppAccess { error: "Перевірте спосіб підключення." }
+    }
+    app_access(p, args[offset], now)
+}
+
+// The file transaction already binds its own revision to the approved bytes,
+// URL, and local secret. Also bind a pin to the reviewed account and model.
+priv fn app_confirm_revision(a: Identity, transaction: str) -> str {
+    let id = a.id
+    let grant = a.grant_id
+    let version = a.revision
+    let name = a.name
+    let model = a.model
+    let base = a.base
+    client_hash("pin-v1\n$transaction\n$id\n$grant\n$version\n$name\n$model\n$base")
+}
+
+priv fn app_access_preview(p: Profile, access: AppAccess, draft: ClientResult) -> UiReply {
+    let reply = client_reply(draft)
+    if !draft.ok || access.account.is_empty() { return reply }
+    let i = account_index(p, access.account)
+    if i >= p.accounts.len() { return app_bad_id() }
+    let name = p.accounts[i].name
+    let info = draft.detail
+    reply.revision = app_confirm_revision(p.accounts[i], draft.revision)
+    reply.detail = "$info\nЛише акаунт «$name». Без перемикання."
+    move reply
+}
+
+priv fn app_test_key(p: Profile) -> str {
+    if p.test_grant.is_empty() { return p.key.clone() }
+    for a in p.accounts {
+        if a.enabled && a.grant_id == p.test_grant { return a.grant_key.clone() }
+    }
+    ""
+}
+
+priv fn app_forget_test(mut p: Profile) {
+    p.test_id = ""
+    p.test_client = ""
+    p.test_grant = ""
+    p.test_note = ""
+    p.test_ok = false
+}
+
+test "client pin remains exact on rotation, invalid arguments, cooldown, disable and deletion" {
+    let p = route_fixture("round-robin")
+    p.key = "shared"
+    p.accounts[2].grant_id = "grant"
+    p.accounts[2].grant_key = "private"
+    let before = p.selected.clone()
+    assert app_access_args(p, "codex".split("|"), 1, 50).key == "shared"
+    assert app_access_args(p, "codex|invalid".split("|"), 1, 50).key.is_empty()
+    assert app_access_args(p, "codex||c".split("|"), 1, 50).key.is_empty()
+    let access = app_access_args(p, "codex|approval|c".split("|"), 2, 50)
+    assert access.key == "private" && access.grant == "grant"
+    let tx = ClientResult { ok: true, revision: "files", detail: "Review" }
+    let review = app_access_preview(p, access, tx)
+    assert !review.revision.is_empty() && review.revision != tx.revision && !review.detail.contains("private")
+    assert app_set_model(mut p, "c", "custom").ok && p.selected == before
+    assert app_access_preview(p, access, tx).revision != review.revision
+    p.test_grant = access.grant.clone()
+    assert app_test_key(p) == "private"
+    p.accounts[2].grant_id = "new"
+    assert app_test_key(p).is_empty()
+    p.accounts[2].cooldown_until = 100
+    assert app_access(p, "c", 50).key.is_empty()
+    p.accounts[2].enabled = false
+    assert app_access(p, "c", 101).key.is_empty()
+    assert app_account_action(mut p, "delete", "c".split("|"), 101).ok
+    assert app_access(p, "c", 101).key.is_empty() && app_test_key(p).is_empty()
+}

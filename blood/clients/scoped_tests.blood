@@ -1,0 +1,90 @@
+namespace cartelink
+
+test "client scoped routes recognize each grant and never substitute the shared queue" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        std.sys.Env.Test.set("CARTELINK_CLIENT_HOME", home)
+        let base = "http://127.0.0.1:8317"
+        let changed = "http://127.0.0.1:38291"
+        let key = "cl-api-xxxx"
+        assert client_local(base, key)
+        assert !client_local(base, "$key\n")
+        for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+            let p = Profile { key: "shared-local-key", selected: "first" }
+            p.accounts.push(Identity { id: "first", grant_id: "grant-one", grant_key: "cl-api-other" })
+            p.accounts.push(Identity { id: "second", grant_id: "grant-two", grant_key: key.clone() })
+            let initial = client_scoped_info(id, home, base, p)
+            assert !initial.connected && !initial.backup && !initial.stale_route && initial.account_id.is_empty()
+            let preview = client_action("preview", id, home, base, key, "")
+            assert preview.ok && !preview.detail.contains(key)
+            assert !client_action("apply", id, home, base, p.key, preview.revision).ok
+            let active = client_action("apply", id, home, base, key, preview.revision)
+            assert active.ok
+            let pending = client_scoped_info(id, home, base, p)
+            assert pending.connected && pending.account_id == "second" && !pending.error.is_empty()
+            assert !pending.stale_route && client_info(id, home, base, key).connected
+            assert client_action("commit", id, home, base, key, active.revision).ok
+            let info = client_scoped_info(id, home, base, p)
+            assert info.connected && info.account_id == "second" && !info.stale_route && info.error.is_empty()
+            assert info.backup && !client_info(id, home, base, p.key).connected
+            let visible = std.json.encode(info)
+            for hidden in [p.key.clone(), key.clone(), "grant-one", "grant-two", "cl-api-other", client_route(base, key)] {
+                assert !visible.contains(hidden)
+            }
+
+            // A failed reconnection must restore the previous scoped route.
+            let shared = client_action("preview", id, home, base, p.key, "")
+            let temporary = client_action("apply", id, home, base, p.key, shared.revision)
+            let interim = client_scoped_info(id, home, base, p)
+            assert temporary.ok && interim.connected && interim.account_id.is_empty()
+            assert client_action("rollback", id, home, base, p.key, temporary.revision).ok
+            assert client_scoped_info(id, home, base, p).account_id == "second"
+
+            let stale_port = client_scoped_info(id, home, changed, p)
+            assert !stale_port.connected && stale_port.stale_route && !stale_port.error.is_empty()
+            p.accounts[1].private_only = true
+            let isolated = client_scoped_info(id, home, base, p)
+            assert isolated.connected && isolated.account_id == "second" && !isolated.stale_route
+            p.accounts[1].enabled = false
+            let disabled = client_scoped_info(id, home, base, p)
+            assert !disabled.connected && disabled.account_id == "second" && !disabled.stale_route
+            assert !disabled.error.is_empty() && !disabled.error.contains(key)
+            p.accounts[1].enabled = true
+            assert client_scoped_info(id, home, base, p).connected
+            p.accounts[1].grant_key = ""
+            p.accounts[1].grant_id = ""
+            let revoked = client_scoped_info(id, home, base, p)
+            assert revoked.stale_route && !revoked.connected && revoked.backup && revoked.account_id.is_empty()
+            p.accounts[1].grant_id = "fresh-grant"
+            p.accounts[1].grant_key = "cl-api-different"
+            let rotated = client_scoped_info(id, home, base, p)
+            assert rotated.stale_route && !rotated.connected && rotated.account_id.is_empty()
+            assert client_action("undo", id, home, base, p.key, "").ok
+            let undone = client_scoped_info(id, home, base, p)
+            assert !undone.backup && !undone.connected && !undone.stale_route
+        }
+    }
+}
+
+test "client scoped checks clear the account for shared routes and detect key rotation or external edits" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let id = "codex"
+        let base = "http://127.0.0.1:8317"
+        let p = Profile { key: "shared-local-key" }
+        p.accounts.push(Identity { id: "first", grant_id: "grant-id", grant_key: "cl-api-local" })
+        let preview = client_action("preview", id, home, base, p.key, "")
+        let active = client_action("apply", id, home, base, p.key, preview.revision)
+        assert client_action("commit", id, home, base, p.key, active.revision).ok
+        let info = client_scoped_info(id, home, base, p)
+        assert info.connected && info.account_id.is_empty() && !info.stale_route
+        p.key = "shared-local-rotation"
+        let stale = client_scoped_info(id, home, base, p)
+        assert !stale.connected && stale.stale_route && stale.account_id.is_empty()
+        std.sys.Fs.write_atomic(info.path, "model = 'edited'\n")?
+        let conflict = client_scoped_info(id, home, base, p)
+        assert !conflict.connected && conflict.account_id.is_empty() && !conflict.error.is_empty()
+        assert !client_action("undo", id, home, base, p.key, "").ok
+        assert std.sys.Fs.read_text(info.path)? == "model = 'edited'\n"
+    }
+}

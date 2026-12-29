@@ -5,6 +5,7 @@ namespace cartelink
 @derive(Copy, Eq, Show)
 enum DeskPage {
     Programs, Login, Providers, Authorization, AuthFields, VertexFile, VertexReview, Key, Waiting, Preview, Changes, Ready,
+    Routes, RouteGrant,
     Home, Change, Models, PickAccount, Accounts, Account, Grant, Revoke, Delete, Policy, Clients, Client, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Notice, Import, ImportReview
 }
@@ -39,6 +40,10 @@ struct Desk {
     // Program setup is also reachable from the daily screen. A standalone
     // account addition must return to the list without changing any client.
     client: str = ""
+    binding: DeskBinding = DeskBinding {}
+    model_client: str = ""
+    model_for: str = ""
+    test_for: str = ""
     guide: str = ""
     setup: bool = false
     all_apps: bool = false
@@ -84,6 +89,9 @@ enum DeskMsg {
     Apps
     Setup(str)
     Client(str)
+    Routes(str)
+    Bind(str)
+    ClientModel(str)
     Guide(str)
     UndoClient(str)
     StartAdd
@@ -110,6 +118,7 @@ enum DeskMsg {
     ClearKey
     SaveKey
     Select(str)
+    Scope(str)
     Move(str)
     Policy(str)
     Theme(str)
@@ -141,12 +150,17 @@ fn desk_account_id(state: UiState, id: str) -> Option<u64> {
 
 fn desk_active(state: UiState) -> Option<u64> {
     for i in 0..state.accounts.len() {
-        if state.accounts[i].active && state.accounts[i].enabled { return .Some(i) }
+        if state.accounts[i].active && state.accounts[i].enabled && !state.accounts[i].private_only { return .Some(i) }
     }
     .None
 }
 
 fn desk_any_enabled(state: UiState) -> bool {
+    for a in state.accounts { if a.enabled && !a.private_only { return true } }
+    false
+}
+
+fn desk_route_enabled(state: UiState) -> bool {
     for a in state.accounts { if a.enabled { return true } }
     false
 }
@@ -157,7 +171,7 @@ fn desk_found(state: UiState, id: str) -> bool {
 }
 
 fn desk_has_clients(state: UiState) -> bool {
-    for c in state.clients { if c.connected { return true } }
+    for c in state.clients { if desk_client_known(c) { return true } }
     false
 }
 
@@ -168,6 +182,13 @@ fn desk_stopped(s: Desk) -> bool {
 }
 
 fn desk_verified(state: UiState) -> bool {
+    if desk_has_routes(state) {
+        if !state.running || !state.error.is_empty() { return false }
+        for c in state.clients {
+            if desk_client_known(c) && !desk_client_verified(state, c) { return false }
+        }
+        return true
+    }
     let .Some(i) = desk_active(state) else { return false }
     let a = state.accounts[i]
     state.running && state.error.is_empty() && desk_has_clients(state) && a.status >= 200 && a.status < 300 &&
@@ -203,8 +224,8 @@ fn desk_limits_busy(s: Desk) -> bool {
 }
 
 fn desk_model_reset(mut s: Desk) {
-    s.model_owner = desk_active_id(s.state)
-    s.model = s.state.model.clone()
+    s.model_owner = desk_model_owner(s)
+    s.model = desk_model_current(s)
     s.saved_model = s.model.clone()
 }
 
@@ -240,6 +261,7 @@ fn desk_policy_name(policy: str) -> str {
 fn desk_local_url(port: u16) -> str { "http://127.0.0.1:${port}/v1" }
 
 fn desk_account_note(a: UiAccount, policy: str) -> str {
+    if a.private_only { return "Поза чергою" }
     if !a.enabled { return "Вимкнено" }
     if a.cooldown >= 60 { return "Пауза · ${(a.cooldown - 1) / 60 + 1} хв" }
     if a.cooldown > 0 { return "Пауза · ${a.cooldown} с" }
@@ -261,6 +283,10 @@ fn desk_home(mut s: Desk) {
     s.vertex = DeskVertex {}
     s.back.clear()
     s.client = ""
+    s.binding = DeskBinding {}
+    s.model_client = ""
+    s.model_for = ""
+    s.test_for = ""
     s.setup = false
     s.renew = false
     s.key = ""
@@ -275,6 +301,10 @@ fn desk_home(mut s: Desk) {
 
 fn desk_go(mut s: Desk, to: DeskPage) {
     if s.page == to { return }
+    if to == .Test {
+        let .Some(i) = desk_client_id(s.state, s.client) else { return }
+        s.test_for = s.state.clients[i].account_id.clone()
+    }
     if to == .VertexFile && !desk_vertex_begin(mut s) { return }
     if to == .VertexReview && (s.page != .VertexFile || !desk_vertex_ready(s)) { return }
     if s.page == .VertexReview && to != .Notice { desk_back(mut s) }
@@ -282,7 +312,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if to == .PickAccount && (s.page == .Home || s.page == .Account || s.page == .Accounts || s.page == .Guide) { s.setup = false }
     if to == .Notice && s.notice.is_empty() {
         s.notice = desk_footer_text(s)
-        s.problem = !s.state.error.is_empty() || (s.page == .Models && !s.state.discovery_ok)
+        s.problem = !s.state.error.is_empty() || (s.page == .Models && !desk_discovery_ok(s))
     }
     if s.page == .Key || s.page == .AuthFields {
         if to != .Notice { s.key = "" }
@@ -304,7 +334,9 @@ fn desk_back(mut s: Desk) {
     if s.page == .Notice { s.notice = ""; s.problem = false }
     if s.page == .Waiting && s.state.signing_in { return }
     if s.page == .Preview { s.revision = ""; s.changes = "" }
-    if s.page == .PickAccount { s.setup = false }
+    if s.page == .RouteGrant { s.binding.pending = "" }
+    if s.page == .Change { s.model_client = ""; s.model_for = "" }
+    if s.page == .PickAccount && (s.back.is_empty() || s.back[s.back.len() - 1] != .Routes) { s.setup = false }
     if s.page == .Import { desk_clear_import(mut s) }
     if s.page == .ImportReview { s.import_revision = ""; s.import_detail = "" }
     if s.page == .VertexReview { desk_vertex_clear_file(mut s) }
@@ -326,14 +358,21 @@ fn desk_queue(mut s: Desk, cmd: str) {
     s.notice = ""
     s.problem = false
     if !s.state.reduced_motion && (cmd == "connect" || cmd == "login" || cmd == "identity" ||
-        cmd == "test" || cmd == "verify" || cmd == "start" || cmd == "discover" || cmd == "limits") { s.pulse = 8 }
+        cmd == "test" || cmd == "verify" || cmd == "start" || cmd == "discover" || cmd == "discover-for" ||
+        cmd == "limits") { s.pulse = 8 }
 }
 
 fn desk_preview(mut s: Desk) {
     s.changes = ""
     s.revision = ""
+    if s.binding.client.is_empty() { desk_binding_reset(mut s) }
+    if !desk_binding_ok(s) {
+        desk_go(mut s, .Routes)
+        return
+    }
     desk_queue(mut s, "preview")
     s.job.args.push(s.client.clone())
+    if !s.binding.owner.is_empty() { s.job.args.push(s.binding.owner.clone()) }
 }
 
 fn desk_add(mut s: Desk, for_setup: bool) {
