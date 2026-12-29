@@ -11,8 +11,9 @@ const mac = dirname(here)
 const root = resolve(mac, '../..')
 const out = join(root, 'target', 'macos')
 const env = process.env
-if (process.argv.length !== 4 || process.argv[2] !== '--cli') {
-  throw new Error('Use node blood/macos/desktop/render.mjs --cli "$cli" from blood/macos/ci.sh')
+const universal = process.argv[4] === '--universal'
+if (process.arch !== 'arm64' || process.argv.length !== (universal ? 5 : 4) || process.argv[2] !== '--cli') {
+  throw new Error('Use node blood/macos/desktop/render.mjs --cli "$cli" [--universal] from blood/macos/ci.sh')
 }
 const cli = realpathSync(process.argv[3])
 const location = /^(work\.[a-zA-Z0-9]{8})\/expanded\/CarteLink\.app\/Contents\/MacOS\/CarteLink$/.exec(relative(out, cli))
@@ -50,7 +51,9 @@ const buildEnv = {
   ...env, BLOOD_HOME: env.BLOOD_HOME || join(env.HOME, 'Library/Caches/CarteLink/build-home'),
   BLOOD_CPU: 'generic', BLOOD_JOBS: env.BLOOD_JOBS || '2', BLOOD_CACHE: cache,
   BLOOD_CACHE_DIR: cache, BLOOD_PKG_CACHE: join(cache, 'packages'),
-  GIT_TERMINAL_PROMPT: '0', MACOSX_DEPLOYMENT_TARGET: '15.0', BLOOD_CC: capture('/usr/bin/xcrun', ['--find', 'clang'])
+  GIT_TERMINAL_PROMPT: '0', MACOSX_DEPLOYMENT_TARGET: '15.0',
+  BLOOD_CC: capture('/usr/bin/xcrun', ['--sdk', 'macosx', '--find', 'clang']),
+  SDKROOT: capture('/usr/bin/xcrun', ['--sdk', 'macosx', '--show-sdk-path'])
 }
 
 function run(tool, args, cwd = scratch, settings = buildEnv) {
@@ -63,9 +66,11 @@ function run(tool, args, cwd = scratch, settings = buildEnv) {
   return 0
 }
 
-function build(folder, target) {
-  run(compiler, ['build', '--offline', '--frozen', '--dev', '--target', 'macos-arm64', '-o', target], folder)
-  run('/usr/bin/lipo', ['-verify_arch', 'arm64', target])
+function build(folder, target, intel = false) {
+  const name = intel ? 'macos-x64' : 'macos-arm64'
+  run(compiler, ['build', '--offline', '--frozen', '--dev', '--target', name, '-o', target], folder)
+  const arch = capture('/usr/bin/lipo', ['-archs', target])
+  if (arch !== (intel ? 'x86_64' : 'arm64')) throw new Error('Unexpected architecture for ' + name)
 }
 
 function report(text) {
@@ -75,16 +80,25 @@ function report(text) {
 
 // Run the entire native click path regardless of Metal availability. This
 // is a separate QA executable with its own --engine / --test-model workers.
-const flow = join(scratch, 'journey')
-const flowSource = join(scratch, 'wizard')
-run(process.execPath, [join(mac, 'stage.mjs'), flowSource])
-copyFileSync(join(mac, '../desktop/test/journey.blood'), join(flowSource, 'main.blood'))
-copyFileSync(join(here, 'test/journey_macos.blood'), join(flowSource, 'journey_macos.blood'))
-build(flowSource, flow)
-run('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', '--identifier', 'ua.cartelink.blood.journey', flow])
-run('/usr/bin/codesign', ['--verify', '--strict', flow])
+function buildFlow(dest, intel) {
+  const flow = join(dest, 'journey')
+  const source = join(scratch, intel ? 'wizard-intel' : 'wizard')
+  run(process.execPath, [join(mac, 'stage.mjs'), source, ...(intel ? ['--intel'] : [])])
+  copyFileSync(join(mac, '../desktop/test/journey.blood'), join(source, 'main.blood'))
+  copyFileSync(join(here, 'test/journey_macos.blood'), join(source, 'journey_macos.blood'))
+  build(source, flow, intel)
+  run('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', '--identifier', 'ua.cartelink.blood.journey', flow])
+  run('/usr/bin/codesign', ['--verify', '--strict', flow])
+  return flow
+}
+const flow = buildFlow(scratch, false)
 run(process.execPath, [join(mac, '../desktop/test/journey.mjs'), flow, '--outline'])
 report('PASS. CPU layout, worker, account, connection, diagnostics, model and exact undo for Codex and OpenCode.')
+if (universal) {
+  const folder = join(out, 'qa-intel')
+  mkdirSync(folder, { mode: 0o700 })
+  buildFlow(folder, true)
+}
 
 // Build the real native scenes even if this runner cannot present offscreen.
 // Only this temporary package uses the fixture main. The four images must

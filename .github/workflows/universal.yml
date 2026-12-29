@@ -22,6 +22,8 @@ jobs:
     outputs:
       checksum: ${{ steps.app.outputs.checksum }}
       transfer: ${{ steps.transfer.outputs.artifact-id }}
+      journey: ${{ steps.journey.outputs.artifact-id }}
+      journey-sha: ${{ steps.app.outputs.journey-sha }}
     steps:
       - name: Check out the selected commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,6 +44,17 @@ jobs:
           [[ $checksum =~ ^[a-f0-9]{64}$ ]]
           CARTELINK_EXPECTED_UNIVERSAL="$checksum" node blood/macos/universal.mjs target/macos/Universal
           echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+          journey=$(shasum -a 256 target/macos/qa-intel/journey | awk '{print $1}')
+          [[ $journey =~ ^[a-f0-9]{64}$ ]]
+          echo "journey-sha=$journey" >> "$GITHUB_OUTPUT"
+      - name: Transfer the separate Intel test program
+        id: journey
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-only-intel-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/macos/qa-intel/journey
+          if-no-files-found: error
+          retention-days: 1
       - name: Transfer the Apple Silicon build for Intel verification
         id: transfer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -75,10 +88,17 @@ jobs:
           artifact-ids: ${{ needs.combine.outputs.transfer }}
           merge-multiple: true
           path: target/macos/Universal
-      - name: Verify the checksum, signature, clients, Keychain and HTTP gateway
+      - name: Retrieve the isolated UI test for Intel
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.combine.outputs.journey }}
+          merge-multiple: true
+          path: target/macos/qa-intel
+      - name: Verify the checksum, signature, UI, clients, Keychain and HTTP gateway
         shell: bash
         env:
           CARTELINK_EXPECTED_UNIVERSAL: ${{ needs.combine.outputs.checksum }}
+          CARTELINK_EXPECTED_JOURNEY: ${{ needs.combine.outputs.journey-sha }}
         run: |
           bash blood/macos/ci.sh --intel-check
           node blood/macos/universal.mjs target/macos/Universal

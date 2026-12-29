@@ -4,7 +4,7 @@ const {createHash} = await import('node:crypto')
 const {mkdtemp, mkdir, link, unlink, writeFile, rm} = await import('node:fs/promises')
 const {join, dirname} = await import('node:path')
 const {fileURLToPath} = await import('node:url')
-const {verifiedUniversal} = await import('../macos/universal.mjs')
+const {verifiedUniversal, verifiedIntelJourney} = await import('../macos/universal.mjs')
 const target = join(dirname(fileURLToPath(import.meta.url)),'../../target')
 await mkdir(target,{recursive:true})
 const folder = await mkdtemp(join(target,'universal-proof-'))
@@ -49,6 +49,42 @@ try {
   await link(zip,sibling)
   try { await refuse() } finally { await unlink(sibling) }
   assert(await receive(sha))
+
+  const tests = join(folder, 'qa-intel')
+  const file = join(tests, 'journey')
+  const header = Buffer.alloc(32)
+  header.writeUInt32LE(0xfeedfacf, 0)
+  header.writeUInt32LE(0x01000007, 4)
+  header.writeUInt32LE(3, 8)
+  header.writeUInt32LE(2, 12)
+  const expected = digest(header)
+  const deny = async checksum => {
+    await assert.rejects(verifiedIntelJourney(tests, checksum))
+    rejected++
+  }
+  await mkdir(tests)
+  await refuse()
+  await deny(expected)
+  await writeFile(file, header)
+  assert.deepEqual(await verifiedIntelJourney(tests, expected), header)
+  await deny(undefined)
+  await deny('0'.repeat(64))
+  for (const [offset, value] of [[0, 0xcafebabe], [4, 0x0100000c], [8, 8], [12, 1]]) {
+    const changed = Buffer.from(header)
+    changed.writeUInt32LE(value, offset)
+    await writeFile(file, changed)
+    await deny(digest(changed))
+  }
+  await writeFile(file, header.subarray(0, 16))
+  await deny(digest(header.subarray(0, 16)))
+  await writeFile(file, header)
+  await writeFile(join(tests, 'unexpected'), 'test')
+  await deny(expected)
+  await unlink(join(tests, 'unexpected'))
+  await link(file, sibling)
+  try { await deny(expected) } finally { await unlink(sibling) }
+  assert.deepEqual(await verifiedIntelJourney(tests, expected), header)
+
   console.log(`PASS universal transfer · ${rejected} rejected artifacts · synthetic input only`)
 } finally {
   await rm(folder,{recursive:true,force:true})

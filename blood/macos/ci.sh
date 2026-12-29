@@ -95,11 +95,13 @@ if [[ $mode != arm64 ]]; then
         grep -Fq 'macOS · Apple Silicon' "$dir/version"
     fi
 fi
-# The compiler and the UI fixture are arm64. Intel runs the signed universal
-# binary from the same archive, without recompilation or running a GUI.
-if [[ $mode != --intel-check ]]; then
-    node blood/macos/desktop/render.mjs --cli "$cli"
-fi
+# Only the Apple Silicon job has the compiler. Intel rechecks the separate
+# signed QA executable from that job and runs it against a fresh Keychain.
+case "$mode" in
+    --intel-check) node blood/macos/desktop/intel.mjs ;;
+    --universal) node blood/macos/desktop/render.mjs --cli "$cli" --universal ;;
+    arm64) node blood/macos/desktop/render.mjs --cli "$cli" ;;
+esac
 node blood/clients/test/macos-clients.mjs --cli "$cli"
 node blood/macos/clients/live.mjs --cli "$cli" --rotation
 node blood/test/gitlab.mjs --cli "$cli"

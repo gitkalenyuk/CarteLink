@@ -26,6 +26,25 @@ export async function verifiedUniversal(folder, expected) {
   return true
 }
 
+// The journey fixture travels separately and never appears in the review ZIP.
+// Return the bytes checked here so the Intel runner need not reopen the input.
+export async function verifiedIntelJourney(folder, expected) {
+  assert.match(expected || '', /^[0-9a-f]{64}$/, 'Missing the independent journey checksum')
+  assert((await lstat(folder)).isDirectory(), 'Expected a separate QA directory')
+  assert.deepEqual(await readdir(folder), ['journey'])
+  const file = join(folder, 'journey')
+  const s = await lstat(file)
+  assert(s.isFile() && s.nlink === 1 && s.size >= 32 && s.size <= 128*1024*1024, 'Invalid QA input')
+  const bytes = await readFile(file)
+  assert.equal(bytes.length, s.size)
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), expected, 'Unexpected QA executable')
+  assert.equal(bytes.readUInt32LE(0), 0xfeedfacf, 'Expected one Mach-O 64 slice')
+  assert.equal(bytes.readUInt32LE(4), 0x01000007, 'Expected x86_64')
+  assert.equal(bytes.readUInt32LE(8) & 0x00ffffff, 3, 'Expected generic x86_64')
+  assert.equal(bytes.readUInt32LE(12), 2, 'Expected MH_EXECUTE')
+  return bytes
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   assert.equal(process.argv.length,3)
   await verifiedUniversal(process.argv[2],process.env.CARTELINK_EXPECTED_UNIVERSAL)
