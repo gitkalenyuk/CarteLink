@@ -1,0 +1,206 @@
+namespace cartelink
+
+// The GitLab credential belongs only to its dedicated exchange. The first
+// step has no token field. The second has no editable endpoint or protocol.
+struct DeskGitLab {
+    protocol: str = ""
+    target: str = ""
+    old_name: str = ""
+    old_model: str = ""
+}
+
+priv fn desk_gitlab_matches(query: str) -> bool {
+    query == "" || "gitlab duo".contains(query) || "gitlab-duo".contains(query) ||
+        query == "gitlab.com" || query == "cloud.gitlab.com" || "особистий токен".contains(query) ||
+        query == "https://gitlab.com" || query == "https://cloud.gitlab.com" ||
+        query == "git lab" || query == "гітлаб" || query == "pat" || query == "fine-grained pat"
+}
+
+priv fn desk_gitlab_model(s: Desk) -> bool {
+    let .Some(i) = desk_account_id(s.state, desk_model_owner(s)) else { return false }
+    s.state.accounts[i].oauth_kind == GITLAB_AUTH
+}
+
+priv fn desk_gitlab_separate(mut s: Desk) -> bool {
+    if !gitlab_secret(s.key) && !gitlab_preset(s.preset) && !gitlab_host(s.base.trim()) { return true }
+    s.key = ""
+    desk_alert(mut s, "Поверніться до вибору сервісу й відкрийте GitLab Duo для особистого токена.", true)
+    false
+}
+
+priv fn desk_gitlab_public_field(mut s: Desk) {
+    desk_alert(mut s, "Особистий токен вводьте лише в захищене поле GitLab Duo.", true)
+}
+
+priv fn desk_gitlab_example(protocol: str) -> str {
+    if protocol == "messages" { "claude-sonnet-5-5" } else { "gpt-5.3-codex" }
+}
+
+priv fn desk_gitlab_switch(mut s: Desk, value: str) {
+    if s.page != .GitLab || s.renew || gitlab_base(value).is_empty() || value == s.gitlab.protocol { return }
+    if s.model.trim().is_empty() || s.model.trim() == desk_gitlab_example(s.gitlab.protocol) {
+        s.model = desk_gitlab_example(value)
+    }
+    s.gitlab.protocol = value.clone()
+    s.preset = "gitlab-$value"
+    s.base = gitlab_base(value)
+    s.key = ""
+}
+
+priv fn desk_gitlab_target_ok(s: Desk) -> bool {
+    if s.sync_failed || s.base.is_empty() || s.base != gitlab_base(s.gitlab.protocol) ||
+       s.preset != "gitlab-${s.gitlab.protocol}" { return false }
+    if !s.renew { return s.gitlab.target.is_empty() }
+    if s.gitlab.target.is_empty() || s.account != s.gitlab.target { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    let a = s.state.accounts[i]
+    a.oauth_kind == GITLAB_AUTH && gitlab_endpoint(a.preset, a.kind, a.base) && a.preset == s.preset &&
+        a.name == s.gitlab.old_name && a.model == s.gitlab.old_model
+}
+
+priv fn desk_gitlab_begin(mut s: Desk) -> bool {
+    if s.sync_failed { return false }
+    if s.page == .Account {
+        let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+        let a = s.state.accounts[i]
+        if a.oauth_kind != GITLAB_AUTH || !gitlab_endpoint(a.preset, a.kind, a.base) {
+            desk_alert(mut s, "Перевірте дані акаунта GitLab Duo й повторіть спробу.", true)
+            return false
+        }
+        s.gitlab = DeskGitLab {
+            protocol: if a.preset == "gitlab-messages" { "messages" } else { "responses" },
+            target: a.id.clone(), old_name: a.name.clone(), old_model: a.model.clone()
+        }
+        s.name = a.name.clone()
+        s.model = a.model.clone()
+        s.setup = false
+        s.renew = true
+    } else if s.page == .Providers && !s.via_browser {
+        s.gitlab = DeskGitLab { protocol: if s.setup && s.client == "claude" { "messages" } else { "responses" } }
+        s.name = desk_unique_name(s.state, "GitLab Duo")
+        s.model = desk_gitlab_example(s.gitlab.protocol)
+        s.renew = false
+    } else { return false }
+    s.preset = "gitlab-${s.gitlab.protocol}"
+    s.base = gitlab_base(s.gitlab.protocol)
+    s.more_key = DeskMoreKey {}
+    s.oauth_client = ""
+    s.oauth_project = ""
+    s.oauth_tenant = ""
+    s.key = ""
+    s.key_models.clear()
+    s.typing_key = false
+    desk_alert(mut s, "", false)
+    true
+}
+
+priv fn desk_gitlab_validate(mut s: Desk) -> bool {
+    if !desk_gitlab_target_ok(s) {
+        s.key = ""
+        desk_alert(mut s, "Дані акаунта змінилися. Відкрийте GitLab Duo ще раз.", true)
+        return false
+    }
+    if !app_name_valid(s.name.trim()) || gitlab_secret(s.name) {
+        desk_alert(mut s, "Введіть коротку назву акаунта без токена.", true)
+        return false
+    }
+    if !gitlab_model_valid(s.model.trim()) {
+        desk_alert(mut s, "Введіть назву моделі GitLab Duo без посилання або ключа.", true)
+        return false
+    }
+    desk_alert(mut s, "", false)
+    true
+}
+
+priv fn desk_gitlab_save(mut s: Desk) {
+    if s.page != .GitLabToken || !desk_gitlab_validate(mut s) { return }
+    if !gitlab_pat(s.key) {
+        desk_alert(mut s, "Перевірте формат особистого токена GitLab і вставте його повністю.", true)
+        return
+    }
+    s.typing_key = false
+    desk_queue(mut s, "gitlab")
+    s.job.args.push(s.name.trim())
+    s.job.args.push(s.model.trim())
+    s.job.args.push(s.gitlab.protocol.clone())
+    s.job.args.push(std.mem.replace(mut s.key, ""))
+    if s.renew { s.job.args.push(s.gitlab.target.clone()) }
+}
+
+priv fn desk_gitlab_clear(mut s: Desk) {
+    if s.renew && desk_account_id(s.state, s.account) is .Some(i) {
+        s.name = s.state.accounts[i].name.clone()
+    } else { s.name = "" }
+    s.gitlab = DeskGitLab {}
+    s.key = ""
+    s.typing_key = false
+    s.model = ""
+    s.preset = ""
+    s.base = ""
+    s.renew = false
+}
+
+priv fn desk_gitlab_saved(mut s: Desk) {
+    if s.page != .GitLabToken { return }
+    if s.renew {
+        desk_back(mut s)
+        desk_back(mut s)
+    } else {
+        desk_gitlab_clear(mut s)
+        desk_after_add(mut s)
+    }
+}
+
+priv fn desk_gitlab(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    if !desk_gitlab_target_ok(s) { desk_account_unavailable(mut v, p, m); return }
+    let w = m.column - 16.0
+    let messages = s.gitlab.protocol == "messages"
+    desk_title(mut v, p, if s.renew { "Оновити GitLab Duo" } else { "GitLab Duo" }, 29.0)
+    let note = if s.renew { "Збережемо протокол, ліміти й прив’язки програм. Введіть новий токен на наступному кроці." }
+               else { "У GitLab.com потрібен платний Premium або Ultimate. Виберіть основну групу Duo в AI assistance." }
+    desk_paragraph(mut v, "plan", note, p.muted, 14.5, w)
+    let field = desk_field_style(mut v, p)
+    v.col("fields", ui.Box { gap: if m.compact { 4.0 } else { 7.0 } }) { mut v =>
+        desk_field_title(mut v, p, "alias", "Назва акаунта в CarteLink")
+        v.field("name", "Наприклад, Робочий", s.name, field) { move value => .Name(move value) }
+        if s.renew {
+            desk_field_title(mut v, p, "type", if messages { "Протокол  ·  Claude Messages" } else { "Протокол  ·  OpenAI Responses" })
+        } else {
+            desk_field_title(mut v, p, "type", "Протокол моделі")
+            v.row("protocol", ui.Box.row(8.0)) { mut v =>
+                desk_button(mut v, p, "responses", "OpenAI · Responses", if messages { .Normal } else { .Selected }, .GitLabProtocol("responses"))
+                v.describe_radio(!messages)
+                desk_button(mut v, p, "messages", "Claude · Messages", if messages { .Selected } else { .Normal }, .GitLabProtocol("messages"))
+                v.describe_radio(messages)
+            }
+        }
+        desk_field_title(mut v, p, "model-label", "Модель, дозволена у вашій групі GitLab")
+        v.field("model", "Назва моделі", s.model, field) { move value => .Model(move value) }
+    }
+    v.row("actions", ui.Box.row(10.0)) { mut v =>
+        desk_button(mut v, p, "next", "Далі до токена  →", .Primary, .Go(.GitLabToken))
+        desk_back_button(mut v, p)
+    }
+}
+
+priv fn desk_gitlab_token(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    if !desk_gitlab_target_ok(s) { desk_account_unavailable(mut v, p, m); return }
+    let w = m.column - 16.0
+    v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Особистий токен", if m.compact { 25.0 } else { 29.0 })
+        desk_button(mut v, p, "portal", "Як створити PAT ↗", .Link, .Portal("gitlab-token"))
+    }
+    desk_line(mut v, "account", "${s.name.trim()}  ·  ${s.model.trim()}", p.muted, 14.0, ui.FACE_SEMIBOLD, w)
+    v.col("access", ui.Box { gap: 5.0 }) { mut v =>
+        desk_paragraph(mut v, "scope", "Створіть fine-grained PAT на GitLab.com лише з цим дозволом.", p.ink, 15.0, w)
+        desk_paragraph(mut v, "permission", "User → Third Party Agent Direct Access Token → Create", p.link, 14.5, w)
+    }
+    desk_secret(s, mut v, p)
+    let note = if s.renew { "Під час першого запиту CarteLink обміняє новий токен на тимчасовий доступ. Попередній токен відкличте в GitLab." }
+               else { "Під час першого запиту CarteLink обміняє токен на тимчасовий доступ. Запити до моделі можуть бути платними." }
+    desk_paragraph(mut v, "exchange", note, p.muted, 14.5, w)
+    v.row("actions", ui.Box.row(10.0)) { mut v =>
+        desk_button(mut v, p, "save", if s.renew { "Замінити токен" } else { "Додати акаунт" }, .Primary, .Run("gitlab"))
+        desk_back_button(mut v, p)
+    }
+}

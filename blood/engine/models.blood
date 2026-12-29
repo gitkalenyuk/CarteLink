@@ -144,6 +144,7 @@ priv fn gate_model_url(base: str, kind: str, cursor: str) -> str {
 // Explicit refresh only. No chat request, account rotation or settings write.
 // Follow only encoded cursors on the configured service, never provider URLs.
 pub fn gateway_models(account: Identity) -> GatewayModels needs { GatewayWin } {
+    if gitlab_marked(account) { return GatewayModels { error: gitlab_model_issue() } }
     if !gate_provider_kind(account.kind) {
         return GatewayModels { error: "Виберіть підтримуваний API-сервіс для оновлення списку моделей." }
     }

@@ -32,6 +32,7 @@ pub struct EngineUsage {
 pub struct RouteRules {
     pub only_kind: str = ""
     pub command_issue: str = ""
+    pub gitlab_unsupported: bool = false
     pub expected: str = ""
     pub stateful: bool = false
     pub reject: str = ""
@@ -49,6 +50,8 @@ pub struct EngineRoute {
     pub model: str = ""
     pub token: str = ""
     pub oauth_project: str = ""
+    pub gitlab_headers: str = ""
+    pub authorization_status: u64 = 0
     pub retry_after: u64 = 0
     pub limited: bool = false
     pub error: str = ""

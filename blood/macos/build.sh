@@ -80,8 +80,15 @@ mkdir -p "$mac" "$assets" "$licenses"
         export CARTELINK_FIXTURE_PEM="$work/fixture.pem"
         CARTELINK_FIXTURE_SIGNATURE=$(cat "$work/signature.txt")
         export CARTELINK_FIXTURE_SIGNATURE
-        "$compiler" test --offline --frozen --engine native -k macOS
-        "$compiler" test --offline --frozen --engine native -k Entra
+        if [[ ${CARTELINK_TEST_KEYCHAIN:-} == 1 ]]; then
+            node "$here/isolated.mjs"
+            "$compiler" test --offline --frozen --engine native
+        else
+            # The full set includes tests that write disposable Keychain entries.
+            "$compiler" test --offline --frozen --engine native -k macOS
+            "$compiler" test --offline --frozen --engine native -k Entra
+            "$compiler" test --offline --frozen --engine native -k 'desktop GitLab'
+        fi
     fi
     "$compiler" build --release --frozen --offline --target macos-arm64 -o "$binary"
 )
@@ -94,6 +101,7 @@ cp "$sdk/LICENSE" "$licenses/Blood.txt"
 cp "$sdk/THIRD-PARTY-NOTICES.md" "$sdk/UNICODE-LICENSE.txt" "$licenses/"
 cp "$here/START-HERE.txt" "$resources/"
 cp "$here/clients/README.md" "$resources/clients.md"
+cp "$root/blood/docs/gitlab.md" "$resources/gitlab.md"
 
 icons="$work/CarteLink.iconset"
 mkdir "$icons"

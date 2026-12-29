@@ -105,6 +105,9 @@ priv fn reserve_for(mut p: Profile, index: u64, now: u64, pinned: bool) -> Engin
        !gate_provider_kind(p.accounts[index].kind) || !p.accounts[index].managed_auth.is_empty() || !entra_bound(p.accounts[index]) {
         return EngineRoute { error: "No available account for this model." }
     }
+    if gitlab_marked(p.accounts[index]) && !gitlab_delegated(p.accounts[index], now) {
+        return EngineRoute { error: "GitLab Duo access is unavailable." }
+    }
     let wait = account_wait(p.accounts[index], now)
     if wait != 0 {
         return EngineRoute { error: "Account temporarily unavailable.", retry_after: wait,
@@ -125,6 +128,7 @@ priv fn reserve_for(mut p: Profile, index: u64, now: u64, pinned: bool) -> Engin
         base: a.base.clone(),
         model: a.model.clone(),
         token: a.token.clone(),
+        gitlab_headers: a.gitlab_headers.clone(),
         oauth_project: if a.oauth_kind == "gemini-native" { a.oauth_project.clone() } else { "" }
     }
 }
@@ -178,6 +182,14 @@ priv fn record_attempt(mut p: Profile, id: str, code: u64, retry_after: u64, now
 priv fn identity_problem(a: Identity, now: u64) -> str {
     if !a.enabled { return "Вимкнено" }
     if daily_blocked(a.usage, now) { return "Денний ліміт вичерпано" }
+    if a.oauth_kind == GITLAB_AUTH {
+        if a.status == 402 { return "Перевірте платний тариф GitLab Premium або Ultimate та кредити Duo." }
+        if a.status == 403 { return "Перевірте групу GitLab Duo, дозвіл токена й доступ до моделі." }
+        if a.status == 401 { return "Перевірте токен GitLab Duo та строк його дії." }
+        if a.status == 422 && (a.token.is_empty() || a.expires <= now || a.expires - now <= 90) {
+            return "Виберіть групу Duo в GitLab → Preferences → AI assistance → Default group."
+        }
+    }
     if a.cooldown_until <= now { return "" }
     match a.status {
         429 => "Досягнуто ліміту",

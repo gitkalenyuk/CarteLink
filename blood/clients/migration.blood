@@ -84,7 +84,7 @@ priv fn migration_forbid(mut src: MigrationSource, value: str) {
 priv fn migration_safe_token(token: str) -> bool {
     if token.is_empty() || token.len() > 16384 || !app_plain(token, false, true) { return false }
     let t = std.text.ascii_lower_str(token)
-    if t.starts_with("cl-") || t.starts_with("cg-") || t.starts_with("vg-")
+    if t.starts_with("cl-") || t.starts_with("cg-") || t.starts_with("vg-") || t.contains("glpat-")
         || t.starts_with("eyj") || t.starts_with("sk-ant-oat") || t.starts_with("ya29.")
         || t.contains("...") || t.contains("redacted") || t == "null" || t == "none"
         || t == "true" || t == "false" || t == "undefined" || t == "your-api-key" || t == "your_key_here" { return false }
@@ -97,7 +97,7 @@ priv fn migration_safe_token(token: str) -> bool {
 }
 
 priv fn migration_endpoint(base: str, port: u16, engine: u64) -> bool {
-    if !app_endpoint_issue(base, port, true).is_empty() { return false }
+    if gitlab_secret(base) || gitlab_host(base) || !app_endpoint_issue(base, port, true).is_empty() { return false }
     let parsed = std.url.parse(base) ?? return false
     let host = std.text.ascii_lower_str(parsed.host)
     let actual = parsed.port ?? if parsed.scheme == "https" { 443 } else { 80 }
@@ -172,6 +172,7 @@ priv fn migration_build(p: Profile, move src: MigrationSource) -> MigrationPlan 
     let destinations = Map.new<str, str>()
     let duplicates = 0u64
     let skipped = src.skipped
+    let gitlab = false
     let suggested = 0u64
     let size = std.json.encode(p).len()
     let checked = 0u64
@@ -193,7 +194,9 @@ priv fn migration_build(p: Profile, move src: MigrationSource) -> MigrationPlan 
     }
     for entry in src.entries {
         if entry.keys.len() > 8192 { return MigrationPlan { error: "Забагато ключів в одному записі." } }
+        if gitlab_secret(entry.base) || gitlab_host(entry.base) { gitlab = true }
         for token in entry.keys {
+            if gitlab_secret(token) { gitlab = true }
             if !token.is_empty() { sensitive.insert(client_hash(token.trim()), true) }
         }
     }
@@ -262,7 +265,9 @@ priv fn migration_build(p: Profile, move src: MigrationSource) -> MigrationPlan 
     let count = rows.len()
     let embedded = src.embedded
     let format = if src.yaml_file { "YAML" } else { "JSON" }
-    let detail = "CarteLink 3 · $format · нових записів $count\nПовторів $duplicates · несумісних $skipped\nВходів без API-ключа $embedded\nМоделей з каталогу $suggested\nУсі нові записи будуть вимкнені.\nПочатковий файл не зміниться."
+    let note = if gitlab { "Додайте PAT окремо через «GitLab Duo»." } else { "Моделей з каталогу $suggested" }
+    let detail = "CarteLink 3 · $format · нових записів $count\nПовторів $duplicates · несумісних $skipped\nВходів без API-ключа $embedded\n$note\nУсі нові записи будуть вимкнені.\nПочатковий файл не зміниться."
+    if gitlab && rows.is_empty() { return MigrationPlan { error: gitlab_pat_issue(), detail: move detail } }
     MigrationPlan { rows: move rows, detail: move detail }
 }
 

@@ -1,0 +1,152 @@
+namespace cartelink
+
+// GitLab::AiGateway.public_headers and CloudConnector.ai_headers supply
+// billing context. No generic header forwarding, host overrides or
+// manufactured GitLab identity and namespace values.
+priv fn gitlab_header_allowed(name: str) -> bool {
+    match name {
+        "x-gitlab-unit-primitive" | "x-gitlab-authentication-type" |
+        "x-gitlab-host-name" | "x-gitlab-instance-id" | "x-gitlab-realm" |
+        "x-gitlab-deployment-type" | "x-gitlab-version" | "x-gitlab-global-user-id" |
+        "x-gitlab-user-id" | "x-gitlab-subject-type" | "x-gitlab-billing-subject-id" |
+        "x-gitlab-billing-subject-global-user-id" | "x-gitlab-feature-enabled-by-namespace-ids" |
+        "x-gitlab-feature-enablement-type" | "x-gitlab-enabled-feature-flags" |
+        "x-gitlab-enabled-instance-verbose-ai-logs" | "x-gitlab-is-team-member" |
+        "x-gitlab-namespace-id" | "x-gitlab-root-namespace-id" | "x-gitlab-organization-id" |
+        "x-gitlab-project-id" => true,
+        _ => false
+    }
+}
+
+// Store only the bounded JSON returned by the issuer. Parse and validate
+// it on receipt and again at the actual outbound request boundary.
+priv fn gitlab_header_lines(json: str) -> str fails { std.json.Bad } {
+    if json.is_empty() || json.len() > 16384 { return "" }
+    let c = std.json.Cursor.new(json)
+    if !(c.kind()? is .Object) { return "" }
+    let seen = Vec.new<str>()
+    let lines = ""
+    while true {
+        let .Some(field) = c.next_field()? else { break }
+        let name = field.key_str()?.ascii_lower_str()
+        if !gitlab_header_allowed(name) || seen.contains(name) { return "" }
+        // The TokenService fixtures also represent the root namespace as
+        // a JSON integer. Only this specific ID can be numeric.
+        let root = if name == "x-gitlab-root-namespace-id" { field.value.as_u64() ?? 0 } else { 0u64 }
+        let value = if root > 0 { "$root" } else { field.value.as_str()? }
+        if !gate_ascii(value, true) || value.len() > 4096 || value != value.trim() ||
+            gitlab_secret(value) || value.ascii_lower_str().contains("bearer ") { return "" }
+        if name == "x-gitlab-unit-primitive" && value != "ai_gateway_model_provider_proxy" &&
+            value != "duo_agent_platform" { return "" }
+        if name == "x-gitlab-host-name" && !value.eq_ignore_ascii_case("gitlab.com") { return "" }
+        if name == "x-gitlab-authentication-type" && value != "oidc" { return "" }
+        if !value.is_empty() { lines.push("$name: $value\r\n") }
+        seen.push(move name)
+    }
+    if !c.at_end() || !seen.contains("x-gitlab-unit-primitive") ||
+        !seen.contains("x-gitlab-authentication-type") || lines.len() > 16384 { return "" }
+    lines
+}
+
+// The issuer, not a local JWT decoder, authenticates the user. Restrict
+// the wire format to a compact access JWT with three base64url segments.
+priv fn gitlab_jwt(token: str) -> bool {
+    if token.len() < 32 || token.len() > 12288 || gitlab_secret(token) { return false }
+    let parts = token.split(".")
+    if parts.len() != 3 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+        }
+    }
+    true
+}
+
+priv fn gitlab_delegated(a: Identity, now: u64) -> bool {
+    gitlab_bound(a) && now != 0 && a.expires > now && a.expires - now <= 86400 &&
+        gitlab_jwt(a.token) && !(gitlab_header_lines(a.gitlab_headers) ?? "").is_empty()
+}
+
+priv fn gitlab_exchange_request(a: Identity) -> GateCall {
+    if !gitlab_bound(a) { return GateCall { method: "", url: "", headers: "", body: "" } }
+    let pat = a.oauth_secret
+    GateCall {
+        method: "POST", url: GITLAB_ISSUER, body: "{}",
+        headers: "Accept: application/json\r\nPRIVATE-TOKEN: $pat\r\n"
+    }
+}
+
+priv fn gitlab_parse_grant(a: Identity, body: str, now: u64) -> Identity fails { std.json.Bad } {
+    let invalid = Identity { status: 502 }
+    if body.is_empty() || body.len() > 65536 || !gitlab_bound(a) { return invalid }
+    let c = std.json.Cursor.new(body)
+    if !(c.kind()? is .Object) { return invalid }
+    let seen = Vec.new<str>()
+    let next = a.clone()
+    while true {
+        let .Some(field) = c.next_field()? else { break }
+        let name = field.key_str()?
+        if seen.contains(name) { return invalid }
+        match name {
+            "token" => { next.token = field.value.as_str()? },
+            "expires_at" => { next.expires = field.value.as_u64()? },
+            "headers" => {
+                let end = c.offset()
+                let start = end - field.value.raw()?.len
+                next.gitlab_headers = body[start..end].clone()
+            },
+            _ => { return invalid }
+        }
+        seen.push(move name)
+    }
+    if !c.at_end() || seen.len() != 3 || !gitlab_delegated(next, now) || next.expires - now <= 90 {
+        return invalid
+    }
+    move next
+}
+
+priv fn gitlab_tokens(a: Identity, reply: HttpReply, now: u64) -> Identity {
+    // Error bodies and access headers can include account details. Only
+    // numeric statuses are ever surfaced to an incoming client or to the UI.
+    if reply.status != 201 || !reply.error.is_empty() {
+        let code = match reply.status {
+            401 | 402 | 403 | 404 | 422 | 429 | 503 => reply.status,
+            _ => 502
+        }
+        return Identity { status: code }
+    }
+    gitlab_parse_grant(a, reply.body, now) ?? Identity { status: 502 }
+}
+
+priv fn gitlab_refresh(a: Identity) -> Identity needs { GatewayWin, std.sys.Clock } {
+    let issue = gitlab_exchange_request(a)
+    if issue.url != GITLAB_ISSUER { return Identity { status: 403 } }
+    let reply = http_json(issue.method, issue.url, issue.headers, issue.body)
+    gitlab_tokens(a, reply, app_now())
+}
+
+priv fn gitlab_exchange_message(status: u64) -> str {
+    match status {
+        401 => "GitLab rejected the personal access token. Replace it in CarteLink.",
+        402 => "GitLab Duo requires eligible paid Premium or Ultimate access and available credits. Trial access cannot use the proxy.",
+        403 => "Check the GitLab Duo namespace and the Third Party Agent Direct Access Token Create permission.",
+        422 => "Select your default GitLab Duo group under Preferences > AI assistance in GitLab.",
+        429 => "GitLab Duo temporarily limited access. Wait before trying again.",
+        _ => "GitLab Duo did not issue usable access. Check your account and try again."
+    }
+}
+
+priv fn gitlab_upstream(route: EngineRoute, target: GateTarget) -> str {
+    if !gitlab_endpoint(route.preset, route.kind, route.base) || !route.oauth_project.is_empty() ||
+        !gitlab_jwt(route.token) || target.count || target.compact || target.wire == "embeddings" ||
+        route.model.is_empty() || gitlab_secret(route.model) { return "" }
+    let labels = gitlab_header_lines(route.gitlab_headers) ?? return ""
+    if labels.is_empty() { return "" }
+    let token = route.token
+    let result = "Authorization: Bearer $token\r\n"
+    if route.kind == "anthropic" { result.push("anthropic-version: 2023-06-01\r\n") }
+    result.push(labels)
+    result
+}

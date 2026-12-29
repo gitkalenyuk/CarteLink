@@ -54,6 +54,7 @@ fn desk_theme(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
 
 fn desk_account_kind(a: UiAccount) -> str {
     if a.oauth_kind == "azure-entra" { "Azure OpenAI · Microsoft Entra" }
+    else if a.oauth_kind == GITLAB_AUTH { if a.preset == "gitlab-messages" { "GitLab Duo · Messages" } else { "GitLab Duo · Responses" } }
     else if a.oauth_kind == "vertex-service" { "Vertex AI · JSON" }
     else if a.oauth_kind == "vertex" || a.kind == "vertex" { "Google Cloud · Vertex AI" }
     else if a.kind == "anthropic" { "Anthropic API" }
@@ -237,6 +238,7 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     v.row("maintenance", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         let browser = !a.oauth_kind.is_empty()
         let label = if a.oauth_kind == "vertex-service" { "Замінити JSON" }
+                    else if a.oauth_kind == GITLAB_AUTH { "Замінити токен" }
                     else if browser { "Увійти знову" } else if width < 525.0 { "Ключ і адреса" } else { "Змінити ключ або адресу" }
         desk_button(mut v, p, "renew", label, .Link, .Renew)
         desk_button(mut v, p, "grant", if a.private_only && !a.grant { "Створити ключ" } else { "Окремий ключ" },

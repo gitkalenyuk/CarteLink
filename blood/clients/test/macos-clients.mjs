@@ -13,9 +13,8 @@ import { close, listen, responsesFixture, sandboxCommand, seed } from './client-
 import { priorSecret } from './backup-vault.mjs'
 
 const { values } = parseArgs({ options: { cli: { type: 'string' } } })
-assert(process.platform === 'darwin', 'Use a disposable Mac runner and its temporary Keychain')
+await import('../../macos/isolated.mjs')
 assert(path.isAbsolute(values.cli ?? ''), 'Pass --cli /absolute/path/to/CarteLink')
-assert(path.isAbsolute(process.env.RUNNER_TEMP ?? ''), 'A physical RUNNER_TEMP is required')
 const exe = await realpath(values.cli)
 const scratch = await realpath(process.env.RUNNER_TEMP)
 const session = await mkdtemp(path.join(scratch, 'cartelink-macos-clients-'))

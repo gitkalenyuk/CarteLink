@@ -60,10 +60,21 @@ try {
     Invoke-CarteNode 'profile, grants and rollback' @('blood/test/profile.mjs')
     Invoke-CarteNode 'isolated Codex sign-in' @('blood/test/signin.mjs')
     Invoke-CarteNode 'Vertex AI service account' @('blood/test/vertex.mjs')
+    Invoke-CarteNode 'GitLab Duo isolated accounts and token replacement' @('blood/test/gitlab.mjs')
     Invoke-CarteNode 'import from v3' @('blood/clients/test/import-v3.mjs')
     Invoke-CarteNode 'gateway' @('blood/engine/test/wire-matrix.mjs')
+    Invoke-CarteNode 'large JSON and SSE, cancellation and redirects' @('blood/macos/engine/verify.mjs','--cli',(Join-Path $root 'target/blood/Release/CarteLink-CLI.exe'))
     if ($Sdk) {
         $sdkArgs = @('blood/engine/test/sdk/run.mjs', '--cli', (Join-Path $root 'target/blood/Release/CarteLink-CLI.exe'))
+        # A standalone Node runtime and the system npm installation may have different roots.
+        $nodeDir = Split-Path -Parent (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+        $npmCli = Join-Path $nodeDir 'node_modules/npm/bin/npm-cli.js'
+        if (!(Test-Path -LiteralPath $npmCli -PathType Leaf)) {
+            $npmDir = Split-Path -Parent (Get-Command npm.cmd -CommandType Application | Select-Object -First 1).Source
+            $npmCli = Join-Path $npmDir 'node_modules/npm/bin/npm-cli.js'
+        }
+        if (!(Test-Path -LiteralPath $npmCli -PathType Leaf)) { throw 'Install npm or pass --npm-cli to blood/engine/test/sdk/run.mjs.' }
+        $sdkArgs += @('--npm-cli',$npmCli)
         if ($Offline) { $sdkArgs += '--offline' }
         Invoke-CarteNode 'official OpenAI, Anthropic and Google SDKs' $sdkArgs
     }

@@ -20,7 +20,7 @@ fn desk_secret_event(move event: ui.InputEvent) -> ui.Reply<DeskMsg> {
 }
 
 priv fn desk_secret_field(s: Desk) -> bool {
-    s.page == .Key || (s.page == .AuthFields && identity_google(s.preset))
+    s.page == .Key || s.page == .GitLabToken || (s.page == .AuthFields && identity_google(s.preset))
 }
 
 fn desk_secret_append(mut s: Desk, value: str) {
@@ -65,6 +65,11 @@ fn desk_key_from_clipboard(mut s: Desk, value: str) {
 fn desk_identity(mut s: Desk) {
     if !identity_supported(s.preset) { return }
     if s.page != .Authorization && s.page != .AuthFields { return }
+    if gitlab_secret(s.key) || gitlab_secret(s.oauth_client) || gitlab_secret(s.oauth_project) || gitlab_secret(s.oauth_tenant) {
+        s.key = ""
+        desk_gitlab_public_field(mut s)
+        return
+    }
     if !s.renew && s.preset != "openrouter" && s.page != .AuthFields { return }
     desk_queue(mut s, "identity")
     s.job.args.push(s.preset.clone())
@@ -88,7 +93,7 @@ fn desk_identity(mut s: Desk) {
 }
 
 fn desk_optional_key(s: Desk) -> bool {
-    if !s.more_key.id.is_empty() { return false }
+    if s.page == .GitLabToken || !s.more_key.id.is_empty() { return false }
     if s.renew {
         let .Some(i) = desk_account_id(s.state, s.account) else { return false }
         return std.text.trim(s.base) == s.state.accounts[i].base
@@ -111,6 +116,7 @@ fn desk_public_models(s: Desk) -> bool {
 
 fn desk_draft_models(mut s: Desk) {
     if s.page != .Key || !s.job.cmd.is_empty() { return }
+    if !desk_gitlab_separate(mut s) { return }
     if !desk_more_key_check(mut s) { return }
     if s.base.trim().is_empty() { desk_alert(mut s, "Вкажіть адресу API.", true); return }
     let public_list = desk_public_models(s)
@@ -135,6 +141,7 @@ fn desk_draft_models(mut s: Desk) {
 
 fn desk_save_key(mut s: Desk) {
     if s.page != .Key { return }
+    if !desk_gitlab_separate(mut s) { return }
     if !desk_more_key_check(mut s) { return }
     if std.text.trim(s.name) == "" || std.text.trim(s.base) == "" || std.text.trim(s.model) == "" {
         desk_alert(mut s, "Вкажіть назву, адресу API та модель.", true)
@@ -157,6 +164,8 @@ fn desk_save_key(mut s: Desk) {
 }
 
 fn desk_run(mut s: Desk, cmd: str) {
+    if cmd == "gitlab" { desk_gitlab_save(mut s); return }
+    if (s.page == .GitLab || s.page == .GitLabToken) && cmd != "state" { return }
     if desk_codex_page(s.page) && cmd != "state" && cmd != "login" && cmd != "limits" && !cmd.starts_with("codex-") {
         return
     }
@@ -270,8 +279,10 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             if (s.page == .PickAccount || s.page == .Routes) && s.setup { desk_add(mut s, true) }
         }
         .MoreKey => desk_more_key_begin(mut s)
+        .GitLabProtocol(value) => desk_gitlab_switch(mut s, value)
         .Renew => {
             if desk_account_id(s.state, s.account) is .Some(i) {
+                if s.state.accounts[i].oauth_kind == GITLAB_AUTH { desk_go(mut s, .GitLab); return }
                 s.setup = false
                 s.more_key = DeskMoreKey {}
                 s.renew = true
@@ -334,15 +345,25 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
                 desk_go(mut s, .Account)
             }
         }
-        .Name(value) => s.name = move value
+        .Name(value) => {
+            if s.page == .GitLabToken { return }
+            if gitlab_secret(value) { s.name = ""; desk_gitlab_public_field(mut s); return }
+            s.name = move value
+        }
         .Base(value) => {
+            if s.page == .GitLab || s.page == .GitLabToken { return }
+            if gitlab_secret(value) { s.base = ""; s.key = ""; desk_gitlab_public_field(mut s); return }
             if !s.key.is_empty() && value.trim() != s.base.trim() {
                 s.key = ""
                 desk_alert(mut s, "Адресу змінено. Щоб не передати ключ іншому сервісу, введіть його знову.", true)
             }
             s.base = move value
         }
-        .Model(value) => s.model = move value
+        .Model(value) => {
+            if s.page == .GitLabToken { return }
+            if gitlab_secret(value) { s.model = ""; desk_gitlab_public_field(mut s); return }
+            s.model = move value
+        }
         .PickModel(value) => {
             if s.page == .KeyModels && s.key_models.contains(value) {
                 s.model = move value
@@ -368,7 +389,10 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
                 s.import_path = move value
             }
         }
-        .Search(value) => s.search = move value
+        .Search(value) => {
+            if gitlab_secret(value) { s.search = ""; desk_gitlab_public_field(mut s); return }
+            s.search = move value
+        }
         .SecretFocus(active) => s.typing_key = active
         .SecretText(text) => desk_secret_append(mut s, text)
         .SecretErase => {
@@ -445,6 +469,9 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     let limits = desk_limits_busy(s)
     let profile_models = desk_codex_discovering(s)
     if cmd == "login" && !reply.ok { s.codex.waiting = false }
+    if cmd == "gitlab" && gitlab_secret(reply.message) {
+        reply.message = if reply.ok { "Акаунт GitLab Duo збережено." } else { "Перевірте дані GitLab Duo." }
+    }
     if cmd == "vertex-preview" || cmd == "vertex-add" {
         if !desk_vertex_safe_note(reply.message) {
             reply.message = if reply.ok { "" } else { "Не вдалося перевірити дані сервісного акаунта." }
@@ -471,6 +498,11 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if cmd == "state" {
         if !reply.ok {
             desk_alert(mut s, reply.message, true)
+        } else if s.page == .GitLabToken && !desk_gitlab_target_ok(s) {
+            s.key = ""
+            s.typing_key = false
+            desk_back(mut s)
+            desk_alert(mut s, "Акаунт змінився. Перегляньте його ще раз.", true)
         } else if s.page == .VertexReview && !desk_vertex_ready(s) {
             desk_back(mut s)
             desk_alert(mut s, "Акаунт змінився. Перегляньте дані сервісного акаунта знову.", true)
@@ -558,6 +590,8 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         desk_home(mut s)
     } else if cmd == "test" {
         s.page = .Result
+    } else if cmd == "gitlab" {
+        desk_gitlab_saved(mut s)
     } else if cmd == "add-key" || cmd == "edit-key" {
         desk_after_add(mut s)
     } else if cmd == "login" || cmd == "identity" {

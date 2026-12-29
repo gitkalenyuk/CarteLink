@@ -176,6 +176,34 @@ priv fn public_codex(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs
     public_frame(mut win, mut s, .HelpDetail, "compact-codex-help")
 }
 
+// No token fixture or credential store. The GitLab exchange is never run.
+priv fn public_gitlab(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
+    let s = public_wizard(dark, art)
+    s.state.presets = app_catalog()
+    desk_update(mut s, .Go(.Providers))
+    desk_update(mut s, .Search("gitlab"))
+    if !public_frame(mut win, mut s, .Providers, "compact-gitlab-search") { return false }
+    desk_update(mut s, .Go(.GitLab))
+    if s.page != .GitLab || !public_frame(mut win, mut s, .GitLab, "compact-gitlab") { return false }
+    desk_update(mut s, .GitLabProtocol("messages"))
+    if s.preset != "gitlab-messages" || !public_frame(mut win, mut s, .GitLab, "compact-gitlab-messages") { return false }
+    desk_update(mut s, .Go(.GitLabToken))
+    if s.page != .GitLabToken || !public_frame(mut win, mut s, .GitLabToken, "compact-gitlab-token") { return false }
+    let edit = public_wizard(dark, art)
+    edit.state.model = "gpt-5.3-codex"
+    edit.state.accounts.push(UiAccount {
+        id: "team", name: "Команда", model: "gpt-5.3-codex", active: true, kind: "api", oauth_kind: GITLAB_AUTH,
+        preset: "gitlab-responses", base: GITLAB_RESPONSES
+    })
+    desk_update(mut edit, .Account("team"))
+    desk_update(mut edit, .Renew)
+    if !edit.renew || !public_frame(mut win, mut edit, .GitLab, "compact-gitlab-replace") { return false }
+    desk_update(mut edit, .Back)
+    desk_update(mut edit, .Go(.Change))
+    if !desk_gitlab_model(edit) || !public_frame(mut win, mut edit, .Change, "compact-gitlab-model") { return false }
+    true
+}
+
 priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !win.is_open() { return 12 }
@@ -183,6 +211,7 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     let art = desk_assets(mut win)
     defer desk_release(mut win, art)
     if art.portal.is_none() || art.account.is_none() || art.backup.is_none() || art.ready.is_none() { return 13 }
+    if !public_gitlab(mut win, dark, art) { return 98 }
     let s = public_wizard(dark, art)
     s.state.presets = app_catalog()
     s.state.clients[0].found = false

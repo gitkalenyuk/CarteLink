@@ -5,6 +5,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
     match cmd {
         "state" => app_ok(""),
         "add-key" | "edit-key" => app_key_change(mut p, args, cmd == "edit-key"),
+        "gitlab" => gitlab_account(mut p, args),
         "daily-limit" => app_daily_limit(mut p, args, now),
         "activity" => app_activity_change(mut p, args),
         "login" => login_begin(mut p, args, now),
@@ -19,7 +20,12 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
             if args.len() != 2 { return app_bad_args() }
             migration_apply(mut p, args[0], args[1])
         },
-        "identity" => identity_begin(mut p, args, now),
+        "identity" => {
+            for value in args {
+                if gitlab_secret(value) { return app_error(gitlab_pat_issue()) }
+            }
+            identity_begin(mut p, args, now)
+        },
         "portal" => identity_portal(args),
         "manual" => {
             if args.len() != 1 || !client_manual_ids().contains(args[0]) { return app_bad_args() }
@@ -115,7 +121,7 @@ priv fn app_locked_with(cmd: str, args: Vec<str>, generation: str, ctx: ClientCo
     let active_before = read.config.active
     let result = app_apply(mut read.config, cmd, args, now, ctx)
     if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" ||
-       cmd == "edit-key" || cmd == "model" || cmd == "policy" || cmd == "identity" ||
+        cmd == "edit-key" || cmd == "gitlab" || cmd == "model" || cmd == "policy" || cmd == "identity" ||
        cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "rotate-key" || cmd == "stop" || cmd == "scope") {
         app_forget_test(mut read.config)
     }

@@ -31,7 +31,7 @@ fn desk_header(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
         v.space()
         if desk_settings_page(s.page) {
             desk_button(mut v, p, "close", "Готово", .Normal, .Home)
-        } else if s.page != .Waiting && s.page != .Key && s.page != .KeyModels && s.page != .AuthFields && s.page != .Notice &&
+        } else if s.page != .Waiting && s.page != .Key && s.page != .KeyModels && s.page != .AuthFields && s.page != .GitLab && s.page != .GitLabToken && s.page != .Notice &&
                   s.page != .VertexFile && s.page != .VertexReview && s.page != .CodexLogin &&
                   s.page != .CodexLaunch && s.page != .CodexLogout {
             desk_top_action(mut v, p, "theme", .Screen, desk_theme_label(s.state.theme), .Go(.Theme))
@@ -48,6 +48,7 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "pick-vertex" { "Виберіть JSON сервісного акаунта…" }
     else if cmd == "vertex-preview" { "Перевіряю JSON на цьому комп’ютері…" }
     else if cmd == "vertex-add" { "Зберігаю дані сервісного акаунта…" }
+    else if cmd == "gitlab" { "Зберігаю акаунт GitLab Duo на цьому комп’ютері…" }
     else if cmd == "import-preview" { "Перевіряю попередні налаштування…" }
     else if cmd == "import" { "Зберігаю вимкнені акаунти…" }
     else if cmd == "discover" || cmd == "discover-for" || cmd == "draft-models" { "Запитую список моделей…" }
@@ -186,7 +187,7 @@ fn desk_draw(s: Desk, mut v: ui.View<DeskMsg>) {
     v.key(.Escape, ui.Mods {}, .Back)
     v.key(.PageDown, ui.Mods {}, .Scroll(true))
     v.key(.PageUp, ui.Mods {}, .Scroll(false))
-    if s.page != .Waiting && s.page != .AuthFields && s.page != .Key && s.page != .KeyModels && s.page != .Notice && s.page != .HelpDetail &&
+        if s.page != .Waiting && s.page != .AuthFields && s.page != .GitLab && s.page != .GitLabToken && s.page != .Key && s.page != .KeyModels && s.page != .Notice && s.page != .HelpDetail &&
        s.page != .VertexFile && s.page != .VertexReview && s.page != .CodexLogin &&
        s.page != .CodexLaunch && s.page != .CodexLogout {
         v.key(.F { n: 1 }, ui.Mods {}, .Go(.Help))

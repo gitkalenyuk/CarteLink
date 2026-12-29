@@ -1,0 +1,52 @@
+namespace cartelink
+
+// Platform-independent, synthetic data and input events for headless tests.
+priv fn desk_test_state() -> UiState {
+    let state = UiState {}
+    state.clients.push(ClientInfo { id: "codex", found: true })
+    state.clients.push(ClientInfo { id: "opencode", found: true })
+    state.clients.push(ClientInfo { id: "gemini" })
+    state.presets.push(UiPreset { id: "office", name: "Офіс", base: "https://example.invalid/v1", model: "example" })
+    state.presets.push(UiPreset { id: "lab", name: "Lab", base: "http://127.0.0.1:8800/v1", model: "local" })
+    move state
+}
+
+priv fn desk_test_connected() -> UiState {
+    let state = desk_test_state()
+    state.running = true
+    state.model = "example"
+    state.clients[0].connected = true
+    state.clients[0].backup = true
+    state.accounts.push(UiAccount {
+        id: "one", name: "Робочий", enabled: true, active: true, kind: "api", model: "example",
+        preset: "openai", base: "https://example.invalid/v1"
+    })
+    state.accounts.push(UiAccount {
+        id: "two", name: "Офіс", kind: "api", preset: "office", base: "https://example.invalid/v1", model: "example"
+    })
+    move state
+}
+
+priv fn desk_test_body(page: DeskPage) -> ui.Id {
+    ui.Id.root().child("app").child("split").child("flow-${page}").child("content")
+}
+
+priv fn desk_test_click(mut scene: ui.Scene<DeskMsg>, mut s: Desk, id: ui.Id) -> bool {
+    let .Some(box) = scene.rect_of(id) else { return false }
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    scene.input_with(mut s, .Down { x, y }, desk_draw, desk_on)
+    scene.input_with(mut s, .Up { x, y }, desk_draw, desk_on)
+    true
+}
+
+priv fn desk_test_tab_enter(mut scene: ui.Scene<DeskMsg>, mut s: Desk, target: ui.Id) -> bool {
+    for _i in 0..28 {
+        scene.input_with(mut s, .Key { key: .Tab }, desk_draw, desk_on)
+        if scene.focused() == target && scene.focus_visible() {
+            scene.input_with(mut s, .Key { key: .Enter }, desk_draw, desk_on)
+            return true
+        }
+    }
+    false
+}

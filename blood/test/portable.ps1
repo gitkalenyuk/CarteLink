@@ -21,7 +21,7 @@ if ($hashes.Count -ne 3) { throw 'Incomplete checksums' }
 $zip = Join-Path $Source $products[2]
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
-    $expected = @('CarteLink.exe','CarteLink-CLI.exe','START-HERE.txt','usage.md','clients.md','providers.md','signin.md','engine.md',
+    $expected = @('CarteLink.exe','CarteLink-CLI.exe','START-HERE.txt','usage.md','clients.md','providers.md','gitlab.md','signin.md','engine.md',
         'licenses/Blood.txt','licenses/CarteLink.txt','licenses/THIRD-PARTY-NOTICES.md','licenses/UNICODE-LICENSE.txt')
     $diff = @(Compare-Object -ReferenceObject $expected -DifferenceObject @($archive.Entries.FullName) -CaseSensitive)
     if ($diff.Count -ne 0) { throw "Unexpected content in archive $($diff.InputObject -join ', ')" }
@@ -138,7 +138,7 @@ try {
         $reply = $data.GetAwaiter().GetResult() | ConvertFrom-Json
         if (!$reply.ok -or $reply.snapshot.running -or $reply.snapshot.accounts.Count -ne 0) { throw 'Unexpected fresh profile state' }
         $catalog = $reply.snapshot.presets
-        if ($catalog.Count -lt 80 -or @($catalog.id | Sort-Object -Unique).Count -ne $catalog.Count) { throw 'Incomplete catalog' }
+        if ($catalog.Count -lt 100 -or @($catalog.id | Sort-Object -Unique).Count -ne $catalog.Count) { throw 'Incomplete catalog' }
         if (!(Test-Path -LiteralPath (Join-Path $profileDir 'profile.dat'))) { throw 'Isolated profile missing' }
     } finally { $child.Dispose() }
     Write-Host "PASS portable Windows x64 • 3 checksums • $($expected.Count) entries • manifest, icons and native imports • $($catalog.Count) API options • isolated CLI in Unicode path"

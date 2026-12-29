@@ -4,7 +4,7 @@ namespace cartelink
 // replies change the connection, account, model and server state shown to users.
 @derive(Copy, Eq, Show)
 enum DeskPage {
-    Programs, Login, Providers, Authorization, AuthFields, VertexFile, VertexReview, Key, KeyModels, Waiting, Preview, Changes, Ready,
+    Programs, Login, Providers, Authorization, AuthFields, GitLab, GitLabToken, VertexFile, VertexReview, Key, KeyModels, Waiting, Preview, Changes, Ready,
     CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
     Routes, RouteGrant,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, Grant, Revoke, Delete, Policy, Activity, Clients, Client, Manual, Guide,
@@ -55,6 +55,7 @@ struct Desk {
     import_revision: str = ""
     import_detail: str = ""
     vertex: DeskVertex = DeskVertex {}
+    gitlab: DeskGitLab = DeskGitLab {}
 
     account: str = ""
     codex: DeskCodex = DeskCodex {}
@@ -105,6 +106,7 @@ enum DeskMsg {
     AddForSetup
     MoreKey
     Renew
+    GitLabProtocol(str)
     SelectPreset(str)
     Authorization(str)
     Browser(bool)
@@ -233,7 +235,7 @@ fn desk_active_id(state: UiState) -> str {
 fn desk_can_discover(state: UiState) -> bool {
     let .Some(i) = desk_active(state) else { return false }
     let a = state.accounts[i]
-    a.oauth_kind != "azure-entra" && !a.id.is_empty() && !a.kind.is_empty() && !a.base.is_empty()
+    a.oauth_kind != "azure-entra" && a.oauth_kind != GITLAB_AUTH && !a.id.is_empty() && !a.kind.is_empty() && !a.base.is_empty()
 }
 
 fn desk_limits_busy(s: Desk) -> bool {
@@ -318,6 +320,7 @@ fn desk_home(mut s: Desk) {
     desk_clear_import(mut s)
     s.codex = DeskCodex {}
     s.vertex = DeskVertex {}
+    s.gitlab = DeskGitLab {}
     s.back.clear()
     s.client = ""
     s.binding = DeskBinding {}
@@ -342,6 +345,10 @@ fn desk_home(mut s: Desk) {
 
 fn desk_go(mut s: Desk, to: DeskPage) {
     if s.page == to { return }
+    if to == .GitLab && !desk_gitlab_begin(mut s) { return }
+    if to == .GitLabToken && (s.page != .GitLab || !desk_gitlab_validate(mut s)) { return }
+    if (s.page == .GitLab || s.page == .GitLabToken) && to != .Notice && to != .GitLabToken { return }
+    if to == .Models && desk_gitlab_model(s) { return }
     if to == .KeyModels && (s.page != .Key || s.key_models.is_empty()) { return }
     if s.page == .KeyModels && to != .Notice { return }
     if !desk_codex_transition(mut s, to) { return }
@@ -367,7 +374,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
         s.notice = desk_footer_text(s)
         s.problem = !s.state.error.is_empty() || (s.page == .Models && !desk_discovery_ok(s))
     }
-    if s.page == .Key || s.page == .AuthFields {
+    if s.page == .Key || s.page == .AuthFields || s.page == .GitLabToken {
         if to != .Notice && to != .KeyModels { s.key = ""; s.key_models.clear() }
         s.typing_key = false
     }
@@ -385,7 +392,8 @@ fn desk_back(mut s: Desk) {
     if s.page == .Activity && !s.logging_choice.is_empty() { s.logging_choice = ""; return }
     if s.page == .KeyModels { s.key_models.clear(); s.search = ""; s.notice = ""; s.problem = false }
     if s.page == .Key && !s.more_key.id.is_empty() { desk_more_key_cancel(mut s) }
-    if s.page == .Key || s.page == .AuthFields { s.key = ""; s.key_models.clear(); s.typing_key = false }
+    if s.page == .GitLab { desk_gitlab_clear(mut s) }
+    if s.page == .Key || s.page == .AuthFields || s.page == .GitLabToken { s.key = ""; s.key_models.clear(); s.typing_key = false }
     if s.page == .Ready { desk_home(mut s); return }
     if s.page == .Notice { s.notice = ""; s.problem = false }
     if s.page == .Waiting && s.state.signing_in { return }
@@ -430,6 +438,7 @@ fn desk_preview(mut s: Desk) {
 
 fn desk_add(mut s: Desk, for_setup: bool) {
     s.vertex = DeskVertex {}
+    s.gitlab = DeskGitLab {}
     s.more_key = DeskMoreKey {}
     s.setup = for_setup
     s.renew = false
@@ -441,6 +450,7 @@ fn desk_add(mut s: Desk, for_setup: bool) {
 }
 
 fn desk_choose_preset(mut s: Desk, id: str) {
+    if gitlab_preset(id) || id == GITLAB_AUTH || s.page == .GitLab || s.page == .GitLabToken { return }
     desk_go(mut s, .Key)
     s.more_key = DeskMoreKey {}
     s.renew = false

@@ -20,6 +20,7 @@ priv fn console_usage() -> str {
     text.push("  draft-models <base> <preset> [account-id]    (API key via stdin)\n")
     text.push("  add-key <name> <base> <model> [preset]       (API key via stdin)\n")
     text.push("  edit-key <id> <name> <base> <model> [preset] (new key via stdin)\n")
+    text.push("  gitlab <name> <model> <responses|messages> [account-id] (fine-grained PAT via stdin)\n")
     text.push("  import-preview <absolute-path>  |  import <absolute-path> <revision>\n")
     text.push("  vertex-preview <absolute-json> [id] | vertex-add <absolute-json> <revision> [id]\n")
     text.push("  choose <id> | toggle <id> | move <id> <up|down> | delete <id>\n")
@@ -54,6 +55,18 @@ priv fn app_cli_args(argv: Vec<str>) -> UiReply
             let secret = input.to_str() ?? return app_bad_args()
             args.push(secret.trim())
         } else if args.len() > 3 { return app_bad_args() }
+    }
+    if cmd == "gitlab" {
+        if (args.len() != 3 && args.len() != 4) || std.sys.Stdio.is_tty(0) {
+            return app_error("Передайте особистий токен GitLab лише через стандартний ввід.")
+        }
+        for value in args {
+            if gitlab_secret(value) { return app_error("Токен GitLab не можна передавати в аргументах команди.") }
+        }
+        let input = std.sys.Stdio.read_all_bytes(516) ?? return app_bad_args()
+        defer input.zeroize()
+        let pat = input.to_str() ?? return app_bad_args()
+        args.insert(3, pat.trim()) ?? return app_bad_args()
     }
     if cmd == "add-key" || cmd == "edit-key" || cmd == "draft-models" {
         let n: u64 = if cmd == "draft-models" { 2 } else if cmd == "add-key" { 3 } else { 4 }

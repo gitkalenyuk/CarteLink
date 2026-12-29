@@ -18,12 +18,12 @@ priv fn app_plain(data: [u8], allow_space: bool, ascii_only: bool) -> bool {
 }
 
 priv fn app_name_valid(s: str) -> bool {
-    !s.is_empty() && s.len() <= 240 && app_plain(s, true, false)
+    !s.is_empty() && s.len() <= 240 && app_plain(s, true, false) && !gitlab_secret(s)
 }
 
 priv fn app_model_valid(s: str) -> bool {
     if s.is_empty() || s.len() > 320 || !app_plain(s, false, false) || route_alias(s) { return false }
-    !s.contains("?") && !s.contains("#") && !s.contains("\\") && !s.contains("..")
+    !s.contains("?") && !s.contains("#") && !s.contains("\\") && !s.contains("..") && !gitlab_secret(s)
 }
 
 priv fn app_endpoint(raw: str) -> str {
@@ -86,6 +86,10 @@ priv fn app_key_target(p: Profile, mut draft: Identity, index: u64) -> str {
     }
     draft.base = app_endpoint(draft.base)
     draft.token = draft.token.trim()
+    if gitlab_secret(draft.token) || gitlab_secret(draft.base) || gitlab_host(draft.base) ||
+        gitlab_preset(draft.preset) || gitlab_secret(draft.name) || gitlab_secret(draft.model) {
+        return gitlab_pat_issue()
+    }
     if draft.preset.is_empty() && edit { draft.preset = p.accounts[index].preset.clone() }
     if draft.preset.is_empty() { draft.preset = if draft.base == "https://api.openai.com/v1" { "openai" } else { "custom" } }
     let provider = app_preset(draft.preset)
@@ -101,6 +105,7 @@ priv fn app_key_target(p: Profile, mut draft: Identity, index: u64) -> str {
         }
         draft.token = p.accounts[index].token.clone()
     }
+    if gitlab_secret(draft.token) { return gitlab_pat_issue() }
     if !app_plain(draft.token, false, true) || draft.token.len() > 16384 || app_key_local(p, draft.token) {
         return "Перевірте ключ провайдера. Локальний ключ CarteLink сюди не підходить."
     }
@@ -223,6 +228,9 @@ priv fn app_set_model(mut p: Profile, id: str, value: str) -> UiReply {
     if p.accounts[index].oauth_kind == "azure-entra" && !entra_deployment(model) {
         return app_error("Укажіть назву розгортання моделі в Azure.")
     }
+    if p.accounts[index].oauth_kind == GITLAB_AUTH && !gate_model_safe(model, p.accounts[index]) {
+        return app_error("Перевірте ідентифікатор моделі GitLab Duo.")
+    }
     if model != p.accounts[index].model {
         p.accounts[index].revision += 1
         p.accounts[index].status = 0
@@ -253,7 +261,8 @@ priv fn app_preference(mut p: Profile, cmd: str, value: str) -> UiReply {
             if n < 1024 || n > 65535 { return app_error("Виберіть порт від 1024 до 65535.") }
             if p.active { return app_error("Спершу зупиніть локальний сервер.") }
             for a in p.accounts {
-                if !app_endpoint_issue(a.base, n.to_u16(), !a.token.is_empty() || a.oauth_kind == "vertex-service").is_empty() {
+                if !app_endpoint_issue(a.base, n.to_u16(), !a.token.is_empty() || a.oauth_kind == "vertex-service" ||
+                    a.oauth_kind == GITLAB_AUTH).is_empty() {
                     return app_error("Цей порт уже використовує локальний провайдер.")
                 }
             }

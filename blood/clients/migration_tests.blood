@@ -1,5 +1,22 @@
 namespace cartelink
 
+test "migration never turns GitLab access tokens into generic provider keys" {
+    let profile = Profile {}
+    let source = r#"{"schema":3,"apiKey":"cl-test","providers":[{"baseUrl":"https://fixture.invalid/v1","keys":["glpat-fixture"],"models":["test-model"]}]}"#
+    let only = migration_build(profile, migration_json(source)?)
+    assert only.rows.is_empty() && only.error.contains("GitLab Duo")
+    let both = std.text.replace(source, "[\"glpat-", "[\"ordinary-api-key\",\"glpat-")
+    let mixed = migration_build(profile, migration_json(both)?)
+    assert mixed.rows.len() == 1 && mixed.rows[0].token == "ordinary-api-key"
+    assert mixed.detail.contains("GitLab Duo") && !mixed.detail.contains("glpat-")
+    assert !migration_safe_token("prefix-glpat-test")
+    for location in [GITLAB_RESPONSES, GITLAB_MESSAGES, "https://fixture.invalid/glpat-test/v1"] {
+        let candidate = std.text.replace(both, "https://fixture.invalid/v1", location)
+        let ignored = migration_build(profile, migration_json(candidate)?)
+        assert ignored.rows.is_empty() && ignored.error.contains("GitLab Duo")
+    }
+}
+
 test "migration never copies existing or other source keys into account metadata" {
     let src = MigrationSource {}
     let keys = Vec.new<str>()

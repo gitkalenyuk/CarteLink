@@ -35,7 +35,8 @@ for (const part of ['core', 'clients', 'shared', 'identity', 'desktop', 'engine'
     if (!entry.isFile() || !file.endsWith('.blood') || file === 'package.blood') continue
     if (windows.has(part + '/' + file) || (part !== 'clients' && file.startsWith('windows_'))) continue
     if (file.endsWith('_tests.blood') && !part.startsWith('macos/') &&
-        !['entra_tests.blood', 'macos_paths_tests.blood', 'client_tests.blood', 'usage_tests.blood'].includes(file)) continue
+        !['entra_tests.blood', 'macos_paths_tests.blood', 'client_tests.blood', 'usage_tests.blood',
+          'gitlab_tests.blood', 'desktop_fixtures_tests.blood', 'desktop_gitlab_tests.blood'].includes(file)) continue
     include(folder, file)
   }
 }

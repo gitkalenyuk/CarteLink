@@ -11,6 +11,7 @@
 | Ключ Anthropic | **Anthropic · Messages**. Для сумісного з OpenAI інтерфейсу є окремий варіант |
 | Ключ Google Gemini | **Google Gemini · API** для generateContent або сумісний із OpenAI варіант |
 | Власний Google OAuth-клієнт | Вхід через браузер. **Google Gemini** звертається до Gemini API. **Google Cloud · Vertex AI** використовує глобальний endpoint вибраного проєкту |
+| Платний доступ GitLab Duo | Через **Ключ API** знайдіть **GitLab Duo** й відкрийте [підключення з вузьким дозволом](gitlab.md). Не вставляйте персональний токен у форму звичайного ключа API |
 | Ресурс Azure OpenAI | **Вхід у браузері → Azure OpenAI** для [Microsoft Entra ID](../identity/README.md#azure-openai-через-microsoft-entra-id). З ключем API виберіть **Azure OpenAI · Responses** або сумісний Chat. В обох випадках вкажіть назву розгортання з вашого ресурсу |
 | Ключ Amazon Bedrock | Для нового підключення через Responses виберіть **Amazon Bedrock Runtime**. **Mantle** має окремі налаштування для Chat і Responses. Замініть регіон відповідно до вашого ключа |
 | Ключ Ollama для хмарних моделей | Виберіть **Ollama Cloud** з потрібним форматом запитів. Локальний сервер не потрібен |

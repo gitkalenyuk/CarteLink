@@ -1,0 +1,273 @@
+namespace cartelink
+
+// Synthetic values only. Nothing here opens a portal, reads the clipboard,
+// persists a profile, launches a client or makes a network request.
+priv fn desk_gitlab_fake() -> str {
+    let prefix = "glpat-"
+    "$prefix.fixture-for-desk-only"
+}
+
+priv fn desk_gitlab_fixture() -> UiState {
+    let state = desk_test_connected()
+    state.model = "gpt-5.3-codex"
+    state.accounts[0] = UiAccount {
+        id: "one", name: "GitLab Duo", model: "gpt-5.3-codex", kind: "api", active: true,
+        preset: "gitlab-responses", oauth_kind: GITLAB_AUTH, base: GITLAB_RESPONSES,
+        grant: true, daily_limit: 30
+    }
+    move state
+}
+
+test "desktop GitLab compact keyboard selects a protocol and enters a protected token only on the next step" {
+    let s = Desk { state: desk_test_state(), setup: true, client: "codex" }
+    desk_update(mut s, .Go(.Providers))
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let catalog = desk_test_body(.Providers)
+    assert desk_test_click(mut scene, mut s, catalog.child("filter"))
+    scene.input_with(mut s, .Commit { text: "GitLAB" }, desk_draw, desk_on)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(catalog.child("providers").child("lab")) is .None
+    assert desk_test_tab_enter(mut scene, mut s, catalog.child("providers").child("gitlab-duo"))
+    assert s.page == .GitLab && s.name == "GitLab Duo" && s.model == "gpt-5.3-codex"
+    assert s.setup && !s.renew && s.base == GITLAB_RESPONSES && s.job.cmd.is_empty()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let form = desk_test_body(.GitLab)
+    assert scene.rect_of(form.child("fields").child("base")) is .None
+    assert desk_test_tab_enter(mut scene, mut s, form.child("fields").child("protocol").child("messages"))
+    assert s.preset == "gitlab-messages" && s.model == "claude-sonnet-5-5" && s.base == GITLAB_MESSAGES
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let next = form.child("actions").child("next")
+    let .Some(box) = scene.rect_of(next) else { assert false; return }
+    assert box.y + box.h < 438.0
+    assert desk_test_tab_enter(mut scene, mut s, next)
+    assert s.page == .GitLabToken && s.key.is_empty() && s.job.cmd.is_empty()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let secret = desk_test_body(.GitLabToken)
+    assert scene.rect_of(secret.child("access").child("permission")) is .Some(_)
+    assert desk_test_tab_enter(mut scene, mut s, secret.child("title").child("portal"))
+    assert s.job.cmd == "portal" && s.job.args.len() == 1 && s.job.args[0] == "gitlab-token"
+    s.job = DeskJob {}
+    let masked = secret.child("secret").child("masked")
+    assert desk_test_tab_enter(mut scene, mut s, masked)
+    assert scene.focused() == masked
+    scene.input_with(mut s, .Commit { text: "test" }, desk_draw, desk_on)
+    scene.input_with(mut s, .Key { key: .Backspace }, desk_draw, desk_on)
+    assert s.key == "tes"
+    scene.input_with(mut s, .Key { key: .Delete }, desk_draw, desk_on)
+    assert s.key.is_empty()
+    scene.input_with(mut s, .Key { key: .Char { ch: 118 }, mods: ui.Mods { cmd: true } }, desk_draw, desk_on)
+    assert s.job.cmd == "paste"
+    s.job = DeskJob {}
+    scene.input_with(mut s, .Commit { text: desk_gitlab_fake() }, desk_draw, desk_on)
+    assert s.key == desk_gitlab_fake() && !gitlab_secret(s.notice)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let save = secret.child("actions").child("save")
+    let .Some(button) = scene.rect_of(save) else { assert false; return }
+    assert button.y + button.h < 438.0
+    assert desk_test_tab_enter(mut scene, mut s, save)
+    assert s.job.cmd == "gitlab" && s.job.args.len() == 4 && !desk_on_window(s.job.cmd)
+    assert s.job.args[0] == "GitLab Duo" && s.job.args[1] == "claude-sonnet-5-5"
+    assert s.job.args[2] == "messages" && s.job.args[3] == desk_gitlab_fake()
+    assert s.key.is_empty() && s.state.accounts.is_empty()
+    s.job = DeskJob {}
+    let reply = desk_gitlab_fixture()
+    reply.clients[0].connected = false
+    reply.accounts[0].kind = "anthropic"
+    reply.accounts[0].model = "claude-sonnet-5-5"
+    reply.accounts[0].preset = "gitlab-messages"
+    reply.accounts[0].base = GITLAB_MESSAGES
+    desk_reply(mut s, "gitlab", UiReply { ok: true, snapshot: move reply })
+    assert s.job.cmd == "preview" && s.job.args.len() == 1 && s.job.args[0] == "codex"
+    assert s.key.is_empty() && s.gitlab.protocol.is_empty() && desk_account_kind(s.state.accounts[0]) == "GitLab Duo · Messages"
+}
+
+test "desktop GitLab guards the API endpoint and blocks accidental token submission in generic forms" {
+    let s = Desk { state: desk_test_state(), page: .Providers }
+    desk_update(mut s, .Go(.GitLabToken))
+    desk_update(mut s, .Run("gitlab"))
+    desk_update(mut s, .SelectPreset("gitlab-responses"))
+    assert s.page == .Providers && s.job.cmd.is_empty()
+    desk_update(mut s, .SelectPreset("office"))
+    desk_key_from_clipboard(mut s, desk_gitlab_fake())
+    desk_update(mut s, .DraftModels)
+    assert s.job.cmd.is_empty() && s.key.is_empty() && s.problem && !gitlab_secret(s.notice)
+    desk_update(mut s, .SecretText(desk_gitlab_fake()))
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd.is_empty() && s.key.is_empty() && !gitlab_secret(s.notice)
+    desk_update(mut s, .Base(GITLAB_RESPONSES))
+    desk_update(mut s, .SecretText("opaque"))
+    desk_update(mut s, .DraftModels)
+    assert s.job.cmd.is_empty() && s.key.is_empty() && !gitlab_secret(s.notice)
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Authorization("vertex"))
+    desk_update(mut s, .Go(.AuthFields))
+    desk_update(mut s, .SecretText(desk_gitlab_fake()))
+    desk_update(mut s, .Run("identity"))
+    assert s.job.cmd.is_empty() && s.key.is_empty() && s.problem
+}
+
+test "desktop GitLab keeps manual models and clears credentials on correction or cancellation" {
+    let s = Desk { state: desk_gitlab_fixture(), page: .Providers, client: "claude", setup: true }
+    desk_update(mut s, .Go(.GitLab))
+    assert s.name == "GitLab Duo 2" && s.gitlab.protocol == "messages" && s.key.is_empty()
+    desk_update(mut s, .SecretText("other"))
+    desk_update(mut s, .Run("gitlab"))
+    desk_update(mut s, .Run("discover"))
+    desk_update(mut s, .DraftModels)
+    assert s.key.is_empty() && s.job.cmd.is_empty()
+    desk_update(mut s, .Name(desk_gitlab_fake()))
+    desk_update(mut s, .Model(desk_gitlab_fake()))
+    desk_update(mut s, .Go(.GitLabToken))
+    assert s.page == .GitLab && s.name.is_empty() && s.model.is_empty() && s.problem
+    desk_update(mut s, .Name(" Офіс "))
+    desk_update(mut s, .Model("https://example.invalid"))
+    desk_update(mut s, .Go(.GitLabToken))
+    assert s.page == .GitLab && s.problem && !gitlab_secret(s.notice)
+    desk_update(mut s, .Model("my-team-model"))
+    desk_update(mut s, .GitLabProtocol("responses"))
+    desk_update(mut s, .GitLabProtocol("invalid"))
+    desk_update(mut s, .Base("https://example.invalid"))
+    assert s.model == "my-team-model" && s.base == GITLAB_RESPONSES
+    desk_update(mut s, .Go(.GitLabToken))
+    desk_update(mut s, .GitLabProtocol("messages"))
+    desk_update(mut s, .Model("different"))
+    desk_update(mut s, .Run("gitlab"))
+    assert s.problem && s.page == .GitLabToken && s.model == "my-team-model"
+    desk_update(mut s, .SecretText("not-a-token"))
+    desk_update(mut s, .Run("gitlab"))
+    assert s.problem && !gitlab_secret(s.notice) && s.job.cmd.is_empty()
+    desk_update(mut s, .ClearKey)
+    desk_update(mut s, .SecretText(desk_gitlab_fake()))
+    desk_update(mut s, .SaveKey)
+    desk_update(mut s, .Run("identity"))
+    desk_update(mut s, .DraftModels)
+    desk_update(mut s, .Run("discover-for"))
+    assert s.job.cmd.is_empty() && s.key == desk_gitlab_fake()
+    desk_update(mut s, .Back)
+    assert s.page == .GitLab && s.key.is_empty() && s.model == "my-team-model" && !s.typing_key
+    desk_update(mut s, .Go(.GitLabToken))
+    desk_update(mut s, .SecretText(desk_gitlab_fake()))
+    desk_update(mut s, .Tab(.Accounts))
+    assert s.page == .Accounts && s.key.is_empty() && s.gitlab.protocol.is_empty() && s.job.cmd.is_empty()
+}
+
+test "desktop GitLab token replacement keeps the same protocol and account bindings without loading a token" {
+    let s = Desk { state: desk_gitlab_fixture(), page: .Accounts }
+    s.state.accounts[0].enabled = false
+    s.state.accounts[0].active = false
+    s.state.accounts[0].private_only = true
+    desk_update(mut s, .Account("one"))
+    assert desk_account_kind(s.state.accounts[0]) == "GitLab Duo · Responses"
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let body = desk_scroller(s)
+    assert scene.rect_of(body.child("stats").child("summary").child("more-key")) is .None
+    assert desk_test_tab_enter(mut scene, mut s, body.child("maintenance").child("renew"))
+    assert s.page == .GitLab && s.name == "GitLab Duo" && s.model == "gpt-5.3-codex"
+    assert s.renew && s.gitlab.target == "one" && s.key.is_empty() && !s.setup
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let form = desk_test_body(.GitLab)
+    assert scene.rect_of(form.child("fields").child("protocol")) is .None
+    desk_update(mut s, .GitLabProtocol("messages"))
+    assert s.gitlab.protocol == "responses"
+    desk_update(mut s, .Name(" Команда "))
+    desk_update(mut s, .Model(" allowed-model "))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, form.child("actions").child("next"))
+    assert s.page == .GitLabToken && !desk_optional_key(s) && s.key.is_empty()
+    desk_update(mut s, .Run("gitlab"))
+    assert s.job.cmd.is_empty() && s.problem
+    desk_key_from_clipboard(mut s, desk_gitlab_fake())
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let save = desk_test_body(.GitLabToken).child("actions").child("save")
+    let .Some(box) = scene.rect_of(save) else { assert false; return }
+    assert box.y + box.h < 438.0
+    assert desk_test_tab_enter(mut scene, mut s, save)
+    assert s.job.cmd == "gitlab" && s.job.args.len() == 5 && s.key.is_empty()
+    assert s.job.args[0] == "Команда" && s.job.args[1] == "allowed-model" && s.job.args[2] == "responses"
+    assert s.job.args[3] == desk_gitlab_fake() && s.job.args[4] == "one"
+    s.job = DeskJob {}
+    let saved = s.state.clone()
+    saved.accounts[0].name = "Команда"
+    saved.accounts[0].model = "allowed-model"
+    desk_reply(mut s, "gitlab", UiReply { ok: true, snapshot: move saved })
+    assert s.page == .Account && s.account == "one" && s.name == "Команда"
+    assert !s.renew && s.key.is_empty() && s.gitlab.target.is_empty() && s.job.cmd.is_empty()
+    assert s.state.accounts[0].grant && s.state.accounts[0].private_only && !s.state.accounts[0].enabled
+    assert s.state.accounts[0].daily_limit == 30
+}
+
+test "desktop GitLab replacement cannot silently target an edited or missing account and rejects leaked errors" {
+    let s = Desk { state: desk_gitlab_fixture(), page: .Accounts }
+    desk_update(mut s, .Account("one"))
+    desk_update(mut s, .Renew)
+    desk_update(mut s, .Go(.GitLabToken))
+    desk_key_from_clipboard(mut s, desk_gitlab_fake())
+    desk_update(mut s, .Run("gitlab"))
+    assert s.job.cmd == "gitlab" && s.key.is_empty()
+    s.job = DeskJob {}
+    desk_reply(mut s, "gitlab", UiReply { ok: false, snapshot: desk_gitlab_fixture(), message: desk_gitlab_fake() })
+    assert s.page == .GitLabToken && s.problem && !gitlab_secret(s.notice) && s.key.is_empty()
+    desk_key_from_clipboard(mut s, desk_gitlab_fake())
+    let changed = s.state.clone()
+    changed.accounts[0].name = "Оновлена назва"
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .GitLab && !desk_gitlab_target_ok(s) && s.problem && s.key.is_empty()
+    desk_update(mut s, .Go(.GitLabToken))
+    desk_update(mut s, .Run("gitlab"))
+    assert s.page == .GitLab && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .Account && s.name == "Оновлена назва"
+    desk_update(mut s, .Renew)
+    desk_update(mut s, .Go(.GitLabToken))
+    desk_key_from_clipboard(mut s, desk_gitlab_fake())
+    s.account = "two"
+    desk_update(mut s, .Run("gitlab"))
+    assert s.problem && s.job.cmd.is_empty() && s.key.is_empty()
+}
+
+test "desktop GitLab model changes are manual for both shared and pinned clients" {
+    let s = Desk { state: desk_gitlab_fixture(), page: .Home }
+    s.state.models = "first|second".split("|")
+    s.state.accounts[0].models = "third|fourth".split("|")
+    desk_update(mut s, .Go(.Change))
+    assert !desk_can_discover(s.state) && !desk_model_discoverable(s) && desk_model_names(s).is_empty()
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    let shell = ui.Window.headless(.Dark)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let model = desk_test_body(.Change).child("model")
+    assert scene.rect_of(model.child("manual")) is .Some(_)
+    assert scene.rect_of(model.child("models")) is .None
+    desk_update(mut s, .Go(.Models))
+    desk_update(mut s, .Run("discover"))
+    assert s.job.cmd.is_empty() && s.page == .Change
+    desk_update(mut s, .Model("https://example.invalid"))
+    desk_update(mut s, .Run("model"))
+    assert s.job.cmd.is_empty() && s.problem
+    desk_update(mut s, .Model("other-approved-model"))
+    desk_update(mut s, .Run("model"))
+    assert s.job.cmd == "model" && s.job.args[0] == "other-approved-model" && s.job.args[1] == "one"
+    s.job = DeskJob {}
+    desk_update(mut s, .Back)
+    s.state.clients[0].account_id = "one"
+    s.state.accounts[0].active = false
+    s.state.accounts[0].private_only = true
+    s.state.accounts[1].active = true
+    desk_update(mut s, .ClientModel("codex"))
+    assert s.page == .Change && desk_gitlab_model(s) && desk_can_discover(s.state)
+    assert !desk_model_discoverable(s) && desk_model_names(s).is_empty()
+    desk_update(mut s, .Go(.Models))
+    desk_update(mut s, .Run("discover-for"))
+    assert s.job.cmd.is_empty() && s.page == .Change
+    desk_update(mut s, .Model("second-approved-model"))
+    desk_update(mut s, .Run("model"))
+    assert s.job.cmd == "model-for" && s.job.args[0] == "one" && s.job.args[1] == "second-approved-model"
+}

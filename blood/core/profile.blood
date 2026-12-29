@@ -1,7 +1,8 @@
 namespace cartelink
 
 // Plain data never leaves this process, except for a provider's request or an
-// explicitly approved client configuration. The complete profile is DPAPI-sealed.
+// explicitly approved client configuration. The complete profile is sealed
+// by the platform vault, including short-lived delegations and their headers.
 @derive(std.Json)
 priv struct Identity {
     revision: u64 = 0
@@ -23,6 +24,7 @@ priv struct Identity {
     oauth_tenant: str = ""
     oauth_secret: str = ""
     oauth_refresh: str = ""
+    gitlab_headers: str = ""
     expires: u64 = 0
     enabled: bool = true
     cooldown_until: u64 = 0

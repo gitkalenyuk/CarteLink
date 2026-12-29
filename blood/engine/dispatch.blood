@@ -121,7 +121,7 @@ priv fn gate_wire(kind: str, want: str) -> str {
 // These templates select a specific protocol even where the base URL
 // also serves other protocols with a different set of model IDs.
 priv fn gate_responses_only(preset: str) -> bool {
-    preset == "opencode-gpt" || preset == "opencode-go-gpt" || preset == "commandcode"
+    preset == "opencode-gpt" || preset == "opencode-go-gpt" || preset == "commandcode" || preset == "gitlab-responses"
 }
 
 priv fn gate_route_wire(route: EngineRoute, want: str) -> str {
@@ -159,8 +159,15 @@ priv fn gate_url(base: str, target: GateTarget, wire: str, model: str) -> str {
 priv fn gate_upstream_headers(req: GateRequest, target: GateTarget, route: EngineRoute) -> str {
     if !gate_provider_kind(route.kind) { return "" }
     if !gate_ascii(route.token, false) || !gate_ascii(route.oauth_project, false) { return "" }
+    if gitlab_secret(route.token) || gitlab_secret(route.oauth_project) || gitlab_secret(route.base) { return "" }
     let stream = !target.compact && !target.count && target.stream
     let out = if stream { "Accept: text/event-stream\r\n" } else { "Accept: application/json\r\n" }
+    if gitlab_preset(route.preset) || !route.gitlab_headers.is_empty() || gitlab_host(route.base) {
+        let delegated = gitlab_upstream(route, target)
+        if delegated.is_empty() { return "" }
+        out.push(delegated)
+        return out
+    }
     if route.preset == "azure-entra" {
         if route.kind != "api" || route.token.is_empty() || !route.oauth_project.is_empty() { return "" }
         let host_path = route.base.strip_prefix("https://") ?? return ""
@@ -217,6 +224,7 @@ priv fn gate_message(status: u64) -> str {
     match status {
         400 => "The provider could not process this request. Check the model, context length and tool support."
         401 => "The provider rejected the credentials. Sign in again or replace the API key in CarteLink."
+        402 => "The provider requires paid access or available credits. Check your plan and billing."
         403 => "This account cannot access the requested model."
         404 => "The provider could not find this model or endpoint."
         429 => "The provider is rate limited. Retry after the cooldown or choose another account."
@@ -259,6 +267,9 @@ priv fn gate_reply_shape(node: std.json.DocNode, wire: str) -> bool {
 }
 
 priv fn gate_inspect_reply(mut relay: GateRelay, target: GateTarget, reply: HttpReply) -> u64 {
+    // A provider can label a billing response as USAGE_QUOTA_EXCEEDED.
+    // Preserve the actual HTTP 402, even if an error body resembles a 429.
+    if reply.status == 402 { return 402 }
     relay.retry_after = std.num.max(relay.retry_after, reply.retry_after)
     if relay.status != 0 { return relay.status }
     if reply.status >= 300 {
@@ -335,12 +346,19 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
     // credentials. A local rejection never counts against an account's limit.
     let rules = gate_request_rules(root, target)
     rules.command_issue = gate_command_rules(req, target)
+    rules.gitlab_unsupported = target.count || target.compact || target.wire == "embeddings"
     let excluded = Vec.new<str>()
     let last = 503u64
     let retry_after = 0u64
     for _attempt in 0..128 {
         if gate_cancelled(fd, halt) { return }
         let route = engine_route_checked(target.model, excluded, req.grant_id, rules)
+        if route.authorization_status != 0 {
+            let message = if gate_contains_key(route.error, settings) { gate_message(route.authorization_status) }
+                else { route.error.clone() }
+            gate_failure(fd, halt, route.authorization_status, message, 0)
+            return
+        }
         if route.rejected {
             // A compatible provider already attempted this request. Preserve
             // its actual error and cooldown if a fallback is incompatible.
@@ -371,7 +389,7 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         excluded.push(route.id.clone())
         let wire = gate_route_wire(route, target.wire)
         let url = gate_url(route.base, target, wire, route.model)
-        if wire == "anthropic" && target.wire == "anthropic" &&
+        if wire == "anthropic" && target.wire == "anthropic" && !gitlab_preset(route.preset) &&
            (std.url.query_param(req.query, "beta") ?? "") == "true" {
             url.push("?beta=true")
         }

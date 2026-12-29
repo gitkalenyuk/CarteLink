@@ -195,6 +195,20 @@ fn desk_waiting(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     desk_button(mut v, p, "cancel", "Скасувати вхід", .Normal, .Run("cancel-login"))
 }
 
+priv fn desk_provider_row(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize, id: str, name: str, move action: DeskMsg) {
+    let style = desk_card(mut v, p, true, false)
+    v.row(id, ui.Box {
+        h: .Fixed(48.0), style, pad: ui.Insets.xy(14.0, 0.0), gap: 10.0, align: .Center
+    }) { mut v =>
+        desk_icon(mut v, "key", .Key, p.link)
+        desk_line(mut v, "name", name, p.ink, 15.0, ui.FACE_SEMIBOLD, m.column - 125.0)
+        v.space()
+        desk_icon(mut v, "arrow", .Arrow, p.muted)
+    }
+    v.on_click(move action)
+    v.describe_label(name)
+}
+
 fn desk_providers(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     v.row("head", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_title(mut v, p, "Виберіть сервіс", 31.0)
@@ -225,21 +239,24 @@ fn desk_providers(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
                 "Вхід через Google або з файлом JSON", .Authorization("vertex"))
             matched = matched + 1
         }
+        // GitLab's PAT is exchanged separately. Never open a generic API
+        // form or send it to the address of a provider selected earlier.
+        let show_gitlab = desk_gitlab_matches(query)
         for item in s.state.presets {
+            if gitlab_preset(item.id) || item.id == GITLAB_AUTH { continue }
+            if show_gitlab && (query != "" || matched == 3) {
+                desk_provider_row(mut v, p, m, GITLAB_AUTH, "GitLab Duo · особистий токен", .Go(.GitLab))
+                matched = matched + 1
+                show_gitlab = false
+            }
             if query == "" || item.name.lower().contains(query) || item.base.contains(query) || item.id.contains(query) {
                 matched = matched + 1
-                let style = desk_card(mut v, p, true, false)
-                v.row(item.id, ui.Box {
-                    h: .Fixed(48.0), style, pad: ui.Insets.xy(14.0, 0.0), gap: 10.0, align: .Center
-                }) { mut v =>
-                    desk_icon(mut v, "key", .Key, p.link)
-                    desk_line(mut v, "name", item.name, p.ink, 15.0, ui.FACE_SEMIBOLD, m.column - 125.0)
-                    v.space()
-                    desk_icon(mut v, "arrow", .Arrow, p.muted)
-                }
-                v.on_click(.SelectPreset(item.id.clone()))
-                v.describe_label(item.name)
+                desk_provider_row(mut v, p, m, item.id, item.name, .SelectPreset(item.id.clone()))
             }
+        }
+        if show_gitlab {
+            desk_provider_row(mut v, p, m, GITLAB_AUTH, "GitLab Duo · особистий токен", .Go(.GitLab))
+            matched = matched + 1
         }
         if matched == 0 {
             desk_paragraph(mut v, "empty", "Не знайшли сервіс? Спробуйте іншу назву або вкажіть власну адресу.", p.muted, 15.0, m.column - 16.0)
@@ -254,7 +271,8 @@ fn desk_secret(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
         hover_border: .Some(p.action), radius: 10.0
     })
     let oauth = s.page == .AuthFields
-    let label = if s.key != "" { "••••••••   ${s.key.len()}" } else if oauth { "Якщо видано" } else if s.renew && desk_optional_key(s) {
+    let gitlab = s.page == .GitLabToken
+    let label = if s.key != "" { "••••••••   ${s.key.len()}" } else if gitlab { "Введіть токен" } else if oauth { "Якщо видано" } else if s.renew && desk_optional_key(s) {
         "Залишити попередній"
     } else if desk_optional_key(s) { "Необов’язково" } else { "Введіть ключ" }
     v.row("secret", ui.Box.row(8.0)) { mut v =>
@@ -271,9 +289,10 @@ fn desk_secret(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
         v.on_click(.SecretFocus(true))
         let paste = if std.os.macos() { "Command V" } else { "Control V" }
         v.describe_label(if oauth { "Секрет клієнта OAuth. Введіть значення або натисніть ${paste}." }
+            else if gitlab { "Особистий токен GitLab. Введіть токен або натисніть ${paste}." }
             else { "Поле для ключа API. Введіть ключ або натисніть ${paste}." })
         v.on_input(desk_secret_event)
-        if s.key == "" { desk_button(mut v, p, "paste", if oauth { "Вставити" } else { "Вставити ключ" }, .Normal, .Paste) }
+        if s.key == "" { desk_button(mut v, p, "paste", if oauth { "Вставити" } else if gitlab { "Вставити токен" } else { "Вставити ключ" }, .Normal, .Paste) }
         else { desk_button(mut v, p, "clear", "Очистити", .Normal, .ClearKey) }
     }
 }

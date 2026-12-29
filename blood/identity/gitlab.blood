@@ -1,0 +1,133 @@
+namespace cartelink
+
+// GitLab.com third-party agent access is separate from direct API keys.
+// The user's personal token belongs only to the token exchange. The proxy
+// receives a delegated token plus the exchange's validated GitLab headers.
+priv const GITLAB_AUTH: str = "gitlab-duo"
+priv const GITLAB_ISSUER: str = "https://gitlab.com/api/v4/ai/third_party_agents/direct_access"
+priv const GITLAB_RESPONSES: str = "https://cloud.gitlab.com/ai/v1/proxy/openai/v1"
+priv const GITLAB_MESSAGES: str = "https://cloud.gitlab.com/ai/v1/proxy/anthropic/v1"
+
+priv fn gitlab_pat_issue() -> str {
+    "Для особистого токена GitLab відкрийте «GitLab Duo». Використовуйте лише дозвіл Third Party Agent Direct Access Token → Create."
+}
+
+priv fn gitlab_model_issue() -> str {
+    "GitLab Duo не надає каталогу за цією адресою. Введіть модель, дозволену у вашій групі."
+}
+
+priv fn gitlab_secret(value: str) -> bool {
+    value.len() >= 6 && value.ascii_lower_str().contains("glpat-")
+}
+
+// GitLab does not encode permissions or token type in the prefix. Never
+// request Personal Access Token: Read just to inspect another permission.
+priv fn gitlab_pat(value: str) -> bool {
+    if value.len() < 26 || value.len() > 512 || !value.starts_with("glpat-") { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn gitlab_preset(name: str) -> bool {
+    name == "gitlab-responses" || name == "gitlab-messages"
+}
+
+priv fn gitlab_base(protocol: str) -> str {
+    match protocol {
+        "responses" => GITLAB_RESPONSES,
+        "messages" => GITLAB_MESSAGES,
+        _ => ""
+    }
+}
+
+priv fn gitlab_model_valid(model: str) -> bool {
+    gate_model_safe(model, Identity {}) && !gitlab_secret(model)
+}
+
+priv fn gitlab_host(base: str) -> bool {
+    if !base.ascii_lower_str().contains("gitlab.com") { return false }
+    let url = std.url.parse(base) ?? return false
+    let host = url.host.ascii_lower_str()
+    host == "cloud.gitlab.com" || host == "gitlab.com"
+}
+
+priv fn gitlab_endpoint(preset: str, kind: str, base: str) -> bool {
+    (preset == "gitlab-responses" && kind == "api" && base == GITLAB_RESPONSES) ||
+        (preset == "gitlab-messages" && kind == "anthropic" && base == GITLAB_MESSAGES)
+}
+
+priv fn gitlab_marked(a: Identity) -> bool {
+    a.oauth_kind == GITLAB_AUTH || gitlab_preset(a.preset) || !a.gitlab_headers.is_empty() ||
+        gitlab_host(a.base) || gitlab_secret(a.token) || gitlab_secret(a.oauth_secret)
+}
+
+priv fn gitlab_bound(a: Identity) -> bool {
+    a.oauth_kind == GITLAB_AUTH && gitlab_endpoint(a.preset, a.kind, a.base) &&
+        a.account_id.is_empty() && a.managed_auth.is_empty() && a.oauth_client.is_empty() &&
+        a.oauth_project.is_empty() && a.oauth_tenant.is_empty() && a.oauth_refresh.is_empty() &&
+        gitlab_pat(a.oauth_secret) && !gitlab_secret(a.token) && !gitlab_secret(a.name) &&
+        gitlab_model_valid(a.model) && !gate_sensitive_value(a.model, a)
+}
+
+// UI arguments are name, model, protocol, PAT and optional replacement ID.
+// CLI inserts the PAT from stdin. No token exchange runs under the UI lock.
+priv fn gitlab_account(mut p: Profile, args: Vec<str>) -> UiReply needs { std.sys.Random } {
+    if args.len() != 4 && args.len() != 5 { return app_bad_args() }
+    let name = args[0].trim()
+    let model = args[1].trim()
+    let protocol = args[2]
+    let secret = args[3].trim()
+    if protocol != "responses" && protocol != "messages" { return app_bad_args() }
+    if !gitlab_pat(secret) || app_key_local(p, secret) { return app_error(gitlab_pat_issue()) }
+    if !app_name_valid(name) || gitlab_secret(name) { return app_error("Вкажіть коротку назву без токена GitLab.") }
+    let edit = args.len() == 5
+    let i = if edit { account_index(p, args[4]) } else { p.accounts.len() }
+    let preset = "gitlab-$protocol"
+    if edit && (i >= p.accounts.len() || p.accounts[i].oauth_kind != GITLAB_AUTH || p.accounts[i].preset != preset) {
+        return app_error("Для заміни виберіть існуючий акаунт GitLab Duo з тим самим протоколом.")
+    }
+    let account = if edit { p.accounts[i].clone() } else { Identity {} }
+    if edit && (gate_sensitive_value(name, account) || gate_sensitive_value(model, account)) {
+        return app_error("Не вказуйте облікові дані в назві або моделі.")
+    }
+    account.name = name.clone()
+    account.model = model.clone()
+    account.kind = if protocol == "responses" { "api" } else { "anthropic" }
+    account.base = gitlab_base(protocol)
+    account.preset = preset.clone()
+    account.oauth_kind = GITLAB_AUTH
+    account.oauth_secret = secret.clone()
+    account.token = ""
+    account.gitlab_headers = ""
+    account.expires = 1
+    if !gitlab_bound(account) {
+        return app_error("Вкажіть ідентифікатор моделі з GitLab Duo без посилання або ключа.")
+    }
+    for n in 0..p.accounts.len() {
+        let other = p.accounts[n]
+        if i != n && other.oauth_kind == GITLAB_AUTH && other.oauth_secret == secret &&
+            other.preset == preset && other.model == model {
+            return app_error("Цей токен GitLab Duo і модель уже є у списку.")
+        }
+    }
+    if edit {
+        account.revision += 1
+        account.model_list = Vec.new<str>()
+        account.discovery_ok = false
+        account.discovery_note = ""
+        account.cooldown_until = 0
+        account.streak = 0
+        account.status = 0
+        p.accounts[i] = move account
+        return app_ok("Токен GitLab Duo замінено. Доступ перевіримо з першим запитом.")
+    }
+    let id = app_nonce(16)
+    if id.len() != 32 { return app_error("Не вдалося створити акаунт GitLab Duo.") }
+    account.id = id.clone()
+    p.accounts.push(move account)
+    if p.selected.is_empty() { app_activate(mut p, id) }
+    app_ok("GitLab Duo додано. Доступ перевіримо з першим запитом.")
+}

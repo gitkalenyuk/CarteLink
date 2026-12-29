@@ -1,0 +1,238 @@
+namespace cartelink
+
+// Entirely synthetic, no HTTP calls. These cases exercise both the exchange
+// and the gateway's actual header builder with its production destinations.
+priv fn gitlab_sample_pat() -> str {
+    let prefix = "glpat-"
+    "$prefix.synthetic-private-token.only"
+}
+
+priv fn gitlab_sample_jwt() -> str { "fixture-header.fixture-payload.fixture-signature" }
+
+priv fn gitlab_sample_headers() -> str {
+    r#"{"X-Gitlab-Unit-Primitive":"ai_gateway_model_provider_proxy","X-Gitlab-Authentication-Type":"oidc","X-Gitlab-Host-Name":"gitlab.com","X-Gitlab-Instance-Id":"instance","x-gitlab-feature-enabled-by-namespace-ids":"42,43","x-gitlab-enabled-feature-flags":"","X-Gitlab-Billing-Subject-Id":"42"}"#
+}
+
+priv fn gitlab_sample(messages: bool) -> Identity {
+    Identity { id: "local", name: "Team", oauth_kind: GITLAB_AUTH, expires: 1,
+        oauth_secret: gitlab_sample_pat(),
+        preset: if messages { "gitlab-messages" } else { "gitlab-responses" },
+        kind: if messages { "anthropic" } else { "api" },
+        model: if messages { "claude-sonnet-4-6" } else { "gpt-5.3-codex" },
+        base: if messages { GITLAB_MESSAGES } else { GITLAB_RESPONSES }
+    }
+}
+
+priv fn gitlab_sample_grant() -> HttpReply {
+    let headers = gitlab_sample_headers()
+    let jwt = gitlab_sample_jwt()
+    HttpReply { status: 201, body: "{\"headers\":$headers,\"token\":\"$jwt\",\"expires_at\":4600}" }
+}
+
+test "GitLab Duo grants never give personal tokens to Responses, Messages or the model list" {
+    for messages in [false, true] {
+        let current = gitlab_sample(messages)
+        assert gitlab_bound(current) && refresh_due(current, 1000)
+        let issue = gitlab_exchange_request(current)
+        assert issue.method == "POST" && issue.url == "https://gitlab.com/api/v4/ai/third_party_agents/direct_access"
+        assert issue.body == "{}" && !issue.url.contains(current.oauth_secret)
+        assert issue.headers.contains("PRIVATE-TOKEN: glpat-") && !issue.headers.contains("Authorization:")
+        assert !gate_headers(issue.headers).is_empty()
+        let p = Profile {}
+        p.accounts.push(current.clone())
+        assert reserve_route(mut p, 0, 1000).id.is_empty()
+        assert !app_route_issue(p, 0, "", RouteRules { gitlab_unsupported: true }).is_empty()
+        let issued = gitlab_tokens(current, gitlab_sample_grant(), 1000)
+        assert issued.token == gitlab_sample_jwt() && issued.oauth_secret == current.oauth_secret
+        assert issued.expires == 4600 && !refresh_due(issued, 4509) && refresh_due(issued, 4510)
+        assert refresh_due(issued, 4600) && refresh_due(issued, 9999)
+        assert !gitlab_exchange_request(issued).headers.contains(issued.token)
+        p.accounts[0] = issued.clone()
+        let route = reserve_route(mut p, 0, 1001)
+        assert route.id == current.id
+        let request = GateRequest { version: "unsafe-client-version", beta: "unsafe-client-beta" }
+        let target = GateTarget { wire: if messages { "anthropic" } else { "responses" }, stream: true }
+        let wire = gate_route_wire(route, target.wire)
+        let url = gate_url(route.base, target, wire, route.model)
+        let headers = gate_upstream_headers(request, target, route)
+        assert headers.contains("Accept: text/event-stream\r\n") && headers.contains("Authorization: Bearer fixture-header.")
+        assert headers.contains("x-gitlab-unit-primitive: ai_gateway_model_provider_proxy\r\n")
+        assert !headers.contains("unsafe-client") && !headers.contains("PRIVATE-TOKEN") && !headers.contains(current.oauth_secret)
+        assert !gate_headers(headers).is_empty()
+        if messages {
+            assert url == "https://cloud.gitlab.com/ai/v1/proxy/anthropic/v1/messages"
+            assert headers.contains("anthropic-version: 2023-06-01") && !headers.contains("x-api-key")
+        } else {
+            assert url == "https://cloud.gitlab.com/ai/v1/proxy/openai/v1/responses"
+            assert gate_route_wire(route, "chat") == "responses"
+        }
+        for bad in [GateTarget { compact: true }, GateTarget { count: true }, GateTarget { wire: "embeddings" }] {
+            assert gate_upstream_headers(request, bad, route).is_empty()
+        }
+        assert reserve_route(mut p, 0, issued.expires).id.is_empty()
+        let encoded = std.json.encode(identity_snapshot(issued, true, 1000))
+        assert !encoded.contains("glpat-") && !encoded.contains(issued.token) && !encoded.contains("x-gitlab-")
+    }
+}
+
+test "GitLab Duo rejects changed destination, token substitution and untrusted headers" {
+    let a = gitlab_sample(false)
+    let response = gitlab_sample_grant()
+    let issued = gitlab_tokens(a, response, 1000)
+    let p = Profile {}
+    p.accounts.push(issued.clone())
+    let route = reserve_route(mut p, 0, 1000)
+    let target = GateTarget { wire: "responses" }
+    let request = GateRequest {}
+    assert !gate_upstream_headers(request, target, route).is_empty()
+    for base in ["https://other.invalid/v1", "https://cloud.gitlab.com.other.invalid/ai/v1/proxy/openai/v1",
+                 "https://cloud.gitlab.com/ai/v1/proxy/openai/v1?poison", GITLAB_MESSAGES, GITLAB_ISSUER] {
+        let changed = issued.clone()
+        changed.base = base.clone()
+        assert !gitlab_bound(changed) && gitlab_exchange_request(changed).url.is_empty()
+        assert gitlab_tokens(changed, response, 1000).token.is_empty()
+        assert !same_refresh_input(issued, changed)
+        let wrong = route.clone()
+        wrong.base = base.clone()
+        assert gate_upstream_headers(request, target, wrong).is_empty()
+    }
+    let stale = issued.clone()
+    stale.revision += 1
+    assert !same_refresh_input(issued, stale)
+    stale = issued.clone()
+    stale.oauth_secret = "different"
+    assert !same_refresh_input(issued, stale)
+    stale = issued.clone()
+    stale.grant_id = "revoked"
+    assert !same_refresh_input(issued, stale)
+    let direct = EngineRoute { base: "https://other.invalid/v1", kind: "api", token: gitlab_sample_pat() }
+    assert gate_upstream_headers(request, target, direct).is_empty()
+    direct = route.clone()
+    direct.preset = "custom"
+    assert gate_upstream_headers(request, target, direct).is_empty()
+    direct = route.clone()
+    direct.token = a.oauth_secret.clone()
+    assert gate_upstream_headers(request, target, direct).is_empty()
+    let standard = r#""x-gitlab-unit-primitive":"duo_agent_platform","x-gitlab-authentication-type":"oidc""#
+    for root in ["123", "\"123\""] {
+        let valid = "{$standard,\"x-gitlab-root-namespace-id\":$root}"
+        assert gitlab_header_lines(valid)?.contains("x-gitlab-root-namespace-id: 123\r\n")
+    }
+    let attacks = Vec.new<str>()
+    for field in [r#""Authorization":"Bearer bad""#, r#""Host":"elsewhere.invalid""#,
+                  r#""x-gitlab-any-header":"deny""#, r#""x-gitlab-host-name":"elsewhere.invalid""#,
+                  r#""x-gitlab-user-id":"a\r\nAuthorization: unsafe""#, r#""x-gitlab-user-id":"glpat-test""#,
+                  r#""X-Gitlab-Unit-Primitive":"duo_agent_platform""#, r#""x-gitlab-\u0075nit-primitive":"duo_agent_platform""#,
+                  r#""x-gitlab-user-id":123"#, r#""x-gitlab-root-namespace-id":-1"#] {
+        attacks.push("{$standard,$field}")
+    }
+    attacks.push(r#"{"x-gitlab-unit-primitive":"duo_agent_platform"}"#)
+    attacks.push(r#"{"x-gitlab-unit-primitive":"other","x-gitlab-authentication-type":"oidc"}"#)
+    attacks.push(r#"{"x-gitlab-unit-primitive":"duo_agent_platform","x-gitlab-authentication-type":"other"}"#)
+    attacks.push("{}")
+    attacks.push("[]")
+    for bad in attacks {
+        let wrong = route.clone()
+        wrong.gitlab_headers = bad.clone()
+        assert gate_upstream_headers(request, target, wrong).is_empty()
+        let reply = response.clone()
+        reply.body = std.text.replace(reply.body, gitlab_sample_headers(), bad)
+        assert gitlab_tokens(a, reply, 1000).token.is_empty()
+    }
+}
+
+test "GitLab Duo confirms short grant lifetime and reloads a valid replacement without stale copies" {
+    let a = gitlab_sample(false)
+    let response = gitlab_sample_grant()
+    let initial = gitlab_tokens(a, response, 1000)
+    assert !initial.token.is_empty()
+    let next = response.clone()
+    next.body = std.text.replace(std.text.replace(next.body, "4600", "8000"), "fixture-header", "new-header")
+    let renewed = gitlab_tokens(initial, next, 4550)
+    assert renewed.token.starts_with("new-header.") && renewed.oauth_secret == initial.oauth_secret
+    assert renewed.expires == 8000 && !refresh_due(renewed, 4551)
+    assert !same_refresh_input(initial, renewed)
+    for bad in ["1090", "1000", "0", "1234567890123", "\"4600\"", "4600,\"expires_at\":4700",
+                "4600,\"token\":\"duplicate\"", "4600,\"base_url\":\"https://other.invalid\""] {
+        let reply = response.clone()
+        reply.body = std.text.replace(reply.body, "4600", bad)
+        assert gitlab_tokens(initial, reply, 1000).token.is_empty()
+    }
+    for token in ["token", "a..b", "bad\\r\\nAuthorization: here", gitlab_sample_pat()] {
+        let reply = response.clone()
+        reply.body = std.text.replace(reply.body, gitlab_sample_jwt(), token)
+        assert gitlab_tokens(initial, reply, 1000).token.is_empty()
+    }
+    for code in [200u64, 301, 302, 307, 308, 401, 402, 403, 422, 429, 500] {
+        let reply = response.clone()
+        reply.status = code
+        let rejected = gitlab_tokens(initial, reply, 1000)
+        assert rejected.token.is_empty() && rejected.oauth_secret.is_empty() && rejected.gitlab_headers.is_empty()
+        if code == 402 { assert rejected.status == 402 }
+        if code == 422 { assert rejected.status == 422 && gitlab_exchange_message(code).contains("Preferences") }
+    }
+    let relay = GateRelay { status: 429 }
+    let bill = HttpReply { status: 402, body: r#"{"error":{"code":"USAGE_QUOTA_EXCEEDED"}}"# }
+    assert gate_inspect_reply(mut relay, GateTarget {}, bill) == 402
+    let p = Profile { selected: "local", policy: "drain" }
+    p.accounts.push(initial)
+    p.accounts.push(Identity { id: "other", kind: "api" })
+    assert !record_attempt(mut p, "local", 402, 0, 1000, false)
+    assert p.selected == "local" && p.accounts[0].status == 402 && identity_problem(p.accounts[0], 1000).contains("Premium")
+    p.accounts[0].expires = 1
+    assert !record_attempt(mut p, "local", 422, 0, 1100, false)
+    assert identity_problem(p.accounts[0], 1100).contains("Default group")
+}
+
+test "GitLab Duo stores a dedicated protected account, preserves grants and blocks generic draft lookups" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, Platform } {
+        let prefix = "glpat-"
+        let pat = gitlab_sample_pat()
+        let name = "Команда"
+        let model = "gpt-5.3-codex"
+        let root = if std.path.host_flavor() is .Windows { "C:\\sandbox\\GitLab Duo" } else { "/sandbox/GitLab Duo" }
+        let p = read_profile_at(root, true).config
+        let original = p.key.clone()
+        assert !original.is_empty()
+        let args = Vec.new<str>()
+        for word in [name, model, "responses", pat.clone()] { args.push(word.clone()) }
+        assert gitlab_account(mut p, args).ok
+        assert !gitlab_account(mut p, args).ok
+        assert p.accounts.len() == 1 && p.accounts[0].id == p.selected && gitlab_bound(p.accounts[0])
+        assert p.accounts[0].token.is_empty() && p.accounts[0].expires == 1
+        let index = p.accounts[0].id.clone()
+        assert app_preference(mut p, "port", "25810").ok
+        let draft = Identity {}
+        let request = "https://api.example.invalid/v1|custom|$pat".split("|")
+        assert draft_target(p, request, mut draft).contains("GitLab Duo")
+        assert !draft_target(p, "https://api.example.invalid/v1|custom||$index".split("|"), mut draft).is_empty()
+        assert !app_set_model(mut p, index, pat).ok
+        assert !app_name_valid(pat) && !app_model_valid(pat)
+        p.accounts[0] = gitlab_tokens(p.accounts[0], gitlab_sample_grant(), 1000)
+        assert !p.accounts[0].token.is_empty()
+        p.accounts[0].grant_id = "grantid-fixture"
+        p.accounts[0].grant_key = "private-fixture"
+        p.accounts[0].enabled = false
+        p.accounts[0].private_only = true
+        assert save_profile_at(root, p)
+        let read = read_profile_at(root, false)
+        assert read.error.is_empty() && read.config.key == original
+        assert read.config.accounts[0].token == gitlab_sample_jwt()
+        assert read.config.accounts[0].oauth_secret == pat && read.config.accounts[0].gitlab_headers == gitlab_sample_headers()
+        let replacement = "$prefix.replacement-bounded.fixture"
+        args[3] = replacement.clone()
+        args.push(index.clone())
+        args[2] = "messages"
+        assert !gitlab_account(mut p, args).ok
+        args[2] = "responses"
+        assert gitlab_account(mut p, args).ok
+        let current = p.accounts[0]
+        assert current.oauth_secret == replacement && current.token.is_empty() && current.gitlab_headers.is_empty()
+        assert current.id == index && current.revision == 1 && current.grant_id == "grantid-fixture" && current.grant_key == "private-fixture"
+        assert current.private_only && !current.enabled && current.expires == 1
+        for bad in ["", "random-unrelated-key", "glpat-short", "$pat\nmore", "$pat other", "$pat:other"] {
+            args[3] = bad.clone()
+            assert !gitlab_account(mut p, args).ok && p.accounts[0].oauth_secret == replacement
+        }
+    }
+}

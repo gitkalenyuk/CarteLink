@@ -29,10 +29,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Build the app, run Blood tests and verify the extracted ZIP
-        shell: bash
-        run: bash blood/macos/build.sh --test
-      - name: Test clients and streaming with an isolated Keychain
+      - name: Build and verify the extracted app and clients with a disposable Keychain
         shell: bash
         run: bash blood/macos/ci.sh
       - name: Save tested app and checksums as a build artifact

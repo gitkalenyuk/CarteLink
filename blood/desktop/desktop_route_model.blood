@@ -24,6 +24,7 @@ fn desk_model_current(s: Desk) -> str {
 
 fn desk_model_names(s: Desk) -> Vec<str> {
     if s.page == .KeyModels { return s.key_models.clone() }
+    if desk_gitlab_model(s) { return Vec.new<str>() }
     if s.model_for.is_empty() { return s.state.models.clone() }
     let .Some(i) = desk_account_id(s.state, s.model_for) else { return Vec.new<str>() }
     s.state.accounts[i].models.clone()
@@ -35,7 +36,7 @@ fn desk_model_discoverable(s: Desk) -> bool {
     if !desk_model_link_ok(s) { return false }
     let .Some(i) = desk_account_id(s.state, s.model_for) else { return false }
     let a = s.state.accounts[i]
-    a.oauth_kind != "azure-entra" && !a.kind.is_empty() && !a.base.is_empty()
+    a.oauth_kind != "azure-entra" && a.oauth_kind != GITLAB_AUTH && !a.kind.is_empty() && !a.base.is_empty()
 }
 
 fn desk_azure_model(s: Desk) -> bool {
@@ -92,6 +93,10 @@ fn desk_model_command(mut s: Desk, cmd: str) {
         return
     }
     if discover && (!desk_model_discoverable(s) || desk_discovering(s)) { return }
+    if !discover && desk_gitlab_model(s) && !gitlab_model_valid(s.model.trim()) {
+        desk_alert(mut s, "Введіть назву моделі GitLab Duo без посилання або ключа.", true)
+        return
+    }
     if !s.model_for.is_empty() {
         desk_queue(mut s, if discover { "discover-for" } else { "model-for" })
         s.job.args.push(s.model_for.clone())

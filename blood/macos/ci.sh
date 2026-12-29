@@ -10,10 +10,6 @@ if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ||
 fi
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$root"
-app=$(cat target/macos/app-path.txt)
-[[ $app == "$root"/target/macos/work.*/expanded/CarteLink.app ]]
-cli="$app/Contents/MacOS/CarteLink"
-codesign --verify --deep --strict "$app"
 RUNNER_TEMP=$(cd "$RUNNER_TEMP" && pwd -P)
 export RUNNER_TEMP
 dir=$(mktemp -d "$RUNNER_TEMP/cartelink-keychain.XXXXXXXX")
@@ -41,7 +37,17 @@ security list-keychains -d user -s "$keychain"
 security default-keychain -d user -s "$keychain"
 security default-keychain -d user | grep -Fq "$keychain"
 export CARTELINK_TEST_KEYCHAIN=1
+export CARTELINK_HOME="$dir/test-profile"
+export CARTELINK_CLIENT_HOME="$dir/test-clients"
+mkdir -m 700 "$CARTELINK_HOME" "$CARTELINK_CLIENT_HOME"
+node blood/macos/isolated.mjs
+bash blood/macos/build.sh --test
+app=$(cat target/macos/app-path.txt)
+[[ $app == "$root"/target/macos/work.*/expanded/CarteLink.app ]]
+cli="$app/Contents/MacOS/CarteLink"
+codesign --verify --deep --strict "$app"
 node blood/clients/test/macos-clients.mjs --cli "$cli"
+node blood/test/gitlab.mjs --cli "$cli"
 node blood/macos/engine/verify.mjs --cli "$cli"
 security find-generic-password -s ua.cartelink.blood.v1 "$keychain" >/dev/null 2>&1
 (cd target/macos/Release && shasum -a 256 -c SHA256SUMS.txt)

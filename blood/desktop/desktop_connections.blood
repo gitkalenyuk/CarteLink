@@ -175,6 +175,7 @@ fn desk_change(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     }
     let owner = if pinned { "${desk_client_title(s.model_client)}  ·  ${desk_route_name(s.state, s.model_for)}" }
                 else if desk_azure_model(s) { "Розгортання в Azure · ${desk_active_name(s.state)}" }
+                else if desk_gitlab_model(s) { "GitLab Duo · ${desk_active_name(s.state)}" }
                 else { "Модель для ${desk_active_name(s.state)}" }
     let field = desk_field_style(mut v, p)
     v.col("model", ui.Box { gap: 6.0 }) { mut v =>
@@ -184,7 +185,9 @@ fn desk_change(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
             v.field("model", label, s.model, field) { move value => .Model(move value) }
             desk_button(mut v, p, "save", "Зберегти", .Primary, .Run("model"))
         }
-        if desk_model_discoverable(s) || desk_model_names(s).len() > 1 {
+        if desk_gitlab_model(s) {
+            desk_paragraph(mut v, "manual", "Введіть назву моделі, дозволеної у вашій групі GitLab Duo.", p.muted, 14.0, m.column - 16.0)
+        } else if desk_model_discoverable(s) || desk_model_names(s).len() > 1 {
             desk_button(mut v, p, "models", "Вибрати зі списку  →", .Link, .Go(.Models))
         }
     }
@@ -404,6 +407,8 @@ fn desk_panel(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         .Providers => desk_providers(s, mut v, p, m)
         .Authorization => desk_authorization(s, mut v, p, m)
         .AuthFields => desk_auth_fields(s, mut v, p, m)
+        .GitLab => desk_gitlab(s, mut v, p, m)
+        .GitLabToken => desk_gitlab_token(s, mut v, p, m)
         .VertexFile => desk_vertex_file(s, mut v, p, m)
         .VertexReview => desk_vertex_review(s, mut v, p, m)
         .Key => desk_key(s, mut v, p, m)

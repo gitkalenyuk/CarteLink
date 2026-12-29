@@ -16,11 +16,7 @@ assert(values.cli, 'Use --cli <path to the CarteLink executable>')
 const executable = await realpath(values.cli)
 const mac = process.platform === 'darwin'
 assert(mac || process.platform === 'win32')
-if (mac) {
-  assert(process.arch === 'arm64' && process.env.RUNNER_OS === 'macOS' &&
-    process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_TEMP &&
-    process.env.CARTELINK_TEST_KEYCHAIN === '1', 'Set up an isolated runner keychain first')
-}
+if (mac) await import('../isolated.mjs')
 const scratch = mac ? await realpath(process.env.RUNNER_TEMP)
   : fileURLToPath(new URL('../../../target/mac-gateway-dev/', import.meta.url))
 await mkdir(scratch, { recursive: true })

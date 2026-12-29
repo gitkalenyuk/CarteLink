@@ -127,7 +127,7 @@ priv fn desk_vertex_saved(mut s: Desk) {
     }
 }
 
-priv fn desk_vertex_unavailable(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+priv fn desk_account_unavailable(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     desk_title(mut v, p, "Перевірте акаунт", 28.0)
     desk_paragraph(mut v, "notice", "Дані акаунта змінилися або недоступні. Поверніться до списку та повторіть спробу.",
         p.muted, 15.0, m.column - 16.0)
@@ -135,7 +135,7 @@ priv fn desk_vertex_unavailable(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSi
 }
 
 priv fn desk_vertex_file(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
-    if !desk_vertex_target_ok(s) { desk_vertex_unavailable(mut v, p, m); return }
+    if !desk_vertex_target_ok(s) { desk_account_unavailable(mut v, p, m); return }
     let w = m.column - 16.0
     desk_title(mut v, p, if s.renew { "Заміна ключа Vertex AI" } else { "Сервісний акаунт Vertex AI" },
         if m.compact { 25.0 } else { 29.0 })
@@ -162,7 +162,7 @@ priv fn desk_vertex_file(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: Desk
 }
 
 priv fn desk_vertex_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
-    if !desk_vertex_ready(s) { desk_vertex_unavailable(mut v, p, m); return }
+    if !desk_vertex_ready(s) { desk_account_unavailable(mut v, p, m); return }
     desk_title(mut v, p, if s.renew { "Замінити ключ Vertex AI?" } else { "Додати сервісний акаунт?" },
         if m.compact { 25.0 } else { 29.0 })
     let card = desk_card(mut v, p, false, false)
