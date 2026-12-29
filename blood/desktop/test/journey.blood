@@ -171,6 +171,42 @@ priv fn journey_pool_pause(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Wi
     0
 }
 
+// Imitate a later edit by the client inside the disposable journey folder.
+// Review and acceptance must touch only the journal. Undo stays a separate
+// action and the existing queue reservation totals must not change.
+priv fn journey_client_edits(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window,
+    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>, ctx: ClientContext, index: u64) -> u8
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
+    let c = s.state.clients[index].clone()
+    let path = c.path
+    let codex = c.id == "codex"
+    let wanted = if codex { client_join(client_join(ctx.home, ".codex"), "config.toml") }
+                 else { client_join(client_join(client_join(ctx.home, ".config"), "opencode"), "opencode.json") }
+    if path != wanted || !c.connected || !c.backup || c.pool_id.is_empty() || s.page != .Undo { return 130 }
+    let old = client_read(path, CLIENT_MAX_CONFIG) ?? return 131
+    let journal = "$path.cartelink.v2.bak"
+    let sealed = std.sys.Fs.read_text(journal) ?? return 132
+    let parent = client_parent_key(path) ?? return 133
+    let active = old.text
+    let text = if codex { "$active[projects.'journey-edit']\r\ntrust_level='untrusted'\r\n" }
+               else { client_json_put(old.text, "theme", "journey-edit") ?? return 134 }
+    client_replace(path, old, ClientFile { exists: true, text: text.clone() }, CLIENT_MAX_CONFIG, parent) ?? return 135
+    s.job.cmd = "state"
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Undo ||
+        !s.state.clients[index].edited || s.state.clients[index].connected { return 136 }
+    if !journey_click(mut v, mut s, mut win, "review") || s.job.cmd != "review-edits" { return 137 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .EditReview ||
+       s.edits.detail.contains("journey-edit") || s.edits.detail.contains("cl-api-") ||
+       (std.sys.Fs.read_text(journal) ?? "") != sealed || (std.sys.Fs.read_text(path) ?? "") != text { return 138 }
+    if !journey_click(mut v, mut s, mut win, "actions/save") || s.job.cmd != "accept-edits" { return 139 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Client ||
+       s.state.clients[index].edited || !s.state.clients[index].connected ||
+       s.state.clients[index].pool_id != c.pool_id || (std.sys.Fs.read_text(path) ?? "") != text ||
+       !(std.sys.Fs.read_text(journal) ?? "").starts_with(client_edits_header()) { return 140 }
+    if !journey_click(mut v, mut s, mut win, "updated/undo") || s.page != .Undo { return 141 }
+    0
+}
+
 priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str, move ctx: ClientContext,
     queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>) -> u8
     needs { ui.WindowHost, Platform, std.sys.Fs, std.sys.Clock, std.sys.Process } {
@@ -327,10 +363,18 @@ priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str
     }
     let undo = if named { "clients/$client/undo" } else if shared { "queue/undo" } else { "undo" }
     if !journey_click(mut v, mut s, mut win, undo) || s.page != .Undo { return 42 }
+    if named {
+        let changes = journey_client_edits(mut v, mut s, mut win, queue, done, ctx, index)
+        if changes != 0 { return changes }
+    }
     if !journey_click(mut v, mut s, mut win, "actions/restore") || s.job.cmd != "undo" { return 43 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.state.clients[index].connected ||
        s.state.clients[index].backup || !client_target(s.state.clients[index]).is_empty() ||
-       (std.sys.Fs.read_text(path) ?? "") != original { return 44 }
+       s.state.clients[index].edited { return 44 }
+    let restored = std.sys.Fs.read_text(path) ?? return 44
+    if !named && restored != original { return 44 }
+    if named && (!restored.contains("journey-edit") || restored.contains("cl-api-") ||
+      restored.contains("cartelink-main") || !restored.contains(if client == "codex" { "before" } else { "original/sample" })) { return 142 }
     s.job.cmd = "stop"
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 45 }
     // A stop request commits before the listener releases its generation.

@@ -9,9 +9,11 @@ import path from 'node:path'
 const header = 'CarteLink Windows DPAPI v1\n'
 export const priorSecret = 'synthetic-old-config-credential'
 
-export async function assertProtectedBackup(config) {
+export async function assertProtectedBackup(config,version = 1) {
   const contents = await readFile(config + '.cartelink.v2.bak', 'utf8')
-  const prefix = process.platform === 'darwin' ? 'CarteLink macOS Vault v1\n' : header
+  const platform = process.platform === 'darwin' ? 'CarteLink macOS Vault v1\n' : header
+  assert(version === 1 || version === 2)
+  const prefix = platform.replace('v1\n','v'+version+'\n')
   assert(contents.startsWith(prefix), 'Expected a platform-protected journal')
   assert(!contents.includes(priorSecret) && !contents.includes('"original"'), 'Unsealed credentials in backup')
   const body = contents.slice(prefix.length)

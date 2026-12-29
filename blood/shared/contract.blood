@@ -88,6 +88,7 @@ pub struct ClientInfo {
     pub account_id: str = ""
     pub pool_id: str = ""
     pub stale_route: bool = false
+    pub edited: bool = false
     pub backup: bool = false
     pub path: str = ""
     pub error: str = ""

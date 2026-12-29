@@ -1,0 +1,144 @@
+namespace cartelink
+
+// This review updates only an existing backup. It never uses the connection
+// preview's revision, and accepting edits cannot dispatch a restore.
+struct DeskEdits {
+    client: str = ""
+    path: str = ""
+    revision: str = ""
+    detail: str = ""
+    saved: bool = false
+}
+
+priv fn desk_edits_possible(c: ClientInfo) -> bool {
+    c.edited && c.backup && (c.id == "codex" || c.id == "opencode")
+}
+
+priv fn desk_edits_source(page: DeskPage) -> bool {
+    page == .Client || page == .Undo
+}
+
+priv fn desk_edits_request(mut s: Desk, id: str) {
+    if !desk_edits_source(s.page) || s.sync_failed || id != s.client { return }
+    let .Some(i) = desk_client_id(s.state, id) else { return }
+    let c = s.state.clients[i]
+    if !desk_edits_possible(c) { return }
+    s.edits = DeskEdits { client: id.clone(), path: c.path.clone() }
+    desk_queue(mut s, "review-edits")
+    s.job.args.push(id.clone())
+}
+
+priv fn desk_edits_match(s: Desk) -> bool {
+    if s.sync_failed || s.edits.saved || s.edits.client != s.client || s.client.is_empty() { return false }
+    let .Some(i) = desk_client_id(s.state, s.client) else { return false }
+    let c = s.state.clients[i]
+    desk_edits_possible(c) && c.path == s.edits.path
+}
+
+priv fn desk_edits_current(s: Desk) -> bool {
+    !s.edits.revision.is_empty() && !s.edits.detail.is_empty() && desk_edits_match(s)
+}
+
+priv fn desk_edits_apply(mut s: Desk, id: str, revision: str) {
+    if s.page != .EditReview || s.edits.client != id || s.edits.revision != revision ||
+       !desk_edits_current(s) { return }
+    desk_queue(mut s, "accept-edits")
+    s.job.args.push(id.clone())
+    s.job.args.push(revision.clone())
+}
+
+priv fn desk_edits_abort(mut s: Desk) {
+    if s.page == .EditReview { desk_back(mut s) }
+    s.edits = DeskEdits {}
+}
+
+priv fn desk_edits_reviewed(mut s: Desk, detail: str, revision: str) {
+    if !desk_edits_source(s.page) || !desk_edits_match(s) || revision.trim().is_empty() ||
+       detail.trim().is_empty() || detail.len() > 2048 || app_credential_like(detail) {
+        desk_edits_abort(mut s)
+        desk_alert(mut s, "Не вдалося перевірити правки. Оновіть дані та перегляньте їх знову.", true)
+        return
+    }
+    s.edits.revision = revision.clone()
+    s.edits.detail = detail.clone()
+    desk_go(mut s, .EditReview)
+}
+
+priv fn desk_edits_saved(mut s: Desk) {
+    if s.page != .EditReview || s.edits.client != s.client || s.edits.revision.is_empty() {
+        desk_edits_abort(mut s)
+        return
+    }
+    let client = s.edits.client.clone()
+    let path = s.edits.path.clone()
+    desk_back(mut s)
+    // An Undo shortcut may have opened the review from Home, Ready or a
+    // named queue. Do not return straight to the destructive confirmation.
+    if s.page == .Undo {
+        if !s.back.is_empty() && s.back[s.back.len() - 1] == .Client { desk_back(mut s) }
+        else { s.page = .Client }
+    }
+    s.client = client.clone()
+    s.edits = DeskEdits { client: move client, path: move path, saved: true }
+}
+
+priv fn desk_edits_recent(s: Desk, c: ClientInfo) -> bool {
+    s.edits.saved && !s.sync_failed && c.id == s.edits.client && c.path == s.edits.path &&
+        c.backup && !c.edited
+}
+
+priv fn desk_edits_client_title(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, c: ClientInfo, width: f32) {
+    let name = desk_client_title(c.id)
+    if desk_edits_possible(c) && !s.sync_failed {
+        v.row("edits", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_title(mut v, p, name, 30.0)
+            desk_button(mut v, p, "review", "Переглянути правки", .Primary, .ReviewEdits(c.id.clone()))
+        }
+        desk_paragraph(mut v, "edits-note",
+            "Файл змінено після підключення. Правки можна додати до резервної копії перед відновленням налаштувань.",
+            p.muted, 14.5, width - 18.0)
+        return
+    }
+    desk_title(mut v, p, name, 30.0)
+    if desk_edits_recent(s, c) {
+        v.row("updated", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "saved", "Резервну копію оновлено", p.good, 15.0, ui.FACE_SEMIBOLD)
+            desk_button(mut v, p, "undo", "Скасувати зміни", .Normal, .Go(.Undo))
+        }
+    }
+}
+
+priv fn desk_edits_undo(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) -> bool {
+    let .Some(i) = desk_client_id(s.state, s.client) else { return false }
+    if !desk_edits_possible(s.state.clients[i]) { return false }
+    desk_paragraph(mut v, "edits-note",
+        "Файл змінився після підключення. Спочатку перегляньте правки, щоб зберегти нові налаштування.",
+        p.ink, 15.0, width - 18.0)
+    if s.sync_failed { desk_button(mut v, p, "refresh", "Оновити дані", .Normal, .Run("state")) }
+    else { desk_button(mut v, p, "review", "Переглянути правки", .Primary, .ReviewEdits(s.client.clone())) }
+    true
+}
+
+priv fn desk_edits_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_edits_current(s) {
+        desk_title(mut v, p, "Дані змінилися", 27.0)
+        desk_paragraph(mut v, "stale", "Поверніться до програми й перегляньте правки знову.", p.muted, 15.0, width - 18.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    let name = desk_client_title(s.client)
+    let compact = v.height() < 588.0
+    desk_title(mut v, p, "Правки у файлі $name", 28.0)
+    let style = desk_card(mut v, p, false, false)
+    v.col("summary", ui.Box { style, pad: ui.Insets.xy(14.0, if compact { 9.0 } else { 14.0 }) }) { mut v =>
+        desk_paragraph(mut v, "detail", s.edits.detail, p.ink, if compact { 14.0 } else { 15.0 }, width - 44.0)
+    }
+    desk_paragraph(mut v, "effect",
+        "«Зберегти правки» оновить зашифровану резервну копію. Файл програми зараз не зміниться.",
+        p.ink, 15.0, width - 18.0)
+    v.row("actions", ui.Box.row(8.0)) { mut v =>
+        desk_back_button(mut v, p)
+        desk_button(mut v, p, "save", "Зберегти правки", .Primary,
+            .AcceptEdits(s.edits.client.clone(), s.edits.revision.clone()))
+    }
+}

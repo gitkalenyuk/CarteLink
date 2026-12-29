@@ -405,11 +405,12 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         }
     } else if s.page == .Undo {
         desk_title(mut v, p, "Скасувати зміни?", 32.0)
+        let changed = desk_edits_undo(s, mut v, p, m.column)
         desk_paragraph(mut v, "explain",
             "CarteLink відновить попередні налаштування ${client}. Акаунти залишаться в CarteLink.",
             p.muted, 16.0, m.column - 18.0)
         v.row("actions", ui.Box.row(10.0)) { mut v =>
-            desk_button(mut v, p, "restore", "Відновити налаштування", .Primary, .Run("undo"))
+            desk_button(mut v, p, "restore", "Відновити налаштування", if changed { .Normal } else { .Primary }, .Run("undo"))
             desk_back_button(mut v, p)
         }
     } else {

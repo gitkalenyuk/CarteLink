@@ -1,0 +1,146 @@
+namespace cartelink
+
+priv fn client_open_edited_sample(original: str) -> str {
+    client_merge("opencode", original, "http://127.0.0.1:8412", "fixture-key")
+}
+
+priv fn client_open_edit_value(source: str, key: str) -> str {
+    client_json_get(client_utf8(source), key, "") ?? "invalid"
+}
+
+test "OpenCode edit review distinguishes an absent file and an empty object" {
+    for original in ["", "{}", "\u{feff}{}\r\n"] {
+        let issued = client_open_edited_sample(original)
+        assert !issued.is_empty()
+        let plan = client_open_edits(original, issued)
+        assert plan.safe && plan.key == "fixture-key" && plan.base == "http://127.0.0.1:8412"
+        assert plan.restored == original
+    }
+    let issued = client_open_edited_sample("")
+    let marked = client_open_edits("", "\u{feff}$issued")
+    assert marked.safe && marked.restored.is_empty()
+    let current = issued.replace("\"model\":", "\"model\" /* мій запис */ :")
+    let plan = client_open_edits("", "// особисте\r\n$current")
+    assert plan.safe && plan.restored.contains("// особисте\r\n") && plan.restored.contains("/* мій запис */")
+    assert !plan.restored.contains("fixture-key") && !plan.restored.contains("cartelink")
+    assert client_open_edit_value(plan.restored, "model") == ""
+}
+
+test "OpenCode edit review retains JSONC spelling, BOM, deletions and edits in other providers" {
+    let tail = r#""model":"my/old","small_model":"tiny","provider":{"alt":{"custom":true}}, "old":42,}"#
+    let original = "\u{feff}{\r\n  // не стирати\r\n$tail"
+    let issued = client_open_edited_sample(original)
+    let current = issued.replace("\"old\":42,", r#""theme":"темна // /*", "numbers":[1e+15,-0,9007199254740993,],"#)
+    current = current.replace("\"custom\":true", "\"custom\":false /* user */")
+    let plan = client_open_edits(original, current)
+    assert plan.safe && plan.restored.starts_with("\u{feff}{\r\n")
+    assert plan.restored.contains("// не стирати\r\n") && plan.restored.contains("\"custom\":false /* user */")
+    assert plan.restored.contains(r#""theme":"темна // /*", "numbers":[1e+15,-0,9007199254740993,],"#)
+    assert client_open_edit_value(plan.restored, "model") == "\"my/old\""
+    assert client_open_edit_value(plan.restored, "small_model") == "\"tiny\""
+    assert client_open_edit_value(plan.restored, "old") == ""
+    assert !plan.restored.contains("fixture-key") && !plan.restored.contains("$$schema")
+}
+
+test "OpenCode edit review keeps annotations touching generated keys and trailing commas" {
+    let link = client_open_edit_value(client_open_edit_value(client_open_edited_sample(""), "provider"), "cartelink")
+    let start = "{\n  \"keep\": false /* before , */ , // after ,\n"
+    let group_text = "\"provider\" : { /* inner */ \"cartelink\" : $link /* end, */ , },\n"
+    let model = "\"model\"/*key*/: /*value*/\"cartelink/cartelink-main\",\n"
+    let end = "\"small_model\": \"cartelink/cartelink-main\", \"$$schema\":\"https://opencode.ai/config.json\",}"
+    let current = "$start$group_text$model$end"
+    let plan = client_open_edits("", current)
+    assert plan.safe && client_open_edit_value(plan.restored, "keep") == "false"
+    for comment in ["/* before , */", "// after ,\n", "/* inner */", "/* end, */", "/*key*/", "/*value*/"] {
+        assert plan.restored.contains(comment)
+    }
+    let group = client_open_edit_value(plan.restored, "provider")
+    assert client_open_edit_value(group, "cartelink") == ""
+}
+
+test "OpenCode edit review undoes only generated native title fields and keeps sibling agents" {
+    let original = r#"{"providers":{"other":{}},"$schema":"own","theme":"dark"}"#
+    let issued = client_open_edited_sample(original)
+    let agents = r#"{"title":{"model":"cartelink/cartelink-main","description":"mine"},"audit":{"mode":"subagent"}}"#
+    let current = client_json_set(issued, "agents", agents) ?? ""
+    current = current.replace("\"other\":{}", "\"other\":{\"name\":\"Новий\"}").replace("\"dark\"", "\"light\"")
+    let plan = client_open_edits(original, current)
+    assert plan.safe && plan.restored.contains("\"description\":\"mine\"")
+    assert plan.restored.contains("\"audit\":{\"mode\":\"subagent\"}") && plan.restored.contains("\"theme\":\"light\"")
+    assert plan.restored.contains("\"other\":{\"name\":\"Новий\"}") && plan.restored.contains("\"$$schema\":\"own\"")
+    assert !plan.restored.contains("cartelink") && !plan.restored.contains("small_model")
+}
+
+test "OpenCode edit review preserves preexisting title model and previous local provider" {
+    let old = r#"{"agents":{"title":{"model":"other/title","disabled":true}},"small_model":"other/tiny"}"#
+    let previous = client_merge("opencode", old, "http://127.0.0.1:8123", "previous-key")
+    let current = client_json_put(client_open_edited_sample(previous), "theme", "new") ?? ""
+    let plan = client_open_edits(previous, current)
+    assert plan.safe && plan.key == "fixture-key"
+    assert plan.restored.contains("previous-key") && !plan.restored.contains("fixture-key")
+    assert plan.restored.contains("other/title") && plan.restored.contains("new")
+    let restored = client_open_edits(old, client_json_put(client_open_edited_sample(old), "theme", "new") ?? "")
+    assert restored.safe && restored.restored.contains("other/tiny") && restored.restored.contains("other/title")
+    assert !restored.restored.contains("providers")
+    assert !client_open_edits(old, client_open_edited_sample(old).replace("other/title", "user/title")).safe
+}
+
+test "OpenCode edit review handles reordered providers and repeated unrelated edits" {
+    let ours = r#"{"name":"CarteLink","models":{"cartelink-main":{"name":"CarteLink"}},"npm":"@ai-sdk/openai","options":{"apiKey":"fixture-key","baseURL":"http://127.0.0.1:8412/v1"}}"#
+    let original = client_open_edited_sample("")
+    let providers = "{\"example\":{\"name\":\"one\"}, \"cartelink\":$ours}"
+    let current = client_json_set(original, "provider", providers) ?? ""
+    let first = client_open_edits("", "\u{feff}$current")
+    assert first.safe && first.restored.starts_with("\u{feff}") && first.restored.contains("\"name\":\"one\"")
+    assert !first.restored.contains("fixture-key") && !first.restored.contains("cartelink")
+    let later = current.replace("\"one\"", "\"two\"")
+    let second = client_open_edits(first.restored, later)
+    assert second.safe && second.restored.starts_with("\u{feff}") && second.restored.contains("\"name\":\"two\"")
+    assert !second.restored.contains("fixture-key") && !second.restored.contains("cartelink")
+}
+
+test "OpenCode edit review retains comments in generated title maps and restores a legacy provider" {
+    let original = r#"{"providers":{}}"#
+    let title = r#"{"title":{/* saved */"model":"cartelink/cartelink-main",}}"#
+    let current = client_json_set(client_open_edited_sample(original), "agents", title) ?? ""
+    let plan = client_open_edits(original, current)
+    assert plan.safe && plan.restored.contains("/* saved */") && !plan.restored.contains("cartelink")
+    let agents = client_open_edit_value(plan.restored, "agents")
+    assert client_open_edit_value(agents, "title").contains("/* saved */")
+    let v3 = r#"{"name":"CarteLink","npm":"@ai-sdk/openai-compatible","models":{"old":{"name":"old"}},"options":{"apiKey":"v3-key","baseURL":"http://127.0.0.1:3456/v1"}}"#
+    let prior = "{\"provider\":{\"cartelink\":$v3},\"model\":\"cartelink/old\"}"
+    let edited = client_json_put(client_open_edited_sample(prior), "theme", "system") ?? ""
+    let reverted = client_open_edits(prior, edited)
+    assert reverted.safe && reverted.restored.contains(v3) && reverted.restored.contains("cartelink/old")
+    assert reverted.restored.contains("system") && !reverted.restored.contains("fixture-key")
+}
+
+test "OpenCode edit review rejects changed models, provider options, policies and ambiguous keys" {
+    let legacy = client_open_edited_sample("")
+    let providers = client_open_edit_value(legacy, "provider")
+    for altered in [
+        legacy.replace("cartelink/cartelink-main", "my/manual"),
+        legacy.replace("https://opencode.ai/config.json", "other"),
+        legacy.replace("\"small_model\"", "\"extra\""),
+        legacy.replace("@ai-sdk/openai", "@ai-sdk/openai-compatible"),
+        legacy.replace("\"apiKey\"", "\"other\":true,\"apiKey\""),
+        legacy.replace("\"apiKey\"", "/* inside */ \"apiKey\""),
+        legacy.replace("\"fixture-key\"", "\"fixture-key\", \"\\u0061piKey\":\"fixture-key\""),
+        legacy.replace("127.0.0.1", "localhost.invalid"),
+        legacy.replace("\"model\"", "\"\\u006dodel\":\"cartelink/cartelink-main\",\"model\""),
+        client_json_set(legacy, "providers", providers) ?? "",
+        client_json_set(legacy, "disabled_providers", "[\"cartelink\"]") ?? "",
+        client_json_set(legacy, "other", r#"[{"x":1,"\u0078":2}]"#) ?? "",
+        "$legacy /* unfinished",
+        "$legacy {}"
+    ] {
+        let plan = client_open_edits("", altered)
+        assert !plan.safe && plan.key.is_empty() && plan.base.is_empty() && plan.restored.is_empty()
+    }
+    let native = r#"{"providers":{}}"#
+    let current = client_open_edited_sample(native)
+    assert !client_open_edits(native, client_json_put(current, "small_model", "cartelink/cartelink-main") ?? "").safe
+    assert !client_open_edits(native, client_json_set(current, "agents", "{}") ?? "").safe
+    assert !client_open_edits(native, current.replace("\"title\"", "\"mine\"")).safe
+    assert !client_open_edits("", current).safe && !client_open_edits(native, legacy).safe
+}

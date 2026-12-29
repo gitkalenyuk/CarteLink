@@ -8,6 +8,7 @@ priv fn console_usage() -> str {
     text.push("  resume                   Honor that preference once, without changing client files.\n")
     text.push("  preview <codex|opencode|claude|gemini|qwen|copilot|kimi> [account-id|pool-id]\n")
     text.push("  connect <client> <revision> [account-id|pool-id]  |  undo <client>  |  manual <id>\n")
+    text.push("  review-edits <codex|opencode>  |  accept-edits <codex|opencode> <revision>\n")
     text.push("  To pin a client, first use grant-create <account-id>. Without an ID you choose the shared policy.\n")
     text.push("  login [name] [codex-profile-id]  |  cancel-login  (official Codex only)\n")
     text.push("  codex-open <profile-id> <project-directory>  |  codex-rename <profile-id> <name>\n")

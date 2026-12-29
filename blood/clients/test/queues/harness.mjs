@@ -255,7 +255,7 @@ async function setup(session, cli, providers) {
     assert(version)
     return { id, version }
   }
-  return { run, boot, stop, key, original, doctor, catalog, ask, revoked, models, smoke, trace, fail }
+  return { run, boot, stop, key, original, doctor, catalog, ask, revoked, models, smoke, trace, fail, configs }
 }
 
 export async function inSandbox(cli, test) {

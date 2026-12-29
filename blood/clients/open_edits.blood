@@ -1,0 +1,200 @@
+namespace cartelink
+
+// Only construct a candidate for a manual review. The caller still matches
+// the endpoint, key and original connection against the protected journal.
+priv fn client_open_edits(original: str, current: str) -> ClientEditPlan {
+    client_open_edits_checked(original, current) ?? ClientEditPlan {}
+}
+
+priv fn client_open_edit_unique(node: std.json.DocNode) -> bool {
+    if node.is_object() {
+        let names = Map.new<str, bool>()
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            let name = field.key_str()
+            if names.contains(name) || !client_open_edit_unique(field.value) { return false }
+            names.insert(move name, true)
+        }
+    } else if node.is_array() {
+        let entries = node.elems()
+        while entries.next(node) is .Some(child) {
+            if !client_open_edit_unique(child) { return false }
+        }
+    }
+    true
+}
+
+priv fn client_open_edit_doc(clean: str) -> std.json.Doc fails { std.Malformed, std.json.Bad } {
+    let doc = std.json.Doc.parse_with(clean, std.json.ParseOptions { max_depth: 64, surrogates: .Reject })?
+    if !doc.root().is_object() || !client_open_edit_unique(doc.root()) { fail std.Malformed { at: 0 } }
+    doc
+}
+
+// Reapplying may reorder object fields. Requiring byte-identical untouched
+// subtrees also keeps numbers, strings and array order out of any conversion.
+priv fn client_open_edit_same(a: std.json.DocNode, b: std.json.DocNode) -> bool {
+    let first = std.bytes.to_str(a.raw_bytes()) ?? return false
+    let second = std.bytes.to_str(b.raw_bytes()) ?? return false
+    if first == second { return true }
+    if !a.is_object() || !b.is_object() || a.len() != b.len() || a.len() > 4096 { return false }
+    let fields = a.fields()
+    while fields.next(a) is .Some(field) {
+        let other = b.get(field.key_str()) ?? return false
+        if !client_open_edit_same(field.value, other) { return false }
+    }
+    true
+}
+
+// A slash blanked by the byte-aligned JSONC view starts or ends a comment.
+// Slashes inside strings (URLs, model names, etc.) remain untouched.
+priv fn client_open_edit_comments(raw: str) -> bool fails { std.Malformed } {
+    let clean = client_json_view(raw)?
+    for i in 0..raw.len() {
+        if raw.byte(i) == 47 && clean.byte(i) == 32 { return true }
+    }
+    false
+}
+
+// The JSONC view masks a trailing comma. Look for its actual position without
+// treating commas in a neighbouring comment as punctuation.
+priv fn client_open_edit_delimiter(raw: str, start: u64) -> u64 fails { std.Malformed } {
+    let i = start
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == 44 || b == 125 { return i }
+        if b == 9 || b == 10 || b == 13 || b == 32 { i += 1; continue }
+        if b != 47 || i + 1 >= raw.len() { break }
+        if raw.byte(i + 1) == 47 {
+            i += 2
+            while i < raw.len() && raw.byte(i) != 10 && raw.byte(i) != 13 { i += 1 }
+        } else if raw.byte(i + 1) == 42 {
+            let close = raw.find_from("*/", i + 2) ?? break
+            i = close + 2
+        } else { break }
+    }
+    fail std.Malformed { at: start }
+}
+
+// Delete just the name, colon, value and one separator. Keep comments even
+// between those tokens, before/after a comma, and inside otherwise empty maps.
+priv fn client_open_edit_remove(raw: str, key: str) -> str fails { std.Malformed, std.json.Bad } {
+    let clean = client_json_view(raw)?
+    let slot = client_json_slot(clean, key)?
+    if !slot.found { return raw.clone() }
+    let first = slot.previous <= slot.opening
+    let begin = if first { slot.opening + 1 } else { slot.previous }
+    let name = clean.find_from("\"", begin) ?? fail std.Malformed { at: begin }
+    let end = (clean.find_from("\"", name + 1) ?? fail std.Malformed { at: name }) + 1
+    let colon = clean.find_from(":", end) ?? fail std.Malformed { at: end }
+    if colon >= slot.start || std.json.decode<str>(clean[name..end])? != key {
+        fail std.Malformed { at: name }
+    }
+    let gaps = "${raw[end..colon]}${raw[colon + 1..slot.start]}"
+    let prefix = raw[0..name].clone()
+    let suffix = raw[slot.end..raw.len()].clone()
+    if first {
+        let separator = client_open_edit_delimiter(raw, slot.end)?
+        if raw.byte(separator) == 44 {
+            suffix = "${raw[slot.end..separator]}${raw[separator + 1..raw.len()]}"
+        }
+        if !raw[begin..name].contains("/") && !gaps.contains("/") &&
+           (suffix.starts_with("\n") || suffix.starts_with("\r")) {
+            prefix = raw[0..begin].clone()
+        }
+    } else {
+        let separator = client_open_edit_delimiter(raw, begin)?
+        if separator >= name || raw.byte(separator) != 44 { fail std.Malformed { at: separator } }
+        prefix = raw[0..separator].clone()
+        if raw[separator + 1..name].contains("/") || gaps.contains("/") {
+            prefix = "$prefix${raw[separator + 1..name]}"
+        }
+    }
+    if gaps.contains("/") { return "$prefix$gaps$suffix" }
+    "$prefix$suffix"
+}
+
+priv fn client_open_edit_restore(raw: str, key: str, before: str) -> str fails { std.Malformed, std.json.Bad } {
+    if before.is_empty() { return client_open_edit_remove(raw, key)? }
+    client_json_set(raw, key, before)?
+}
+
+priv fn client_open_edit_parent(raw: str, key: str, inserted: bool, edited: str) -> str fails { std.Malformed, std.json.Bad } {
+    if inserted && client_json_slot(client_json_view(edited)?, "")?.empty &&
+       !client_open_edit_comments(edited)? {
+        return client_open_edit_remove(raw, key)?
+    }
+    client_json_set(raw, key, edited)?
+}
+
+priv fn client_open_edits_checked(original: str, current: str) -> ClientEditPlan fails { std.Malformed, std.json.Bad } {
+    if original.len() > CLIENT_MAX_CONFIG || current.len() > CLIENT_MAX_CONFIG { return ClientEditPlan {} }
+    let initial = client_utf8(original)
+    let old = client_json_doc(initial)
+    let live = client_utf8(current)
+    let before_view = client_json_view(old)?
+    let live_view = client_json_view(live)?
+    let prior = client_open_edit_doc(before_view)?
+    let now = client_open_edit_doc(live_view)?
+    if !client_opencode_conflict(live)?.is_empty() { return ClientEditPlan {} }
+
+    let legacy = client_json_get(client_json_get(live, "provider", "{}")?, "cartelink", "")?
+    let modern = client_json_get(client_json_get(live, "providers", "{}")?, "cartelink", "")?
+    if legacy.is_empty() == modern.is_empty() { return ClientEditPlan {} }
+    let native = !modern.is_empty()
+    let group = if native { "providers" } else { "provider" }
+    let settings = if native { "settings" } else { "options" }
+    let link = if native { modern.clone() } else { legacy.clone() }
+    let options = client_open_fields(client_json_view(client_json_get(link, settings, "")?)?)?
+    let key = client_open_string(options, "apiKey")?
+    let endpoint = client_open_string(options, "baseURL")?
+    let base = endpoint.strip_suffix("/v1") ?? return ClientEditPlan {}
+    if !client_local(base, key) { return ClientEditPlan {} }
+
+    // Compare with what this version actually wrote. Never infer ownership
+    // from a model prefix or from the presence of a provider named cartelink.
+    let expected = client_opencode(initial, base, key)?
+    let registered = client_json_get(client_json_get(expected, group, "{}")?, "cartelink", "")?
+    if registered.is_empty() { return ClientEditPlan {} }
+    if link != registered {
+        if client_open_edit_comments(link)? || client_open_edit_comments(registered)? { return ClientEditPlan {} }
+        let wanted_view = client_json_view(registered)?
+        let actual_view = client_json_view(link)?
+        let wanted = client_open_edit_doc(wanted_view)?
+        let actual = client_open_edit_doc(actual_view)?
+        if !client_open_edit_same(wanted.root(), actual.root()) { return ClientEditPlan {} }
+    }
+    let edited = live.clone()
+    for name in ["model", "small_model", "$$schema"] {
+        if client_json_get(live, name, "")? != client_json_get(expected, name, "")? { return ClientEditPlan {} }
+        edited = client_open_edit_restore(edited, name, client_json_get(old, name, "")?)?
+    }
+    let providers = client_json_get(live, group, "{}")?
+    let previous = client_json_get(old, group, "{}")?
+    providers = client_open_edit_restore(providers, "cartelink", client_json_get(previous, "cartelink", "")?)?
+    edited = client_open_edit_parent(edited, group, prior.root().get(group) is .None, providers)?
+
+    let agents = client_json_get(live, "agents", "{}")?
+    let title = client_json_get(agents, "title", "{}")?
+    let expected_title = client_json_get(client_json_get(expected, "agents", "{}")?, "title", "{}")?
+    if client_json_get(title, "model", "")? != client_json_get(expected_title, "model", "")? { return ClientEditPlan {} }
+    if native {
+        let old_agents = client_json_get(old, "agents", "{}")?
+        let old_title = client_json_get(old_agents, "title", "{}")?
+        title = client_open_edit_restore(title, "model", client_json_get(old_title, "model", "")?)?
+        let inserted = client_json_get(old_agents, "title", "")?.is_empty()
+        agents = client_open_edit_parent(agents, "title", inserted, title)?
+        edited = client_open_edit_parent(edited, "agents", prior.root().get("agents") is .None, agents)?
+    }
+    let candidate_view = client_json_view(edited)?
+    let candidate = client_open_edit_doc(candidate_view)?
+    if candidate.root().len() == 0 && !client_open_edit_comments(edited)? {
+        edited = if prior.root().len() == 0 && !client_open_edit_comments(old)? { initial.clone() } else { "{}" }
+    }
+    let check = client_json_view(client_opencode(edited, base, key)?)?
+    let reapplied = client_open_edit_doc(check)?
+    if !client_open_edit_same(now.root(), reapplied.root()) { return ClientEditPlan {} }
+    if initial.len() != original.len() { edited = "${original[0..3]}$edited" }
+    else if live.len() != current.len() && !edited.is_empty() { edited = "${current[0..3]}$edited" }
+    if edited.len() > CLIENT_MAX_CONFIG { return ClientEditPlan {} }
+    ClientEditPlan { safe: true, base: base.clone(), key: key.clone(), restored: move edited }
+}

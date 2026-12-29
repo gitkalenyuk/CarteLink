@@ -1,0 +1,131 @@
+namespace cartelink
+
+test "client edit review labels changed categories without sharing names or values" {
+    let codex = "[projects.'C:\\private workspace']\ntrust_level='trusted'\n[mcp_servers.private]\ncommand='personal'\n"
+    let existing = "[projects.'C:\\private workspace']\ntrust_level='untrusted'\n"
+    let toml_hint = client_edits_focus("codex", existing, codex)
+    assert toml_hint.contains("проєкти") && toml_hint.contains("сервери MCP")
+    assert !toml_hint.contains("private") && !toml_hint.contains("personal") && !toml_hint.contains("trusted")
+    assert client_edits_focus("codex", existing, existing).is_empty()
+    let open = r#"{"plugin":["private"],"providers":{"personal":{}},"permission":{"edit":"ask"},"agents":{"team":{}}}"#
+    let open_hint = client_edits_focus("opencode", "{}", open)
+    assert open_hint.contains("розширення") && open_hint.contains("інші сервіси")
+    assert open_hint.contains("дозволи") && open_hint.contains("агентів")
+    assert !open_hint.contains("private") && !open_hint.contains("personal") && !open_hint.contains("team")
+    assert client_edits_focus("opencode", open, open).is_empty()
+    assert client_edits_focus("opencode", "broken", open).is_empty()
+}
+
+test "client backup review protects first and updated files across acceptance and reconnect" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, ".codex")
+        let path = client_join(dir, "config.toml")
+        let backup = "$path.cartelink.v2.bak"
+        let base = "http://127.0.0.1:8317"
+        let original = "model = 'before'\n# fixture-first-config\n"
+        let local = "fixture-local-key"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, original)?
+        let initial = client_action("preview", "codex", home, base, local, "")
+        let pending = client_action("apply", "codex", home, base, local, initial.revision)
+        assert pending.ok
+        let config = std.sys.Fs.read_text(path)?
+        let extra = "[projects.'demo']\ntrust_level='trusted' # fixture-extra\n"
+        let edited = "$config$extra"
+        std.sys.Fs.write_atomic(path, edited)?
+        assert !client_action("review-edits", "codex", home, "", "", "").ok
+        std.sys.Fs.write_atomic(path, config)?
+        assert client_action("commit", "codex", home, base, local, pending.revision).ok
+        let sealed = std.sys.Fs.read_text(backup)?
+        assert sealed.starts_with(client_vault_header())
+        assert !client_action("review-edits", "codex", home, "", "", "").ok
+        std.sys.Fs.write_atomic(path, edited)?
+        assert !client_action("undo", "codex", home, base, local, "").ok
+        let info = client_info("codex", home, base, local)
+        assert info.edited && info.backup && !info.connected
+        let review = client_action("review-edits", "codex", home, "", "", "")
+        assert review.ok && !review.revision.is_empty()
+        assert !review.detail.contains(local) && !review.detail.contains("fixture-")
+        assert std.sys.Fs.read_text(backup)? == sealed && std.sys.Fs.read_text(path)? == edited
+        assert !client_action("accept-edits", "codex", home, "", "", "").ok
+        assert !client_action("accept-edits", "codex", home, "", "", initial.revision).ok
+        assert client_action("accept-edits", "codex", home, "", "", review.revision).ok
+        let kept = std.sys.Fs.read_text(backup)?
+        assert kept.starts_with(client_edits_header()) && !kept.contains("fixture-")
+        let record = client_read_archive(kept)?
+        assert record.initial.exists && record.initial.text == original
+        assert record.state.original.text == "$original$extra"
+        assert std.sys.Fs.read_text(path)? == edited
+        let connected = client_info("codex", home, base, local)
+        assert connected.connected && !connected.edited
+        assert !client_action("accept-edits", "codex", home, "", "", review.revision).ok
+        let new_key = "fixture-new-local"
+        let change = client_action("preview", "codex", home, base, new_key, "")
+        let later = client_action("apply", "codex", home, base, new_key, change.revision)
+        assert later.ok
+        let staged = client_read_archive(std.sys.Fs.read_text(backup)?)?
+        assert staged.initial.text == original && staged.state.previous.text == edited
+        assert client_action("rollback", "codex", home, base, new_key, later.revision).ok
+        assert std.sys.Fs.read_text(path)? == edited
+        let fresh = client_action("preview", "codex", home, base, new_key, "")
+        let again = client_action("apply", "codex", home, base, new_key, fresh.revision)
+        assert client_action("commit", "codex", home, base, new_key, again.revision).ok
+        let final = client_load(path, "codex")?
+        assert final.approved_edits && final.initial.text == original && final.file.text.contains(new_key)
+        assert client_action("undo", "codex", home, base, new_key, "").ok
+        assert std.sys.Fs.read_text(path)? == "$original$extra" && !std.sys.Fs.exists(backup)?
+    }
+}
+
+test "client backup review rejects stale edits, changed provider, stale route and altered archive" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, ".codex")
+        let path = client_join(dir, "config.toml")
+        let backup = "$path.cartelink.v2.bak"
+        let base = "http://127.0.0.1:8317"
+        let local = "fixture-only"
+        std.sys.Fs.make_dir_all(dir)?
+        let first = client_action("preview", "codex", home, base, local, "")
+        let active = client_action("apply", "codex", home, base, local, first.revision)
+        assert client_action("commit", "codex", home, base, local, active.revision).ok
+        let old = std.sys.Fs.read_text(backup)?
+        let issued = std.sys.Fs.read_text(path)?
+        let extra = "[projects.'first']\ntrust_level='trusted'\n"
+        let changed = "$issued$extra"
+        std.sys.Fs.write_atomic(path, changed)?
+        let preview = client_action("review-edits", "codex", home, "", "", "")
+        assert preview.ok
+        let more = "[projects.'second']\ntrust_level='untrusted'\n"
+        for text in [changed.replace(local, "fixture-swapped"), changed.replace(":8317", ":8421"),
+                     changed.replace("cartelink-main", "my-model"), changed.replace("false", "true")] {
+            std.sys.Fs.write_atomic(path, text)?
+            assert !client_action("review-edits", "codex", home, "", "", "").ok
+            assert !client_action("accept-edits", "codex", home, "", "", preview.revision).ok
+            assert std.sys.Fs.read_text(backup)? == old && std.sys.Fs.read_text(path)? == text
+        }
+        let other = "$changed$more"
+        std.sys.Fs.write_atomic(path, other)?
+        assert !client_action("accept-edits", "codex", home, "", "", preview.revision).ok
+        assert std.sys.Fs.read_text(backup)? == old && std.sys.Fs.read_text(path)? == other
+        let later = client_action("review-edits", "codex", home, "", "", "")
+        assert later.ok && later.revision != preview.revision
+        assert client_action("accept-edits", "codex", home, "", "", later.revision).ok
+        let marked = std.sys.Fs.read_text(backup)?
+        assert !client_read_archive(marked)?.initial.exists
+        let unmarked = marked.replace(client_edits_header(), client_vault_header())
+        std.sys.Fs.write_atomic(backup, unmarked)?
+        assert !client_action("undo", "codex", home, "", "", "").ok
+        assert std.sys.Fs.read_text(path)? == other && std.sys.Fs.read_text(backup)? == unmarked
+        std.sys.Fs.write_atomic(backup, marked)?
+        let marker = "# later note\n"
+        std.sys.Fs.write_atomic(path, "$other$marker")?
+        let last = client_action("review-edits", "codex", home, "", "", "")
+        assert last.ok && client_action("accept-edits", "codex", home, "", "", last.revision).ok
+        let record = client_read_archive(std.sys.Fs.read_text(backup)?)?
+        assert !record.initial.exists && record.state.original.exists
+        assert client_action("undo", "codex", home, "", "", "").ok
+        assert std.sys.Fs.read_text(path)? == "$extra$more$marker"
+    }
+}

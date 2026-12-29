@@ -122,6 +122,13 @@ priv fn app_client_cmd(p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clie
     let id = args[0]
     if ctx.home.is_empty() { return app_error("Не вдалося знайти домашню теку користувача.") }
     let base = app_base(p.port)
+    if cmd == "review-edits" || cmd == "accept-edits" {
+        let accept = cmd == "accept-edits"
+        if (id != "codex" && id != "opencode") || (!accept && args.len() != 1) ||
+            (accept && (args.len() != 2 || args[1].is_empty())) { return app_bad_args() }
+        let expected = if accept { args[1].clone() } else { "" }
+        return client_reply(client_action_for(cmd, id, ctx, "", "", expected))
+    }
     if cmd == "undo" {
         if args.len() != 1 { return app_bad_args() }
         return client_reply(client_action_for(cmd, id, ctx, base, p.key, ""))

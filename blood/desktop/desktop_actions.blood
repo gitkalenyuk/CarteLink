@@ -187,6 +187,7 @@ fn desk_save_key(mut s: Desk) {
 
 fn desk_run(mut s: Desk, cmd: str) {
     // Only explicit, revision-bound controls can submit these operations.
+    if cmd == "review-edits" || cmd == "accept-edits" { return }
     if cmd == "stats" || cmd == "weight" || cmd == "balance" || cmd == "scope" || cmd == "default-scope" ||
        cmd == "billing-fallback" || cmd == "billing-resume" { return }
     if desk_doctor_command(mut s, cmd) { return }
@@ -285,6 +286,8 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             desk_go(mut s, .Programs)
         }
         .Apps => s.all_apps = !s.all_apps
+        .ReviewEdits(id) => desk_edits_request(mut s, id)
+        .AcceptEdits(id, revision) => desk_edits_apply(mut s, id, revision)
         .Client(id) => {
             s.client = move id
             desk_go(mut s, .Client)
@@ -590,11 +593,18 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
             desk_vertex_clear_file(mut s)
         }
     }
+    if cmd == "review-edits" || cmd == "accept-edits" {
+        if app_credential_like(reply.message) { reply.message = "" }
+        if !reply.ok {
+            desk_edits_abort(mut s)
+            if reply.message.is_empty() { reply.message = "Не вдалося перевірити правки. Перегляньте їх знову." }
+        }
+    }
     if cmd == "import" && !reply.ok && s.page == .ImportReview { desk_back(mut s) }
     // Busy and unreadable profiles do not contain a complete snapshot.
     // Keep progress while suppressing any previously healthy status.
     if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() {
-        if s.page == .VertexReview || s.page == .StatsConfirm { desk_back(mut s) }
+        if s.page == .VertexReview || s.page == .StatsConfirm || s.page == .EditReview { desk_back(mut s) }
         s.sync_failed = true
         s.state.error = reply.message.clone()
         desk_balance_clear(mut s)
@@ -609,8 +619,18 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if s.page == .Stats || s.page == .StatsConfirm { desk_stats_normalize(mut s) }
     if !s.state.recording { s.logging_choice = "" }
     if cmd == "state" {
+        if !reply.ok && s.page == .EditReview { desk_edits_abort(mut s) }
+        if s.edits.saved {
+            let recent = if desk_client_id(s.state, s.edits.client) is .Some(i) {
+                desk_edits_recent(s, s.state.clients[i])
+            } else { false }
+            if !recent { s.edits = DeskEdits {} }
+        }
         if !reply.ok {
             desk_alert(mut s, reply.message, true)
+        } else if s.page == .EditReview && !desk_edits_current(s) {
+            desk_edits_abort(mut s)
+            desk_alert(mut s, "Налаштування змінилися. Перегляньте правки знову.", true)
         } else if s.page == .StatsConfirm && !desk_stats_current(s, s.stats.pending) {
             desk_back(mut s)
             desk_alert(mut s, "Налаштування статистики змінилися. Перегляньте їх ще раз.", true)
@@ -701,6 +721,10 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         desk_clear_import(mut s)
         s.back.clear()
         s.page = .Accounts
+    } else if cmd == "review-edits" {
+        desk_edits_reviewed(mut s, reply.detail, reply.revision)
+    } else if cmd == "accept-edits" {
+        desk_edits_saved(mut s)
     } else if cmd == "preview" {
         s.changes = move reply.detail
         s.revision = move reply.revision

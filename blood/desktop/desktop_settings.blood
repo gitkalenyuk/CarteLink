@@ -298,7 +298,7 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     }
     let c = s.state.clients[index]
     let name = desk_client_title(c.id)
-    desk_title(mut v, p, name, 30.0)
+    desk_edits_client_title(s, mut v, p, c, width)
     if !c.found {
         desk_status(mut v, p, false, "Програму не знайдено")
         let system = if std.os.macos() { "Mac" } else { "Windows" }
@@ -361,8 +361,10 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             desk_paragraph(mut v, "tip", tip, p.muted, 14.0, width - 16.0)
         }
     }
-    if c.error != "" { desk_paragraph(mut v, "error", c.error, p.danger, 14.0, width - 18.0) }
-    if c.backup { desk_button(mut v, p, "undo", "Скасувати зміни", .Link, .Go(.Undo)) }
+    if c.error != "" && !(desk_edits_possible(c) && !s.sync_failed && c.error == "Файл змінено після підключення.") {
+        desk_paragraph(mut v, "error", c.error, p.danger, 14.0, width - 18.0)
+    }
+    if c.backup && !desk_edits_recent(s, c) { desk_button(mut v, p, "undo", "Скасувати зміни", .Link, .Go(.Undo)) }
 }
 
 fn desk_manual(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
@@ -528,7 +530,7 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let gap = if s.page == .Stats { if v.height() >= 588.0 { 8.0 } else { 5.0 } }
-              else if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .Billing || s.page == .Weight || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
+              else if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .Billing || s.page == .Weight || s.page == .EditReview || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
     v.scroll("settings-${s.page}", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
         match s.page {
             .Accounts => desk_accounts(s, mut v, p, width)
@@ -551,6 +553,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .Activity => desk_activity(s, mut v, p, width)
             .Clients => desk_clients(s, mut v, p, width)
             .Client => desk_client(s, mut v, p, width)
+            .EditReview => desk_edits_view(s, mut v, p, width)
             .Manual => desk_manual(s, mut v, p, width)
             .Guide => desk_guide(s, mut v, p, width)
             .Server => desk_server(s, mut v, p, width)

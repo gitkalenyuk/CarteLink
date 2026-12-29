@@ -43,28 +43,54 @@ priv struct ClientSession {
     extra: ClientFile
     saved: ClientFile
     journal: ClientJournal
+    approved_edits: bool = false
+    initial: ClientFile = ClientFile {}
 }
 
-priv fn client_backup_bytes(value: ClientJournal) -> ClientFile needs { Platform } fails { ClientProblem } {
+// An accepted update changes only the effective Undo target. Preserve the
+// very first preimage separately, including the absence of a file. Legacy
+// journals keep their old bytes and checksum until an explicit acceptance.
+@derive(std.Json)
+priv struct ClientEditArchive {
+    format: str = ""
+    initial: ClientFile = ClientFile {}
+    state: ClientJournal = ClientJournal {}
+}
+
+priv fn client_edits_header() -> str {
+    if std.os.macos() { "CarteLink macOS Vault v2\n" } else { "CarteLink Windows DPAPI v2\n" }
+}
+
+priv fn client_payload(journal: ClientJournal, edited: bool, initial: ClientFile) -> str {
+    if !edited { return std.json.encode(journal) }
+    std.json.encode(ClientEditArchive { format: "CarteLink/client-edits/1", initial: initial.clone(), state: journal.clone() })
+}
+
+priv fn client_pack(value: ClientJournal, edited: bool, initial: ClientFile) -> ClientFile needs { Platform } fails { ClientProblem } {
     let journal = value.clone()
     journal.checksum = ""
-    journal.checksum = client_hash(std.json.encode(journal))
-    let sealed = platform_vault(std.json.encode(journal), true)
+    journal.checksum = client_hash(client_payload(journal, edited, initial))
+    let sealed = platform_vault(client_payload(journal, edited, initial), true)
     if sealed.is_empty() || sealed.len() > 16777216 {
         if std.os.macos() {
             fail ClientProblem { message: "Не вдалося захистити резервну копію. Перевірте доступ до сховища macOS і розмір файлу." }
         }
         fail ClientProblem { message: "Windows не вдалося захистити резервну копію. Перевірте профіль Windows і розмір файлу." }
     }
-    let header = client_vault_header()
+    let header = if edited { client_edits_header() } else { client_vault_header() }
     let body = std.enc.base64_str(sealed.view_of(), .Standard)
     ClientFile { exists: true, text: "$header$body" }
 }
 
-priv fn client_unseal(text: str) -> ClientJournal needs { Platform } fails { ClientProblem, std.json.Bad } {
+priv fn client_backup_bytes(value: ClientJournal) -> ClientFile needs { Platform } fails { ClientProblem } {
+    client_pack(value, false, ClientFile {})?
+}
+
+priv fn client_read_archive(text: str) -> ClientEditArchive needs { Platform } fails { ClientProblem, std.json.Bad } {
     // V3 used a different filename. Never treat a previous development
     // build's plain JSON as trusted input, even if its checksum matches.
-    let header = client_vault_header()
+    let edited = text.starts_with(client_edits_header())
+    let header = if edited { client_edits_header() } else { client_vault_header() }
     if !text.starts_with(header) {
         if text.trim().starts_with("{") {
             fail ClientProblem { message: "Незашифрована копія ранньої збірки. Автоматичне відновлення вимкнено. Файли не змінено." }
@@ -84,7 +110,27 @@ priv fn client_unseal(text: str) -> ClientJournal needs { Platform } fails { Cli
         fail ClientProblem { message: "Перевірте копію й увійдіть у профіль Windows, у якому її створено. Файли не змінено." }
     }
     defer plain.zeroize()
-    std.json.decode_bytes<ClientJournal>(plain.view_of())?
+    if !edited {
+        let state = std.json.decode_bytes<ClientJournal>(plain.view_of())?
+        return ClientEditArchive { state: move state }
+    }
+    let archive = std.json.decode_bytes<ClientEditArchive>(plain.view_of())?
+    if archive.format != "CarteLink/client-edits/1" ||
+        (archive.state.id != "codex" && archive.state.id != "opencode") ||
+        (!archive.initial.exists && !archive.initial.text.is_empty()) || archive.initial.text.len() > CLIENT_MAX_CONFIG {
+        fail ClientProblem { message: "Резервну копію пошкоджено. Файли не змінено." }
+    }
+    move archive
+}
+
+priv fn client_unseal(text: str) -> ClientJournal needs { Platform } fails { ClientProblem, std.json.Bad } {
+    let archive = client_read_archive(text)?
+    archive.state.clone()
+}
+
+priv fn client_pack_for(s: ClientSession, value: ClientJournal) -> ClientFile needs { Platform } fails { ClientProblem } {
+    if s.approved_edits { return client_pack(value, true, s.initial)? }
+    client_backup_bytes(value)?
 }
 
 priv fn client_load(path: str, id: str) -> ClientSession
@@ -103,17 +149,27 @@ priv fn client_load(path: str, id: str) -> ClientSession
     let saved = client_read(backup, CLIENT_MAX_BACKUP)?
     let journal = ClientJournal { version: client_vault_version(), path: path.clone(), id: id.clone(),
         original: file.clone(), original_extra: extra.clone() }
+    let approved_edits = false
+    let initial = ClientFile {}
     if saved.exists {
-        journal = client_unseal(saved.text)?
+        if saved.text.starts_with(client_edits_header()) {
+            let archive = client_read_archive(saved.text)?
+            initial = archive.initial.clone()
+            journal = archive.state.clone()
+            approved_edits = true
+        } else {
+            journal = client_unseal(saved.text)?
+        }
         let expected = journal.checksum.clone()
         journal.checksum = ""
         if journal.version != client_vault_version() || journal.path != path || journal.id != id
-            || expected.is_empty() || client_hash(std.json.encode(journal)) != expected {
+            || expected.is_empty() || client_hash(client_payload(journal, approved_edits, initial)) != expected {
             fail ClientProblem { message: "Резервну копію змінено. Щоб не втратити ваші дані, ми залишили обидва файли без змін." }
         }
     }
     ClientSession { path: path.clone(), parent_key: move parent_key, extra_path: move extra_path, backup: move backup,
-        file: move file, extra: move extra, saved: move saved, journal: move journal }
+        file: move file, extra: move extra, saved: move saved, journal: move journal,
+        approved_edits, initial: move initial }
 }
 
 priv fn client_route(base: str, key: str) -> str { client_hash("$base\n$key") }
@@ -177,7 +233,10 @@ priv fn client_binding(s: ClientSession, base: str, p: Profile) -> ClientInfo {
     let info = ClientInfo { backup: s.saved.exists }
     let pending = client_pending_change(s)
     if !pending && !client_matches_last(s) {
-        if s.saved.exists && !client_matches_original(s) { info.error = client_edited_after_connect().message }
+        if s.saved.exists && !client_matches_original(s) {
+            info.edited = client_reviewable_edits(s)
+            info.error = if info.edited { "Файл змінено після підключення." } else { client_edited_after_connect().message }
+        }
         return info
     }
     let route = if pending { s.journal.next_route.clone() } else { s.journal.route.clone() }
@@ -284,7 +343,7 @@ priv fn client_description(id: str, s: ClientSession, base: str) -> str {
     "$verb $path\n\n$changes\n\n$protection\n$backup\n\nПерезапустіть програму. Щоб відновити налаштування, виберіть «Скасувати зміни»."
 }
 
-priv fn client_unstage(journal: ClientJournal) -> ClientFile needs { Platform } fails { ClientProblem } {
+priv fn client_unstage(s: ClientSession, journal: ClientJournal) -> ClientFile needs { Platform } fails { ClientProblem } {
     if journal.last.is_empty() { return ClientFile {} }
     let clean = journal.clone()
     clean.receipt = ""
@@ -293,7 +352,7 @@ priv fn client_unstage(journal: ClientJournal) -> ClientFile needs { Platform } 
     clean.next_route = ""
     clean.previous = ClientFile {}
     clean.previous_extra = ClientFile {}
-    client_backup_bytes(clean)?
+    client_pack_for(s, clean)?
 }
 
 priv fn client_restore(s: ClientSession, undo: bool, receipt: str) -> ClientResult
@@ -315,7 +374,7 @@ priv fn client_restore(s: ClientSession, undo: bool, receipt: str) -> ClientResu
     if !client_same(s.extra, extra) && extra_stamp != journal.pending_extra && !(undo && extra_stamp == journal.last_extra) {
         fail client_edited_after_connect()
     }
-    let remaining = if undo { ClientFile {} } else { client_unstage(journal)? }
+    let remaining = if undo { ClientFile {} } else { client_unstage(s, journal)? }
     client_write_pair(s, next, extra, s.saved)?
     client_replace(s.backup, s.saved, remaining, CLIENT_MAX_BACKUP, s.parent_key)?
     ClientResult { ok: true, message: "Попередні налаштування відновлено." }
@@ -331,7 +390,7 @@ priv fn client_commit(s: ClientSession, expected: str) -> ClientResult
     journal.last = journal.pending.clone()
     journal.last_extra = journal.pending_extra.clone()
     journal.route = journal.next_route.clone()
-    let committed = client_unstage(journal)?
+    let committed = client_unstage(s, journal)?
     if !client_recheck(s)? { fail client_changed() }
     client_replace(s.backup, s.saved, committed, CLIENT_MAX_BACKUP, s.parent_key)?
     ClientResult { ok: true, message: "Підключення збережено. Перезапустіть програму." }
@@ -399,7 +458,7 @@ priv fn client_prepare(action: str, id: str, s: ClientSession, base: str, key: s
     draft.previous = s.file.clone()
     draft.previous_extra = s.extra.clone()
     draft.receipt = client_hash("apply\n$revision")
-    let staged = client_backup_bytes(draft)?
+    let staged = client_pack_for(s, draft)?
     client_replace(s.backup, s.saved, staged, CLIENT_MAX_BACKUP, s.parent_key)?
     // If writing the config fails, keep the journal when the file may have
     // changed. A subsequent Undo always checks its digest before restoring.
@@ -426,6 +485,9 @@ priv fn client_run(action: str, id: str, ctx: ClientContext, base: str, key: str
     needs { std.sys.Fs, Platform } fails { std.sys.IoError, std.Malformed, std.json.Bad, ClientProblem } {
     let path = client_path_for(id, ctx)?
     let s = client_load(path, id)?
+    if action == "review-edits" || action == "accept-edits" {
+        return client_reconcile_edits(s, action, expected)?
+    }
     if action == "undo" || action == "rollback" {
         return client_restore(s, action == "undo", expected)?
     }

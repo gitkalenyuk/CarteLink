@@ -1,0 +1,157 @@
+namespace cartelink
+
+// Private for the duration of a review. Only a fixed explanation and an
+// approval revision may cross the UI boundary, never the candidate text.
+priv struct ClientEditPlan {
+    safe: bool = false
+    base: str = ""
+    key: str = ""
+    restored: str = ""
+}
+
+priv fn client_reviewable_edits(s: ClientSession) -> bool {
+    let j = s.journal
+    (j.id == "codex" || j.id == "opencode") && s.saved.exists && s.file.exists &&
+        !j.last.is_empty() && !j.route.is_empty() && j.receipt.is_empty() && j.pending.is_empty() &&
+        j.pending_extra.is_empty() && j.next_route.is_empty() && s.extra_path.is_empty() &&
+        !s.extra.exists && !j.original_extra.exists && j.last_extra == client_stamp(s.extra) &&
+        !client_matches_original(s) && !client_matches_last(s)
+}
+
+priv fn client_edit_unsafe() -> ClientProblem {
+    ClientProblem { message: "Правки зачіпають підключення або їх не вдалося відокремити. Файл і резервну копію збережено без змін." }
+}
+
+// Describe categories, never user-defined names or values. The data used
+// for this optional hint cannot authorize a change or supply restored bytes.
+priv fn client_edits_summary_source(id: str, raw: str) -> str {
+    let source = client_utf8(raw)
+    if id == "codex" {
+        let root = toml.parse(source) ?? return ""
+        return toml.encode_json(root, true)
+    }
+    client_json_view(client_json_doc(source)) ?? ""
+}
+
+priv fn client_edits_group(a: std.json.DocNode, b: std.json.DocNode, fields: [str]) -> bool {
+    for name in fields {
+        let left = a.get(name)
+        let right = b.get(name)
+        if left is .Some(old) {
+            let .Some(now) = right else { return true }
+            if !client_open_edit_same(old, now) { return true }
+        } else if right is .Some(_) { return true }
+    }
+    false
+}
+
+priv fn client_edits_focus(id: str, before: str, after: str) -> str {
+    if before.len() + after.len() > 524288 { return "" }
+    let old = client_edits_summary_source(id, before)
+    let fresh = client_edits_summary_source(id, after)
+    let prev = client_open_edit_doc(old) ?? return ""
+    let next = client_open_edit_doc(fresh) ?? return ""
+    let a = prev.root()
+    let b = next.root()
+    let names = Vec.new<str>()
+    if client_edits_group(a, b, ["projects"]) { names.push("проєкти") }
+    if client_edits_group(a, b, ["approval_policy", "sandbox_mode", "permission", "permissions", "policies"]) {
+        names.push("дозволи")
+    }
+    if client_edits_group(a, b, ["mcp_servers", "mcp"]) { names.push("сервери MCP") }
+    if client_edits_group(a, b, ["plugins", "plugin", "hooks"]) { names.push("розширення") }
+    if client_edits_group(a, b, ["agents", "agent", "profiles"]) { names.push("агентів і профілі") }
+    if client_edits_group(a, b, ["model_providers", "providers", "provider"]) { names.push("інші сервіси") }
+    if names.is_empty() { return "" }
+    let list = ""
+    for name in names {
+        if !list.is_empty() { list.push(", ") }
+        list.push(name)
+    }
+    "Правки зачіпають $list. "
+}
+
+priv fn client_edits_explain(s: ClientSession, next: ClientFile) -> str {
+    let id = s.journal.id
+    let hint = client_edits_focus(id, s.journal.original.text, next.text)
+    let first = if s.approved_edits { s.initial.exists } else { s.journal.original.exists }
+    let effect = if !next.exists { "Дія «Скасувати зміни» видалить створений CarteLink файл." }
+                 else if !first { "До підключення файлу не було. Після скасування залишиться файл із вашими правками без підключення CarteLink." }
+                 else { "Дія «Скасувати зміни» поверне попередні параметри підключення та збереже решту правок." }
+    let source = if first { " Оригінал залишиться в копії до успішного скасування." } else { "" }
+    "$hint$effect$source Старі збірки без цієї функції не відкриють оновлену копію."
+}
+
+// A changed file is never accepted just because its provider is named
+// "cartelink". Start from a completed and sealed journal, identify the
+// saved route, and prove that the edits are outside the managed values.
+priv fn client_plan_edits(s: ClientSession) -> ClientFile fails { ClientProblem } {
+    let j = s.journal
+    // Every approved file still contains all surviving user edits. Derive
+    // the inverse from the first source, so repeated approvals cannot add
+    // a spacer or change an originally absent file into an empty one.
+    let first = if s.approved_edits { s.initial.clone() } else { j.original.clone() }
+    let original = first.text
+    let plan = if j.id == "codex" { client_codex_edits(original, s.file.text) }
+               else { client_open_edits(original, s.file.text) }
+    if !plan.safe || !client_local(plan.base, plan.key) ||
+       client_route(plan.base, plan.key) != j.route || plan.restored == s.file.text ||
+       plan.restored.len() > CLIENT_MAX_CONFIG { fail client_edit_unsafe() }
+    // With a legacy journal require an exact reconstruction of its last
+    // write. After the first reviewed update a project may legitimately
+    // follow our block, so reconstructing the file could reorder tables.
+    if !s.approved_edits {
+        let issued = client_merge(j.id, original, plan.base, plan.key)
+        if issued.is_empty() || client_hash(issued) != j.last { fail client_edit_unsafe() }
+    }
+    ClientFile { exists: first.exists || !plan.restored.is_empty(), text: plan.restored.clone() }
+}
+
+priv fn client_edits_revision(s: ClientSession, next: ClientFile) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, ClientProblem } {
+    let id = s.journal.id
+    let name = s.path
+    let directory = s.parent_key
+    let file = client_review_file(s.path, s.file)?
+    let backup = client_review_file(s.backup, s.saved)?
+    let before = client_stamp(s.file)
+    let sealed = client_stamp(s.saved)
+    let target = client_stamp(next)
+    client_hash("review-edits/1\n$id\n$name\n$directory\n$file\n$backup\n$before\n$sealed\n$target")
+}
+
+// The live configuration remains byte-for-byte unchanged. Only the
+// encrypted sidecar changes and only after a separate approval. Ordinary
+// Undo and reconnect continue to require a known, exact file digest.
+priv fn client_reconcile_edits(s: ClientSession, action: str, expected: str) -> ClientResult
+    needs { std.sys.Fs, Platform } fails { std.sys.IoError, std.Malformed, ClientProblem } {
+    if !client_reviewable_edits(s) { fail client_edited_unavailable() }
+    if !client_session_private(s)? { fail client_permissions_error() }
+    let next = client_plan_edits(s)?
+    let revision = client_edits_revision(s, next)?
+    if action == "review-edits" {
+        return ClientResult { ok: true, revision: move revision, message: "Правки можна зберегти.",
+            detail: client_edits_explain(s, next) }
+    }
+    if action != "accept-edits" || expected.is_empty() || expected != revision {
+        fail client_edits_expired()
+    }
+    let adjusted = s.journal.clone()
+    adjusted.original = next.clone()
+    adjusted.last = client_stamp(s.file)
+    let first = if s.approved_edits { s.initial.clone() } else { s.journal.original.clone() }
+    let payload = client_pack(adjusted, true, first)?
+    if !client_recheck(s)? || !client_session_private(s)? || client_edits_revision(s, next)? != expected {
+        fail client_edits_expired()
+    }
+    client_replace(s.backup, s.saved, payload, CLIENT_MAX_BACKUP, s.parent_key)?
+    ClientResult { ok: true, message: "Правки враховано. Конфігурація програми не змінилася." }
+}
+
+priv fn client_edits_expired() -> ClientProblem {
+    ClientProblem { message: "Файл або резервна копія змінилися. Перегляньте правки ще раз." }
+}
+
+priv fn client_edited_unavailable() -> ClientProblem {
+    ClientProblem { message: "Немає правок для окремого перегляду. Оновіть стан програми." }
+}

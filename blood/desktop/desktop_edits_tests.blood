@@ -1,0 +1,209 @@
+namespace cartelink
+
+priv fn desk_edits_fixture(id: str) -> Desk {
+    let s = Desk { page: .Clients, state: desk_test_connected() }
+    let i = if id == "opencode" { 1u64 } else { 0u64 }
+    s.state.clients[i].connected = false
+    s.state.clients[i].backup = true
+    s.state.clients[i].edited = true
+    s.state.clients[i].path = if id == "opencode" { "opencode.json" } else { "config.toml" }
+    s.state.clients[i].error = "Файл налаштувань змінився."
+    desk_update(mut s, .Client(id.clone()))
+    move s
+}
+
+test "desktop edits reviewing a changed backup never starts an undo" {
+    let s = desk_edits_fixture("codex")
+    desk_update(mut s, .ReviewEdits("codex"))
+    assert s.job.cmd == "review-edits" && s.job.args.len() == 1 && s.job.args[0] == "codex"
+}
+
+priv fn desk_edits_open_test(mut s: Desk, revision: str) -> bool {
+    desk_update(mut s, .ReviewEdits(s.client.clone()))
+    if s.job.cmd != "review-edits" || s.job.args.len() != 1 || s.job.args[0] != s.client { return false }
+    let snapshot = s.state.clone()
+    desk_accept(mut s, "review-edits", UiReply {
+        ok: true, snapshot: move snapshot, message: "Правки перевірено.",
+        detail: "У копії можна врахувати нові налаштування проєктів.", revision: revision.clone()
+    }) && s.page == .EditReview && desk_edits_current(s)
+}
+
+test "desktop edits compact keyboard reviews and confirms both clients before any restore" {
+    for id in ["codex", "opencode"] {
+        let v = desk_key_scene()
+        let win = ui.Window.headless(.Light)
+        let s = desk_edits_fixture(id)
+        s.revision = "unrelated-connect"
+        s.changes = "Окреме підключення"
+        let client = desk_scroller(s)
+        assert desk_key_enter(mut v, mut s, mut win, client.child("edits").child("review"))
+        assert s.job.cmd == "review-edits" && s.job.args.len() == 1 && s.job.args[0] == id
+        assert s.page == .Client && s.edits.revision.is_empty()
+        let snapshot = s.state.clone()
+        assert desk_accept(mut s, "review-edits", UiReply {
+            ok: true, snapshot: move snapshot, revision: "approved-file",
+            detail: "У копії можна врахувати нові налаштування проєктів."
+        })
+        assert s.page == .EditReview && s.job.cmd.is_empty()
+        let review = desk_scroller(s)
+        desk_key_frame(mut v, mut s, mut win)
+        assert v.rect_of(review.child("summary").child("detail")) is .Some(_)
+        assert s.edits.client == id && s.edits.revision == "approved-file"
+        desk_update(mut s, .Run("accept-edits"))
+        desk_update(mut s, .Run("undo"))
+        desk_update(mut s, .AcceptEdits(id.clone(), "unrelated-connect"))
+        desk_update(mut s, .AcceptEdits(if id == "codex" { "opencode" } else { "codex" }, "approved-file"))
+        assert s.job.cmd.is_empty()
+        assert desk_key_enter(mut v, mut s, mut win, review.child("actions").child("save"))
+        assert s.job.cmd == "accept-edits" && s.job.args.len() == 2
+        assert s.job.args[0] == id && s.job.args[1] == "approved-file"
+        let changed = s.state.clone()
+        let i = if id == "opencode" { 1u64 } else { 0u64 }
+        changed.clients[i].edited = false
+        changed.clients[i].connected = id == "codex"
+        changed.clients[i].stale_route = id == "opencode"
+        changed.clients[i].error = if id == "codex" { "" } else { "Ключ відкликано." }
+        assert desk_accept(mut s, "accept-edits", UiReply {
+            ok: true, snapshot: move changed, message: "Правки враховано. Конфігурація програми не змінилася."
+        })
+        desk_key_frame(mut v, mut s, mut win)
+        assert s.page == .Client && s.client == id && s.edits.saved && s.job.cmd.is_empty()
+        assert s.edits.revision.is_empty() && s.edits.detail.is_empty() && s.notice.contains("Правки враховано")
+        assert s.revision == "unrelated-connect" && s.changes == "Окреме підключення"
+        assert v.rect_of(client.child("edits")) is .None
+        let undo = client.child("updated").child("undo")
+        let .Some(box) = v.rect_of(undo) else { assert false; return }
+        assert box.y >= 0.0 && box.y + box.h <= 433.0 && box.x + box.w <= 738.0
+        if id == "opencode" { assert v.rect_of(client.child("error")) is .Some(_) }
+        assert desk_key_enter(mut v, mut s, mut win, undo)
+        assert s.page == .Undo && s.job.cmd.is_empty()
+        let flow = desk_test_body(.Undo)
+        assert v.rect_of(flow.child("review")) is .None
+        assert desk_key_enter(mut v, mut s, mut win, flow.child("actions").child("restore"))
+        assert s.job.cmd == "undo" && s.job.args.len() == 1 && s.job.args[0] == id
+    }
+}
+
+test "desktop edits Escape and Back return without acceptance and a shortcut ends at the correct client" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let s = desk_edits_fixture("opencode")
+    s.state.dark = true
+    desk_update(mut s, .Home)
+    desk_update(mut s, .UndoClient("opencode"))
+    assert s.page == .Undo && s.back.len() == 1
+    let origin = s.back[0]
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Undo).child("review"))
+    assert s.job.cmd == "review-edits" && s.job.args[0] == "opencode"
+    let snapshot = s.state.clone()
+    assert desk_accept(mut s, "review-edits", UiReply {
+        ok: true, snapshot: move snapshot, revision: "first", detail: "Нові налаштування."
+    })
+    desk_key_frame(mut v, mut s, mut win)
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.page == .Undo && s.job.cmd.is_empty() && s.edits.revision.is_empty()
+    desk_update(mut s, .AcceptEdits("opencode", "first"))
+    assert s.job.cmd.is_empty()
+    assert desk_edits_open_test(mut s, "second")
+    let actions = desk_scroller(s).child("actions")
+    assert desk_key_enter(mut v, mut s, mut win, actions.child("back"))
+    assert s.page == .Undo && s.job.cmd.is_empty() && s.edits.client.is_empty()
+    assert desk_edits_open_test(mut s, "third")
+    desk_update(mut s, .AcceptEdits("opencode", "third"))
+    let changed = s.state.clone()
+    changed.clients[1].edited = false
+    assert desk_accept(mut s, "accept-edits", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .Client && s.client == "opencode" && s.back.len() == 1 && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == origin && !s.edits.saved
+}
+
+test "desktop edits stale and failed previews cannot be accepted again" {
+    let s = desk_edits_fixture("codex")
+    desk_update(mut s, .Go(.Undo))
+    assert desk_edits_open_test(mut s, "old")
+    desk_update(mut s, .AcceptEdits("codex", "old"))
+    let snapshot = s.state.clone()
+    assert desk_accept(mut s, "accept-edits", UiReply {
+        ok: false, snapshot: move snapshot, message: "Файл знову змінився."
+    })
+    assert s.page == .Undo && s.problem && s.edits.revision.is_empty() && s.edits.detail.is_empty()
+    desk_update(mut s, .Go(.EditReview))
+    desk_update(mut s, .Run("accept-edits"))
+    desk_update(mut s, .AcceptEdits("codex", "old"))
+    assert s.page == .Undo && s.job.cmd.is_empty()
+    assert desk_edits_open_test(mut s, "next")
+    desk_update(mut s, .AcceptEdits("codex", "old"))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .AcceptEdits("codex", "next"))
+    assert s.job.cmd == "accept-edits" && s.job.args[1] == "next"
+    let changed = s.state.clone()
+    changed.clients[0].edited = false
+    assert desk_accept(mut s, "accept-edits", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .Client && s.client == "codex" && s.back.len() == 1 && s.back[0] == .Clients
+}
+
+test "desktop edits blocks stale snapshots incomplete replies and changed paths" {
+    for reason in ["no-copy", "unchanged", "new-path", "unreadable", "missing"] {
+        let s = desk_edits_fixture("codex")
+        assert desk_edits_open_test(mut s, "revision")
+        let fresh = s.state.clone()
+        if reason == "no-copy" { fresh.clients[0].backup = false }
+        if reason == "unchanged" { fresh.clients[0].edited = false }
+        if reason == "new-path" { fresh.clients[0].path = "new.toml" }
+        if reason == "missing" { fresh.clients.clear() }
+        desk_reply(mut s, "state", UiReply { ok: reason != "unreadable", snapshot: move fresh, message: "Оновіть дані." })
+        desk_update(mut s, .AcceptEdits("codex", "revision"))
+        assert s.page == .Client && s.problem && s.edits.detail.is_empty() && s.job.cmd.is_empty()
+    }
+    let busy = desk_edits_fixture("codex")
+    assert desk_edits_open_test(mut busy, "active")
+    desk_reply(mut busy, "state", UiReply { message: "Профіль зайнятий." })
+    assert busy.sync_failed && busy.page == .Client && busy.edits.revision.is_empty()
+    desk_update(mut busy, .ReviewEdits("codex"))
+    assert busy.job.cmd.is_empty()
+}
+
+test "desktop edits requires a safe nonempty review and a revision for this client" {
+    for reason in ["error", "digest", "detail", "private"] {
+        let s = desk_edits_fixture("opencode")
+        desk_update(mut s, .ReviewEdits("opencode"))
+        let snapshot = s.state.clone()
+        let detail = if reason == "detail" { "" } else if reason == "private" { "sk-notarealtestcredential000" } else { "Опис правок." }
+        let revision = if reason == "digest" { "" } else { "test" }
+        assert desk_accept(mut s, "review-edits", UiReply {
+            ok: reason != "error", snapshot: move snapshot, detail: move detail, revision: move revision
+        })
+        assert s.page == .Client && s.problem && s.edits.revision.is_empty() && s.edits.detail.is_empty()
+        desk_update(mut s, .AcceptEdits("opencode", "test"))
+        assert s.job.cmd.is_empty() && !s.notice.contains("sk-")
+    }
+}
+
+test "desktop edits leaves unsupported clients and ordinary Undo untouched" {
+    for id in ["claude", "gemini", "qwen", "copilot", "kimi"] {
+        let s = desk_edits_fixture("codex")
+        s.state.clients[0].id = id.clone()
+        s.client = id.clone()
+        assert !desk_edits_possible(s.state.clients[0])
+        desk_update(mut s, .ReviewEdits(id.clone()))
+        desk_update(mut s, .Run("review-edits"))
+        desk_update(mut s, .Go(.EditReview))
+        assert s.page == .Client && s.job.cmd.is_empty()
+        desk_update(mut s, .Go(.Undo))
+        desk_update(mut s, .ReviewEdits(id.clone()))
+        assert s.job.cmd.is_empty()
+        desk_update(mut s, .Run("undo"))
+        assert s.job.cmd == "undo" && s.job.args.len() == 1 && s.job.args[0] == id
+    }
+    let s = desk_edits_fixture("codex")
+    s.state.clients[0].backup = false
+    desk_update(mut s, .ReviewEdits("codex"))
+    s.state.clients[0].backup = true
+    s.state.clients[0].edited = false
+    desk_update(mut s, .ReviewEdits("codex"))
+    s.state.clients[0].edited = true
+    desk_update(mut s, .ReviewEdits("opencode"))
+    assert s.job.cmd.is_empty()
+}

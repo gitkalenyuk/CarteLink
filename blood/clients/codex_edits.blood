@@ -1,0 +1,132 @@
+namespace cartelink
+
+// Undo works on exact TOML spans. Only root model/model_provider and the
+// complete, unchanged provider section emitted by this build are ours.
+// All other bytes belong to Codex or the user, including project trust.
+@derive(Copy)
+priv struct CodexEditSpan {
+    start: u64 = 0
+    end: u64 = 0
+    a: u64 = 0
+    b: u64 = 0
+}
+
+priv struct CodexEditLayout {
+    model: CodexEditSpan = CodexEditSpan {}
+    provider: CodexEditSpan = CodexEditSpan {}
+    block: CodexEditSpan = CodexEditSpan {}
+}
+
+priv fn client_codex_layout(source: str) -> CodexEditLayout fails { toml.Error } {
+    let doc = toml.parse_cst_bytes_with(source, .V1_1)?
+    let result = CodexEditLayout {}
+    for section in doc.sections {
+        if section.kind is .Root {
+            for item in section.items {
+                let toml.Item.Entry { entry } = item else { continue }
+                if entry.keys.len() != 1 { continue }
+                let span = CodexEditSpan { start: entry.line_span.start, end: entry.line_span.end,
+                    a: entry.value_span.start, b: entry.value_span.end }
+                if entry.keys[0].name == "model" { result.model = span }
+                if entry.keys[0].name == "model_provider" { result.provider = span }
+            }
+        } else if section.kind is .Table && section.addr.len() == 2 &&
+            section.addr[0].key == "model_providers" && section.addr[1].key == "cartelink" {
+            let last = section.header_line_span.end
+            for item in section.items {
+                if item is toml.Item.Entry { entry } { last = entry.line_span.end }
+            }
+            result.block = CodexEditSpan { start: section.header_line_span.start, end: last }
+        }
+    }
+    move result
+}
+
+priv fn client_codex_block(text: str, span: CodexEditSpan) -> str {
+    let raw = text[span.start..span.end].clone()
+    let block = raw.replace("\r\n", "\n")
+    if block.ends_with("\n") { return block[0..block.len() - 1].clone() }
+    move block
+}
+
+// If we added a setting there must be no new inline comment to delete.
+// Otherwise swap just its value, preserving spacing and inline comments.
+priv fn client_codex_edits_match(old: CodexEditSpan, issued: str, expected: CodexEditSpan,
+                                 live: str, field: CodexEditSpan) -> bool {
+    if expected.b == 0 || field.b == 0 { return false }
+    if old.b == 0 { return client_codex_block(issued, expected) == client_codex_block(live, field) }
+    live[field.a..field.b] == issued[expected.a..expected.b]
+}
+
+priv fn client_codex_revert_line(text: str, live: CodexEditSpan, original: str, old: CodexEditSpan) -> str {
+    let prefix = if old.b == 0 { text[0..live.start] } else { text[0..live.a] }
+    let suffix = if old.b == 0 { text[live.end..text.len()] } else { text[live.b..text.len()] }
+    let raw = original[old.a..old.b]
+    "$prefix$raw$suffix"
+}
+
+priv fn client_codex_revert_head(text: str, now: CodexEditLayout, original: str, old: CodexEditLayout) -> str {
+    // Replace from right to left so the parser's original offsets stay valid.
+    let head = text[0..now.block.start].clone()
+    if now.model.start > now.provider.start {
+        head = client_codex_revert_line(head, now.model, original, old.model)
+        return client_codex_revert_line(head, now.provider, original, old.provider)
+    }
+    head = client_codex_revert_line(head, now.provider, original, old.provider)
+    client_codex_revert_line(head, now.model, original, old.model)
+}
+
+priv fn client_codex_has_local(root: toml.Value) -> bool {
+    let .Some(providers) = root.get_table("model_providers") else { return false }
+    providers.get("cartelink") is .Some(_)
+}
+
+priv fn client_codex_edits(original: str, current: str) -> ClientEditPlan {
+    let no = ClientEditPlan {}
+    let source = client_utf8(original)
+    let live = client_utf8(current)
+    let prior = toml.parse(source) ?? return no
+    let root = toml.parse(live) ?? return no
+    if root.get("profile") is .Some(_) || client_codex_has_local(prior) ||
+        root.get_str("model_provider").unwrap_or("") != "cartelink" ||
+        root.get_str("model").unwrap_or("") != "cartelink-main" { return no }
+    if prior.get("model") is .Some(_) && prior.get_str("model") is .None { return no }
+    if prior.get("model_provider") is .Some(_) && prior.get_str("model_provider") is .None { return no }
+    let .Some(providers) = root.get_table("model_providers") else { return no }
+    let .Some(entry) = providers.get_table("cartelink") else { return no }
+    if !client_codex_owned(entry) { return no }
+    let endpoint = entry.get_str("base_url").unwrap_or("")
+    let base = endpoint.strip_suffix("/v1") ?? return no
+    let key = entry.get_str("experimental_bearer_token").unwrap_or("")
+    if !client_local(base, key) { return no }
+    let issued = client_codex(source, base, key) ?? return no
+    let old = client_codex_layout(source) ?? return no
+    let expected = client_codex_layout(issued) ?? return no
+    let now = client_codex_layout(live) ?? return no
+    if now.block.end == 0 || expected.block.end == 0 || now.model.end > now.block.start ||
+       now.provider.end > now.block.start || expected.model.end > expected.block.start ||
+       expected.provider.end > expected.block.start ||
+       !client_codex_edits_match(old.model, issued, expected.model, live, now.model) ||
+       !client_codex_edits_match(old.provider, issued, expected.provider, live, now.provider) ||
+       client_codex_block(issued, expected.block) != client_codex_block(live, now.block) { return no }
+    let before = client_codex_revert_head(issued, expected, source, old)
+    let head = client_codex_revert_head(live, now, source, old)
+    let tail = live[now.block.end..live.len()]
+    // Drop a spacer only when we can attribute it to the insertion. Keep
+    // a line break when a new table follows an originally unterminated line.
+    if expected.block.end == issued.len() && before.starts_with(source) {
+        let spacer = before[source.len()..before.len()]
+        if !spacer.is_empty() && spacer.trim().is_empty() && head.ends_with(spacer) {
+            let stripped = head[0..head.len() - spacer.len()]
+            if stripped.is_empty() || stripped.ends_with("\n") || tail.is_empty() ||
+                tail.starts_with("\n") || tail.starts_with("\r\n") { head = stripped.clone() }
+        }
+    }
+    let restored = "$head$tail"
+    let result = toml.parse(restored) ?? return no
+    if client_codex_has_local(result) || result.get_str("model") != prior.get_str("model") ||
+       result.get_str("model_provider") != prior.get_str("model_provider") { return no }
+    if original.len() != source.len() { restored = "${original[0..3]}$restored" }
+    else if current.len() != live.len() { restored = "${current[0..3]}$restored" }
+    ClientEditPlan { safe: true, base: base.clone(), key: key.clone(), restored: move restored }
+}

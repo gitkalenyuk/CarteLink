@@ -74,6 +74,7 @@ try {
     if ($PinnedClients) { $queues += @('--clients','codex,opencode') }
     Invoke-CarteNode 'separate account queues for each client and shared quotas' $queues
     Invoke-CarteNode 'weighted shared and independent queues' @('blood/clients/test/queues/weights.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
+    Invoke-CarteNode 'review client edits, preserve them on undo' @('blood/clients/test/queues/edits.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     Invoke-CarteNode 'opted-in payment fallback in a single queue' @('blood/clients/test/queues/payments.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     Invoke-CarteNode 'credential mistakes in visible fields' @('blood/test/private-fields.mjs')
     Invoke-CarteNode 'import from v3' @('blood/clients/test/import-v3.mjs')

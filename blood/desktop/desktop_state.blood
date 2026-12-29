@@ -7,7 +7,7 @@ enum DeskPage {
     Programs, Login, Providers, Authorization, AuthFields, GitLab, GitLabToken, VertexFile, VertexReview, Key, KeyModels, Waiting, Preview, Changes, Ready,
     CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
-    Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, Manual, Guide,
+    Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
 }
 
@@ -45,6 +45,7 @@ struct Desk {
     // Program setup is also reachable from the daily screen. A standalone
     // account addition must return to the list without changing any client.
     client: str = ""
+    edits: DeskEdits = DeskEdits {}
     binding: DeskBinding = DeskBinding {}
     logging_choice: str = ""
     model_client: str = ""
@@ -111,6 +112,8 @@ enum DeskMsg {
     Apps
     Setup(str)
     Client(str)
+    ReviewEdits(str)
+    AcceptEdits(str, str)
     Routes(str)
     Bind(str)
     ClientModel(str)
@@ -357,6 +360,7 @@ priv fn desk_has_accounts_for_resume(state: UiState) -> bool {
 }
 
 fn desk_home(mut s: Desk) {
+    s.edits = DeskEdits {}
     s.stats = DeskStats {}
     s.weight = DeskWeight {}
     s.account_query = ""
@@ -411,6 +415,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if to == .Usage && (s.page != .Account || !desk_usage_reset(mut s)) { return }
     if to == .Billing && !desk_billing_open(mut s) { return }
     if to == .Weight && !desk_weight_start(mut s) { return }
+    if to == .EditReview && (!desk_edits_source(s.page) || !desk_edits_current(s)) { return }
     if to == .Stats && !desk_stats_start(mut s) { return }
     if to == .StatsConfirm && (s.page != .Stats || !desk_stats_current(s, s.stats.pending)) { return }
     if (to == .PoolEdit || to == .PoolApps || to == .PoolRotate || to == .PoolRemove) && !desk_pool_begin(mut s, to) { return }
@@ -441,6 +446,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
         s.typing_key = false
     }
     if s.page == .Usage { desk_balance_clear(mut s) }
+    if s.page == .Client && s.edits.saved && to != .Notice { s.edits = DeskEdits {} }
     s.back.push(s.page)
     s.page = to
     if to == .Accounts { s.account_query = "" }
@@ -453,6 +459,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 }
 
 fn desk_back(mut s: Desk) {
+    if s.page == .EditReview || s.page == .Client { s.edits = DeskEdits {} }
     if s.page == .Accounts { s.account_query = "" }
     if s.page == .PoolEdit { s.pool.query = "" }
     if s.page == .Billing { s.billing = DeskBillingTarget {} }

@@ -112,14 +112,23 @@ for (const route of ['pinned', 'shared', 'pool']) for (const client of ['codex',
       assert.deepEqual(result.upcoming, [first, first, first, first])
     }
     assert(!result.clients.some(c => c.backup || c.connected || c.pool_id || c.account_id))
-    assert.deepEqual(await readFile(file), before)
+    const restored = await readFile(file)
+    if (!named) assert.deepEqual(restored, before)
+    else if (client === 'codex') {
+      const expected = Buffer.concat([before,Buffer.from("[projects.'journey-edit']\r\ntrust_level='untrusted'\r\n")])
+      assert(restored.equals(expected),'Codex did not preserve the later project')
+    } else {
+      const clean = JSON.parse(restored.toString())
+      assert(clean.theme === 'journey-edit' && clean.model === 'original/sample' && Object.keys(clean).length === 2,
+        'OpenCode did not retain only the original model and the accepted theme')
+    }
     const expected = sequence.map(n => ['POST', '/v1/responses', n, 'journey'])
     if (client === 'opencode') expected.unshift(['GET', '/v1/models', 1, undefined])
     assert.deepEqual(received, expected)
     const selection = client === 'opencode' ? 'model lookup before save' : 'manual model'
     const mode = named ? 'named queue 2→1→2, pause, targeted repair, resume' :
       shared ? 'second account and round robin 1→2→1' : 'pin to one account'
-    console.log('PASS headless Blood • ' + (cpu ? 'CPU layout' : 'native render') + ' • ' + client + ' • first frame, detect, ' + selection + ', add, ' + mode + ', commit, test, diagnostics, exact undo')
+    console.log('PASS headless Blood • ' + (cpu ? 'CPU layout' : 'native render') + ' • ' + client + ' • first frame, detect, ' + selection + ', add, ' + mode + ', commit, test, diagnostics, ' + (named ? 'review, accept, undo with edits' : 'exact undo'))
   } finally {
     await invoke(cli, ['stop']).catch(() => {})
     await delay(300)

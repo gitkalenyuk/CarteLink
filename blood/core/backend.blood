@@ -70,7 +70,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
             if args.len() != 1 || args[0].is_empty() { return app_bad_args() }
             app_discover_for(mut p, args[0], now)
         },
-        "preview" | "connect" | "undo" => app_client_cmd(p, cmd, args, now, ctx),
+        "preview" | "connect" | "undo" | "review-edits" | "accept-edits" => app_client_cmd(p, cmd, args, now, ctx),
         "test" => app_test_begin(mut p, args, now, ctx),
         "discover" => app_discovery_begin(mut p, args, now),
         "limits" => app_limits_begin(mut p, args, now),
@@ -146,7 +146,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
     }
     // Invalidate a pending client test before changing a file. A stale
     // worker must never report success for its successor's route.
-    if (cmd == "connect" || cmd == "undo") && !args.is_empty() &&
+    if (cmd == "connect" || cmd == "undo" || cmd == "accept-edits") && !args.is_empty() &&
        !read.config.test_client.is_empty() && read.config.test_client == args[0] {
         app_forget_test(mut read.config)
         if !save_profile(read.config) { return app_serialize_error() }
@@ -162,7 +162,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
     }
     let persist = cmd != "state" && cmd != "preview" && cmd != "connect" && cmd != "undo" &&
         cmd != "copy-key" && cmd != "grant-copy" && cmd != "pool-copy" && cmd != "manual" && cmd != "portal" &&
-        cmd != "import-preview" && cmd != "vertex-preview" &&
+        cmd != "import-preview" && cmd != "vertex-preview" && cmd != "review-edits" && cmd != "accept-edits" &&
         (cmd != "resume" || active_before != read.config.active)
     if (stale || (persist && result.ok)) && !save_profile(read.config) {
         result = app_serialize_error()

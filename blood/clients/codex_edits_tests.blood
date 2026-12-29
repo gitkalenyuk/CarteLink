@@ -1,0 +1,72 @@
+namespace cartelink
+
+priv fn codex_edited_sample(original: str) -> str {
+    client_merge("codex", original, "http://127.0.0.1:8412", "fixture-key")
+}
+
+test "Codex edit review retains trust blocks added after connection and restores old quotes" {
+    let extra = "[projects.'C:\\Новий проєкт']\ntrust_level='trusted' # own\n"
+    for original in ["", "model = 'previous' # mine\n\n[projects.work]\ntrust_level='trusted'\n",
+        "# file\nmodel_provider = \"orig\"\n[model_providers.x]\nname=\"other\"\n",
+        "model_provider = 'mine'\nmodel = \"old\"\n[model_providers]\n"] {
+        let issued = codex_edited_sample(original)
+        assert !issued.is_empty()
+        let current = "$issued$extra"
+        let plan = client_codex_edits(original, current)
+        assert plan.safe && plan.key == "fixture-key" && plan.base == "http://127.0.0.1:8412"
+        assert plan.restored == "$original$extra"
+    }
+}
+
+test "Codex edit review keeps CRLF, inline notes and unrelated additions before the provider" {
+    let original = "model = 'prior' # old\r\nmodel_provider = 'mine'\r\n[projects.a]\r\ntrust_level='untrusted'\r\n"
+    let issued = codex_edited_sample(original)
+    let annotated = issued.replace("# old", "# new").replace("untrusted", "trusted")
+    let current = annotated.replace("[projects.a]", "personality = 'pragmatic'\r\n[projects.a]")
+    let plan = client_codex_edits(original, current)
+    assert plan.safe
+    assert plan.restored == "model = 'prior' # new\r\nmodel_provider = 'mine'\r\npersonality = 'pragmatic'\r\n[projects.a]\r\ntrust_level='trusted'\r\n"
+    assert !plan.restored.contains("fixture-key")
+}
+
+test "Codex edit review does not discard modified managed rows, comments or settings" {
+    let issued = codex_edited_sample("")
+    for current in [
+        issued.replace("cartelink-main", "picked-another"),
+        issued.replace("model_provider =", "old_provider ="),
+        issued.replace("model_provider =", "# model_provider ="),
+        issued.replace("model_provider", "hidden_provider"),
+        issued.replace("cartelink-main\"", "cartelink-main\" # user note"),
+        issued.replace("wire_api =", "# note\nwire_api ="),
+        issued.replace("request_max_retries = 0", "request_max_retries = 2"),
+        issued.replace("http://127.0.0.1:", "https://example.test:"),
+        issued.replace("[model_providers.cartelink]", "[model_providers.cartelink] # keep"),
+        "profile = 'selected'\n$issued", "model = 'duplicate'\n$issued", "$issued\ncustom = true\n",
+        "", "not a valid config"
+    ] {
+        let plan = client_codex_edits("", current)
+        assert !plan.safe && plan.restored.is_empty() && plan.base.is_empty() && plan.key.is_empty()
+    }
+    assert !client_codex_edits(issued, "$issued\n[projects.fresh]\n").safe
+}
+
+test "Codex edit review preserves a BOM and reads trust text as data rather than a setting" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(239u8)
+    bytes.push_byte(187u8)
+    bytes.push_byte(191u8)
+    bytes.push_str("model='старий'\n")
+    let original = bytes.to_str() ?? ""
+    let issued = codex_edited_sample(original)
+    let more = "[projects.'x']\ntrust_level = 'trusted'\nnotes = '''[model_providers.cartelink]\nmodel='test'\n'''\n"
+    let plan = client_codex_edits(original, "$issued$more")
+    assert plan.safe && plan.restored == "$original$more"
+}
+
+test "Codex edit review keeps project boundaries on files without a final newline" {
+    let original = "model = 'small'\nmodel_provider = 'mine'"
+    let issued = codex_edited_sample(original)
+    let extra = "[projects.'after']\ntrust_level='trusted'\n"
+    let plan = client_codex_edits(original, "$issued$extra")
+    assert plan.safe && plan.restored.starts_with("$original\n") && plan.restored.ends_with(extra)
+}
