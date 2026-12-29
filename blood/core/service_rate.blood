@@ -1,0 +1,39 @@
+namespace cartelink
+
+// Rate-limit headers describe a specific request, never the current balance.
+// Display at most the last 15 minutes. A separate command handles explicitly
+// requested service balances without storing financial data in the profile.
+priv fn service_rate_valid(rate: ServiceRate, now: u64) -> bool {
+    if rate.at == 0 || rate.at > now || now - rate.at >= 900 { return false }
+    if rate.buckets.is_empty() || rate.buckets.len() > 4 { return false }
+    let kinds = Vec.new<str>()
+    for bucket in rate.buckets {
+        if bucket.limit == 0 || bucket.limit > 999_999_999_999 || bucket.remaining > bucket.limit { return false }
+        let kind = bucket.kind
+        if kind != "requests" && kind != "tokens" && kind != "input-tokens" &&
+           kind != "output-tokens" && kind != "project-tokens" { return false }
+        if kinds.contains(kind) { return false }
+        kinds.push(kind.clone())
+    }
+    true
+}
+
+priv fn service_rate_view(a: Identity, now: u64) -> ServiceRate {
+    if !a.enabled || a.revision != a.rate_revision || !service_rate_valid(a.rate, now) { return ServiceRate {} }
+    a.rate.clone()
+}
+
+// The per-account reservation counter orders responses even when two streams
+// overlap within one second. A newer response without usable headers clears
+// this view too. It must not be overwritten by an older, slower stream.
+priv fn service_rate_record(mut a: Identity, route: EngineRoute, status: u64, rate: ServiceRate, now: u64) {
+    if a.id != route.id || a.revision != route.revision || a.model != route.model ||
+        route.reservation == 0 || route.reservation > a.requests || route.reservation <= a.rate_reservation { return }
+    a.rate_reservation = route.reservation
+    a.rate_revision = route.revision
+    if ((status >= 200 && status < 300) || status == 429) && service_rate_valid(rate, now) {
+        a.rate = rate.clone()
+    } else {
+        a.rate = ServiceRate {}
+    }
+}

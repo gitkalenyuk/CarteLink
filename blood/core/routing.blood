@@ -146,6 +146,7 @@ priv fn reserve_for(mut p: Profile, index: u64, now: u64, scoped: bool) -> Engin
     count_reservation(mut p, index, now)
     let a = p.accounts[index]
     EngineRoute {
+        reservation: a.requests,
         revision: a.revision,
         id,
         kind: a.kind.clone(),
@@ -234,6 +235,7 @@ priv fn identity_snapshot(a: Identity, active: bool, now: u64) -> UiAccount {
         id: a.id.clone(),
         balance_provider: balance_provider(a),
         balance_revision: a.revision,
+        rate: service_rate_view(a, now),
         name: a.name.clone(),
         preset: a.preset.clone(),
         oauth_kind: a.oauth_kind.clone(),

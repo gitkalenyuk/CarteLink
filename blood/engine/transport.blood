@@ -97,6 +97,9 @@ priv fn gate_headers(extra: str) -> str {
 // transport closes. For SSE, parse them only if a stream event fails.
 priv fn gate_http_hints(headers: u64, epoch: u64, status: u64, client: u64, stream: bool,
     mut relay: GateRelay) -> u64 needs { GatewayWin } {
+    if client != 0 && epoch != 0 && ((status >= 200 && status < 300) || status == 429) {
+        relay.rate = gate_service_rate(headers, epoch, relay.wire)
+    }
     if status < 300 && (client == 0 || stream) { return 0 }
     let retry_after = gate_retry_headers(headers, epoch, status)
     if status < 300 && retry_after == 0 && relay.wire != "gemini" {

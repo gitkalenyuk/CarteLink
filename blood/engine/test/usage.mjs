@@ -15,7 +15,14 @@ import { sandboxEnvironment } from '../../clients/test/cli-smoke.mjs'
 const { values } = parseArgs({ options: { cli: { type: 'string' } } })
 const target = fileURLToPath(new URL('../../../target/', import.meta.url))
 const source = path.resolve(values.cli || path.join(target, 'blood', 'Release', 'CarteLink-CLI.exe'))
-const scratch = path.join(target, 'engine-dev')
+const mac = process.platform === 'darwin'
+assert(mac || process.platform === 'win32')
+if (mac) {
+  await import('../../macos/isolated.mjs')
+  assert(values.cli && path.isAbsolute(values.cli) && path.basename(source) === 'CarteLink',
+    'Use the extracted CarteLink application on a disposable CI runner')
+}
+const scratch = mac ? await realpath(process.env.RUNNER_TEMP) : path.join(target, 'engine-dev')
 const wires = ['responses', 'chat', 'anthropic', 'gemini']
 const presets = ['custom', 'custom-compat', 'anthropic-native', 'gemini-native']
 const keys = wires.map(() => 'fixture-' + randomBytes(20).toString('hex'))
@@ -107,6 +114,61 @@ async function reply(res, wire, stream) {
   res.end()
 }
 
+// Synthetic response headers in the existing usage matrix. They must be
+// visible only in the affected account, never forwarded to the local client.
+function serviceLimits(res, index, mode) {
+  function pair(kind, cap, left, anthropic = false) {
+    if (anthropic) {
+      res.setHeader('Anthropic-RateLimit-' + kind + '-Limit', String(cap))
+      res.setHeader('Anthropic-RateLimit-' + kind + '-Remaining', String(left))
+    } else {
+      res.setHeader('X-RateLimit-Limit-' + kind, String(cap))
+      res.setHeader('X-RateLimit-Remaining-' + kind, String(left))
+    }
+  }
+  if (mode === 'fallback' && index === 0) return pair('Requests', 60, 0)
+  if (mode === 'invalid' || index === 3) {
+    pair('Requests', 20, 25)
+    pair('Tokens', '8k', marker)
+    pair('Vendor', 100, 25)
+    res.setHeader('Anthropic-RateLimit-Tokens-Remaining', '2500')
+    return
+  }
+  if (mode !== 'normal' && mode !== 'fallback') return
+  if (index === 0) {
+    pair('Requests', 60, 59)
+    pair('Tokens', 150000, 149984)
+    pair('Project-Tokens', 60000, 57000)
+    pair('Tokens', 1000, 900, true)
+  } else if (index === 1) {
+    pair('Requests', 14400, 14370)
+    pair('Tokens', 18000, 17997)
+  } else if (index === 2) {
+    pair('Requests', 20, 4, true)
+    pair('Tokens', 32000, 8000, true)
+    pair('Input-Tokens', 14000, 6000, true)
+    pair('Output-Tokens', 24000, 2000, true)
+    pair('Tokens', 10, 4)
+  }
+  res.setHeader('X-RateLimit-Custom-Name', marker)
+}
+
+const limitsByProvider = [
+  [['requests',60,59,false],['tokens',150000,149984,false],['project-tokens',60000,57000,false]],
+  [['requests',14400,14370,false],['tokens',18000,17997,false]],
+  [['requests',20,4,false],['tokens',32000,8000,true],['input-tokens',14000,6000,true],['output-tokens',24000,2000,true]],
+  []
+]
+
+function verifyRate(view, index, expected) {
+  const account = view.accounts.find(row => row.id === accounts[index])
+  const rate = account.rate
+  const time = Math.floor(Date.now()/1000)
+  if (!expected.length) assert.equal(rate.at, 0)
+  else assert(rate.at >= time - 120 && rate.at <= time + 2)
+  assert.deepEqual(rate.buckets.map(b => [b.kind, b.limit, b.remaining, b.approximate]), expected)
+}
+
 const provider = createServer(async (req, res) => {
   try {
     assert.equal(req.socket.remoteAddress, '127.0.0.1')
@@ -125,6 +187,7 @@ const provider = createServer(async (req, res) => {
     const stream = wire === 'gemini' ? req.url.endsWith('?alt=sse') : !!body.stream
     if (wire !== 'gemini') assert.equal(body.model, 'meter-' + wire)
     seen.push(index)
+    serviceLimits(res, index, mode)
     if (mode === 'fallback' && index === 0) {
       res.writeHead(429, { 'Retry-After': '60', 'Content-Type': 'application/json' })
       return res.end(JSON.stringify({ error: { code: 'rate_limit_exceeded', message: marker }, usage: counts.responses }))
@@ -160,16 +223,23 @@ async function listen(server) {
 await mkdir(scratch, { recursive: true })
 const root = await mkdtemp(path.join(scratch, 'usage-'))
 const home = path.join(root, 'clients')
-const app = path.join(root, 'CarteLink-CLI.exe')
+const app = mac ? await realpath(source) : path.join(root, 'CarteLink-CLI.exe')
 const env = await sandboxEnvironment(home)
 env.CARTELINK_HOME = path.join(root, 'profile')
+if (mac) {
+  env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
+  env.TMPDIR = env.TEMP
+  env.LANG = 'en_US.UTF-8'
+  env.USER = process.env.USER
+  env.LOGNAME = process.env.LOGNAME
+}
 const accounts = []
 let token = ''
 let started = false
 let connected = false
 
 function cli(args, input = '') {
-  const proc = spawnSync(app, args, { cwd: root, env, input, windowsHide: true, timeout: 30000, encoding: 'utf8' })
+  const proc = spawnSync(app, mac ? ['--cli', ...args] : args, { cwd: root, env, input, windowsHide: true, timeout: 30000, encoding: 'utf8' })
   if (proc.error) throw proc.error
   assert(proc.status === 0, 'CLI failed ' + args[0])
   assert([marker, token, ...keys].every(secret => !secret || !proc.stdout.includes(secret)), 'Client data appeared in UI state')
@@ -186,6 +256,7 @@ function check(label, index = -1, increment) {
     return fields.map(field => row[field])
   })
   assert.deepEqual(actual, totals, 'Unexpected usage after ' + label)
+  return view
 }
 
 // Client-facing counters must agree with the stored view, despite the
@@ -223,7 +294,7 @@ function checkClient(client, stream, payload, expected) {
 }
 
 try {
-  await copyFile(source, app)
+  if (!mac) await copyFile(source, app)
   await mkdir(env.CARTELINK_HOME)
   const base = 'http://127.0.0.1:' + await listen(provider)
   const reservation = tcpServer()
@@ -256,6 +327,7 @@ try {
     if (fault) throw fault
     assert.equal(res.status, 200, 'Gateway rejected case ' + mode)
     assert(!payload.includes(marker), 'Gateway exposed private telemetry')
+    assert(![...res.headers.keys()].some(name => /ratelimit/i.test(name)))
     return payload
   }
 
@@ -268,7 +340,9 @@ try {
         assert.equal(seen.at(-1), index)
         assert(payload.includes('fixture-output'))
         checkClient(client, stream, payload, increments[index])
-        check([wire, client, stream].join('/'), index, increments[index])
+        const current = check([wire, client, stream].join('/'), index, increments[index])
+        verifyRate(current, index, limitsByProvider[index])
+        if (index + 1 < wires.length) verifyRate(current, index + 1, [])
         cases++
       }
     }
@@ -279,7 +353,7 @@ try {
   check('parallel snapshots', 0, increments[0].map(value => value * concurrent))
   for (mode of ['missing', 'invalid', 'zero']) {
     await send(request('responses', 'meter-responses', false))
-    check(mode, 0, mode === 'zero' ? [1, 0, 0, 0, 0] : undefined)
+    verifyRate(check(mode, 0, mode === 'zero' ? [1, 0, 0, 0, 0] : undefined), 0, [])
   }
   mode = 'embeddings'
   await send(['/v1/embeddings', { model: 'meter-responses', input: marker }])
@@ -307,10 +381,14 @@ try {
   check(mode, 1, increments[1])
   cli(['stop'])
   started = false
-  check('persisted counters')
+  const persisted = check('persisted counters')
+  verifyRate(persisted, 0, [['requests',60,0,false]])
+  verifyRate(persisted, 1, limitsByProvider[1])
+  verifyRate(cli(['model-for', accounts[1], 'new-model']).snapshot, 1, [])
+  verifyRate(cli(['model-for', accounts[1], 'meter-chat']).snapshot, 1, [])
   cli(['undo', 'codex'])
   connected = false
-  console.log(JSON.stringify({ cases, concurrent, cancelled, providerAttempts: seen.length, fields, totals, ok: true }))
+  console.log(JSON.stringify({ cases, concurrent, cancelled, providerAttempts: seen.length, fields, totals, serviceRates: true, ok: true }))
 } finally {
   try {
     if (started) cli(['stop'])

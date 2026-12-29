@@ -438,7 +438,7 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         if status >= 200 && status < 300 { gate_cache_signatures(memo, route, relay) }
         let usage = gate_measurement(relay.bridge.meter, status)
         let pinned = !req.grant_id.is_empty() && route.pool_id.is_empty()
-        let retry = engine_measured_result(route, status, relay.retry_after, pinned, usage)
+        let retry = engine_measured_result(route, status, relay.retry_after, pinned, usage, relay.rate)
         if status >= 200 && status < 300 {
             if !relay.started {
                 if !relay.response.is_empty() {

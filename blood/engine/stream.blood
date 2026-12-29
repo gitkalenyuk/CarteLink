@@ -15,6 +15,7 @@ struct GateRelay {
     status: u64 = 0
     retry_after: u64 = 0
     quota_reset: u64 = 0
+    rate: ServiceRate = ServiceRate {}
     response: str = ""
     pending: std.bytes.Bytes = std.bytes.Bytes.new()
     data: str = ""

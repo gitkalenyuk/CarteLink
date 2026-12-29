@@ -1,0 +1,80 @@
+namespace cartelink
+
+priv fn service_rate_example(at: u64) -> ServiceRate {
+    let report = ServiceRate { at }
+    gate_rate_pair(mut report, "requests", "100", "22", false)
+    gate_rate_pair(mut report, "tokens", "60000", "57000", false)
+    report
+}
+
+test "service rate accepts numeric pairs and flags rounded token remainders only" {
+    let rate = ServiceRate { at: 100 }
+    for bad in ["", "-1", "3,2", "0.5", "1e2", "+4", "a9", "12 13", "4\n", "1111111111111", "∞"] {
+        gate_rate_pair(mut rate, "requests", bad, "1", false)
+        gate_rate_pair(mut rate, "requests", "100", bad, false)
+    }
+    gate_rate_pair(mut rate, "requests", "0", "0", false)
+    gate_rate_pair(mut rate, "requests", "99", "100", false)
+    assert rate.buckets.is_empty() && !service_rate_valid(rate, 100)
+    gate_rate_pair(mut rate, "requests", "60", "0", true)
+    gate_rate_pair(mut rate, "tokens", "12000", "8000", true)
+    gate_rate_pair(mut rate, "input-tokens", "2000", "1000", true)
+    gate_rate_pair(mut rate, "output-tokens", "4000", "3000", true)
+    assert service_rate_valid(rate, 100) && rate.buckets.len() == 4
+    assert rate.buckets[0].remaining == 0 && !rate.buckets[0].approximate
+    assert rate.buckets[1].approximate && rate.buckets[2].approximate && rate.buckets[3].approximate
+}
+
+test "service rate never shows a snapshot from a different revision or outside the last fifteen minutes" {
+    let p = route_fixture("drain")
+    let route = reserve_route(mut p, 0, 100)
+    let report = service_rate_example(100)
+    service_rate_record(mut p.accounts[0], route, 200, report, 102)
+    assert service_rate_view(p.accounts[0], 102).buckets.len() == 2
+    assert service_rate_view(p.accounts[1], 102).at == 0
+    assert service_rate_view(p.accounts[0], 99).at == 0
+    assert service_rate_view(p.accounts[0], 999).at == 100
+    assert service_rate_view(p.accounts[0], 1000).at == 0
+    assert app_set_model(mut p, "a", "new-model").ok
+    assert service_rate_view(p.accounts[0], 103).at == 0
+    service_rate_record(mut p.accounts[0], route, 200, report, 104)
+    assert service_rate_view(p.accounts[0], 104).at == 0
+}
+
+test "service rate keeps reservation order across shared pinned and queue requests without changing routing" {
+    let p = queue_routing_fixture()
+    p.policy = "round-robin"
+    let slow = reserve_grant(mut p, 0, 100, "")
+    let fast = reserve_grant(mut p, 0, 100, "one")
+    assert slow.reservation == 1 && fast.reservation == 2
+    let report = service_rate_example(100)
+    report.buckets[0].remaining = 0
+    let before = p.accounts[0].requests
+    service_rate_record(mut p.accounts[0], fast, 429, report, 101)
+    service_rate_record(mut p.accounts[0], slow, 200, service_rate_example(100), 108)
+    assert service_rate_view(p.accounts[0], 108).buckets[0].remaining == 0
+    assert p.accounts[0].requests == before && account_wait(p.accounts[0], 108) == 0
+    let pinned = reserve_grant(mut p, 0, 109, "only-a")
+    service_rate_record(mut p.accounts[0], pinned, 200, ServiceRate {}, 109)
+    service_rate_record(mut p.accounts[0], fast, 429, report, 110)
+    assert service_rate_view(p.accounts[0], 110).at == 0
+    let invalid = reserve_grant(mut p, 0, 112, "two")
+    service_rate_record(mut p.accounts[0], invalid, 403, report, 112)
+    assert service_rate_view(p.accounts[0], 112).at == 0
+}
+
+test "service rate rejects duplicate labels, foreign buckets, bad counts and inactive accounts" {
+    let report = service_rate_example(87)
+    let a = Identity { enabled: false, rate: report.clone() }
+    assert service_rate_view(a, 100).buckets.is_empty()
+    report.buckets[1].kind = "requests"
+    assert !service_rate_valid(report, 100)
+    report.buckets[1].kind = "metadata"
+    assert !service_rate_valid(report, 100)
+    report.buckets[1].kind = "project-tokens"
+    assert service_rate_valid(report, 100)
+    report.buckets[1].remaining = 61000
+    assert !service_rate_valid(report, 100)
+    report.buckets[1].limit = 1_000_000_000_000
+    assert !service_rate_valid(report, 100)
+}

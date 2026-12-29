@@ -307,6 +307,10 @@ priv fn public_pools(mut s: Desk) {
 // Capture the lower half as well. The scroll is a synthetic input on the
 // offscreen scene. It does not go through an OS event loop or real client.
 priv fn public_pool_bottom(mut win: ui.Window, mut s: Desk, page: DeskPage, label: str) -> bool needs { ui.WindowHost } {
+    public_bottom(mut win, mut s, page, "pool-${label}")
+}
+
+priv fn public_bottom(mut win: ui.Window, mut s: Desk, page: DeskPage, label: str) -> bool needs { ui.WindowHost } {
     let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
     scene.prefer(.Instant)
     s.page = page
@@ -327,7 +331,7 @@ priv fn public_pool_bottom(mut win: ui.Window, mut s: Desk, page: DeskPage, labe
         let _ = win.present_offscreen(mut scene, next, true)
     }
     let theme = if s.state.dark { "dark" } else { "light" }
-    win.screenshot("${theme}-compact-pool-${label}.png")
+    win.screenshot("${theme}-compact-${label}.png")
 }
 
 priv fn public_pool_scenes(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
@@ -483,6 +487,36 @@ priv fn public_scope(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs
     public_frame(mut win, mut add, .Key, "compact-scope-add")
 }
 
+priv fn public_rate(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
+    let source = public_wizard(dark, art)
+    public_accounts(mut source)
+    source.setup = false
+    source.page = .Account
+    if !public_usage_details(mut source) { return false }
+    let rate = ServiceRate { at: 1798560222 }
+    rate.buckets.push(ServiceBucket { kind: "requests", limit: 600, remaining: 218 })
+    rate.buckets.push(ServiceBucket { kind: "tokens", limit: 60000, remaining: 24190 })
+    source.state.accounts[1].rate = rate.clone()
+    desk_update(mut source, .Go(.Usage))
+    if source.page != .Usage || !source.job.cmd.is_empty() { return false }
+    if !public_frame(mut win, mut source, .Usage, "compact-rate") { return false }
+    let details = source.clone()
+    rate.buckets.clear()
+    rate.buckets.push(ServiceBucket { kind: "requests", limit: 600, remaining: 218 })
+    rate.buckets.push(ServiceBucket { kind: "tokens", limit: 60000, remaining: 24000, approximate: true })
+    rate.buckets.push(ServiceBucket { kind: "input-tokens", limit: 40000, remaining: 19000, approximate: true })
+    rate.buckets.push(ServiceBucket { kind: "output-tokens", limit: 20000, remaining: 5000, approximate: true })
+    details.state.accounts[1].rate = move rate
+    if !public_bottom(mut win, mut details, .Usage, "rate-details") { return false }
+    let large = source.clone()
+    large.state.accounts[1].rate.buckets.clear()
+    large.state.accounts[1].rate.buckets.push(ServiceBucket { kind: "requests", limit: 1000, remaining: 0 })
+    large.state.accounts[1].rate.buckets.push(ServiceBucket {
+        kind: "project-tokens", limit: 999_999_999_999, remaining: 838_710_000_000
+    })
+    public_bottom(mut win, mut large, .Usage, "rate-large")
+}
+
 priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !win.is_open() { return 12 }
@@ -498,6 +532,7 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_pool_scenes(mut win, dark, art) { return 144 }
     if !public_balance(mut win, dark, art) { return 145 }
     if !public_scope(mut win, dark, art) { return 146 }
+    if !public_rate(mut win, dark, art) { return 147 }
     let s = public_wizard(dark, art)
     s.state.presets = app_catalog()
     s.state.clients[0].found = false

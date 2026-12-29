@@ -1,0 +1,129 @@
+namespace cartelink
+
+// A synthetic response owned by the second (non-active) account. No client,
+// model, provider, clipboard or live profile is opened by these tests.
+priv fn desk_rate_fixture() -> Desk {
+    let s = Desk { page: .Accounts, state: desk_test_connected() }
+    let rate = ServiceRate { at: 1798560222 }
+    rate.buckets.push(ServiceBucket { kind: "requests", limit: 600, remaining: 0 })
+    rate.buckets.push(ServiceBucket { kind: "tokens", limit: 60000, remaining: 32000, approximate: true })
+    s.state.accounts[1].daily_limit = 100
+    s.state.accounts[1].daily_used = 42
+    s.state.accounts[1].rate = move rate
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Go(.Usage))
+    move s
+}
+
+test "desktop rate observations require a request time and a supported valid pair" {
+    let r = ServiceRate {}
+    assert !desk_rate_visible(r)
+    r.buckets.push(ServiceBucket { kind: "requests", limit: 10, remaining: 0 })
+    assert !desk_rate_visible(r)
+    r.at = 1798560222
+    assert desk_rate_visible(r) && desk_history_time(r.at) == "2026-12-29  16:03:42"
+    assert desk_rate_remaining(r.buckets[0]) == "0"
+    r.at = 18446744073709551615u64
+    assert !desk_rate_visible(r)
+    r.at = 1798560222
+    r.buckets.clear()
+    assert !desk_rate_visible(r)
+    r.buckets.push(ServiceBucket { kind: "untrusted", limit: 100, remaining: 1 })
+    r.buckets.push(ServiceBucket { kind: "tokens", limit: 10, remaining: 11 })
+    r.buckets.push(ServiceBucket { kind: "requests" })
+    assert !desk_rate_visible(r) && desk_rate_label("untrusted").is_empty()
+    r.buckets.push(ServiceBucket { kind: "project-tokens", limit: 1200000, remaining: 1000000, approximate: true })
+    assert desk_rate_visible(r) && desk_rate_remaining(r.buckets[3]) == "≈ 1 000 000"
+    assert desk_rate_label("requests") == "Запити" && desk_rate_label("tokens") == "Токени"
+    assert desk_rate_label("input-tokens") == "Вхідні токени" && desk_rate_label("output-tokens") == "Вихідні токени"
+    assert desk_rate_label("project-tokens") == "Токени проєкту"
+}
+
+test "desktop rate compact card sits below local controls and above lifetime tokens" {
+    let s = desk_rate_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_key_frame(mut v, mut s, mut win)
+    let body = desk_scroller(s)
+    let rate = body.child("rate")
+    let .Some(card) = v.rect_of(rate) else { assert false; return }
+    let .Some(rules) = v.rect_of(body.child("rules")) else { assert false; return }
+    let .Some(tokens) = v.rect_of(body.child("tokens")) else { assert false; return }
+    assert rules.y + rules.h <= card.y && card.y + card.h <= tokens.y
+    assert card.x > 0.0 && card.x + card.w < 718.0 && card.y + card.h <= 434.0
+    assert v.rect_of(rate.child("top").child("at")) is .Some(_)
+    assert v.rect_of(rate.child("row-0").child("pair")) is .Some(_)
+    assert v.rect_of(rate.child("row-1").child("pair")) is .Some(_)
+    assert v.rect_of(body.child("balance")) is .None
+    assert s.usage.value == "100" && s.state.accounts[1].daily_used == 42 && s.job.cmd.is_empty()
+    s.client = "codex"
+    assert desk_can_test(s) && desk_active_id(s.state) == "one"
+    desk_update(mut s, .DailyLimit("110"))
+    assert desk_key_enter(mut v, mut s, mut win, body.child("editor").child("save"))
+    assert s.job.cmd == "daily-limit" && s.job.args[0] == "two" && s.job.args[1] == "110"
+}
+
+test "desktop rate refresh drops missing samples without affecting the draft or requesting balance" {
+    let s = desk_rate_fixture()
+    s.state.dark = true
+    s.state.accounts[1].balance_provider = "OpenRouter"
+    s.state.accounts[1].balance_revision = 7
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let body = desk_scroller(s)
+    desk_update(mut s, .DailyLimit("350"))
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(body.child("rate")) is .Some(_) && s.job.cmd.is_empty()
+    assert v.rect_of(body.child("balance").child("service").child("check")) is .Some(_)
+    v.input_with(mut s, .Key { key: .F { n: 5 } }, desk_draw, desk_on)
+    assert s.job.cmd == "state" && s.job.args.is_empty()
+    s.job = DeskJob {}
+    let next = s.state.clone()
+    next.accounts[0].rate = next.accounts[1].rate.clone()
+    next.accounts[1].rate = ServiceRate {}
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move next })
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(body.child("rate")) is .None && s.job.cmd.is_empty()
+    assert s.usage.value == "350" && s.account == "two" && s.usage.balance.answer.checked == 0
+    assert desk_key_enter(mut v, mut s, mut win, body.child("editor").child("save"))
+    assert s.job.cmd == "daily-limit" && s.job.args[1] == "350"
+}
+
+test "desktop rate stale snapshots stay hidden and large pairs fit the keyboard scroller" {
+    let s = desk_rate_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    s.state.dark = true
+    let body = desk_scroller(s)
+    let rate = body.child("rate")
+    desk_reply(mut s, "state", UiReply { ok: false, message: "Тимчасово недоступно" })
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.sync_failed && v.rect_of(rate) is .None && s.job.cmd.is_empty()
+    let next = desk_test_connected()
+    next.accounts[1].daily_limit = 100
+    next.accounts[1].rate = ServiceRate { at: 1798560222 }
+    for kind in ["requests", "tokens", "project-tokens", "input-tokens", "output-tokens"] {
+        next.accounts[1].rate.buckets.push(ServiceBucket {
+            kind: kind.clone(), remaining: 18446744073709551614u64, limit: 18446744073709551615u64, approximate: true
+        })
+    }
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move next })
+    desk_key_frame(mut v, mut s, mut win)
+    assert !s.sync_failed && v.rect_of(rate) is .Some(_)
+    let .Some(card) = v.rect_of(rate) else { assert false; return }
+    let last = rate.child("row-4")
+    for name in ["left", "total"] {
+        let .Some(text) = v.rect_of(last.child(name).child("value")) else { assert false; return }
+        assert text.x > card.x && text.x + text.w <= card.x + card.w
+    }
+    v.input_with(mut s, .Key { key: .PageDown }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.scroll_of(body) > 0.0 && s.job.cmd.is_empty()
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Account && s.account == "two" && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Account("one"))
+    desk_update(mut s, .Go(.Usage))
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(rate) is .None && s.account == "one" && s.job.cmd.is_empty()
+}

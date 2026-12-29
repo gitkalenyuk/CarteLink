@@ -236,5 +236,6 @@ fn desk_usage(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     desk_balance_view(s, mut v, p, a, width)
     desk_daily_summary(mut v, p, a, width)
     desk_daily_edit(s, mut v, p, a, width)
+    if a.enabled && !s.sync_failed { desk_rate_view(mut v, p, a.rate, width) }
     desk_usage_tokens(mut v, p, a, width)
 }

@@ -1,0 +1,43 @@
+namespace cartelink
+
+// Only numeric pairs from a fixed set of fields may cross the transport.
+// Service plans use different periods, so never infer "per day" / "per minute"
+// from a field name. A missing value does not mean that a limit is zero.
+priv fn gate_rate_pair(mut rate: ServiceRate, kind: str, cap: str, left: str, anthropic: bool) {
+    if cap.len() > 12 || left.len() > 12 || !gate_decimal(cap) || !gate_decimal(left) { return }
+    let limit = std.num.parse_u64(cap) ?? return
+    let remaining = std.num.parse_u64(left) ?? return
+    if limit == 0 || remaining > limit { return }
+    rate.buckets.push(ServiceBucket {
+        kind: kind.clone(), limit, remaining, approximate: anthropic && kind != "requests"
+    })
+}
+
+priv fn gate_rate_family(mut rate: ServiceRate, handle: u64, anthropic: bool) needs { GatewayWin } {
+    if anthropic {
+        for kind in ["requests", "tokens", "input-tokens", "output-tokens"] {
+            let cap = gate_short_header(handle, "anthropic-ratelimit-$kind-limit")
+            if cap.is_empty() { continue }
+            let left = gate_short_header(handle, "anthropic-ratelimit-$kind-remaining")
+            gate_rate_pair(mut rate, kind, cap, left, true)
+        }
+    } else {
+        for kind in ["requests", "tokens", "project-tokens"] {
+            let cap = gate_short_header(handle, "x-ratelimit-limit-$kind")
+            if cap.is_empty() { continue }
+            let left = gate_short_header(handle, "x-ratelimit-remaining-$kind")
+            gate_rate_pair(mut rate, kind, cap, left, false)
+        }
+    }
+}
+
+priv fn gate_service_rate(handle: u64, epoch: u64, wire: str) -> ServiceRate needs { GatewayWin } {
+    let rate = ServiceRate {}
+    let anthropic = wire == "anthropic"
+    gate_rate_family(mut rate, handle, anthropic)
+    // A hosted proxy may add its own limits. Do not mix values from two
+    // different layers or pair a limit with a different service's remainder.
+    if rate.buckets.is_empty() { gate_rate_family(mut rate, handle, !anthropic) }
+    if !rate.buckets.is_empty() { rate.at = epoch }
+    move rate
+}

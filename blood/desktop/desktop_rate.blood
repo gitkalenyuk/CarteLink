@@ -1,0 +1,82 @@
+namespace cartelink
+
+// This is an observation from a model response, not a balance lookup or a
+// countdown. The backend decides freshness and removes expired observations.
+// Do not cache it here or infer the provider's window from the local UTC day.
+priv fn desk_rate_label(kind: str) -> str {
+    match kind {
+        "requests" => "Запити"
+        "tokens" => "Токени"
+        "project-tokens" => "Токени проєкту"
+        "input-tokens" => "Вхідні токени"
+        "output-tokens" => "Вихідні токени"
+        _ => ""
+    }
+}
+
+priv fn desk_rate_known(bucket: ServiceBucket) -> bool {
+    bucket.limit > 0 && bucket.remaining <= bucket.limit && !desk_rate_label(bucket.kind).is_empty()
+}
+
+priv fn desk_rate_visible(rate: ServiceRate) -> bool {
+    if rate.at == 0 || rate.buckets.is_empty() || desk_history_time(rate.at) == "—" { return false }
+    for bucket in rate.buckets { if desk_rate_known(bucket) { return true } }
+    false
+}
+
+priv fn desk_rate_remaining(bucket: ServiceBucket) -> str {
+    let count = desk_count(bucket.remaining)
+    if bucket.approximate { "≈ $count" } else { count.clone() }
+}
+
+priv fn desk_rate_line(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, bucket: ServiceBucket, width: f32) {
+    let label = desk_rate_label(bucket.kind)
+    let available = desk_rate_remaining(bucket)
+    let limit = desk_count(bucket.limit)
+    let pair = "Залишилося $available із $limit"
+    let ink = if bucket.remaining == 0 { p.link } else { p.ink }
+    let need = v.measure_text(label, ui.Font { size_pt: 14.0, face: ui.FACE_REGULAR }) +
+               v.measure_text(pair, ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD })
+    if need + 12.0 <= width {
+        v.row(key, ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "kind", label, p.muted, 14.0, ui.FACE_REGULAR)
+            desk_label(mut v, "pair", pair, ink, 14.0, ui.FACE_SEMIBOLD)
+        }
+    } else {
+        // Keep both grouped numbers intact at narrow widths, even for u64.
+        v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+            desk_label(mut v, "kind", label, p.ink, 14.0, ui.FACE_SEMIBOLD)
+            v.row("left", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                desk_label(mut v, "label", "Залишилося", p.muted, 14.0, ui.FACE_REGULAR)
+                desk_label(mut v, "value", available, ink, 14.0, ui.FACE_SEMIBOLD)
+            }
+            v.row("total", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                desk_label(mut v, "label", "Ліміт", p.muted, 14.0, ui.FACE_REGULAR)
+                desk_label(mut v, "value", limit, p.ink, 14.0, ui.FACE_SEMIBOLD)
+            }
+        }
+    }
+    let prefix = if bucket.approximate { "приблизно " } else { "" }
+    v.describe_label("$label. Залишилося ${prefix}${desk_count(bucket.remaining)} із $limit.")
+}
+
+priv fn desk_rate_view(mut v: ui.View<DeskMsg>, p: DeskPaint, rate: ServiceRate, width: f32) {
+    if !desk_rate_visible(rate) { return }
+    let at = desk_history_time(rate.at)
+    let style = desk_card(mut v, p, false, false)
+    let compact = v.height() < 588.0
+    let inner = width - 42.0
+    v.col("rate", ui.Box { style, gap: if compact { 4.0 } else { 7.0 },
+                          pad: ui.Insets.xy(14.0, if compact { 9.0 } else { 12.0 }) }) { mut v =>
+        v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "title", "Ліміти сервісу", p.ink, 16.0, ui.FACE_SEMIBOLD)
+            desk_label(mut v, "at", "Запит · $at UTC", p.muted, 13.0, ui.FACE_REGULAR)
+            v.describe_label("Час запиту $at UTC")
+        }
+        for i in 0..rate.buckets.len() {
+            if desk_rate_known(rate.buckets[i]) { desk_rate_line(mut v, p, "row-$i", rate.buckets[i], inner) }
+        }
+        desk_paragraph(mut v, "note", "Дані з відповіді сервісу. Відтоді вони могли змінитися.",
+            p.muted, 13.5, inner)
+    }
+}
