@@ -39,7 +39,7 @@ Object.assign(env,{
 const keys = Array.from({length:5},()=>`fake-${randomUUID()}`)
 const clientBytes = Buffer.from('model = "original"\r\n# Цей коментар треба зберегти.\r\n')
 const seen = [], leaks = [], discovered = []
-let onSlow, releaseSlow
+let onSlow, releaseSlow, emptyModelReply=false
 const signalSlow=new Promise(resolve=>{ onSlow=resolve })
 const resumeSlow=new Promise(resolve=>{ releaseSlow=resolve })
 const server = createServer(async(req,res)=>{
@@ -66,6 +66,11 @@ const server = createServer(async(req,res)=>{
   if(body.input==='refuse') {
     res.writeHead(400,{'Content-Type':'application/json'})
     res.end(JSON.stringify({error:{message:'do-not-leak-'+keys[i]}}))
+    return
+  }
+  if(emptyModelReply){
+    res.writeHead(200,{'Content-Type':'application/json'})
+    res.end(JSON.stringify({object:'response',id,status:'completed',model:body.model,output:[]}))
     return
   }
   const msg={id:'msg_'+id,type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'OK',annotations:[]}]}
@@ -397,6 +402,14 @@ try {
   await run(['test','codex'])
   assert((await waitFor(s=>!s.testing)).test_ok)
   assert.equal(seen.at(-1).i,discovered.at(-1).i)
+  emptyModelReply=true
+  const attempts=seen.length
+  await run(['test','codex'])
+  const emptyTest=await waitFor(s=>!s.testing)
+  assert.equal(emptyTest.test_ok,false,'a completed envelope without assistant output is not proof of an answer')
+  assert.ok(emptyTest.test_note&&!emptyTest.test_note.includes('Модель відповіла'))
+  assert.equal(seen.length,attempts+1)
+  emptyModelReply=false
   const second=await run(['preview','codex',b.id])
   await run(['connect','codex',second.revision,b.id])
   const emptyQueue=await run(['preview','codex'])

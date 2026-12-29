@@ -1,0 +1,51 @@
+namespace cartelink
+
+// A completed envelope can hold no message (tool output, safety refusal,
+// reasoning-only output). The visible test promises an actual text answer.
+priv fn probe_completed(node: std.json.DocNode) -> bool {
+    if !node.is_object() || gate_supplied(node, "error") || gate_supplied(node, "incomplete_details") { return false }
+    if node.get("status") is .Some(_) { return gate_text(node, "status") == "completed" }
+    true
+}
+
+priv fn app_probe_reply(source: str) -> bool {
+    let doc = gate_document(source) ?? return false
+    let response = doc.root()
+    if !probe_completed(response) { return false }
+    // Some compatible servers expose only the aggregate text field. Never
+    // use metadata, the submitted prompt or a partial response as proof.
+    let .Some(output) = response.get("output") else {
+        return !gate_text(response, "output_text").trim().is_empty()
+    }
+    if !output.is_array() { return false }
+    let answered = false
+    let items = output.elems()
+    while items.next(output) is .Some(message) {
+        if gate_text(message, "type") != "message" || gate_text(message, "role") != "assistant" { continue }
+        if !probe_completed(message) { return false }
+        let .Some(content) = message.get("content") else { continue }
+        if !content.is_array() { continue }
+        let blocks = content.elems()
+        while blocks.next(content) is .Some(block) {
+            if gate_text(block, "type") == "output_text" && !gate_text(block, "text").trim().is_empty() { answered = true }
+        }
+    }
+    answered
+}
+
+test "model check requires a complete text answer and ignores HTTP-success placeholders" {
+    assert app_probe_reply(r#"{"status":"completed","error":null,"incomplete_details":null,"output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"OK"}]}]}"#)
+    assert app_probe_reply(r#"{"output_text":"Так"}"#)
+    for response in [
+        "", "not JSON", "null", r#"{"status":"completed"}"#, r#"{"output_text":"  \n "}"#,
+        r#"{"status":"completed","output":[],"output_text":"fake"}"#,
+        r#"{"status":"cancelled","output_text":"oops"}"#, r#"{"status":"failed","output_text":"partial"}"#,
+        r#"{"status":42,"output_text":"x"}"#, r#"{"error":{"code":"denied"},"output_text":"partial"}"#,
+        r#"{"status":"incomplete","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"half"}]}]}"#,
+        r#"{"output":[{"type":"message","role":"assistant","status":"in_progress","content":[{"type":"output_text","text":"half"}]}]}"#,
+        r#"{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":""}]}]}"#,
+        r#"{"output":[{"type":"message","role":"user","content":[{"type":"output_text","text":"OK"}]}]}"#,
+        r#"{"output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"No"}]}]}"#,
+        r#"{"output":[{"type":"function_call","output_text":"unrelated"}]}"#
+    ] { assert !app_probe_reply(response) }
+}

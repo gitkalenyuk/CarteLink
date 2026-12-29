@@ -50,7 +50,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     if !ctx.home.is_empty() {
         let base = app_base(p.port)
         for id in app_clients() { view.clients.push(client_scoped_for(id, ctx, base, p)) }
-    } else { view.error = "Перевірте домашню теку Windows." }
+    } else { view.error = "Перевірте домашню теку користувача." }
     view
 }
 
@@ -183,12 +183,13 @@ priv fn app_test_worker(ticket: str) -> u8 needs { Platform, std.sys.Fs, std.sys
         let headers = "Authorization: Bearer $key\r\nContent-Type: application/json\r\nSession-Id: test-$ticket\r\n"
         let response = http_json("POST", "$url/v1/responses", headers, question)
         if response.status >= 200 && response.status < 300 {
-            let data = std.json.Value.parse(response.body) ?? std.json.Value.Null
-            ok = app_field(data, "status") == "completed" || (data.is_object() && response.body.contains("\"output_text\""))
+            ok = app_probe_reply(response.body)
         }
         note = if ok { "Модель відповіла. Зв’язок працює." } else {
             match response.status {
+                200 | 201 | 202 | 204 => "Сервіс відповів, але модель не повернула завершеного тексту. Перевірте назву й доступ до моделі.",
                 401 | 403 => "Сервіс відхилив запит. Перевірте акаунт і доступ до моделі.",
+                402 => "Сервіс вимагає оплату. Перевірте тариф і баланс у кабінеті провайдера.",
                 429 => "Ліміт запитів вичерпано. Додайте акаунт або повторіть пізніше.",
                 400 | 404 => "Перевірте назву моделі, тип API та адресу сервісу.",
                 0 | 408 => "Немає відповіді. Перевірте з’єднання з інтернетом.",
