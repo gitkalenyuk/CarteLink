@@ -252,19 +252,25 @@ pub fn engine_measured_result(route: EngineRoute, status: u64, retry_after: u64,
     if !read.error.is_empty() { return false }
     let now = app_now()
     let i = account_index(read.config, id)
-    // A reply from the previous credentials must not suspend an edited account.
-    if i >= read.config.accounts.len() || read.config.accounts[i].revision != revision { return false }
+    if i >= read.config.accounts.len() { return false }
+    // A reservation belongs to the account, even if its model or credentials
+    // change before completion. Neither old limits nor retries carry over.
+    let pooled = !route.pool_id.is_empty() || !route.pool_grant.is_empty()
+    app_activity_result(mut read.config, route, status, pinned && !pooled, now, platform_ticks())
+    let total = usage_result(read.config.accounts[i].usage, status, usage)
+    read.config.accounts[i].usage = total
+    if read.config.accounts[i].revision != revision {
+        if status < 200 || status >= 300 { read.config.accounts[i].failures += 1 }
+        let _ = save_profile(read.config)
+        return false
+    }
     let delay = retry_after
-    if status == 401 && i < read.config.accounts.len() &&
+    if status == 401 &&
         (read.config.accounts[i].oauth_kind == "vertex-service" || read.config.accounts[i].oauth_kind == GITLAB_AUTH ||
         !read.config.accounts[i].oauth_refresh.is_empty()) {
         read.config.accounts[i].expires = now
         if delay == 0 { delay = 15 }
     }
-    let pooled = !route.pool_id.is_empty() || !route.pool_grant.is_empty()
-    app_activity_result(mut read.config, route, status, pinned && !pooled, now, platform_ticks())
-    let total = usage_result(read.config.accounts[i].usage, status, usage)
-    read.config.accounts[i].usage = total
     service_rate_record(mut read.config.accounts[i], route, status, rate, now)
     let denied = read.config.accounts[i].oauth_kind == GITLAB_AUTH && (status == 401 || status == 402 || status == 403)
     let authorized = route_grant_allows(read.config, i, "")

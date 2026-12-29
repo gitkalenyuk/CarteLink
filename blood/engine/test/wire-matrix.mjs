@@ -402,6 +402,7 @@ async function run() {
   assert(restarted.ok && restarted.generation !== health.generation)
 
   // An old rejection arriving after an edit cannot suspend the replacement.
+  const beforeEdit = cli(['state']).snapshot.accounts[0]
   const stale = request('stale-key')
   for (let i = 0; i < 80 && !rejectOldKey; i++) await sleep(20)
   assert(rejectOldKey)
@@ -410,7 +411,11 @@ async function run() {
   const rejected = await stale
   assert.equal(rejected.status, 401)
   assert(!(await rejected.text()).includes('private fixture'))
-  assert.equal(cli(['state']).snapshot.accounts[0].cooldown, 0)
+  const afterEdit = cli(['state']).snapshot.accounts[0]
+  assert.equal(afterEdit.cooldown, 0)
+  assert.equal(afterEdit.status, 0)
+  assert.equal(afterEdit.failures, beforeEdit.failures + 1)
+  assert.equal(afterEdit.requests, beforeEdit.requests + 1)
   assert.equal((await request('replacement')).status, 200)
   assert.equal(records.at(-1).index, 3)
   cli(['edit-key', id, 'fixture 1', upstream + '/v1', 'fixture-model', 'custom'], keys[0])

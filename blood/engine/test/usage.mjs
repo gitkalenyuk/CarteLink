@@ -187,7 +187,15 @@ const provider = createServer(async (req, res) => {
     const stream = wire === 'gemini' ? req.url.endsWith('?alt=sse') : !!body.stream
     if (wire !== 'gemini') assert.equal(body.model, 'meter-' + wire)
     seen.push(index)
-    serviceLimits(res, index, mode)
+    if (mode.startsWith('edit-')) {
+      assert.equal(index, 2)
+      cli(['model-for', accounts[index], 'new-model'])
+      serviceLimits(res, index, 'normal')
+      if (mode === 'edit-failure') {
+        res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '500' })
+        return res.end(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: marker } }))
+      }
+    } else serviceLimits(res, index, mode)
     if (mode === 'fallback' && index === 0) {
       res.writeHead(429, { 'Retry-After': '60', 'Content-Type': 'application/json' })
       return res.end(JSON.stringify({ error: { code: 'rate_limit_exceeded', message: marker }, usage: counts.responses }))
@@ -374,6 +382,35 @@ try {
   const late = await send(request('chat', 'meter-chat', true))
   assert(late.includes('cartelink_error'))
   check(mode)
+  // Update the model while the old request is still in the provider. The
+  // account keeps actual consumption but the replacement starts without
+  // stale errors, cooldown or provider rate information.
+  cli(['activity', 'on'])
+  const initial = cli(['state']).snapshot.accounts[2]
+  for (const kind of ['success', 'failure']) {
+    mode = 'edit-' + kind
+    const input = request('anthropic', 'meter-anthropic', kind === 'success')
+    if (kind === 'success') await send(input)
+    else {
+      const rejected = await post(input)
+      await rejected.text()
+      if (fault) throw fault
+      assert.equal(rejected.status, 429)
+    }
+    const current = check(mode, 2, kind === 'success' ? increments[2] : undefined)
+    const account = current.accounts[2]
+    const count = kind === 'success' ? 1 : 2
+    assert.equal(account.model, 'new-model')
+    assert.equal(account.requests, initial.requests + count)
+    assert.equal(account.failures, initial.failures + count - 1)
+    assert.equal(account.cooldown, 0)
+    assert.equal(account.status, 0)
+    verifyRate(current, 2, [])
+    assert.deepEqual(current.recent.map(item => item.account), Array(count).fill(account.id))
+    assert.deepEqual(current.recent.map(item => item.status), count === 1 ? [200] : [200, 429])
+    cli(['model-for', account.id, 'meter-anthropic'])
+  }
+  cli(['activity', 'off'])
   mode = 'fallback'
   cli(['choose', accounts[0]])
   await send(request('responses', 'cartelink-main', false))
@@ -388,7 +425,7 @@ try {
   verifyRate(cli(['model-for', accounts[1], 'meter-chat']).snapshot, 1, [])
   cli(['undo', 'codex'])
   connected = false
-  console.log(JSON.stringify({ cases, concurrent, cancelled, providerAttempts: seen.length, fields, totals, serviceRates: true, ok: true }))
+  console.log(JSON.stringify({ cases, concurrent, cancelled, providerAttempts: seen.length, fields, totals, serviceRates: true, liveModelChanges: 2, ok: true }))
 } finally {
   try {
     if (started) cli(['stop'])
