@@ -167,6 +167,7 @@ priv fn codex_profile_action(mut p: Profile, cmd: str, args: Vec<str>) -> UiRepl
     let i = codex_index(p, args[0])
     if i == p.codex_profiles.len() { return app_bad_id() }
     let value = args[1].trim()
+    if app_field_private(p, value) { return app_error(app_private_field_issue()) }
     if cmd == "codex-rename" {
         if !app_name_valid(value) { return app_error("Вкажіть коротку назву профілю.") }
         if p.login.replace == args[0] { return app_error("Завершіть вхід у профіль.") }

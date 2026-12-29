@@ -83,6 +83,7 @@ priv fn gitlab_account(mut p: Profile, args: Vec<str>) -> UiReply needs { std.sy
     if protocol != "responses" && protocol != "messages" { return app_bad_args() }
     if !gitlab_pat(secret) || app_key_local(p, secret) { return app_error(gitlab_pat_issue()) }
     if !app_name_valid(name) || gitlab_secret(name) { return app_error("Вкажіть коротку назву без токена GitLab.") }
+    if app_field_private(p, name) || app_field_private(p, model) { return app_error(app_private_field_issue()) }
     let edit = args.len() == 5
     let i = if edit { account_index(p, args[4]) } else { p.accounts.len() }
     let preset = "gitlab-$protocol"

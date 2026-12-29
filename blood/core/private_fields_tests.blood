@@ -1,0 +1,49 @@
+namespace cartelink
+
+test "public fields refuse credential-shaped input but accept ordinary models, URLs and project codes" {
+    let fake = "not-a-real-credential-012345"
+    for prefix in ["sk-", "ghp_", "gsk_", "gocspx-", "nvapi-", "xai-", "ya29.", "Bearer ", "hf_", "AIza"] {
+        let marker = "$prefix$fake"
+        assert !app_name_valid("Робота $marker")
+        assert !app_model_valid("other/$marker")
+        assert !app_endpoint_issue("https://example.invalid/$marker/v1", 8317, true).is_empty()
+    }
+    for value in ["mask-super-long-2026-03-01", "ask-anything-a-very-long-model-name",
+                  "team-skills/3.5", "hf-community/gemma", "sk-v1", "@cf/meta/llama-3.1", "global.openai.gpt-5.6-sol"] {
+        assert app_name_valid(value) && app_model_valid(value)
+    }
+    assert app_name_valid("Офіс • модель 2")
+    assert app_endpoint_issue("https://example.invalid/v1", 8317, true).is_empty()
+}
+
+test "accidental copy of a stored key to a visible label, model or different host is rejected" {
+    let p = route_fixture("round-robin")
+    p.accounts[2].token = "opaque-provider-secret"
+    p.accounts[2].oauth_refresh = "opaque-provider-refresh"
+    let before = std.json.encode(p)
+    let id = p.accounts[0].id.clone()
+    assert !app_account_action(mut p, "rename", "$id|Work opaque-provider-secret".split("|"), 1).ok
+    assert !app_set_model(mut p, id, "model-opaque-provider-refresh").ok
+    let draft = Identity {
+        token: "other-token", preset: "custom", base: "https://example.invalid/opaque-provider-secret"
+    }
+    assert app_key_target(p, mut draft, 50) == app_private_field_issue()
+    draft.base = "https://example.invalid"
+    draft.name = "Робота opaque-provider-secret"
+    draft.token = "opaque-provider-secret"
+    assert app_key_target(p, mut draft, 50) == app_private_field_issue()
+    assert std.json.encode(p) == before
+}
+
+test "a revoked local credential still has no place in an upstream Authorization header" {
+    let digits = "1234567890abcdef"
+    for prefix in ["cl-", "cl-api-"] {
+        let token = "$prefix$digits$digits$digits$digits"
+        assert app_local_credential(token)
+        assert !app_name_valid("Test $token") && !app_model_valid(token)
+        assert app_key_local(Profile {}, token)
+        let draft = Identity { token, preset: "custom", base: "https://example.invalid/v1" }
+        assert !app_key_target(Profile {}, mut draft, 0).is_empty()
+    }
+    assert !app_local_credential("cl-not-a-credential")
+}

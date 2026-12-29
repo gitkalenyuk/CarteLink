@@ -41,6 +41,11 @@ priv fn identity_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply
     needs { Platform, std.sys.Process, std.sys.Random } {
     if !p.login.id.is_empty() { return app_error("Завершіть або скасуйте попередній вхід.") }
     let login = identity_request(p, args, now)
+    for value in [login.name.clone(), login.oauth_client.clone(), login.oauth_project.clone(),
+                  login.oauth_tenant.clone(), login.deployment.clone()] {
+        if app_field_private(p, value) || app_embeds_key(value, login.oauth_secret) { return app_error(app_private_field_issue()) }
+    }
+    if app_key_local(p, login.oauth_secret) { return app_error("Локальний ключ CarteLink не є секретом OAuth.") }
     let issue = identity_issue(login)
     if !issue.is_empty() { return app_error(issue) }
     login.id = app_nonce(16)

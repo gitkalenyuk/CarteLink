@@ -1,0 +1,67 @@
+namespace cartelink
+
+// A field for a name, a model or a URL is visible in the UI and in "state".
+// Catch common paste errors before a form, a profile or discovery can use them.
+// Unrecognised private formats still belong in the dedicated masked field.
+priv fn app_token_pattern(lower: str, prefix: str, required: u64, hex_only: bool) -> bool {
+    if lower.len() < prefix.len() + required { return false }
+    let from = 0u64
+    while from < lower.len() {
+        let start = std.text.find_from(lower, prefix, from) ?? return false
+        from = start + prefix.len()
+        if from + required > lower.len() { return false }
+        if start > 0 && std.text.is_ascii_alnum(lower.byte(start - 1)) { continue }
+        let ok = true
+        for i in from..from + required {
+            let b = lower.byte(i)
+            if hex_only {
+                if !std.text.is_ascii_hexdigit(b) { ok = false; break }
+            } else if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' {
+                ok = false
+                break
+            }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+priv fn app_local_credential(value: str) -> bool {
+    if value.len() < 67 { return false }
+    let lower = value.ascii_lower_str()
+    app_token_pattern(lower, "cl-", 64, true) || app_token_pattern(lower, "cl-api-", 64, true)
+}
+
+priv fn app_credential_like(value: str) -> bool {
+    if gitlab_secret(value) { return true }
+    if value.len() < 18 { return false }
+    let lower = value.ascii_lower_str()
+    if lower.contains("-----begin private key-----") || lower.contains("-----begin rsa private key-----") ||
+       app_local_credential(lower) { return true }
+    for prefix in [
+        "sk-", "sk_", "rk-", "ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "glrt-",
+        "aiza", "ya29.", "gocspx-", "eyj", "xoxb-", "xoxp-", "xapp-", "bearer ", "hf_", "gsk_",
+        "nvapi-", "xai-", "pplx-"
+    ] {
+        if app_token_pattern(lower, prefix, 16, false) { return true }
+    }
+    false
+}
+
+priv fn app_embeds_key(text: str, key: str) -> bool {
+    !key.is_empty() && (text == key || (key.len() >= 12 && text.contains(key)))
+}
+
+priv fn app_field_private(p: Profile, text: str) -> bool {
+    if text.is_empty() { return false }
+    if app_credential_like(text) || app_embeds_key(text, p.key) || app_embeds_key(text, p.login.oauth_secret) { return true }
+    for a in p.accounts {
+        if app_embeds_key(text, a.token) || app_embeds_key(text, a.grant_key) ||
+           app_embeds_key(text, a.oauth_secret) || app_embeds_key(text, a.oauth_refresh) { return true }
+    }
+    false
+}
+
+priv fn app_private_field_issue() -> str {
+    "Схоже, це ключ або токен. Вставте його лише в захищене поле."
+}

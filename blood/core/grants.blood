@@ -17,7 +17,7 @@ priv fn account_for_grant(p: Profile, model: str, excluded: Vec<str>, now: u64, 
 
 priv fn app_key_local(p: Profile, token: str) -> bool {
     if token.is_empty() { return false }
-    if token == p.key { return true }
+    if token == p.key || app_local_credential(token) { return true }
     for a in p.accounts {
         if token == a.grant_key { return true }
     }

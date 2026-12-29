@@ -18,12 +18,12 @@ priv fn app_plain(data: [u8], allow_space: bool, ascii_only: bool) -> bool {
 }
 
 priv fn app_name_valid(s: str) -> bool {
-    !s.is_empty() && s.len() <= 240 && app_plain(s, true, false) && !gitlab_secret(s)
+    !s.is_empty() && s.len() <= 240 && app_plain(s, true, false) && !app_credential_like(s)
 }
 
 priv fn app_model_valid(s: str) -> bool {
     if s.is_empty() || s.len() > 320 || !app_plain(s, false, false) || route_alias(s) { return false }
-    !s.contains("?") && !s.contains("#") && !s.contains("\\") && !s.contains("..") && !gitlab_secret(s)
+    !s.contains("?") && !s.contains("#") && !s.contains("\\") && !s.contains("..") && !app_credential_like(s)
 }
 
 priv fn app_endpoint(raw: str) -> str {
@@ -41,6 +41,7 @@ priv fn app_endpoint_issue(base: str, port: u16, has_key: bool) -> str {
     if base.len() > 2048 || !app_plain(base, false, true) || base.contains("\\") ||
        base.contains("#") || base.contains("?") || base.contains("<") || base.contains(">") ||
        base.contains("@") || base.contains("\"") || base.contains("..") { return bad }
+    if app_credential_like(base) { return app_private_field_issue() }
     let parts = std.url.parse(base) ?? return bad
     if !parts.userinfo.is_empty() || parts.host.is_empty() || parts.host.ends_with(".") { return bad }
     let local = app_local_host(parts.host)
@@ -90,6 +91,9 @@ priv fn app_key_target(p: Profile, mut draft: Identity, index: u64) -> str {
         gitlab_preset(draft.preset) || gitlab_secret(draft.name) || gitlab_secret(draft.model) {
         return gitlab_pat_issue()
     }
+    for value in [draft.base.clone(), draft.name.clone(), draft.model.clone()] {
+        if app_field_private(p, value) || app_embeds_key(value, draft.token) { return app_private_field_issue() }
+    }
     if draft.preset.is_empty() && edit { draft.preset = p.accounts[index].preset.clone() }
     if draft.preset.is_empty() { draft.preset = if draft.base == "https://api.openai.com/v1" { "openai" } else { "custom" } }
     let provider = app_preset(draft.preset)
@@ -116,10 +120,8 @@ priv fn app_key_target(p: Profile, mut draft: Identity, index: u64) -> str {
     if !app_plain(draft.token, false, true) || draft.token.len() > 16384 || app_key_local(p, draft.token) {
         return "Перевірте ключ провайдера. Локальний ключ CarteLink сюди не підходить."
     }
-    if !draft.token.is_empty() && (draft.name == draft.token || draft.model == draft.token ||
-        (draft.token.len() >= 12 && draft.base.contains(draft.token))) {
-        return "Залиште ключ лише в полі для ключа API."
-    }
+    if app_embeds_key(draft.name, draft.token) || app_embeds_key(draft.model, draft.token) ||
+       app_embeds_key(draft.base, draft.token) { return app_private_field_issue() }
     app_endpoint_issue(draft.base, p.port, !draft.token.is_empty())
 }
 
@@ -177,6 +179,7 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
     match cmd {
         "rename" => {
             let name = args[1].trim()
+            if app_field_private(p, name) { return app_error(app_private_field_issue()) }
             if !app_name_valid(name) { return app_error("Вкажіть коротку назву акаунта.") }
             p.accounts[i].name = name
             app_ok("Назву змінено.")
@@ -231,6 +234,7 @@ priv fn app_set_model(mut p: Profile, id: str, value: str) -> UiReply {
     let index = account_index(p, id)
     if index == p.accounts.len() { return app_error("Спершу виберіть акаунт.") }
     let model = value.trim()
+    if app_field_private(p, model) { return app_error(app_private_field_issue()) }
     if !app_model_valid(model) { return app_error("Перевірте назву моделі.") }
     if p.accounts[index].oauth_kind == "azure-entra" && !entra_deployment(model) {
         return app_error("Укажіть назву розгортання моделі в Azure.")

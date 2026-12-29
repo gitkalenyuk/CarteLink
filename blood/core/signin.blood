@@ -43,6 +43,7 @@ priv fn login_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs {
         if name.is_empty() { name = p.codex_profiles[i].name.clone() }
     }
     if name.is_empty() { name = "ChatGPT" }
+    if app_field_private(p, name) { return app_error(app_private_field_issue()) }
     if !app_name_valid(name) { return app_error("Вкажіть коротку назву профілю.") }
     if app_codex_binary().is_empty() {
         return app_error("Для входу в ChatGPT встановіть Codex CLI. Для спільної черги додайте ключ API.")

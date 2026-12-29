@@ -53,6 +53,7 @@ priv fn app_cli_args(argv: Vec<str>) -> UiReply
         } else if identity_google(args[0]) {
             if args.len() != 4 || std.sys.Stdio.is_tty(0) { return app_error("Передайте секрет клієнта Google через стандартний ввід.") }
             let input = std.sys.Stdio.read_all_bytes(4096) ?? return app_bad_args()
+            defer input.zeroize()
             let secret = input.to_str() ?? return app_bad_args()
             args.push(secret.trim())
         } else if args.len() > 3 { return app_bad_args() }
@@ -74,6 +75,7 @@ priv fn app_cli_args(argv: Vec<str>) -> UiReply
         if args.len() < n || args.len() > n + 1 { return app_bad_args() }
         if std.sys.Stdio.is_tty(0) { return app_error("Передайте ключ через стандартний ввід або скористайтеся вікном CarteLink.") }
         let input = std.sys.Stdio.read_all_bytes(16392) ?? return app_bad_args()
+        defer input.zeroize()
         let key = input.to_str() ?? return app_bad_args()
         args.insert(n, key.trim()) ?? return app_bad_args()
     }
