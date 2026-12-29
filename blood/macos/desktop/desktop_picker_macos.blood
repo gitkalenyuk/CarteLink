@@ -1,0 +1,82 @@
+namespace cartelink
+
+// All panels run from the main window's event loop. AppKit returns a
+// decoded POSIX path, never a shell command or a file:// URL.
+@derive(Copy)
+priv enum MacPanel { Project, Configuration, Vertex }
+
+priv fn codex_path_ok(path: str) -> bool {
+    if path.len() < 2 || path.len() > 4096 || !path.starts_with("/") || path.contains("//") ||
+       !app_plain(path, true, false) { return false }
+    for part in path.split("/") {
+        if part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn mac_panel_options(panel: MacPanel) -> ui.desktop.OpenFileOptions {
+    match panel {
+        .Project => ui.desktop.OpenFileOptions {
+            title: .Some("Виберіть теку проєкту для Codex"), prompt: .Some("Вибрати теку"),
+            can_choose_files: false, can_choose_directories: true, allows_multiple: false
+        },
+        .Configuration => ui.desktop.OpenFileOptions {
+            title: .Some("Виберіть файл налаштувань CarteLink 3"), prompt: .Some("Вибрати файл"),
+            allowed_extensions: ["json", "yaml", "yml"], allows_multiple: false
+        },
+        .Vertex => ui.desktop.OpenFileOptions {
+            title: .Some("Виберіть JSON сервісного акаунта Google Cloud"), prompt: .Some("Вибрати JSON"),
+            allowed_extensions: ["json"], allows_multiple: false
+        }
+    }
+}
+
+priv fn mac_panel_result(status: i32, raw: [u8]) -> UiReply {
+    if status == 1 { return app_ok("") }
+    if status != 0 { return app_error("Не вдалося відкрити вікно вибору. Спробуйте ще раз у CarteLink.") }
+    // The host encodes multiple selections as NUL-separated paths. Refuse
+    // unexpected extra entries, invalid UTF-8 and empty successful results.
+    let path = ui.desktop.decode_single_utf8(raw, "CarteLink") ?? ""
+    if !codex_path_ok(path) {
+        return app_error("Перевірте шлях і виберіть один файл або теку на диску.")
+    }
+    UiReply { ok: true, detail: move path }
+}
+
+// Use the official ui.desktop host ABI through the application's Platform
+// capability. Only the native event loop may call this function. The worker
+// rejects pick-config, pick-vertex and codex-browse before dispatch.
+priv fn mac_select(panel: MacPanel) -> UiReply needs { Platform } {
+    let options = mac_panel_options(panel)
+    if (try ui.desktop.validate_open_options(options)) is .Err(_) { return mac_panel_result(-1, "") }
+    let title = options.title ?? ""
+    let prompt = options.prompt ?? ""
+    let extensions = std.text.join(options.allowed_extensions, "\n")
+    let flags = if options.can_choose_directories { 2u32 } else { 1u32 }
+    let token = 0u64
+    let count = 0u64
+    let status = Platform.open_files(title, prompt, "", extensions, flags, mut token, mut count)
+    defer Platform.result_free(token)
+    if status != 0 { return mac_panel_result(status, "") }
+    if token == 0 || count == 0 || count > 4096 { return mac_panel_result(0, "") }
+    let bytes = Vec.filled<u8>(count, 0)
+    if Platform.result_copy(token, mut bytes.view_of_mut()) != count { return mac_panel_result(-1, "") }
+    mac_panel_result(status, bytes.view_of())
+}
+
+priv fn codex_folder() -> UiReply needs { Platform } {
+    mac_select(.Project)
+}
+
+priv fn desk_open_config(mut s: Desk, vertex: bool) needs { Platform } {
+    if vertex {
+        if s.page != .VertexFile || !desk_vertex_target_ok(s) { return }
+    } else if s.page != .Import { return }
+    let reply = mac_select(if vertex { .Vertex } else { .Configuration })
+    if !reply.ok { desk_alert(mut s, reply.message, true); return }
+    if reply.detail.is_empty() { return }
+    // Both handlers repeat the file-specific checks before requesting a
+    // preview. Choosing a file by itself never imports or replaces an account.
+    if vertex { desk_vertex_select(mut s, reply.detail) }
+    else { desk_select_import(mut s, reply.detail) }
+}

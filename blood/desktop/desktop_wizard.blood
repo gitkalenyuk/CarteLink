@@ -269,8 +269,9 @@ fn desk_secret(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
             }
         }
         v.on_click(.SecretFocus(true))
-        v.describe_label(if oauth { "Секрет клієнта OAuth. Введіть значення або натисніть Control V." }
-            else { "Поле для ключа API. Введіть ключ або натисніть Control V." })
+        let paste = if std.os.macos() { "Command V" } else { "Control V" }
+        v.describe_label(if oauth { "Секрет клієнта OAuth. Введіть значення або натисніть ${paste}." }
+            else { "Поле для ключа API. Введіть ключ або натисніть ${paste}." })
         v.on_input(desk_secret_event)
         if s.key == "" { desk_button(mut v, p, "paste", if oauth { "Вставити" } else { "Вставити ключ" }, .Normal, .Paste) }
         else { desk_button(mut v, p, "clear", "Очистити", .Normal, .ClearKey) }

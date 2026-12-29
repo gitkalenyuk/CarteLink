@@ -106,11 +106,11 @@ pub fn desktop_main() -> u8
     if !initial.ok { s.sync_failed = true; desk_alert(mut s, initial.message, true) }
     let width = 1032.0f32
     let height = 626.0f32
-    let surface = ui.Window.open(width, height, "CarteLink", if s.state.dark { .Dark } else { .Light },
-        .Standard { min_w_pt: 738.0, min_h_pt: 488.0 })
+    let mode = ui.SurfaceMode.Standard { min_w_pt: 738.0, min_h_pt: 488.0 }
+    let surface = ui.Window.open(width, height, "CarteLink", if s.state.dark { .Dark } else { .Light }, mode)
     if !surface.is_open() { return 2 }
     defer surface.close()
-    let marker = tray_window_opened()
+    let presence = tray_window_opened(mode)
     let art = desk_assets(mut surface)
     defer desk_release(mut surface, art)
     s.art = art
@@ -118,14 +118,14 @@ pub fn desktop_main() -> u8
     let results = std.sync.Channel.new<UiReply>(1)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move results)
-    // Keep ownership of the HWND on this thread. On a constrained single-slot
+    // Keep ownership of the window on this thread. On a constrained single-slot
     // runtime, use the direct backend instead of starving a waiting worker.
     if std.tasks.Tasks.width() < 2 {
-        desk_pump(mut surface, mut s, requests, results, false, width, height)
+        desk_pump(mut surface, mut s, mut presence, requests, results, false, width, height)
     } else {
         scope {
             let worker = fork { desk_worker(requests, results) }
-            desk_pump(mut surface, mut s, requests, results, true, width, height)
+            desk_pump(mut surface, mut s, mut presence, requests, results, true, width, height)
             std.sync.Channel.close(requests)
             std.tasks.Task.join_ok(move worker)
             // Closing the window during Connect still has to hand the live
@@ -135,11 +135,11 @@ pub fn desktop_main() -> u8
             }
         }
     }
-    tray_window_closed(marker, s.state.running || s.state.starting)
+    tray_window_closed(presence, s.state.running || s.state.starting)
     0
 }
 
-priv fn desk_pump(mut surface: ui.Window, mut s: Desk,
+priv fn desk_pump(mut surface: ui.Window, mut s: Desk, mut presence: DeskPresence,
     requests: std.sync.Channel<DeskRequest>, results: std.sync.Channel<UiReply>,
     parallel: bool, width: f32, height: f32)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost } {
@@ -154,6 +154,7 @@ priv fn desk_pump(mut surface: ui.Window, mut s: Desk,
     let pending = ""
     let context = client_context(app_client_home())
     loop {
+        if presence.running != s.state.running { tray_status(mut presence, s.state.running) }
         // A custom pump keeps window effects on the UI thread, outside the pure
         // draw/update callbacks. Submit a busy frame before a local mutation.
         let kind = scene.step_host_with(s, mut surface, desk_draw)

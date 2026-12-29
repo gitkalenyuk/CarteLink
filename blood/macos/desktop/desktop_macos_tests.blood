@@ -1,0 +1,99 @@
+namespace cartelink
+
+// No live AppKit panels, Keychain entries, profiles, or Dock changes.
+test "desktop macOS panel choices are single-purpose and cancel cleanly" {
+    let project = mac_panel_options(.Project)
+    let config = mac_panel_options(.Configuration)
+    let vertex = mac_panel_options(.Vertex)
+    assert project.can_choose_directories && !project.can_choose_files && !project.allows_multiple
+    assert config.can_choose_files && !config.can_choose_directories && !config.allows_multiple
+    assert vertex.can_choose_files && !vertex.can_choose_directories && !vertex.allows_multiple
+    assert std.text.join(config.allowed_extensions, "|") == "json|yaml|yml"
+    assert std.text.join(vertex.allowed_extensions, "|") == "json"
+    ui.desktop.validate_open_options(project)?
+    ui.desktop.validate_open_options(config)?
+    ui.desktop.validate_open_options(vertex)?
+    let cancelled = mac_panel_result(1, "")
+    assert cancelled.ok && cancelled.message == "" && cancelled.detail == ""
+    let failed = mac_panel_result(-5, "/Users/demo/ignored")
+    assert !failed.ok && !failed.message.is_empty() && failed.detail.is_empty()
+}
+
+test "desktop macOS one native selection preserves Unicode and rejects malformed results" {
+    let project = "/Users/demo/Мій проєкт 💻/O'Brien & Co"
+    let selected = mac_panel_result(0, project)
+    assert selected.ok && selected.detail == project
+    let two: [u8; 5] = [47, 97, 0, 47, 98]
+    let invalid: [u8; 3] = [47, 255, 65]
+    assert !mac_panel_result(0, two).ok
+    assert !mac_panel_result(0, invalid).ok
+    for path in ["", "/", "relative/path", "~/Projects", "C:\\Demo", "file:///Users/demo", "//host/share",
+                 "/Users/demo/../other", "/Users/./demo", "/Users/demo\nnext", "/Users//demo"] {
+        let result = mac_panel_result(0, path)
+        assert !result.ok && result.detail.is_empty()
+    }
+}
+
+test "desktop macOS Dock follows server transitions only in live windows" {
+    let hidden = tray_window_opened(.Headless { scale: .Scale1x })
+    assert mac_badge(mut hidden, true) is .None
+    assert mac_badge(mut hidden, false) is .None
+    let visible = tray_window_opened(.Standard {})
+    assert mac_badge(mut visible, false) is .None
+    assert mac_badge(mut visible, true) == .Some("●")
+    assert mac_badge(mut visible, true) is .None
+    assert mac_badge(mut visible, false) == .Some("")
+    assert mac_badge(mut visible, false) is .None
+}
+
+@target(os: "macos")
+test "desktop macOS accepts only reviewed POSIX paths and keeps migration separate from Vertex" {
+    assert desk_codex_folder("/Users/demo/Мій проєкт")
+    assert !desk_codex_folder("/Users/../secret")
+    assert desk_import_path("/Users/demo/Мої файли/config.yaml") == "/Users/demo/Мої файли/config.yaml"
+    assert desk_import_path("/Users/demo/credentials.json").is_empty()
+    assert desk_import_path("/Users/demo/.codex/auth.json").is_empty()
+    assert desk_import_path("/Users/demo/config.json ").is_empty()
+    assert desk_drive_path("/Users/demo/credentials.json", true) == "/Users/demo/credentials.json"
+    assert desk_drive_path("/Users/demo/config.yaml", true).is_empty()
+}
+
+@target(os: "macos")
+test "desktop macOS reopened app exposes Stop by keyboard in a compact server view" {
+    let s = Desk { page: .Server, state: UiState { running: true, dark: true } }
+    // A windowless surface uses no AppKit or Metal host, even on a CI VM.
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let stop = desk_scroller(s).child("control").child("stop")
+    let .Some(box) = scene.rect_of(stop) else { assert false; return }
+    assert box.x + box.w <= 717.0 && box.y + box.h < 438.0
+    for _i in 0..28 {
+        scene.input_with(mut s, .Key { key: .Tab }, desk_draw, desk_on)
+        if scene.focused() == stop && scene.focus_visible() { break }
+    }
+    assert scene.focused() == stop && s.job.cmd == ""
+    scene.input_with(mut s, .Key { key: .Enter }, desk_draw, desk_on)
+    // Inspect the queued intent only. Never dispatch it to a real server.
+    assert s.job.cmd == "stop" && s.job.args.is_empty()
+}
+
+@target(os: "macos")
+test "desktop macOS Codex launch keeps the selected POSIX path and awaits confirmation" {
+    let s = Desk { page: .CodexProfiles }
+    s.state.clients.push(ClientInfo { id: "codex", found: true })
+    s.state.codex_profiles.push(UiAccount { id: "p", name: "Окремий", model: "fixture", kind: "codex" })
+    desk_update(mut s, .CodexProfile("p"))
+    desk_update(mut s, .Run("codex-browse"))
+    assert s.job.cmd == "codex-browse" && desk_on_window(s.job.cmd)
+    let path = "/Users/demo/Мій  проєкт 💻/O'Brien & Co"
+    let reply = mac_panel_result(0, path)
+    reply.snapshot = s.state.clone()
+    s.job = DeskJob {}
+    desk_reply(mut s, "codex-browse", move reply)
+    assert s.page == .CodexLaunch && s.codex.folder == path && s.job.cmd == ""
+    desk_update(mut s, .Run("codex-open"))
+    assert s.job.cmd == "codex-open" && s.job.args.len() == 4 && s.job.args[1] == path
+    assert s.job.args[0] == "p" && s.job.args[2] == "fixture" && s.job.args[3] == "Окремий"
+}

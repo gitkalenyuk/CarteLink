@@ -48,6 +48,7 @@ priv fn desk_codex_clear_review(mut s: Desk) {
 // Only the native folder picker can supply a launch target. Do not silently
 // reinterpret relative, device or traversal paths when rendering a review.
 priv fn desk_codex_folder(path: str) -> bool {
+    if std.os.macos() { return codex_path_ok(path) }
     if path.len() < 3 { return false }
     let normalized = std.text.replace(path, "/", "\\")
     let drive = std.text.is_ascii_alpha(normalized.byte(0)) && normalized.byte(1) == 58 && normalized.byte(2) == 92

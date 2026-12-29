@@ -1,7 +1,7 @@
 namespace cartelink
 
-// Only absolute paths on a Windows drive. Reject UNC, device paths, alternate
-// data streams, traversal, globs and non-configuration files before dispatch.
+// The picker and typed paths pass through the same checks before dispatch.
+// Never rewrite a POSIX path into another file by trimming a real suffix.
 priv fn desk_import_path(value: str) -> str {
     desk_drive_path(value, false)
 }
@@ -10,6 +10,15 @@ priv fn desk_drive_path(value: str, vertex: bool) -> str {
     let path = value.trim()
     if path.len() > 1 && path.starts_with("\"") && path.ends_with("\"") {
         path = path[1..path.len() - 1].clone()
+    }
+    if std.os.macos() {
+        if !path.starts_with("/") || path.contains("//") || path.contains("\\") ||
+           path.ends_with("/") || path.ends_with("/.") || path.ends_with("/..") ||
+           path.contains("/../") || path.contains("/./") || path.len() > 4096 ||
+           path.trim() != path || value.trim() != value { return "" }
+        let valid = if vertex { vertex_path_ok(path) } else { migration_path_ok(path) }
+        if !valid { return "" }
+        return move path
     }
     if path.len() < 8 || path.len() > 4096 { return "" }
     let letter = path.byte(0)
@@ -42,7 +51,9 @@ priv fn desk_select_import(mut s: Desk, value: str) {
     let path = desk_import_path(value)
     desk_clear_import(mut s)
     if path.is_empty() {
-        desk_alert(mut s, "Виберіть локальний файл JSON або YAML. Потрібен повний шлях із літерою диска.", true)
+        let note = if std.os.macos() { "Виберіть файл JSON або YAML чи введіть повний шлях, що починається з «/»." }
+                   else { "Виберіть локальний файл JSON або YAML. Потрібен повний шлях із літерою диска." }
+        desk_alert(mut s, note, true)
         return
     }
     s.import_path = move path

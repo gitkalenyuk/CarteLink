@@ -96,9 +96,10 @@ fn desk_codex_login(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
         desk_paragraph(mut v, "name", "Ви оновите вхід у профіль «${a.name}». Виберіть той самий акаунт у браузері.",
             p.muted, 15.5, width)
     }
-    desk_paragraph(mut v, "privacy",
-        "Сторінка входу відкриється в браузері. Дані входу зберігає Codex у сховищі облікових даних Windows.",
-        p.muted, 14.0, width)
+    let info = if std.os.macos() {
+        "Сторінка входу відкриється в браузері. Дані входу зберігає Codex у в’язці ключів macOS."
+    } else { "Сторінка входу відкриється в браузері. Дані входу зберігає Codex у сховищі облікових даних Windows." }
+    desk_paragraph(mut v, "privacy", info, p.muted, 14.0, width)
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         if !s.state.signing_in {
             desk_button(mut v, p, "login", "Увійти через ChatGPT  →", .Primary, .Run("login"))

@@ -40,13 +40,14 @@ fn desk_policy(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
 
 fn desk_theme(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     desk_title(mut v, p, "Вигляд", 30.0)
+    let system = if std.os.macos() { "macOS" } else { "Windows" }
     desk_option(mut v, p, "system", "Як у системі",
-        "Узгоджувати кольори CarteLink із темою Windows.", width, s.state.theme == "system", .Theme("system"))
+        "Узгоджувати кольори CarteLink із темою ${system}.", width, s.state.theme == "system", .Theme("system"))
     desk_option(mut v, p, "light", "Світла тема",
         "Світле тло й темний текст.", width, s.state.theme == "light", .Theme("light"))
     desk_option(mut v, p, "dark", "Темна тема",
         "Темне тло й світлий текст.", width, s.state.theme == "dark", .Theme("dark"))
-    let info = if s.state.reduced_motion { "Анімацію вимкнено в налаштуваннях Windows." }
+    let info = if s.state.reduced_motion { "Анімацію вимкнено в налаштуваннях ${system}." }
                else { "У стані спокою всі ілюстрації нерухомі." }
     desk_paragraph(mut v, "motion", info, p.muted, 14.0, width - 16.0)
 }
@@ -424,7 +425,9 @@ fn desk_server(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     }
     let hint = if s.sync_failed { "Оновіть стан сервера, щоб змінити порт або спільний ключ." }
                else if s.state.stopping { "Зачекайте, поки сервер зупиниться. Тоді можна буде замінити спільний ключ або змінити порт." }
-               else if s.state.running || s.state.starting { "Перед заміною спільного ключа, зміною порту чи оновленням зупиніть сервер тут або через значок біля годинника." }
+               else if std.os.macos() && (s.state.running || s.state.starting) {
+                   "Сервер працює й після закриття вікна. Перед зміною ключа, порту чи оновленням натисніть «Зупинити»."
+               } else if s.state.running || s.state.starting { "Перед заміною спільного ключа, зміною порту чи оновленням зупиніть сервер тут або через значок біля годинника." }
                else { "Якщо стороння людина отримала спільний ключ, замініть його. Після зміни ключа або порту підключіть програми повторно." }
     desk_paragraph(mut v, "note", hint, p.muted, 14.0, width - 18.0)
     if s.state.testing || s.state.test_note != "" {

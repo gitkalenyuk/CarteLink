@@ -26,12 +26,24 @@ priv fn tray_presence(scope: str) -> Vec<u16> {
     std.sys.utf8_to_utf16_nul("Local\\CarteLink.Blood.desktop.${scope}")
 }
 
-priv fn tray_window_opened() -> u64 needs { Platform } {
+@derive(Copy)
+priv struct DeskPresence {
+    marker: u64 = 0
+    running: bool = false
+}
+
+priv fn tray_window_opened(mode: ui.SurfaceMode) -> DeskPresence needs { Platform } {
+    if mode is .Headless { return DeskPresence {} }
     let home = app_home()
-    if home.is_empty() { return 0 }
+    if home.is_empty() { return DeskPresence {} }
     let marker = tray_presence(tray_scope(home))
     // Each GUI process owns one handle. The last close removes the marker.
-    Platform.mutex_create(0, 0, marker.view_of())
+    DeskPresence { marker: Platform.mutex_create(0, 0, marker.view_of()) }
+}
+
+priv fn tray_status(mut presence: DeskPresence, running: bool) {
+    // Windows shows its notification icon only after the last window closes.
+    presence.running = running
 }
 
 priv fn tray_window_present(scope: str) -> bool needs { Platform } {
@@ -42,8 +54,9 @@ priv fn tray_window_present(scope: str) -> bool needs { Platform } {
     true
 }
 
-priv fn tray_window_closed(marker: u64, running: bool)
+priv fn tray_window_closed(presence: DeskPresence, running: bool)
     needs { Platform, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let marker = presence.marker
     app_close(marker)
     if !running || marker == 0 { return }
     let home = app_home()

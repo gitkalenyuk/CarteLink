@@ -83,6 +83,7 @@ fn desk_footer_text(s: Desk) -> str {
     if desk_limits_busy(s) { return "Очікую на ліміти ChatGPT від Codex CLI." }
     if s.page == .Models && !desk_discovery_note(s).is_empty() { return desk_discovery_note(s) }
     if s.state.starting { return "Запускаю локальний сервер…" }
+    if s.state.running && std.os.macos() { return "Сервер працюватиме у фоні. Зупинити його можна в «Ще» → «Сервер»." }
     if s.state.running { return "Сервер на порту ${s.state.port} працюватиме й після закриття вікна." }
     "Налаштування зберігаються на цьому комп’ютері."
 }

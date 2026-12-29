@@ -1,0 +1,33 @@
+namespace cartelink
+
+// The server has its own lifetime. Finder or a pinned Dock icon can relaunch
+// the app, which reads its current state again and offers Server > Stop.
+// Never launch a tray agent or request notification permissions on macOS.
+@derive(Copy)
+priv struct DeskPresence {
+    live: bool = false
+    running: bool = false
+}
+
+priv fn tray_window_opened(mode: ui.SurfaceMode) -> DeskPresence {
+    DeskPresence { live: mode is .Standard }
+}
+
+priv fn mac_badge(mut presence: DeskPresence, running: bool) -> Option<str> {
+    if !presence.live || presence.running == running { return .None }
+    presence.running = running
+    // This indicator is optional. Do not retry failed Dock calls every frame.
+    if running { .Some("●") } else { .Some("") }
+}
+
+priv fn tray_status(mut presence: DeskPresence, running: bool) needs { Platform } {
+    if !std.os.macos() { return }
+    let label = mac_badge(mut presence, running) ?? return
+    let _ = Platform.set_dock_badge(if running { 1u32 } else { 0u32 }, label)
+}
+
+priv fn tray_window_closed(presence: DeskPresence, _running: bool) needs { Platform } {
+    if !presence.live || !presence.running { return }
+    let current = presence
+    tray_status(mut current, false)
+}
