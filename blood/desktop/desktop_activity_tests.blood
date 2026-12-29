@@ -47,4 +47,8 @@ test "activity shows UTC and distinguishes local limits and an unavailable next 
     state.fallback = "b"
     state.accounts.push(UiAccount { id: "b", name: "Офіс" })
     assert desk_forecast_note(state).contains("Офіс")
+    state.policy = "round-robin"
+    assert desk_forecast_note(state).contains("кожного") && !desk_forecast_note(state).contains("Офіс")
+    state.fallback = ""
+    assert desk_forecast_note(state).contains("один акаунт")
 }

@@ -1,0 +1,51 @@
+namespace cartelink
+
+test "paid check uses forecast rather than the previous account, cannot submit while every account is paused" {
+    let s = Desk { page: .Home, client: "codex", state: desk_test_connected() }
+    s.state.policy = "round-robin"
+    s.state.upcoming.push("two")
+    s.state.accounts[1].model = "the-next-model"
+    desk_update(mut s, .Go(.Test))
+    assert desk_can_test(s)
+    let .Some(choice) = desk_test_candidate(s.state) else { assert false; return }
+    assert choice == 1
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let body = desk_test_body(.Test)
+    assert scene.rect_of(body.child("model")) is .Some(_)
+    assert scene.rect_of(body.child("bound")) is .Some(_)
+    assert scene.rect_of(body.child("routing")) is .Some(_)
+    let action = body.child("actions").child("send")
+    assert scene.rect_of(action) is .Some(_)
+    s.state.upcoming.clear()
+    s.state.queue_wait = 61
+    s.state.accounts[0].cooldown = 120
+    s.state.accounts[1].cooldown = 61
+    assert desk_test_wait(s) == 61 && !desk_can_test(s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(action) is .None
+    desk_update(mut s, .Run("test"))
+    assert s.job.cmd.is_empty()
+    s.state.running = false
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(body.child("start")) is .Some(_)
+    assert !desk_can_test(s)
+}
+
+test "paid check never sends via another shared account when a pinned account is cooling down" {
+    let s = Desk { state: desk_test_connected(), page: .Home, client: "codex" }
+    s.state.accounts[1].grant = true
+    s.state.accounts[1].cooldown = 90
+    s.state.clients[0].account_id = "two"
+    s.state.upcoming.push("one")
+    desk_update(mut s, .Go(.Test))
+    assert !desk_can_test(s) && desk_test_wait(s) == 90
+    desk_update(mut s, .Run("test"))
+    assert s.job.cmd.is_empty()
+    s.state.accounts[1].cooldown = 0
+    assert desk_can_test(s)
+}

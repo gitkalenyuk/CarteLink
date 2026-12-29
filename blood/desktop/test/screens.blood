@@ -202,6 +202,12 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     s.key_models = app_models("openai")
     if !public_frame(mut win, mut s, .KeyModels, "compact-key-models") { return 90 }
     s.key_models.clear()
+    let open = s.clone()
+    desk_choose_preset(mut open, "opencode-go-messages")
+    if !desk_public_models(open) { return 95 }
+    if !public_frame(mut win, mut open, .Key, "compact-key-public") { return 96 }
+    open.key_models = app_models(open.preset)
+    if !public_frame(mut win, mut open, .KeyModels, "compact-models-public") { return 97 }
     public_accounts(mut s)
     s.state.running = true
     s.state.clients[0].connected = true
@@ -231,7 +237,15 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_frame(mut win, mut s, .Models, "compact-models") { return 21 }
     s.state.discovery_note = "Сервіс не повернув список. Введіть модель вручну."
     if !public_frame(mut win, mut s, .Models, "compact-discovery-error") { return 22 }
+    s.state.upcoming = "work|work|work|work".split("|")
     if !public_frame(mut win, mut s, .Test, "compact-test") { return 23 }
+    let paused = s.clone()
+    paused.state.upcoming.clear()
+    paused.state.accounts[1].cooldown = 90
+    paused.state.queue_wait = 90
+    if !public_frame(mut win, mut paused, .Test, "compact-test-paused") { return 98 }
+    paused.state.running = false
+    if !public_frame(mut win, mut paused, .Test, "compact-test-stopped") { return 99 }
     if !public_frame(mut win, mut s, .Help, "compact-help") { return 24 }
     s.topic = .Update
     if !public_frame(mut win, mut s, .HelpDetail, "compact-update") { return 25 }

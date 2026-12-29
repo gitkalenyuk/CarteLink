@@ -96,6 +96,7 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         let subtitle = if a.daily_blocked && a.private_only && !a.enabled { "Вимкнено · Ліміт вичерпано" }
                        else if a.daily_blocked && (a.private_only || !a.enabled) { "Денний ліміт вичерпано" }
                        else if a.private_only && !a.enabled { "Вимкнено  ·  ${a.model}" }
+                       else if width < 582.0 { a.model.clone() }
                        else { "${desk_account_kind(a)}  ·  ${a.model}" }
         v.row(a.id, ui.Box {
             h: .Fixed(72.0), style: card, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0)
@@ -284,6 +285,12 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         if c.connected && issue.is_empty() {
             desk_route_line(mut v, p, desk_route_name(s.state, c.account_id), desk_route_model(s.state, c.account_id),
                 width, .Routes(c.id.clone()))
+        } else if !issue.is_empty() && !c.stale_route && !c.account_id.is_empty() {
+            if desk_account_id(s.state, c.account_id) is .Some(i) {
+                let owner = s.state.accounts[i]
+                desk_line(mut v, "owner", "${owner.name}  ·  ${owner.model}", p.ink, 15.0, ui.FACE_SEMIBOLD, width - 18.0)
+                desk_button(mut v, p, "open-account", "Відкрити акаунт  →", .Link, .Account(owner.id.clone()))
+            }
         }
         if c.path != "" {
             desk_field_title(mut v, p, "path-label", "Файл налаштувань")

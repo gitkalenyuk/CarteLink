@@ -55,9 +55,13 @@ priv fn desk_forecast_note(state: UiState) -> str {
         return "Немає доступних акаунтів у спільній черзі."
     }
     if state.policy == "manual" { return "За ліміту запити чекатимуть на ваш вибір." }
+    if state.policy == "round-robin" {
+        if state.fallback.is_empty() { return "Зараз доступний один акаунт. Для чергування знадобиться ще один." }
+        return "Після кожного запиту черга переходить далі. Акаунти, які досягли ліміту, пропускаємо."
+    }
     if !state.fallback.is_empty() {
         let name = desk_event_name(state, state.fallback)
-        return "Коли ліміт закінчиться, підключиться акаунт «$name»."
+        return "Якщо перший акаунт вичерпає ліміт, запит перейде до «$name»."
     }
     "Запасного акаунта зараз немає."
 }

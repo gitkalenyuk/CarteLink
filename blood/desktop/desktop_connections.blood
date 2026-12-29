@@ -256,6 +256,8 @@ fn desk_models(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         "Відкритий список. Ключ не надсилався. Доступ до моделі залежить від вашого тарифу."
     } else if s.page == .KeyModels {
         "Список від сервісу. Виберіть модель для форми. Зміни ще не збережено."
+    } else if discovery && !desk_discovering(s) && !desk_discovery_ok(s) && !desk_discovery_note(s).is_empty() && !desk_model_names(s).is_empty() {
+        "Показано збережені варіанти. Їхню доступність не вдалося перевірити."
     } else if !s.model_for.is_empty() {
         "${desk_client_title(s.model_client)}  ·  ${desk_route_name(s.state, s.model_for)}"
     } else if discovery {
@@ -307,11 +309,16 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     if s.page == .Test {
         if !desk_can_test(s) {
             desk_title(mut v, p, "Перевірка недоступна", 28.0)
+            let wait = desk_test_wait(s)
             let note = if s.state.testing { "Дочекайтеся завершення перевірки моделі." }
+                       else if desk_stopped(s) { "Локальний сервер зупинено. Запустіть його, щоб перевірити модель." }
                        else if desk_test_limited(s) { "Денний ліміт спроб вичерпано. Дочекайтеся 00:00 UTC або змініть ліміт у розділі «Використання»." }
+                       else if wait > 0 { "Запити на паузі ще приблизно ${desk_until(wait)}. Можна зачекати або перевірити акаунти." }
                        else { "Підключення ${client} змінилося або немає доступного акаунта. Перевірте налаштування програми." }
             desk_paragraph(mut v, "reason", note, p.muted, 15.0, m.column - 18.0)
-            if !s.state.testing && desk_test_limited(s) {
+            if !s.state.testing && desk_stopped(s) {
+                desk_button(mut v, p, "start", "Запустити сервер", .Primary, .Run("start"))
+            } else if !s.state.testing && (desk_test_limited(s) || wait > 0) {
                 desk_button(mut v, p, "accounts", "До акаунтів", .Normal, .Go(.Accounts))
             }
             desk_back_button(mut v, p)
@@ -320,7 +327,7 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         desk_status(mut v, p, false, "Можливе списання коштів")
         desk_title(mut v, p, "Перевірити модель?", 31.0)
         desk_paragraph(mut v, "explain",
-            "CarteLink перевірить маршрут для ${client} коротким запитом до моделі. Сервіс може врахувати його у вашому ліміті або стягнути оплату за тарифом.",
+            "Короткий запит для ${client} може витратити ліміт або кошти за вашим тарифом.",
             p.muted, 16.0, m.column - 18.0)
         let available = 0u64
         for a in s.state.accounts { if a.enabled && !a.private_only { available = available + 1 } }
@@ -328,12 +335,16 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         if !s.test_for.is_empty() {
             desk_line(mut v, "bound", desk_route_name(s.state, s.test_for), p.ink, 15.5, ui.FACE_SEMIBOLD, m.column - 18.0)
             desk_line(mut v, "model", desk_route_model(s.state, s.test_for), p.muted, 15.0, ui.FACE_REGULAR, m.column - 18.0)
-        } else if auto {
-            desk_paragraph(mut v, "routing",
-                "За правилом «${desk_policy_name(s.state.policy)}» запит може виконати інший увімкнений акаунт.",
-                p.link, 14.5, m.column - 18.0)
-        } else if s.state.model != "" {
-            desk_line(mut v, "model", s.state.model, p.ink, 17.0, ui.FACE_SEMIBOLD, m.column - 20.0)
+        } else if desk_test_candidate(s.state) is .Some(i) {
+            let first = s.state.accounts[i]
+            let target = if auto { "Зараз у черзі  ·  ${first.name}" } else { first.name.clone() }
+            desk_line(mut v, "bound", target, p.ink, 15.5, ui.FACE_SEMIBOLD, m.column - 18.0)
+            desk_line(mut v, "model", first.model, p.muted, 15.0, ui.FACE_REGULAR, m.column - 18.0)
+            if auto {
+                desk_paragraph(mut v, "routing",
+                    "За правилом «${desk_policy_name(s.state.policy)}» запит може перейти до іншого акаунта.",
+                    p.link, 14.5, m.column - 18.0)
+            }
         }
         v.row("actions", ui.Box.row(10.0)) { mut v =>
             desk_button(mut v, p, "send", "Надіслати запит", .Primary, .Run("test"))
