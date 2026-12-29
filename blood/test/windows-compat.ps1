@@ -13,7 +13,9 @@ if (![BitConverter]::IsLittleEndian) { throw 'A little-endian host is required' 
 # lowercase, symbol case preserved, ordinals as "#123", LF, no final LF).
 # Both release images were checked against the pinned Windows 10 SDK below.
 # Recheck a changed table with -SdkArchive before updating this baseline.
-$reviewed = '6e8a193711613fbb18c9a48e6a6deb647b31e76d428019b3af72ad79e5ee7708'
+# WARP retry adds kernel32!SetEnvironmentVariableW and the startup
+# diagnostic adds user32!MessageBoxW. Both images have the same 348 entries.
+$reviewed = 'c25d4ed963e38c1c09483f224fc9f8f361c9bf397d26e85c439304aff4e2d4d0'
 
 function Test-CarteActivation([byte[]]$Image, [int]$Start, [int]$Length) {
     if ($Length -lt 1 -or $Length -gt 65536) { throw 'Unexpected manifest size' }
