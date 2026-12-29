@@ -1,7 +1,7 @@
 # Optional real, local inference. Downloads pinned public test files only when
 # explicitly invoked. Nothing from this folder ships in the application ZIP.
 [CmdletBinding()]
-param([switch]$Offline, [switch]$FetchOnly)
+param([switch]$Offline, [switch]$FetchOnly, [switch]$QueueProof)
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
     throw 'PowerShell 7 and Windows x64 are required.'
@@ -32,6 +32,7 @@ Expand-Archive -LiteralPath $archive -DestinationPath $tools -Force
 $server = Get-ChildItem -LiteralPath $tools -File -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
 if (-not $server) { throw 'llama-server.exe was not found' }
 if (-not $FetchOnly) {
-    & node.exe (Join-Path $PSScriptRoot 'inference.mjs') $server.FullName $model
+    $options = if ($QueueProof) { @('--queues') } else { @() }
+    & node.exe (Join-Path $PSScriptRoot 'inference.mjs') $server.FullName $model @options
     if ($LASTEXITCODE -ne 0) { throw 'Local inference failed' }
 }

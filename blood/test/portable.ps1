@@ -1,6 +1,6 @@
 # Verify the unsigned archive and EXE resources without launching the GUI.
 [CmdletBinding()]
-param([string]$Source)
+param([string]$Source,[switch]$CheckGuides)
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $Source) { $Source = Join-Path $root 'target\blood\Release' }
@@ -106,6 +106,10 @@ $null = New-Item -Path $folder -ItemType Directory
 try {
     $bin = Join-Path $folder 'Збірка з пробілами'
     [IO.Compression.ZipFile]::ExtractToDirectory($zip,$bin)
+    if ($CheckGuides) {
+        & node (Join-Path $PSScriptRoot 'offline-help.mjs') --windows $bin --sources
+        if ($LASTEXITCODE) { throw 'Offline guide verification failed.' }
+    }
     foreach ($name in $products[0..1]) {
         $path = Join-Path $bin $name
         if ((Get-FileHash -LiteralPath $path).Hash -ne $hashes[$name]) { throw "ZIP mismatch in $name" }

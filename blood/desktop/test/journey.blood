@@ -73,6 +73,104 @@ priv fn journey_flush(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window,
     false
 }
 
+// Start on the switching settings after adding a second API key. Keep the
+// existing shared client until the user accepts a separate, named route.
+priv fn journey_pool_link(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window,
+    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>, ctx: ClientContext, index: u64) -> u8
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
+    let client = s.state.clients[index].id.clone()
+    let path = s.state.clients[index].path.clone()
+    let previous = std.sys.Fs.read_text(path) ?? return 82
+    let one = s.state.accounts[0].id.clone()
+    let two = s.state.accounts[1].id.clone()
+    if s.state.policy != "drain" || !s.state.pools.is_empty() || !s.state.accounts[0].active { return 83 }
+    if !journey_click(mut v, mut s, mut win, "heading/pools") || s.page != .Pools { return 84 }
+    if !journey_click(mut v, mut s, mut win, "title/new") || s.page != .PoolEdit { return 85 }
+    if !journey_type(mut v, mut s, mut win, "name", "Редакція QA") || s.pool.name != "Редакція QA" { return 86 }
+    if !journey_click(mut v, mut s, mut win, "rule/round") || s.pool.policy != "round-robin" { return 87 }
+    if !journey_click(mut v, mut s, mut win, "members/$two") ||
+       !journey_click(mut v, mut s, mut win, "members/$one") { return 88 }
+    if !journey_click(mut v, mut s, mut win, "actions/save") || s.job.cmd != "pool-new" ||
+       s.job.args.len() != 4 || s.job.args[2] != two || s.job.args[3] != one { return 89 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Pool || s.state.pools.len() != 1 { return 90 }
+    let pool = s.state.pools[0]
+    let id = pool.id.clone()
+    if !id.starts_with("pool-") || id != s.pool.id || pool.name != "Редакція QA" || pool.policy != "round-robin" ||
+       !pool.ready || pool.paused || pool.members.len() != 2 || pool.members[0] != two || pool.members[1] != one { return 91 }
+    if pool.upcoming.len() != 4 || pool.upcoming[0] != two || pool.upcoming[1] != one ||
+       pool.upcoming[0] != pool.upcoming[2] || pool.upcoming[1] != pool.upcoming[3] { return 92 }
+    if !journey_click(mut v, mut s, mut win, "applications/apps") || s.page != .PoolApps { return 93 }
+    if !journey_click(mut v, mut s, mut win, "apps/$client") || s.job.cmd != "preview" ||
+       s.job.args.len() != 2 || s.job.args[0] != client || s.job.args[1] != id { return 94 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Preview ||
+       !desk_binding_reviewed(s) || s.binding.owner != id || !s.changes.contains("Редакція QA") { return 95 }
+    // Visit the route picker from the preview as well. A new review is
+    // required even when choosing the same pool from its list.
+    if !journey_click(mut v, mut s, mut win, "plan/route") || s.page != .Routes { return 96 }
+    if !journey_click(mut v, mut s, mut win, "pools/$id") || s.job.cmd != "preview" ||
+       !s.revision.is_empty() || s.job.args.len() != 2 || s.job.args[1] != id { return 97 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Preview ||
+       !desk_binding_reviewed(s) || s.binding.owner != id || s.changes.contains("qa-fixture-") ||
+       s.changes.contains("cl-api-") || !s.state.clients[index].pool_id.is_empty() ||
+       (std.sys.Fs.read_text(path) ?? "") != previous { return 98 }
+    if !journey_click(mut v, mut s, mut win, "actions/connect") || s.job.cmd != "connect" ||
+       s.job.args.len() != 3 || s.job.args[0] != client || s.job.args[1] != s.revision || s.job.args[2] != id { return 99 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Ready { return 100 }
+    let configured = std.sys.Fs.read_text(path) ?? return 101
+    let linked = s.state.clients[index]
+    if !s.state.running || !linked.connected || !linked.backup || linked.pool_id != id || !linked.account_id.is_empty() ||
+       configured == previous || !configured.contains("cl-api-") || configured.contains("qa-fixture-") ||
+       !s.state.accounts[0].active || s.state.policy != "drain" || desk_connected_queue(s) != 0 { return 102 }
+    0
+}
+
+// Pause after the first real model test. The next request must resume at
+// the saved position without changing the client file or the shared queue.
+priv fn journey_pool_pause(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window,
+    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>, ctx: ClientContext, index: u64) -> u8
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
+    let client = s.state.clients[index].id.clone()
+    let path = s.state.clients[index].path.clone()
+    let before = std.sys.Fs.read_text(path) ?? return 103
+    let id = s.state.clients[index].pool_id.clone()
+    let revision = s.state.pools[0].revision.clone()
+    if s.page != .Pool || s.pool.id != id || !journey_click(mut v, mut s, mut win, "actions/pause") ||
+       s.job.cmd != "pool-pause" || s.job.args.len() != 3 || s.job.args[0] != id ||
+       s.job.args[1] != revision || s.job.args[2] != "on" { return 104 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Pool ||
+       s.state.pools.len() != 1 || !s.state.pools[0].paused || s.state.pools[0].ready ||
+       s.state.pools[0].revision == revision || s.state.clients[index].connected ||
+       s.state.clients[index].pool_id != id || !s.state.clients[index].backup ||
+       (std.sys.Fs.read_text(path) ?? "") != before { return 105 }
+    journey_render(mut v, mut s, mut win)
+    let row = desk_scroller(s).child("clients").child(client)
+    if v.rect_of(row.child("test")) is .Some(_) || v.rect_of(row.child("undo")) is .None { return 106 }
+    let paused = s.state.pools[0].revision.clone()
+    if !journey_click(mut v, mut s, mut win, "app/settings/navigation/back") || s.page != .Ready { return 107 }
+    if !journey_click(mut v, mut s, mut win, "app/top/help") || s.page != .Help ||
+       !journey_click(mut v, mut s, mut win, "title/doctor") || s.job.cmd != "doctor" { return 108 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Doctor ||
+       desk_doctor_status(s.check, client) != "blocked" || s.check.blocked != 1 || s.check.pools != 1 ||
+       !s.check.shared_ready || !s.state.running { return 109 }
+    if !journey_click(mut v, mut s, mut win, "summary/top/fix") || s.page != .Pool || s.pool.id != id { return 110 }
+    if !journey_click(mut v, mut s, mut win, "actions/pause") || s.job.cmd != "pool-pause" ||
+       s.job.args.len() != 3 || s.job.args[0] != id || s.job.args[1] != paused || s.job.args[2] != "off" { return 111 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Pool || s.state.pools.len() != 1 { return 112 }
+    let resumed = s.state.pools[0]
+    if resumed.paused || !resumed.ready || resumed.revision == paused || resumed.id != id ||
+       !s.state.clients[index].connected || s.state.clients[index].pool_id != id ||
+       resumed.upcoming.is_empty() || resumed.upcoming[0] != s.state.accounts[0].id ||
+       s.state.accounts[0].requests != 0 || s.state.accounts[1].requests != 1 ||
+       (std.sys.Fs.read_text(path) ?? "") != before { return 113 }
+    if !journey_click(mut v, mut s, mut win, "app/settings/navigation/back") || s.page != .Doctor ||
+       !journey_click(mut v, mut s, mut win, "title/retry") || s.job.cmd != "doctor" { return 114 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.check.blocked != 0 ||
+       desk_doctor_status(s.check, client) != "pool" { return 115 }
+    if !journey_click(mut v, mut s, mut win, "app/settings/navigation/back") || s.page != .Help ||
+       !journey_click(mut v, mut s, mut win, "app/settings/navigation/back") || s.page != .Ready { return 116 }
+    0
+}
+
 priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str, move ctx: ClientContext,
     queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>) -> u8
     needs { ui.WindowHost, Platform, std.sys.Fs, std.sys.Clock, std.sys.Process } {
@@ -114,7 +212,9 @@ priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str
     if s.state.accounts.len() != 1 || s.state.running || s.changes.contains(secret) { return 25 }
     let account = s.state.accounts[0].id.clone()
     let shared = platform_env("CARTELINK_QA_QUEUE") == "1"
-    if !shared {
+    let named = platform_env("CARTELINK_QA_POOL") == "1"
+    let pair = shared || named
+    if !pair {
         if !journey_click(mut v, mut s, mut win, "plan/route") || s.page != .Routes { return 26 }
         if !journey_click(mut v, mut s, mut win, "options/$account") || s.page != .RouteGrant { return 27 }
         if !journey_click(mut v, mut s, mut win, "actions/create") || s.job.cmd != "grant-create" { return 28 }
@@ -125,9 +225,9 @@ priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Ready { return 32 }
     let configured = std.sys.Fs.read_text(path) ?? return 33
     if !s.state.running || !s.state.clients[index].backup || !s.state.clients[index].connected ||
-       s.state.clients[index].account_id != (if shared { "" } else { account }) || configured == original || configured.contains(secret) ||
-       !configured.contains("cl-") || configured.contains("cl-api-") == shared || s.state.test_ok { return 34 }
-    if shared {
+       s.state.clients[index].account_id != (if pair { "" } else { account }) || configured == original || configured.contains(secret) ||
+       !configured.contains("cl-") || configured.contains("cl-api-") == pair || s.state.test_ok { return 34 }
+    if pair {
         if desk_connected_queue(s) != 1 || !journey_click(mut v, mut s, mut win, "queue/add") { return 68 }
         if !desk_queue_intro(s) || !journey_click(mut v, mut s, mut win, "same/key") { return 69 }
         if s.page != .Key || !s.key.is_empty() || s.model != "journey" || s.base != endpoint || s.renew || s.setup { return 70 }
@@ -135,6 +235,8 @@ priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str
         if !journey_click(mut v, mut s, mut win, "actions/save") || s.job.cmd != "add-key" || !s.key.is_empty() { return 72 }
         if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Policy ||
            s.state.accounts.len() != 2 || s.state.accounts[0].id != account || s.state.accounts[1].id == account { return 73 }
+    }
+    if shared {
         if !journey_click(mut v, mut s, mut win, "round-robin") || s.job.cmd != "policy" { return 74 }
         if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.state.policy != "round-robin" { return 75 }
         let forecast = s.state.upcoming
@@ -143,9 +245,22 @@ priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str
         if !journey_click(mut v, mut s, mut win, "app/settings/navigation/back") || s.page != .Ready { return 77 }
         if (std.sys.Fs.read_text(path) ?? "") != configured || desk_connected_queue(s) != 2 { return 78 }
     }
-    let attempts = if shared { 3u64 } else { 1u64 }
+    if named {
+        let linked = journey_pool_link(mut v, mut s, mut win, queue, done, ctx, index)
+        if linked != 0 { return linked }
+        configured = std.sys.Fs.read_text(path) ?? return 117
+    }
+    let attempts = if pair { 3u64 } else { 1u64 }
     for attempt in 0..attempts {
-        if !journey_click(mut v, mut s, mut win, "actions/test") || s.page != .Test { return 35 }
+        if named {
+            if !journey_click(mut v, mut s, mut win, "pool/open") || s.page != .Pool ||
+               s.pool.id != s.state.clients[index].pool_id { return 118 }
+            let next = if attempt == 1 { 0u64 } else { 1u64 }
+            let forecast = s.state.pools[0].upcoming
+            if forecast.is_empty() || forecast[0] != s.state.accounts[next].id ||
+               !journey_click(mut v, mut s, mut win, "clients/$client/test") || s.page != .Test ||
+               s.test_for != s.state.pools[0].id || !desk_can_test(s) { return 119 }
+        } else if !journey_click(mut v, mut s, mut win, "actions/test") || s.page != .Test { return 35 }
         if !journey_click(mut v, mut s, mut win, "actions/send") || s.job.cmd != "test" { return 36 }
         if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Result { return 37 }
         let start = std.sys.Clock.now()
@@ -157,12 +272,21 @@ priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str
         }
         if !s.state.test_ok || s.state.test_client != client { return 40 }
         for _n in 0..2 {
-            if s.page == .Ready { break }
+            if s.page == .Ready || (named && s.page == .Pool) { break }
             let back = if s.page == .Test { "actions/back" } else { "back" }
             if !journey_click(mut v, mut s, mut win, back) { return 41 }
         }
-        if s.state.accounts[0].requests != attempt / 2 + 1 { return 79 }
-        if shared && s.state.accounts[1].requests != (attempt + 1) / 2 { return 80 }
+        if s.state.accounts[if named { 1 } else { 0 }].requests != attempt / 2 + 1 { return 79 }
+        if pair && s.state.accounts[if named { 0 } else { 1 }].requests != (attempt + 1) / 2 { return 80 }
+        if named {
+            if s.state.policy != "drain" || !s.state.accounts[0].active || s.state.upcoming.is_empty() ||
+               s.state.upcoming[0] != account || (std.sys.Fs.read_text(path) ?? "") != configured { return 120 }
+            if attempt == 0 {
+                let restored = journey_pool_pause(mut v, mut s, mut win, queue, done, ctx, index)
+                if restored != 0 { return restored }
+            } else if !journey_click(mut v, mut s, mut win, "app/settings/navigation/back") ||
+                s.page != .Ready { return 121 }
+        }
     }
     if (std.sys.Fs.read_text(path) ?? "") != configured { return 81 }
     // Inspect the exact saved client using real button events. Never invoke
@@ -171,21 +295,30 @@ priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str
     if !journey_click(mut v, mut s, mut win, "title/doctor") { return 60 }
     if s.page != .Doctor || s.job.cmd != "doctor" { return 67 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.check.profile != "ok" ||
-       s.check.server != "ok" || desk_doctor_status(s.check, client) != (if shared { "linked" } else { "pinned" }) { return 61 }
+       s.check.server != "ok" || desk_doctor_status(s.check, client) != (if named { "pool" } else if shared { "linked" } else { "pinned" }) { return 61 }
     let report = desk_doctor_report(s)
     if report.is_empty() || report.contains(secret) || report.contains(path) || report.contains(account) ||
        s.state.accounts[0].requests != (if shared { 2u64 } else { 1u64 }) { return 62 }
+    if named {
+        if report.contains("Редакція QA") || report.contains(s.state.pools[0].id) ||
+           report.contains(s.state.accounts[1].id) || report.contains("qa-fixture-") ||
+           s.check.pools != 1 || s.state.accounts[1].requests != 2 { return 122 }
+    }
     if !journey_click(mut v, mut s, mut win, "checks/apps") ||
        s.page != .DoctorApps { return 63 }
     if !journey_click(mut v, mut s, mut win, "title/overview") ||
        s.page != .Doctor { return 64 }
     if !journey_click(mut v, mut s, mut win, "app/settings/navigation/back") || s.page != .Help { return 65 }
     if !journey_click(mut v, mut s, mut win, "app/settings/navigation/back") || s.page != .Ready { return 66 }
-    let undo = if shared { "queue/undo" } else { "undo" }
+    if named {
+        if !journey_click(mut v, mut s, mut win, "pool/open") || s.page != .Pool { return 123 }
+    }
+    let undo = if named { "clients/$client/undo" } else if shared { "queue/undo" } else { "undo" }
     if !journey_click(mut v, mut s, mut win, undo) || s.page != .Undo { return 42 }
     if !journey_click(mut v, mut s, mut win, "actions/restore") || s.job.cmd != "undo" { return 43 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.state.clients[index].connected ||
-       s.state.clients[index].backup || (std.sys.Fs.read_text(path) ?? "") != original { return 44 }
+       s.state.clients[index].backup || !client_target(s.state.clients[index]).is_empty() ||
+       (std.sys.Fs.read_text(path) ?? "") != original { return 44 }
     s.job.cmd = "stop"
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 45 }
     // A stop request commits before the listener releases its generation.

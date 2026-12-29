@@ -13,6 +13,8 @@ const {setTimeout: delay} = await import('node:timers/promises')
 const {runClientSmoke,sandboxEnvironment} = await import('../clients/test/cli-smoke.mjs')
 const target=resolve(dirname(fileURLToPath(import.meta.url)),'../../target')
 const exe=join(target,'blood/Release/CarteLink-CLI.exe')
+const checkQueues = process.argv[4] === '--queues'
+assert(process.argv.length <= 4 || (process.argv.length === 5 && checkQueues), 'Unknown local inference option')
 const server=resolve(process.argv[2]||join(target,'inference/llama-b13368/llama-server.exe'))
 const model=resolve(process.argv[3]||join(target,'inference/Qwen3-0.6B-Q8_0.gguf'))
 await Promise.all([stat(exe),stat(server),stat(model)])
@@ -79,6 +81,71 @@ async function command(args,input='') {
   assert.ok(result.ok)
   return result
 }
+async function proveClientQueues() {
+  const snapshot = async () => (await command(['state'])).snapshot
+  const [a,b,c] = (await snapshot()).accounts
+  await command(['policy','manual'])
+  await command(['choose',c.id])
+  await command(['activity','on'])
+  const pools = {}
+  for(const [client,policy,ids] of [['codex','drain',[a.id,b.id]],['opencode','round-robin',[b.id,c.id]]]){
+    const created = await command(['pool-new','CPU '+client,policy,...ids])
+    const pool = pools[client] = created.snapshot.pools.find(item=>item.id===created.revision)
+    assert(pool.ready && pool.upcoming[0]===ids[0])
+    const review = await command(['preview',client,pool.id])
+    assert(review.revision && review.detail.includes(pool.name))
+    const result = await command(['connect',client,review.revision,pool.id])
+    const info = result.snapshot.clients.find(item=>item.id===client)
+    assert(info.connected && info.pool_id===pool.id && !info.account_id)
+  }
+  async function send(client,expect) {
+    const prior = await snapshot()
+    await runClientSmoke({home:clients,port,clients:[client],expect,cpuInference:true})
+    const after = await waitFor(async()=>{
+      const state=await snapshot()
+      const delta=state.accounts.reduce((n,item,i)=>n+item.requests-prior.accounts[i].requests,0)
+      return delta>0 && state.recent.length===prior.recent.length+delta && state
+    })
+    const recent = after.recent.slice(prior.recent.length)
+    assert(recent.every(e=>e.pool_id===pools[client].id && e.status===200 && !e.pinned))
+    assert(after.policy==='manual' && after.accounts[2].active)
+    for (let i=0;i<after.accounts.length;i++) {
+      const row = after.accounts[i]
+      assert.equal(row.requests-prior.accounts[i].requests,recent.filter(e=>e.account===row.id).length)
+    }
+    return recent.map(e=>e.account)
+  }
+  const today = () => Math.floor(Date.now()/86400000)
+  // Midnight resets a real UTC budget. Repeat the two-turn proof if a run
+  // straddles the reset instead of treating it as a routing failure.
+  let verified = false
+  for (let round=0;round<2;round++) {
+    const day = today()
+    const current=(await snapshot()).accounts[0]
+    await command(['daily-limit',a.id,String(current.daily_used+1)])
+    const first = await send('codex','42')
+    if(today()!==day)continue
+    assert.deepEqual(first,[a.id])
+    const limit = await snapshot()
+    assert(limit.accounts[0].daily_blocked)
+    assert.equal(limit.pools.find(group=>group.id===pools.codex.id).upcoming[0],b.id)
+    const second = await send('codex','42')
+    if(today()!==day)continue
+    assert.deepEqual(second,[b.id])
+    verified = true
+    console.log('PASS Qwen3 CPU • Codex CLI • drain • one request to account 1, then account 2 after its daily cap')
+    break
+  }
+  assert(verified, 'The budget reset twice during the test')
+  const calls = await send('opencode','73')
+  assert(calls.length>0 && calls.every((id,n)=>id===(n%2?c:b).id))
+  const state = await snapshot()
+  assert.equal(state.pools.find(group=>group.id===pools.opencode.id).upcoming[0],(calls.length%2?c:b).id)
+  assert.equal(state.pools.find(group=>group.id===pools.codex.id).upcoming[0],b.id)
+  console.log('PASS Qwen3 CPU • OpenCode • separate round-robin accounts',calls.map(id=>id===b.id?2:3).join('/'),'• global selection stayed on account 3')
+  await command(['activity','off'])
+}
+
 async function waitFor(test,seconds=60){
   const end=Date.now()+seconds*1000
   while(Date.now()<end){
@@ -140,6 +207,7 @@ try{
   }
   const complete=(await command(['state'])).snapshot
   assert.ok(complete.accounts.every(a=>a.requests>0&&a.status===200),JSON.stringify(complete.accounts.map(a=>[a.requests,a.status])))
+  if(checkQueues)await proveClientQueues()
   for(const id of attached.splice(0)){
     await command(['undo',id])
     assert.equal(await readFile(original[id][0],'utf8'),original[id][1])

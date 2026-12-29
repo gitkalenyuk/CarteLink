@@ -140,6 +140,7 @@ else
 fi
 cp "$here/clients/README.md" "$resources/clients.md"
 cp "$root/blood/docs/gitlab.md" "$resources/gitlab.md"
+node "$root/blood/test/offline-help.mjs" --macos "$resources"
 
 icons="$work/CarteLink.iconset"
 mkdir "$icons"

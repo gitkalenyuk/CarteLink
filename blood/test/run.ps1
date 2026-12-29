@@ -59,7 +59,7 @@ try {
         Invoke-CarteScript 'Blood and Windows x64' $build
     }
     Invoke-CarteScript 'Windows 10 22H2 API and imports' @('blood/test/windows-compat.ps1')
-    Invoke-CarteScript 'portable ZIP' @('blood/test/portable.ps1')
+    Invoke-CarteScript 'portable ZIP' @('blood/test/portable.ps1','-CheckGuides')
     Invoke-CarteScript 'package integrity checks with a synthetic Mac layout' @('blood/test/candidate.ps1')
     if ($PublicModels) { Invoke-CarteNode 'public API catalogs' @('blood/test/public-models.mjs') }
     Invoke-CarteNode 'disposable Mac Keychain policy with synthetic paths' @('blood/test/keychain-boundary.mjs')

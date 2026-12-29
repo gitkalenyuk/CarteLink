@@ -28,12 +28,16 @@ async function listen(server) {
   await once(server, 'listening')
   return server.address().port
 }
-for (const shared of [false, true]) for (const client of ['codex', 'opencode']) {
+for (const route of ['pinned', 'shared', 'pool']) for (const client of ['codex', 'opencode']) {
+  const shared = route === 'shared'
+  const named = route === 'pool'
+  const sequence = named ? [2, 1, 2] : shared ? [1, 2, 1] : [1]
   const home = await mkdtemp(join(target, 'journey-check-'))
   const env = { ...await sandboxEnvironment(home), CARTELINK_HOME: join(home, 'profile') }
   env.PATH = join(home, '.local', 'bin')
   env.CARTELINK_QA_CPU = cpu ? '1' : '0'
   env.CARTELINK_QA_QUEUE = shared ? '1' : '0'
+  env.CARTELINK_QA_POOL = named ? '1' : '0'
   if (mac) {
     for (const key of ['APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'USERNAME', 'HOMEDRIVE', 'HOMEPATH']) delete env[key]
     Object.assign(env, { TMPDIR: env.TEMP + '/', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', SHELL: '/bin/sh',
@@ -67,7 +71,7 @@ for (const shared of [false, true]) for (const client of ['codex', 'opencode']) 
     const [exit] = await once(child, 'close')
     const out = Buffer.concat(data).toString('utf8')
     assert(!out.includes('qa-fixture-') && !/cl-(?:api-)?[a-f0-9]{64}/i.test(out), 'Fixture key leaked')
-    assert.equal(exit, 0, client + ' ' + args[0] + ' failed at journey step ' + exit + (exe === app ? ' ' + out.slice(-240) : ''))
+    assert.equal(exit, 0, client + ' ' + route + ' ' + args[0] + ' failed at journey step ' + exit + (exe === app ? ' ' + out.slice(-240) : ''))
     return control ? JSON.parse(out).snapshot : out
   }
   try {
@@ -86,23 +90,35 @@ for (const shared of [false, true]) for (const client of ['codex', 'opencode']) 
     const gatewayPort = await listen(reserve)
     await new Promise(done => reserve.close(done))
     const fresh = await invoke(cli, ['port', String(gatewayPort)])
-    assert(!fresh.running && fresh.accounts.length === 0)
+    assert(!fresh.running && fresh.accounts.length === 0 && fresh.pools.length === 0)
     await invoke(app, [client, String(port)])
     const result = await invoke(cli, ['state'])
-    assert.equal(result.accounts.length, shared ? 2 : 1)
-    assert.deepEqual(result.accounts.map(a => a.requests), shared ? [2, 1] : [1])
-    assert.equal(result.accounts[0].grant, !shared)
-    if (shared) {
-      assert.equal(result.accounts[1].grant, false)
-      assert.equal(result.policy, 'round-robin')
+    assert.equal(result.accounts.length, shared || named ? 2 : 1)
+    assert.deepEqual(result.accounts.map(a => a.requests), named ? [1, 2] : shared ? [2, 1] : [1])
+    assert.equal(result.accounts[0].grant, route === 'pinned')
+    if (shared || named) assert.equal(result.accounts[1].grant, false)
+    if (shared) assert.equal(result.policy, 'round-robin')
+    assert.equal(result.pools.length, named ? 1 : 0)
+    if (named) {
+      const [first, second] = result.accounts.map(a => a.id)
+      const [pool] = result.pools
+      assert.equal(pool.name, 'Редакція QA')
+      assert.equal(pool.policy, 'round-robin')
+      assert.equal(pool.paused, false)
+      assert(pool.ready && pool.enabled)
+      assert.deepEqual(pool.members, [second, first])
+      assert.deepEqual(pool.upcoming, [first, second, first, second])
+      assert.equal(result.policy, 'drain')
+      assert.deepEqual(result.upcoming, [first, first, first, first])
     }
-    assert(!result.clients.some(c => c.backup || c.connected))
+    assert(!result.clients.some(c => c.backup || c.connected || c.pool_id || c.account_id))
     assert.deepEqual(await readFile(file), before)
-    const expected = (shared ? [1, 2, 1] : [1]).map(n => ['POST', '/v1/responses', n, 'journey'])
+    const expected = sequence.map(n => ['POST', '/v1/responses', n, 'journey'])
     if (client === 'opencode') expected.unshift(['GET', '/v1/models', 1, undefined])
     assert.deepEqual(received, expected)
     const selection = client === 'opencode' ? 'model lookup before save' : 'manual model'
-    const mode = shared ? 'second account and round robin 1→2→1' : 'pin to one account'
+    const mode = named ? 'named queue 2→1→2, pause, targeted repair, resume' :
+      shared ? 'second account and round robin 1→2→1' : 'pin to one account'
     console.log('PASS headless Blood • ' + (cpu ? 'CPU layout' : 'native render') + ' • ' + client + ' • first frame, detect, ' + selection + ', add, ' + mode + ', commit, test, diagnostics, exact undo')
   } finally {
     await invoke(cli, ['stop']).catch(() => {})
