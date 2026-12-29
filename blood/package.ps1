@@ -47,7 +47,7 @@ try {
                 if ($name -match '\.(txt|md|html)$') {
                     $content = [IO.File]::ReadAllText($inputPath).Replace("`r`n","`n")
                     if ($name -eq 'signin.md') {
-                        $content = $content.Replace('[Локальні тести](identity_tests.blood)','Локальні тести').Replace('../docs/clients.md','clients.md')
+                        $content = $content.Replace('../docs/clients.md','clients.md') -creplace '\[([^\]]+)\]\([A-Za-z0-9_]+_tests\.blood\)', '$1'
                     }
                     if ($name -eq 'providers.md') {
                         $content = $content.Replace('../identity/README.md','signin.md').Replace('[catalog.blood](../core/catalog.blood)','catalog.blood')
