@@ -207,6 +207,18 @@ priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str
         if !journey_click(mut v, mut s, mut win, "choices/journey") || s.page != .Key { return 55 }
         if s.key != secret || s.model != "journey" || !s.key_models.is_empty() { return 56 }
     }
+    // Simulate a form reviewed under a restrictive default before a second
+    // process restored the shared default. The real worker and profile lock
+    // must reject this click without storing the synthetic credential.
+    if platform_env("CARTELINK_QA_QUEUE") != "1" && platform_env("CARTELINK_QA_POOL") != "1" {
+        s.state.new_scope = "pools"
+        if !journey_click(mut v, mut s, mut win, "actions/save") || s.job.expected_scope != "pools" { return 180 }
+        if journey_flush(mut v, mut s, mut win, queue, done, ctx) || !s.problem || s.page != .Key { return 181 }
+        if !s.state.accounts.is_empty() || s.state.new_scope != "shared" || !s.key.is_empty() || s.state.running { return 182 }
+        if !s.notice.contains("Доступ") || s.notice.contains(secret) || !s.job.cmd.is_empty() { return 183 }
+        if (std.sys.Fs.read_text(path) ?? "") != original { return 184 }
+        if !journey_type(mut v, mut s, mut win, "fields/secret/masked", secret) || s.key != secret { return 185 }
+    }
     if !journey_click(mut v, mut s, mut win, "actions/save") || s.job.cmd != "add-key" || !s.key.is_empty() { return 23 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Preview || s.revision.is_empty() { return 24 }
     if s.state.accounts.len() != 1 || s.state.running || s.changes.contains(secret) { return 25 }

@@ -24,6 +24,7 @@ struct DeskArt {
 
 struct DeskJob {
     cmd: str = ""
+    expected_scope: str = ""
     args: Vec<str> = Vec.new<str>()
 }
 
@@ -474,6 +475,9 @@ fn desk_alert(mut s: Desk, text: str, problem: bool) {
 
 fn desk_queue(mut s: Desk, cmd: str) {
     s.job = DeskJob { cmd: cmd.clone() }
+    if cmd == "add-key" || cmd == "import" || (!s.renew && (cmd == "vertex-add" || cmd == "gitlab" || cmd == "identity")) {
+        s.job.expected_scope = s.state.new_scope.clone()
+    }
     s.notice = ""
     s.problem = false
     desk_motion_queued(mut s, cmd)

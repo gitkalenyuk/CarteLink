@@ -22,6 +22,16 @@ priv fn desk_scan_command(cmd: str) -> bool {
     cmd == "open-profile" || cmd == "doctor" || cmd == "state"
 }
 
+// The form may have been open while another process changed the default.
+// Bind creation to the access shown when the user confirmed the form.
+priv fn desk_execute_job(job: DeskJob, ctx: ClientContext) -> UiReply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    if !job.expected_scope.is_empty() {
+        return app_locked_checked(job.cmd, job.args, AppApproval { new_scope: job.expected_scope.clone() }, ctx)
+    }
+    ui_backend_for(desk_backend_command(job.cmd), job.args, ctx)
+}
+
 priv fn desk_worker(requests: std.sync.Channel<DeskRequest>, results: std.sync.Channel<DeskDelivery>)
     needs { Platform, GatewayWin, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     loop {
@@ -29,8 +39,7 @@ priv fn desk_worker(requests: std.sync.Channel<DeskRequest>, results: std.sync.C
         let reply = if desk_on_window(item.job.cmd) { DeskDelivery { reply: app_bad_args() } }
         else if desk_copy_command(item.job.cmd) { desk_copy_load(item.job) }
         else {
-            DeskDelivery { reply: ui_backend_for(desk_backend_command(item.job.cmd), item.job.args,
-                client_scan(move item.clients)) }
+            DeskDelivery { reply: desk_execute_job(item.job, client_scan(move item.clients)) }
         }
         if results.try_send(move reply) is .Err(_) { break }
     }

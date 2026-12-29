@@ -113,7 +113,17 @@ priv fn app_locked(cmd: str, args: Vec<str>, generation: str) -> UiReply
     app_locked_with(cmd, args, generation, client_context(app_client_home()))
 }
 
+priv struct AppApproval {
+    generation: str = ""
+    new_scope: str = ""
+}
+
 priv fn app_locked_with(cmd: str, args: Vec<str>, generation: str, ctx: ClientContext) -> UiReply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    app_locked_checked(cmd, args, AppApproval { generation: generation.clone() }, ctx)
+}
+
+priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: ClientContext) -> UiReply
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return profile_busy() }
@@ -124,7 +134,11 @@ priv fn app_locked_with(cmd: str, args: Vec<str>, generation: str, ctx: ClientCo
     }
     let now = app_now()
     let stale = app_state_expired(mut read.config, now)
-    if !generation.is_empty() && (generation != read.config.generation || !read.config.active) {
+    if !check.new_scope.is_empty() && check.new_scope != read.config.new_scope {
+        return UiReply { message: "Доступ до нових акаунтів змінився. Перегляньте його й повторіть додавання.",
+            snapshot: app_snapshot(read.config, now, ctx) }
+    }
+    if !check.generation.is_empty() && (check.generation != read.config.generation || !read.config.active) {
         return UiReply { message: "Сервер змінився. Перевірте налаштування ще раз.", snapshot: app_snapshot(read.config, now, ctx) }
     }
     // Invalidate a pending client test before changing a file. A stale

@@ -312,6 +312,26 @@ test "desktop scope new access note is never presented as a change to an existin
     assert s.page == .Access && s.job.cmd.is_empty()
 }
 
+test "desktop scope captures the approved access before the worker accepts a new API account" {
+    let s = desk_scope_fixture()
+    for scope in ["pools", "private", "shared"] {
+        s.state.new_scope = scope.clone()
+        s.renew = false
+        for cmd in ["add-key", "gitlab", "identity", "vertex-add", "import"] {
+            desk_queue(mut s, cmd)
+            assert s.job.cmd == cmd && s.job.expected_scope == scope
+            s.state.new_scope = "changed"
+            assert s.job.expected_scope == scope
+            s.state.new_scope = scope.clone()
+        }
+        s.renew = true
+        for cmd in ["edit-key", "gitlab", "identity", "vertex-add", "state", "test", "draft-models", "default-scope"] {
+            desk_queue(mut s, cmd)
+            assert s.job.cmd == cmd && s.job.expected_scope.is_empty()
+        }
+    }
+}
+
 test "desktop scope a changed default never previews another account after saving" {
     let s = Desk { page: .Key, setup: true, client: "opencode", state: desk_test_connected() }
     s.state.new_scope = "private"

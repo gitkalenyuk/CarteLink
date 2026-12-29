@@ -163,7 +163,7 @@ fn desk_perform(mut window: ui.Window, mut s: Desk)
         let context = client_paths(app_client_home(), "")
         desk_cache_clients(mut context, s.state)
         let reply = if desk_scan_command(job.cmd) { ui_backend(desk_backend_command(job.cmd), job.args) }
-                    else { ui_backend_for(job.cmd, job.args, context) }
+                    else { desk_execute_job(job, context) }
         desk_reply(mut s, job.cmd, move reply)
     }
     desk_notify(mut window, s, job.cmd, dark, previous_notice)
