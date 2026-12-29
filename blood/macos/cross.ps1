@@ -1,15 +1,23 @@
 # Windows-side compiler verification. This produces ARM64 relocatable objects,
 # not a linked .app. The latter is verified by build.sh on an Apple SDK host.
 [CmdletBinding()]
-param([switch]$Bootstrap, [switch]$Offline, [switch]$Keep)
+param(
+    [switch]$Bootstrap,
+    [switch]$Offline,
+    [switch]$Keep,
+    [string]$BloodPath,
+    [string]$ClangPath
+)
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or $PSVersionTable.PSVersion.Major -lt 7) { throw 'Use PowerShell 7 on Windows x64.' }
-if ($Bootstrap -and $Offline) { throw 'Select either bootstrap or offline mode.' }
+if ($Bootstrap -and ($Offline -or $BloodPath -or $ClangPath)) { throw 'Select bootstrap, or use installed tools.' }
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $lab = Join-Path $root 'target\blood-lab'
 if ($Bootstrap) { & (Join-Path $root 'blood\toolchain.ps1') }
-$blood = (Resolve-Path -LiteralPath (Join-Path $lab 'sdk\bin\blood.exe')).Path
-$clang = (Resolve-Path -LiteralPath (Join-Path $lab 'llvm\bin\clang.exe')).Path
+if (!$BloodPath) { $BloodPath = Join-Path $lab 'sdk\bin\blood.exe' }
+if (!$ClangPath) { $ClangPath = Join-Path $lab 'llvm\bin\clang.exe' }
+$blood = (Resolve-Path -LiteralPath $BloodPath).Path
+$clang = (Resolve-Path -LiteralPath $ClangPath).Path
 $base = Join-Path $root 'target\macos'
 $null = New-Item -ItemType Directory -Force -Path $base
 $base = (Resolve-Path -LiteralPath $base).Path
