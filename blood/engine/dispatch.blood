@@ -211,11 +211,16 @@ priv fn gate_message(status: u64) -> str {
         401 => "The provider rejected the credentials. Sign in again or replace the API key in CarteLink."
         403 => "This account cannot access the requested model."
         404 => "The provider could not find this model or endpoint."
-        429 => "No more capacity is available on eligible accounts. Retry later or add another account."
+        429 => "The provider is rate limited. Retry after the cooldown or choose another account."
         503 => "No eligible account is available. Check the accounts in CarteLink."
         504 => "The provider took too long to reply."
+        529 => "The provider is overloaded. Try again later."
         _ => "The provider did not return a usable response. Check your connection and account settings."
     }
+}
+
+priv fn gate_filter_message() -> str {
+    "The provider blocked this request or response with its content filter."
 }
 
 priv fn gate_reply_array(node: std.json.DocNode, key: str) -> bool {
@@ -230,9 +235,18 @@ priv fn gate_reply_shape(node: std.json.DocNode, wire: str) -> bool {
         let state = gate_text(node, "status")
         return (state == "queued" || state == "in_progress") && !gate_text(node, "id").is_empty()
     }
-    if wire == "chat" { return gate_reply_array(node, "choices") }
+    if wire == "chat" {
+        let .Some(choices) = node.get("choices") else { return false }
+        let .Some(choice) = choices.at(0) else { return false }
+        let .Some(message) = choice.get("message") else { return false }
+        return message.is_object()
+    }
     if wire == "anthropic" { return gate_reply_array(node, "content") }
-    if wire == "gemini" { return gate_reply_array(node, "candidates") }
+    if wire == "gemini" {
+        let .Some(candidates) = node.get("candidates") else { return false }
+        let .Some(first) = candidates.at(0) else { return false }
+        return first.is_object() && (gate_supplied(first, "content") || !gate_text(first, "finishReason").is_empty())
+    }
     false
 }
 
@@ -246,6 +260,7 @@ priv fn gate_inspect_reply(mut relay: GateRelay, target: GateTarget, reply: Http
         }
         return reply.status
     }
+    if reply.error == "invalid_stream" { return 502 }
     if !reply.error.is_empty() { return 0 }
     if relay.started || !relay.response.is_empty() {
         if !relay.completed { return 502 }
@@ -272,8 +287,6 @@ priv fn gate_inspect_reply(mut relay: GateRelay, target: GateTarget, reply: Http
         if !value.is_array() && !value.is_str() { return 502 }
     } else if !target.count && !target.compact {
         // A 200 JSON document from a status page is not an inference result.
-        if relay.wire == "gemini" && node.get("promptFeedback") is .Some(feedback) &&
-           !gate_text(feedback, "blockReason").is_empty() { return 400 }
         if !gate_reply_shape(node, relay.wire) { return 502 }
     }
     if !target.count { gate_meter_packet(mut relay.bridge.meter, relay.wire, node, gate_text(node, "type")) }
@@ -378,6 +391,14 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         let finished = relay.completed && reply.error.is_empty() && reply.status >= 200 && reply.status < 300
         if !finished && gate_cancelled(fd, halt) { return }
         let status = gate_inspect_reply(mut relay, target, reply)
+        if status == 429 && relay.retry_after == 0 { relay.retry_after = relay.quota_reset }
+        // A syntactically valid 200 is not a successful attempt if the
+        // provider's JSON cannot produce the requested response or stream.
+        if status >= 200 && status < 300 && !relay.started && relay.response.is_empty() &&
+           (relay.wire != relay.want || relay.stream) && !gate_bridge_reply(fd, halt, mut relay, reply.body) {
+            if gate_cancelled(fd, halt) { return }
+            status = 502
+        }
         if status >= 200 && status < 300 { gate_cache_signatures(memo, route, relay) }
         let usage = gate_measurement(relay.bridge.meter, status)
         let retry = engine_measured_result(route, status, relay.retry_after, !req.grant_id.is_empty(), usage)
@@ -385,17 +406,18 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
             if !relay.started {
                 if !relay.response.is_empty() {
                     let _sent = gate_json(fd, halt, 200, relay.response, 0)
-                } else if relay.wire == relay.want && !relay.stream {
-                    let _sent = gate_json(fd, halt, 200, reply.body, 0)
                 } else {
-                    gate_bridge_reply(fd, halt, mut relay, reply.body)
-                    gate_cache_signatures(memo, route, relay)
+                    let _sent = gate_json(fd, halt, 200, reply.body, 0)
                 }
             }
             return
         }
         if relay.started {
             gate_emit_failure(fd, halt, mut relay, status)
+            return
+        }
+        if relay.blocked {
+            gate_failure(fd, halt, 400, gate_filter_message(), 0)
             return
         }
         last = if status >= 400 && status <= 599 { status } else { 502 }

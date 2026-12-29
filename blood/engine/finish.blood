@@ -38,6 +38,10 @@ priv fn gate_end_call(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay
 
 priv fn gate_bridge_end(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay) -> bool needs { GatewayWin } {
     if relay.completed { return true }
+    // Messages may contain no text when the model explicitly declined. Other
+    // APIs need a visible result rather than an unexplained empty answer.
+    if relay.bridge.refused && relay.bridge.text.is_empty() &&
+       !gate_bridge_text(fd, halt, mut relay, "The model declined this request.") { return false }
     if !gate_finalize_calls(mut relay) { return false }
     if !relay.stream {
         let output = gate_output_body(relay, false)

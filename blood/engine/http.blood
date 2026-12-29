@@ -75,6 +75,7 @@ priv fn gate_status_text(code: u64) -> str {
         502 => "Bad Gateway"
         503 => "Service Unavailable"
         504 => "Gateway Timeout"
+        529 => "Overloaded"
         _ => "Error"
     }
 }

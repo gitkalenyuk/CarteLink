@@ -1,0 +1,49 @@
+namespace cartelink
+
+test "gateway rejects nested provider faults without treating diagnostics as output" {
+    let bad = HttpReply { status: 200, body: r#"{"type":"response.done","status":"failed","response":{"status":"failed","error":{"code":"rate_limit_exceeded","message":"private","retry_after_ms":2100},"output":[],"usage":{"input_tokens":42}}}"# }
+    let responses = GateRelay { wire: "responses" }
+    assert gate_inspect_reply(mut responses, GateTarget { wire: "responses" }, bad) == 429
+    assert responses.response.is_empty() && responses.retry_after == 3 && !responses.bridge.meter.reported
+    let choice = gate_document(r#"{"choices":[{"finish_reason":"stop"},{"error":{"code":"401","message":"private"}}]}"#)?
+    let chat = GateRelay { wire: "chat" }
+    assert gate_detect_error(mut chat, choice.root(), "") && chat.status == 401
+    let named = gate_document(r#"{"type":"overloaded_error","message":"private"}"#)?
+    let messages = GateRelay { wire: "anthropic" }
+    assert gate_detect_error(mut messages, named.root(), "error") && messages.status == 529
+    let unwrapped = gate_document(r#"{"status":"RESOURCE_EXHAUSTED","code":429,"message":"private"}"#)?
+    let gemini = GateRelay { wire: "gemini" }
+    assert gate_detect_error(mut gemini, unwrapped.root(), "") && gemini.status == 429
+}
+
+test "gateway keeps output length limits and explicit refusals distinct from content filters" {
+    let full = gate_document(r#"{"choices":[{"message":{"refusal":"No"},"finish_reason":"stop"}]}"#)?
+    let chat = GateRelay { wire: "chat" }
+    assert !gate_detect_error(mut chat, full.root(), "")
+    let partial = gate_document(r#"{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}"#)?
+    let responses = GateRelay { wire: "responses" }
+    assert !gate_detect_error(mut responses, partial.root(), "response.incomplete")
+    let blocked = gate_document(r#"{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}"#)?
+    assert gate_detect_error(mut responses, blocked.root(), "response.incomplete")
+    assert responses.status == 400 && responses.blocked
+    let gemini = GateRelay { wire: "gemini" }
+    let limit = gate_document(r#"{"candidates":[{"finishReason":"MAX_TOKENS"}]}"#)?
+    assert !gate_detect_error(mut gemini, limit.root(), "")
+    let flagged = gate_document(r#"{"candidates":[{"finishReason":"SAFETY","finishMessage":"private"}]}"#)?
+    assert gate_detect_error(mut gemini, flagged.root(), "")
+    assert gemini.status == 400 && gemini.blocked
+    let pending = GateBridge {}
+    gate_stopped(mut pending, "FINISH_REASON_UNSPECIFIED")
+    assert !pending.stopped && !pending.limited
+    gate_stopped(mut pending, "MAX_TOKENS")
+    assert pending.stopped && pending.limited
+}
+
+test "gateway ignores error-like words in generated text and function arguments" {
+    let chat = GateRelay { wire: "chat" }
+    let reply = gate_document(r#"{"choices":[{"message":{"content":"rate_limit_exceeded","tool_calls":[{"function":{"arguments":"{\"error\":\"demo\"}"}}]},"finish_reason":"tool_calls"}]}"#)?
+    assert !gate_detect_error(mut chat, reply.root(), "")
+    let gemini = GateRelay { wire: "gemini" }
+    let result = gate_document(r#"{"candidates":[{"content":{"parts":[{"functionCall":{"args":{"error":429,"message":"demo"}}}]},"finishReason":"STOP"}]}"#)?
+    assert !gate_detect_error(mut gemini, result.root(), "")
+}

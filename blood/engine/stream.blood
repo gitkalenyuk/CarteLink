@@ -6,56 +6,18 @@ struct GateRelay {
     model: str = ""
     stream: bool = false
     upstream_sse: bool = false
+    chat_choice: bool = false
     started: bool = false
     completed: bool = false
+    blocked: bool = false
     status: u64 = 0
     retry_after: u64 = 0
+    quota_reset: u64 = 0
     response: str = ""
     pending: std.bytes.Bytes = std.bytes.Bytes.new()
     data: str = ""
     event: str = ""
     bridge: GateBridge = GateBridge {}
-}
-
-priv fn gate_error_status(error: std.json.DocNode) -> u64 {
-    for name in ["status", "status_code", "code"] {
-        let status = gate_number(error, name)
-        if status >= 400 && status <= 599 { return status }
-    }
-    let kind = "${gate_text(error, "code")} ${gate_text(error, "type")} ${gate_text(error, "status")}".ascii_lower_str()
-    if kind.contains("rate_limit") || kind.contains("usage_limit") || kind.contains("quota") ||
-       kind.contains("resource_exhausted") || kind.contains("too_many_requests") { return 429 }
-    if kind.contains("authentication") || kind.contains("invalid_api_key") || kind.contains("unauthenticated") ||
-       kind.contains("token_expired") || kind.contains("invalid_token") { return 401 }
-    if kind.contains("permission") || kind.contains("forbidden") { return 403 }
-    if kind.contains("invalid_request") || kind.contains("invalid_argument") || kind.contains("context_length") { return 400 }
-    if kind.contains("overloaded") || kind.contains("unavailable") { return 503 }
-    502
-}
-
-priv fn gate_record_error(mut relay: GateRelay, node: std.json.DocNode) {
-    relay.status = gate_error_status(node)
-    relay.retry_after = std.num.max(relay.retry_after, gate_provider_delay(node))
-}
-
-priv fn gate_detect_error(mut relay: GateRelay, node: std.json.DocNode, event: str) -> bool {
-    if node.get("error") is .Some(error) {
-        if !error.is_null() {
-            gate_record_error(mut relay, error)
-            return true
-        }
-    }
-    if event == "response.failed" || event == "error" || gate_text(node, "status") == "failed" {
-        if node.get("response") is .Some(response) {
-            if response.get("error") is .Some(error) {
-                gate_record_error(mut relay, error)
-                return true
-            }
-        }
-        gate_record_error(mut relay, node)
-        return true
-    }
-    false
 }
 
 priv fn gate_emit(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, name: str, data: str) -> bool needs { GatewayWin } {
@@ -78,16 +40,41 @@ priv fn gate_emit(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, na
 
 priv fn gate_emit_failure(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, status: u64) needs { GatewayWin } {
     let code = if status == 0 { 502u64 } else { status }
-    let msg = gate_quote(gate_status_text(code))
-    let error = "{\"code\":$code,\"message\":$msg,\"type\":\"cartelink_error\"}"
-    let event = if relay.want == "chat" || relay.want == "gemini" { "" } else { "error" }
+    let msg = gate_quote(if relay.blocked { gate_filter_message() } else { gate_message(code) })
+    let delay = if relay.retry_after > 0 { ",\"retry_after\":${relay.retry_after}" } else { "" }
+    let kind = if code == 429 { "rate_limit_error" } else if code == 401 { "authentication_error" }
+        else if code == 529 { "overloaded_error" } else if code == 400 { "invalid_request_error" } else { "api_error" }
+    let error_type = if relay.want == "anthropic" { kind.clone() } else { "cartelink_error" }
+    let error = "{\"code\":$code,\"message\":$msg,\"type\":\"$error_type\"$delay}"
+    if relay.want == "responses" {
+        let label = if code == 429 { "rate_limit_exceeded" } else { kind.clone() }
+        let _sent = gate_response_event(fd, halt, mut relay, "error", "\"error\":$error,\"message\":$msg,\"code\":\"$label\"")
+        return
+    }
+    if relay.want == "gemini" {
+        let label = match code {
+            400 => "INVALID_ARGUMENT"
+            401 => "UNAUTHENTICATED"
+            403 => "PERMISSION_DENIED"
+            404 => "NOT_FOUND"
+            429 => "RESOURCE_EXHAUSTED"
+            503 | 529 => "UNAVAILABLE"
+            504 => "DEADLINE_EXCEEDED"
+            _ => "INTERNAL"
+        }
+        let _sent = gate_emit(fd, halt, mut relay, "", "{\"error\":{\"code\":$code,\"status\":\"$label\",\"message\":$msg$delay}}")
+        return
+    }
+    let event = if relay.want == "chat" { "" } else { "error" }
     let _sent = gate_emit(fd, halt, mut relay, event, "{\"type\":\"error\",\"error\":$error,\"message\":$msg,\"code\":$code}")
 }
 
 // Split SSE on event boundaries, independent of HTTP chunk sizes and UTF-8
 // codepoint boundaries. Never expose a raw provider error or a local key.
 priv fn gate_stream_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, name: str, data: str) -> bool needs { GatewayWin } {
+    if relay.completed { return true }
     if data == "[DONE]" {
+        if !relay.chat_choice || relay.wire != "chat" { return false }
         if relay.want != relay.wire || (!relay.stream && relay.wire != "responses") {
             return gate_bridge_end(fd, halt, mut relay)
         }
@@ -96,13 +83,25 @@ priv fn gate_stream_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateR
     }
     let doc = gate_document(data) ?? return false
     let node = doc.root()
+    if !node.is_object() { return false }
     let kind = gate_text(node, "type")
-    if kind.is_empty() { kind = name.clone() }
+    // Some providers name the SSE event "error" but put the more specific
+    // error category in data.type. Do not lose the event classification.
+    if kind.is_empty() || name == "error" || name == "response.failed" || name == "response.cancelled" {
+        kind = name.clone()
+    }
     if gate_detect_error(mut relay, node, kind) { return false }
     relay.upstream_sse = true
+    if relay.wire == "chat" && !relay.chat_choice && node.get("choices") is .Some(choices) {
+        relay.chat_choice = choices.is_array() && choices.len() > 0
+    }
     if !relay.completed { gate_meter_packet(mut relay.bridge.meter, relay.wire, node, kind) }
     if relay.wire != relay.want || (!relay.stream && relay.wire != "responses") {
         return gate_bridge_event(fd, halt, mut relay, kind, node)
+    }
+    if relay.wire == "responses" {
+        let seq = gate_number(node, "sequence_number")
+        if seq < 2_147_483_647 { relay.bridge.seq = seq + 1 }
     }
     if kind == "response.completed" || kind == "response.incomplete" || kind == "response.done" {
         let .Some(response) = node.get("response") else { return false }

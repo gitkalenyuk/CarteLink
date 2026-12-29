@@ -21,6 +21,7 @@ struct GateBridge {
     seq: u64 = 0
     begun: bool = false
     limited: bool = false
+    refused: bool = false
     stopped: bool = false
     meter: GateTokenMeter = GateTokenMeter {}
     total_args: u64 = 0

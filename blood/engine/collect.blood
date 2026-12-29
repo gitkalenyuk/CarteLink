@@ -1,8 +1,9 @@
 namespace cartelink
 
 priv fn gate_stopped(mut bridge: GateBridge, reason: str) {
-    if reason.is_empty() { return }
+    if reason.is_empty() || reason == "FINISH_REASON_UNSPECIFIED" { return }
     bridge.stopped = true
+    if reason == "refusal" { bridge.refused = true }
     if reason == "length" || reason == "max_tokens" || reason == "MAX_TOKENS" || reason == "incomplete" {
         bridge.limited = true
     }
@@ -37,6 +38,8 @@ priv fn gate_chat_record(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRe
         if delta.get("content") is .Some(content) {
             if !gate_bridge_text(fd, halt, mut relay, gate_text_parts(content)) { return false }
         }
+        let refusal = gate_text(delta, "refusal")
+        if !refusal.is_empty() && !gate_bridge_text(fd, halt, mut relay, refusal) { return false }
         if delta.get("tool_calls") is .Some(calls) {
             for i in 0..calls.len() {
                 let .Some(call) = calls.at(i) else { return false }
@@ -70,7 +73,16 @@ priv fn gate_response_final(fd: u64, halt: std.sync.Atomic<bool>, mut relay: Gat
             let .Some(item) = output.at(i) else { return false }
             if !gate_response_item(mut relay.bridge, i, item, true) { return false }
             if need_text && gate_text(item, "type") == "message" && item.get("content") is .Some(parts) {
-                if !gate_bridge_text(fd, halt, mut relay, gate_text_parts(parts)) { return false }
+                let text = ""
+                if parts.is_array() {
+                    let entries = parts.elems()
+                    while entries.next(parts) is .Some(part) {
+                        if gate_text(part, "type") == "refusal" {
+                            gate_paragraph(mut text, gate_text(part, "refusal"))
+                        } else { gate_paragraph(mut text, gate_text_parts(part)) }
+                    }
+                } else { text = gate_text_parts(parts) }
+                if !gate_bridge_text(fd, halt, mut relay, text) { return false }
             }
         }
     } else if need_text {
@@ -86,6 +98,9 @@ priv fn gate_response_record(fd: u64, halt: std.sync.Atomic<bool>, mut relay: Ga
     }
     if kind == "response.output_text.done" && relay.bridge.text.is_empty() {
         return gate_bridge_text(fd, halt, mut relay, gate_text(node, "text"))
+    }
+    if kind == "response.refusal.done" && relay.bridge.text.is_empty() {
+        return gate_bridge_text(fd, halt, mut relay, gate_text(node, "refusal"))
     }
     if kind == "response.output_item.added" || kind == "response.output_item.done" {
         if node.get("item") is .Some(item) {
@@ -177,18 +192,8 @@ priv fn gate_bridge_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateR
     false
 }
 
-priv fn gate_bridge_reply(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, body: str) needs { GatewayWin } {
-    let doc = gate_document(body) ?? {
-        gate_failure(fd, halt, 502, gate_message(502), 0)
-        return
-    }
+priv fn gate_bridge_reply(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, body: str) -> bool needs { GatewayWin } {
+    let doc = gate_document(body) ?? return false
     let node = doc.root()
-    if !gate_bridge_event(fd, halt, mut relay, gate_text(node, "type"), node) || !relay.completed {
-        if relay.started { gate_emit_failure(fd, halt, mut relay, 502) }
-        else { gate_failure(fd, halt, 502, gate_message(502), 0) }
-        return
-    }
-    if !relay.started {
-        let _sent = gate_json(fd, halt, 200, relay.response, 0)
-    }
+    gate_bridge_event(fd, halt, mut relay, gate_text(node, "type"), node) && relay.completed
 }

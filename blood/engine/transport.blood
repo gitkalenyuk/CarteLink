@@ -202,9 +202,18 @@ priv fn gate_http(call: GateCall, client: u64, halt: std.sync.Atomic<bool>, mut 
 
     let status = std.num.parse_u64(gate_http_header(req, 19)) ?? 0
     if status < 200 || status > 599 { return HttpReply { error: "invalid_response" } }
-    let retry_after = if status >= 300 { gate_retry_headers(req, call.local_epoch, status) } else { 0u64 }
     let sse = gate_http_header(req, 1).ascii_lower_str().starts_with("text/event-stream")
     let stream = sse && status < 300 && client != 0
+    // A provider can report a rate limit inside an HTTP 200 envelope.
+    // JSON is inspected after WinHTTP closes. SSE can read headers lazily.
+    let retry_after = if status >= 300 || (client != 0 && !stream) {
+        gate_retry_headers(req, call.local_epoch, status)
+    } else { 0u64 }
+    // Keep an exhausted bucket separate from an explicit Retry-After.
+    // Only a rate limit discovered in a JSON body may consume this hint.
+    if status < 300 && client != 0 && !stream && retry_after == 0 && relay.wire != "gemini" {
+        relay.quota_reset = gate_exhausted_delay(req, call.local_epoch)
+    }
     // Keep an observed provider rejection even when its optional error
     // document is missing, malformed or too large to buffer.
     let rejection = if status >= 300 { status } else { 0u64 }
@@ -234,7 +243,7 @@ priv fn gate_http(call: GateCall, client: u64, halt: std.sync.Atomic<bool>, mut 
         let chunk = buffer.view_range(0, count.to_u64())
         if stream {
             if !gate_stream_chunk(client, halt, mut relay, chunk) {
-                return HttpReply { error: "stream_cancelled" }
+                return HttpReply { error: "invalid_stream", retry_after: gate_retry_headers(req, call.local_epoch, relay.status) }
             }
             if relay.completed { break }
         } else {
@@ -245,8 +254,10 @@ priv fn gate_http(call: GateCall, client: u64, halt: std.sync.Atomic<bool>, mut 
         }
     }
     if stream && !relay.completed {
-        if !gate_stream_chunk(client, halt, mut relay, "\n\n") { return HttpReply { error: "stream_cancelled" } }
-        if !relay.completed && relay.bridge.stopped {
+        if !gate_stream_chunk(client, halt, mut relay, "\n\n") {
+            return HttpReply { error: "invalid_stream", retry_after: gate_retry_headers(req, call.local_epoch, relay.status) }
+        }
+        if !relay.completed && relay.bridge.stopped && (relay.wire == "chat" || relay.wire == "gemini") {
             if relay.want == relay.wire && relay.stream { relay.completed = true }
             else if !gate_bridge_end(client, halt, mut relay) { return HttpReply { error: "stream_cancelled" } }
         }

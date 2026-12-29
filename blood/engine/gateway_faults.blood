@@ -1,0 +1,131 @@
+namespace cartelink
+
+// Decode only protocol error fields. Never classify or forward a provider's
+// message, diagnostic, request echo, tool arguments or model-generated text.
+priv fn gate_error_status(error: std.json.DocNode) -> u64 {
+    for name in ["status", "status_code", "code"] {
+        let status = gate_number(error, name)
+        if status == 0 {
+            let code = gate_text(error, name)
+            if code.len() == 3 { status = std.num.parse_u64(code) ?? 0 }
+        }
+        if status >= 400 && status <= 599 { return status }
+    }
+    let kind = "${gate_text(error, "code")} ${gate_text(error, "type")} ${gate_text(error, "status")}".ascii_lower_str()
+    if kind.contains("rate_limit") || kind.contains("usage_limit") || kind.contains("quota") ||
+       kind.contains("resource_exhausted") || kind.contains("too_many_requests") { return 429 }
+    if kind.contains("authentication") || kind.contains("invalid_api_key") || kind.contains("unauthenticated") ||
+       kind.contains("token_expired") || kind.contains("invalid_token") { return 401 }
+    if kind.contains("permission") || kind.contains("forbidden") { return 403 }
+    if kind.contains("invalid_request") || kind.contains("invalid_argument") || kind.contains("context_length") ||
+       kind.contains("content_filter") || kind.contains("content_policy") { return 400 }
+    if kind.contains("not_found") { return 404 }
+    if kind.contains("overloaded_error") { return 529 }
+    if kind.contains("overloaded") || kind.contains("unavailable") { return 503 }
+    if kind.contains("deadline_exceeded") || kind.contains("timeout_error") { return 504 }
+    502
+}
+
+priv fn gate_record_error(mut relay: GateRelay, node: std.json.DocNode) {
+    relay.status = gate_error_status(node)
+    relay.retry_after = std.num.max(relay.retry_after, gate_provider_delay(node))
+}
+
+priv fn gate_error_field(mut relay: GateRelay, node: std.json.DocNode) -> bool {
+    let .Some(error) = node.get("error") else { return false }
+    if error.is_null() { return false }
+    gate_record_error(mut relay, error)
+    if relay.status == 502 { relay.status = gate_error_status(node) }
+    relay.retry_after = std.num.max(relay.retry_after, gate_provider_delay(node))
+    true
+}
+
+priv fn gate_blocked(mut relay: GateRelay) -> bool {
+    // A provider filter is a terminal result. Never replay it on another
+    // account. A model's ordinary, user-facing refusal is handled as text.
+    relay.status = 400
+    relay.blocked = true
+    true
+}
+
+priv fn gate_response_state(mut relay: GateRelay, node: std.json.DocNode) -> bool {
+    let state = gate_text(node, "status")
+    if state == "failed" || state == "cancelled" || state == "canceled" || state == "error" {
+        gate_record_error(mut relay, node)
+        return true
+    }
+    if node.get("incomplete_details") is .Some(info) && gate_text(info, "reason") == "content_filter" {
+        return gate_blocked(mut relay)
+    }
+    false
+}
+
+priv fn gate_chat_fault(mut relay: GateRelay, choices: std.json.DocNode) -> bool {
+    let entries = choices.elems()
+    while entries.next(choices) is .Some(choice) {
+        if gate_error_field(mut relay, choice) { return true }
+        for field in ["message", "delta"] {
+            if choice.get(field) is .Some(part) && gate_error_field(mut relay, part) { return true }
+        }
+        let reason = gate_text(choice, "finish_reason")
+        if reason == "content_filter" { return gate_blocked(mut relay) }
+        if reason == "error" || reason == "failed" {
+            gate_record_error(mut relay, choice)
+            return true
+        }
+    }
+    false
+}
+
+priv fn gate_gemini_fault(mut relay: GateRelay, node: std.json.DocNode) -> bool {
+    if node.get("promptFeedback") is .Some(feedback) {
+        let reason = gate_text(feedback, "blockReason")
+        if !reason.is_empty() && reason != "BLOCK_REASON_UNSPECIFIED" { return gate_blocked(mut relay) }
+    }
+    let .Some(candidates) = node.get("candidates") else { return false }
+    let entries = candidates.elems()
+    while entries.next(candidates) is .Some(candidate) {
+        if gate_error_field(mut relay, candidate) { return true }
+        let reason = gate_text(candidate, "finishReason")
+        if reason.is_empty() || reason == "STOP" || reason == "MAX_TOKENS" || reason == "FINISH_REASON_UNSPECIFIED" {
+            continue
+        }
+        if reason == "SAFETY" || reason == "RECITATION" || reason == "BLOCKLIST" || reason == "PROHIBITED_CONTENT" ||
+           reason == "SPII" || reason == "IMAGE_SAFETY" || reason == "IMAGE_PROHIBITED_CONTENT" ||
+           reason == "IMAGE_RECITATION" || reason == "ESCALATION" || reason == "PUP_LIMITED_DISABLED" {
+            return gate_blocked(mut relay)
+        }
+        // Unsupported language, malformed tools and similar explicit finish
+        // reasons are not completed answers, even with HTTP 200 and usage.
+        relay.status = if reason == "LANGUAGE" || reason == "MISSING_THOUGHT_SIGNATURE" { 400 } else { 502 }
+        return true
+    }
+    false
+}
+
+priv fn gate_detect_error(mut relay: GateRelay, node: std.json.DocNode, event: str) -> bool {
+    if gate_error_field(mut relay, node) { return true }
+    if node.get("response") is .Some(response) &&
+       (gate_error_field(mut relay, response) || gate_response_state(mut relay, response)) { return true }
+    if gate_response_state(mut relay, node) { return true }
+    let kind = gate_text(node, "type")
+    // A named SSE event can carry the unwrapped error. Some compatible
+    // providers send the same object with only a numeric code and message.
+    let bare = node.get("message") is .Some(message) && message.is_str() &&
+        (gate_supplied(node, "code") || gate_supplied(node, "status_code"))
+    if event == "response.failed" || event == "response.cancelled" || event == "error" ||
+       kind == "error" || kind.ends_with("_error") || bare {
+        gate_record_error(mut relay, node)
+        return true
+    }
+    if relay.wire == "chat" && node.get("choices") is .Some(choices) {
+        return gate_chat_fault(mut relay, choices)
+    }
+    if relay.wire == "gemini" { return gate_gemini_fault(mut relay, node) }
+    if relay.wire == "anthropic" {
+        for field in ["message", "delta"] {
+            if node.get(field) is .Some(part) && part.is_object() && gate_error_field(mut relay, part) { return true }
+        }
+    }
+    false
+}
