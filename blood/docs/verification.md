@@ -21,6 +21,14 @@ pwsh -NoProfile -File .\blood\test\reproduce.ps1
 
 Сценарій експортує поточний коміт через `git archive`, компілює його без мережі, перевіряє новий пакет і порівнює SHA-256 обох EXE, ZIP, файлу контрольних сум та кожного файлу локального сайту з результатом у `target`. Незбережені в Git зміни не потраплять до експорту. Для іншого розташування SDK задайте `-BloodPath` та `-ClangPath`, щоб зберегти успішну збірку для подальших тестів, додайте `-Keep`.
 
+## Ручна збірка Windows у GitHub Actions
+
+[Процес Windows](../../.github/workflows/windows.yml) не запускається під час збереження комітів. Після появи цього файлу в основній гілці відкрийте **Actions → Build CarteLink for Windows → Run workflow** і виберіть довірену версію коду. Умови [ручного запуску](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) наведено в документації GitHub.
+
+- Можна вибрати [Windows Server 2025 або 2022](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). Перевірки на цих серверах доповнюють тести на клієнтських Windows 10 і 11.
+- Збірка використовує Node.js 24 і виконує `blood/test/run.ps1 -Bootstrap -PinnedClients -Sdk -Screens -Site`. Опція `local_model` додає реальні відповіді Qwen3 на CPU. Решта сценаріїв використовує ізольовані дані. Ключі хмарних сервісів не потрібні.
+- Після тестів окрема збірка з `git archive` має збігтися за SHA-256. Далі перевіряються об’єкти для Apple Silicon. До завантажень запуску на сім днів додаються два EXE, ZIP та список контрольних сум. Публічний випуск і сайт при цьому не змінюються.
+
 ## Один сценарій для інтеграційних тестів
 
 Потрібен Node.js із підтримкою вбудованих `fetch` та `parseArgs`. У цій гілці використовували Node.js 26. Запуск без додаткових параметрів не потребує встановлених AI-клієнтів чи графічного браузера.
@@ -45,7 +53,7 @@ pwsh -NoProfile -File .\blood\test\run.ps1 -Offline
 Повний варіант із цієї гілки після підготовки локальних інструментів і кешу такий.
 
 ```powershell
-pwsh -NoProfile -File .\blood\test\run.ps1 -Offline -AllClients -Screens -Site -LocalModel
+pwsh -NoProfile -File .\blood\test\run.ps1 -Offline -AllClients -Sdk -Screens -Site -LocalModel
 ```
 
 Для першого прогону з дозволеним завантаженням відкритих тестових залежностей приберіть `-Offline`. Сценарій не встановлює самі AI-клієнти. [Як указати їхні шляхи](clients.md).

@@ -81,6 +81,8 @@ pwsh -NoProfile -File .\blood\build.ps1 -Bootstrap -Release -Test -Package
 
 Графічна програма і локальний сервер написані на Blood. Для запуску CarteLink достатньо розпакованого EXE. Йому не потрібні Go, Rust, Node.js або WebView. Для частини способів входу потрібен окремий клієнт. Альфа-збірка не підписана сертифікатом видавця.
 
+[Ручна збірка Windows у GitHub Actions](.github/workflows/windows.yml) перевіряє офіційні клієнти, SDK, сайт і повторюваність архіву. [Умови запуску й повний перелік перевірок](blood/docs/verification.md#ручна-збірка-windows-у-github-actions).
+
 ## Збірка на Mac
 
 Для Apple Silicon є [інструкція з перевірки й пакування](blood/macos/README.md) і [ручна збірка в GitHub Actions](.github/workflows/macos.yml). Код портовано на системні компоненти macOS, зокрема Keychain і libcurl. З Windows перевірено компіляцію об’єктів Mach-O ARM64. Запуск застосунку, системні діалоги й інтеграцію з Keychain ще треба перевірити на Mac.

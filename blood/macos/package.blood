@@ -30,6 +30,6 @@ Package {
             "objc_autoreleasePoolPush", "open", "poll", "recv", "send", "setString:forType:", "setsockopt",
             "shutdown", "socket", "strnlen", "time", "umask", "usleep"
         ]
-        macos: Link { frameworks: ["CoreFoundation", "Foundation", "Security", "AppKit"], libs: ["curl"] }
+        macos: Link { frameworks: ["CoreFoundation", "Foundation", "Security", "AppKit"], libs: ["curl", "objc"] }
     }
 }

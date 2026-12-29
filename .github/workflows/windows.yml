@@ -1,0 +1,64 @@
+name: Build CarteLink for Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Windows Server image
+        type: choice
+        default: windows-2025
+        options:
+          - windows-2025
+          - windows-2022
+      local_model:
+        description: Also run Codex CLI and OpenCode with the isolated Qwen3 CPU model
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows x64 · build, test and package
+    runs-on: ${{ inputs.runner == 'windows-2022' && 'windows-2022' || 'windows-2025' }}
+    timeout-minutes: 60
+    env:
+      BLOOD_JOBS: '2'
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Node for isolated tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build, test native screens, run pinned clients and verify the site
+        shell: pwsh
+        env:
+          CHECK_MODEL: ${{ inputs.local_model }}
+        run: |
+          $params = @{ Bootstrap = $true; PinnedClients = $true; Sdk = $true; Screens = $true; Site = $true }
+          $params.LocalModel = $env:CHECK_MODEL -eq 'true'
+          & ./blood/test/run.ps1 @params
+      - name: Rebuild from a clean Git export and compare all files
+        shell: pwsh
+        run: ./blood/test/reproduce.ps1
+      - name: Verify the Apple Silicon objects without linking
+        shell: pwsh
+        run: ./blood/macos/cross.ps1 -Offline
+      - name: Store binaries, portable ZIP and checksums from this run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CarteLink-${{ inputs.runner }}-x64-${{ github.sha }}
+          path: |
+            target/blood/Release/CarteLink.exe
+            target/blood/Release/CarteLink-CLI.exe
+            target/blood/Release/CarteLink-Windows-x64.zip
+            target/blood/Release/SHA256SUMS.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
