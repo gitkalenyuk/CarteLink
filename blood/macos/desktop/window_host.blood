@@ -1,0 +1,13 @@
+namespace cartelink
+
+// AppKit already manages backing scale and the native document window.
+priv fn desk_native_window(mut s: Desk, mut view: DeskViewport, mode: ui.SurfaceMode) -> ui.Window
+    needs { std.sys.Process, std.sys.Fs, Platform, ui.WindowHost } {
+    let win = ui.Window.open(view.width, view.height, "CarteLink", if s.state.dark { .Dark } else { .Light }, mode)
+    if win.is_open() { s.art = desk_assets(mut win) }
+    win
+}
+
+priv fn desk_adjust_display(mut _win: ui.Window, mut _view: DeskViewport) -> bool needs { Platform, ui.WindowHost } {
+    false
+}

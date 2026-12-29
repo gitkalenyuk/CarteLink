@@ -54,6 +54,18 @@ priv fn desk_reveal_focus(mut scene: ui.Scene<DeskMsg>, mut s: Desk, id: ui.Id, 
     if focus.is_none() || (!up && !down) { return false }
     let .Some(box) = scene.rect_of(focus) else { return false }
     let .Some(view) = scene.rect_of(id) else { return false }
+    // When Tab wraps from the footer to a header action, make the
+    // beginning of a scrolled page available to keyboard traversal again.
+    if up && box.y + box.h <= view.y {
+        if scene.rect_of(ui.Id.root().child("app").child("top")) is .Some(header) {
+            if box.y < header.y + header.h {
+                scene.input_with(mut s, .Wheel {
+                    x: view.x + 1.0, y: view.y + view.h * 0.5, dy: -scene.scroll_of(id)
+                }, desk_draw, desk_on)
+                return true
+            }
+        }
+    }
     if box.x >= view.x + view.w || box.x + box.w <= view.x ||
        box.y >= view.y + view.h || box.y + box.h <= view.y { return false }
     let margin = desk_min(72.0, desk_max(0.0, (view.h - box.h) * 0.4))
@@ -61,13 +73,38 @@ priv fn desk_reveal_focus(mut scene: ui.Scene<DeskMsg>, mut s: Desk, id: ui.Id, 
     let below = box.y + box.h - view.y - view.h + margin
     let dy = if up && above < -1.0 { above } else if down && below > 1.0 { below } else { return false }
     scene.input_with(mut s, .Wheel {
-        x: view.x + view.w * 0.5, y: view.y + view.h * 0.5, dy
+        x: view.x + 1.0, y: view.y + view.h * 0.5, dy
     }, desk_draw, desk_on)
     true
 }
 
+// A short work area may clip the nested list as well as its rows. Let
+// Page Down reveal it first and Page Up bring the search controls back.
+// The second result keeps the up arrow available at the start of the list.
+priv fn desk_scroll_target(scene: ui.Scene<DeskMsg>, s: Desk) -> (ui.Id, bool) {
+    let list = desk_scroller(s)
+    let nested = (s.page == .Providers && !s.via_browser) || s.page == .Models || s.page == .KeyModels
+    if !nested { return (list, false) }
+    let outer = ui.Id.root().child("app").child("split").child("flow-${s.page}")
+    let top = scene.scroll_of(outer)
+    let end = if scene.scroll_range_of(outer) is .Some(range) { range.most } else { 0.0 }
+    if top + 1.0 < end { return (outer, false) }
+    if top <= 1.0 { return (list, false) }
+    if s.page_scroll is .Some(forward) {
+        if !forward && scene.scroll_of(list) <= 1.0 { return (outer, false) }
+    } else if scene.focus_visible() && scene.focused() != s.last_focus {
+        if scene.rect_of(scene.focused()) is .Some(item) {
+            if scene.rect_of(list) is .Some(view) {
+                if item.y + item.h <= view.y { return (outer, false) }
+            }
+        }
+    }
+    (list, true)
+}
+
 priv fn desk_scroll_controls(mut scene: ui.Scene<DeskMsg>, mut s: Desk) -> bool {
-    let id = desk_scroller(s)
+    // x + 1 stays in the parent's padding when the list is nested.
+    let (id, parent_up) = desk_scroll_target(scene, s)
     let offset = scene.scroll_of(id)
     let extent = if scene.scroll_range_of(id) is .Some(range) { range.most } else { 0.0 }
     let up = offset > 1.0 && extent > 1.0
@@ -78,15 +115,16 @@ priv fn desk_scroll_controls(mut scene: ui.Scene<DeskMsg>, mut s: Desk) -> bool 
             if scene.rect_of(id) is .Some(r) {
                 let dy = desk_max(40.0, r.h - 55.0)
                 scene.input_with(mut s, .Wheel {
-                    x: r.x + r.w * 0.5, y: r.y + r.h * 0.5, dy: if forward { dy } else { -dy }
+                    x: r.x + 1.0, y: r.y + r.h * 0.5, dy: if forward { dy } else { -dy }
                 }, desk_draw, desk_on)
                 return true
             }
         }
     }
     if request is .None && desk_reveal_focus(mut scene, mut s, id, up, down) { return true }
-    if up == s.can_scroll_up && down == s.can_scroll_down { return false }
-    s.can_scroll_up = up
+    let can_up = up || parent_up
+    if can_up == s.can_scroll_up && down == s.can_scroll_down { return false }
+    s.can_scroll_up = can_up
     s.can_scroll_down = down
     scene.invalidate()
     true
@@ -141,22 +179,29 @@ priv fn desk_notify(mut window: ui.Window, s: Desk, cmd: str, dark: bool, previo
     }
 }
 
+@derive(Copy)
+struct DeskViewport {
+    width: f32 = 1032.0
+    height: f32 = 626.0
+    work_w: f32 = 0.0
+    work_h: f32 = 0.0
+    dpi: f32 = 0.0
+}
+
 pub fn desktop_main() -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost, std.tasks.Tasks } {
     // Paint the window before probing installations or waiting on the vault.
     // The first worker result selects the wizard, home or an active sign-in.
     let s = Desk { job: DeskJob { cmd: "open-profile" },
         state: UiState { dark: platform_dark(), reduced_motion: platform_reduce_motion() } }
-    let width = 1032.0f32
-    let height = 626.0f32
+    let view = DeskViewport {}
     let mode = ui.SurfaceMode.Standard { min_w_pt: 738.0, min_h_pt: 488.0 }
-    let surface = ui.Window.open(width, height, "CarteLink", if s.state.dark { .Dark } else { .Light }, mode)
+    let surface = desk_native_window(mut s, mut view, mode)
     if !surface.is_open() { return 2 }
     defer surface.close()
     let presence = tray_window_opened(mode)
-    let art = desk_assets(mut surface)
+    let art = s.art
     defer desk_release(mut surface, art)
-    s.art = art
     let requests = std.sync.Channel.new<DeskRequest>(1)
     let results = std.sync.Channel.new<DeskDelivery>(1)
     defer std.sync.Channel.release(move requests)
@@ -164,11 +209,11 @@ pub fn desktop_main() -> u8
     // Keep ownership of the window on this thread. On a constrained single-slot
     // runtime, use the direct backend instead of starving a waiting worker.
     if std.tasks.Tasks.width() < 2 {
-        desk_pump(mut surface, mut s, mut presence, requests, results, false, width, height)
+        desk_pump(mut surface, mut s, mut presence, requests, results, false, view)
     } else {
         scope {
             let worker = fork { desk_worker(requests, results) }
-            desk_pump(mut surface, mut s, mut presence, requests, results, true, width, height)
+            desk_pump(mut surface, mut s, mut presence, requests, results, true, view)
             std.sync.Channel.close(requests)
             std.tasks.Task.join_ok(move worker)
             // Closing the window during Connect still has to hand the live
@@ -185,9 +230,10 @@ pub fn desktop_main() -> u8
 
 priv fn desk_pump(mut surface: ui.Window, mut s: Desk, mut presence: DeskPresence,
     requests: std.sync.Channel<DeskRequest>, results: std.sync.Channel<DeskDelivery>,
-    parallel: bool, width: f32, height: f32)
+    parallel: bool, initial: DeskViewport)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost } {
-    let scene = ui.Scene.new<DeskMsg>(width, height)
+    let view = initial
+    let scene = ui.Scene.new<DeskMsg>(view.width, view.height)
     let instant = s.state.reduced_motion
     if instant { scene.prefer(.Instant) }
     let zero = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
@@ -263,6 +309,11 @@ priv fn desk_pump(mut surface: ui.Window, mut s: Desk, mut presence: DeskPresenc
         let batch = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
         if !surface.poll_inputs_with(wait, mut batch, mut scene, mut s, ui.OutlineText {}, desk_draw, desk_on) {
             break
+        }
+        // Programmatic resizing does not always produce another EV_RESIZE.
+        if desk_adjust_display(mut surface, mut view) {
+            scene.input_with(mut s, .Resize { width: view.width, height: view.height }, desk_draw, desk_on)
+            scene.invalidate()
         }
     }
 }

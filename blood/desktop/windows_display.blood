@@ -1,0 +1,139 @@
+namespace cartelink
+
+// Windows reports the work area in monitor points. Blood multiplies these
+// by the monitor's DPI and any extra UI scale when sizing the client area.
+@derive(Copy)
+struct DeskDisplay {
+    width: f32
+    height: f32
+    zoom: u64
+}
+
+priv fn desk_display_plan(work_w: f32, work_h: f32, dpi: f32, frame_w: f32, frame_h: f32) -> DeskDisplay {
+    // Leave two physical pixels for rounding across fractional DPI levels.
+    let width = desk_max(10.0, work_w - (frame_w + 2.0) / dpi)
+    let height = desk_max(10.0, work_h - (frame_h + 2.0) / dpi)
+    // Keep Windows text scaling intact on ordinary screens. Below 738×356
+    // use only enough of Blood's supported 75–100% range to retain controls.
+    // Never make text smaller than its size at 96 DPI.
+    let fit = std.f32.floor(1000.0 * desk_min(width / 738.0, height / 356.0))
+    let lower = desk_max(750.0, std.f32.ceil(1000.0 / dpi))
+    DeskDisplay { width, height, zoom: desk_min(1000.0, desk_max(lower, fit)).to_u64() }
+}
+
+priv fn desk_display_frame(dpi: f32) -> (f32, f32) needs { Platform } {
+    let rect: [i32; 4] = [0, 0, 0, 0]
+    // Standard uses WS_OVERLAPPEDWINDOW and no attached menu in pkg/ui.
+    if Platform.frame_for_dpi(mut rect, 0x00cf0000, 0, 0, std.f32.round(dpi * 96.0).to_u32()) != 0 {
+        return ((rect[2] - rect[0]).to_f32(), (rect[3] - rect[1]).to_f32())
+    }
+    (24.0 * dpi, 52.0 * dpi)
+}
+
+priv fn desk_client_points(pixels: u32, fallback: f32, scale: f32) -> f32 {
+    if pixels == 0 { fallback } else { std.f32.round(pixels.to_f32() / scale) }
+}
+
+priv fn desk_adjust_display(mut win: ui.Window, mut view: DeskViewport) -> bool needs { Platform, ui.WindowHost } {
+    let .Some(display) = win.window_display() else { return false }
+    let work = display.visible_rect()
+    let dpi = display.scale
+    if !(dpi >= 0.5 && dpi <= 10.0 && work.w > 0.0 && work.h > 0.0) { return false }
+    if view.dpi == dpi && view.work_w == work.w && view.work_h == work.h { return false }
+    let first = view.dpi == 0.0
+    let (frame_w, frame_h) = desk_display_frame(dpi)
+    let fit = desk_display_plan(work.w, work.h, dpi, frame_w, frame_h)
+    // Drop the previous display's constraints before asking the SDK to fit
+    // the outer frame. set_min_size alone can grow it past the work area.
+    if !first { let _ = win.set_min_size(0.0, 0.0) }
+    let before = win.pixel_size()
+    let prior = win.ui_scale()
+    if std.f32.round(prior * 1000.0).to_u64() != fit.zoom { let _ = win.set_ui_scale(fit.zoom) }
+    let zoom = win.ui_scale()
+    let width = std.f32.floor(fit.width / zoom)
+    let height = std.f32.floor(fit.height / zoom)
+    let min_w = desk_min(738.0, width)
+    let min_h = desk_min(488.0, height)
+    let old_w = desk_client_points(before.w, view.width, dpi * zoom)
+    let old_h = desk_client_points(before.h, view.height, dpi * zoom)
+    let w = desk_min(width, desk_max(min_w, if first { view.width } else { old_w }))
+    let h = desk_min(height, desk_max(min_h, if first { view.height } else { old_h }))
+    // A maximized client spans the work area's full width. Its nonclient
+    // borders sit outside that area, unlike a restored window.
+    let full = !first && old_w * zoom >= work.w - 2.0 && old_w * zoom <= work.w + 2.0 &&
+        old_h * zoom >= fit.height && old_h * zoom <= work.h + 2.0
+    if prior != zoom || (!full && (old_w != w || old_h != h)) {
+        win.set_logical_size(w.to_u32(), h.to_u32())
+    }
+    let _ = win.set_min_size(min_w, min_h)
+    // The host can clamp a requested size again, for instance on RDP.
+    let pixels = win.pixel_size()
+    view = DeskViewport {
+        width: desk_client_points(pixels.w, w, dpi * zoom),
+        height: desk_client_points(pixels.h, h, dpi * zoom),
+        work_w: work.w, work_h: work.h, dpi
+    }
+    true
+}
+
+priv fn desk_window_attempt(dark: bool, software: bool) -> ui.Window needs { Platform, ui.WindowHost } {
+    let view = DeskViewport {}
+    let mode = ui.SurfaceMode.Standard { start_hidden: true }
+    if !software { return ui.Window.open(view.width, view.height, "CarteLink", if dark { .Dark } else { .Light }, mode) }
+    // Read by GetEnvironmentVariableW in Blood 0.0.26's shell_win.c at
+    // open time. Restore the exact process-local value before any worker
+    // or child can start, including when WARP initialization fails.
+    let key = std.sys.utf8_to_utf16_nul("BLOOD_UI_PREFER_WARP")
+    let prior = Vec.filled<u16>(32768, 0)
+    let n = Platform.env_read(key.view_of(), mut prior.view_of_mut(), 32768)
+    let missing = n == 0 && Platform.last_error() == 203
+    let one = std.sys.utf8_to_utf16_nul("1")
+    if n >= 32768 || Platform.env_write(key.view_of(), .Some(one.view_of())) == 0 {
+        return ui.Window.headless(if dark { .Dark } else { .Light })
+    }
+    let win = ui.Window.open(view.width, view.height, "CarteLink", if dark { .Dark } else { .Light }, mode)
+    let saved: Option<[u16]> = if missing { .None } else { .Some(prior.view_of()) }
+    if Platform.env_write(key.view_of(), saved) == 0 && win.is_open() { win.close() }
+    win
+}
+
+priv fn desk_show_window(mut win: ui.Window, mut s: Desk, mut view: DeskViewport) -> bool
+    needs { std.sys.Process, std.sys.Fs, Platform, ui.WindowHost } {
+    if !win.is_open() { return false }
+    view = DeskViewport {}
+    let _ = desk_adjust_display(mut win, mut view)
+    s.art = desk_assets(mut win)
+    // The SDK can acquire a D3D12 device but still fail the first submit.
+    // Draw the real startup page before revealing anything or reading data.
+    let scene = ui.Scene.new<DeskMsg>(view.width, view.height)
+    scene.prefer(.Instant)
+    let frame = scene.step_host_with(s, mut win, desk_draw)
+    if win.present(mut scene, frame, false) == 0 {
+        desk_release(mut win, s.art)
+        s.art = DeskArt {}
+        win.close()
+        return false
+    }
+    win.set_visible(true)
+    true
+}
+
+priv fn desk_native_window(mut s: Desk, mut view: DeskViewport, mode: ui.SurfaceMode) -> ui.Window
+    needs { std.sys.Process, std.sys.Fs, Platform, ui.WindowHost } {
+    if mode is .Headless {
+        return ui.Window.open(view.width, view.height, "CarteLink", if s.state.dark { .Dark } else { .Light }, mode)
+    }
+    let win = desk_window_attempt(s.state.dark, false)
+    if desk_show_window(mut win, mut s, mut view) { return move win }
+    let software = desk_window_attempt(s.state.dark, true)
+    if !desk_show_window(mut software, mut s, mut view) {
+        let title = std.sys.utf8_to_utf16_nul("CarteLink")
+        let note = "Не вдалося відкрити вікно CarteLink.\n\n"
+        note.push("Для роботи потрібні Windows 10 версії 1803 або новіша і Direct3D 12 з відеодрайвером або програмним адаптером WARP. ")
+        note.push("Оновіть Windows і драйвер відеоадаптера. За віддаленого підключення спробуйте відкрити програму безпосередньо на комп’ютері.\n\n")
+        note.push("Для локальної діагностики відкрийте PowerShell у папці програми та виконайте команду\n.\\CarteLink-CLI.exe doctor")
+        let message = std.sys.utf8_to_utf16_nul(note)
+        let _ = Platform.display_error(0, message.view_of(), title.view_of(), 0x10)
+    }
+    software
+}
