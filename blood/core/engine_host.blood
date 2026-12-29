@@ -22,6 +22,22 @@ priv struct AppReservation {
     refresh: str = ""
 }
 
+priv fn refresh_due(a: Identity, now: u64) -> bool {
+    if a.oauth_kind == "vertex-service" && (a.token.is_empty() || a.expires == 0) { return true }
+    return (a.kind == "codex" || !a.oauth_kind.is_empty()) && a.expires != 0 && (a.expires <= now || a.expires - now <= 90)
+}
+
+priv fn same_refresh_input(old: Identity, live: Identity) -> bool {
+    // A brand new service account and a just-rotated one may both have empty
+    // bearer tokens. Check the credentials and generation, not only the token.
+    // For one-use user refresh tokens, a model edit can safely reuse the grant.
+    if old.oauth_kind == "vertex-service" && old.revision != live.revision { return false }
+    old.id == live.id && old.base == live.base && old.kind == live.kind && old.token == live.token &&
+        old.account_id == live.account_id && old.oauth_kind == live.oauth_kind &&
+        old.oauth_client == live.oauth_client && old.oauth_secret == live.oauth_secret &&
+        old.oauth_refresh == live.oauth_refresh && old.managed_auth == live.managed_auth
+}
+
 priv fn try_reserve(want: str, excluded: Vec<str>, grant: str) -> AppReservation needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return AppReservation { route: EngineRoute { error: "Profile busy." } } }
@@ -36,7 +52,7 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str) -> AppReservation
         return AppReservation { route: EngineRoute { error: "No available account for this model. Check accounts and limits in CarteLink." } }
     }
     let account = read.config.accounts[i]
-    if (account.kind == "codex" || !account.oauth_kind.is_empty()) && account.expires != 0 && account.expires <= now + 90 {
+    if refresh_due(account, now) {
         return AppReservation { refresh: account.id.clone() }
     }
     let route = reserve_for(mut read.config, i, now, !grant.is_empty())
@@ -46,12 +62,12 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str) -> AppReservation
     AppReservation { route }
 }
 
-priv fn current_identity(id: str) -> Identity needs { Platform, std.sys.Fs, std.sys.Random } {
+priv fn current_identity(id: str, gateway: bool) -> Identity needs { Platform, std.sys.Fs, std.sys.Random } {
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return Identity {} }
     defer platform_unlock(lock)
     let read = read_profile(false)
-    if !read.error.is_empty() || !read.config.active { return Identity {} }
+    if !read.error.is_empty() || (gateway && !read.config.active) { return Identity {} }
     let i = account_index(read.config, id)
     if i == read.config.accounts.len() { return Identity {} }
     read.config.accounts[i].clone()
@@ -59,14 +75,18 @@ priv fn current_identity(id: str) -> Identity needs { Platform, std.sys.Fs, std.
 
 // Refreshes serialize per identity, never across providers. Re-read inside
 // the lock and compare the old token before publishing a rotated one.
-priv fn app_refresh_once(id: str) -> bool needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+priv fn app_refresh_once(id: str, gateway: bool) -> bool needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let gate = platform_lock("renew.$id", 53000)
     if gate == 0 { return false }
     defer platform_unlock(gate)
-    let current = current_identity(id)
+    let current = current_identity(id, gateway)
     if current.id.is_empty() || !current.enabled || current.cooldown_until > app_now() { return false }
-    if current.expires == 0 || current.expires > app_now() + 90 { return true }
-    let renewed = if current.kind == "codex" { codex_refresh(current) } else { identity_refresh(current) }
+    if !refresh_due(current, app_now()) { return true }
+    let renewed = if current.kind == "codex" {
+        codex_refresh(current)
+    } else if current.oauth_kind == "vertex-service" {
+        service_refresh(current)
+    } else { identity_refresh(current) }
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return false }
     defer platform_unlock(lock)
@@ -74,8 +94,9 @@ priv fn app_refresh_once(id: str) -> bool needs { Platform, GatewayWin, std.sys.
     if !read.error.is_empty() { return false }
     let i = account_index(read.config, id)
     if i == read.config.accounts.len() { return false }
-    if read.config.accounts[i].token != current.token { return true }
-    if renewed.token.is_empty() || (renewed.expires != 0 && renewed.expires <= app_now() + 90) {
+    if !same_refresh_input(current, read.config.accounts[i]) { return gateway }
+    if renewed.token.is_empty() || refresh_due(renewed, app_now()) {
+        if !gateway || !read.config.active || !read.config.accounts[i].enabled { return false }
         let _ = record_route(mut read.config, id, 401, 90, app_now())
         let _ = save_profile(read.config)
         return false
@@ -99,7 +120,7 @@ pub fn engine_route_for(want: str, exclude: Vec<str>, grant: str) -> EngineRoute
     for _pass in 0..128 {
         let chosen = try_reserve(want, skipped, grant)
         if chosen.refresh.is_empty() { return chosen.route }
-        if !app_refresh_once(chosen.refresh) { skipped.push(chosen.refresh.clone()) }
+        if !app_refresh_once(chosen.refresh, true) { skipped.push(chosen.refresh.clone()) }
     }
     EngineRoute { error: "Sign in again in CarteLink." }
 }
@@ -116,13 +137,37 @@ pub fn engine_result(id: str, status: u64, retry_after: u64, revision: u64) -> b
     if i >= read.config.accounts.len() || read.config.accounts[i].revision != revision { return false }
     let delay = retry_after
     if status == 401 && i < read.config.accounts.len() &&
-       (read.config.accounts[i].kind == "codex" || !read.config.accounts[i].oauth_refresh.is_empty()) {
+       (read.config.accounts[i].kind == "codex" || read.config.accounts[i].oauth_kind == "vertex-service" ||
+        !read.config.accounts[i].oauth_refresh.is_empty()) {
         read.config.accounts[i].expires = now
         if delay == 0 { delay = 15 }
     }
     let should_retry = record_route(mut read.config, id, status, delay, now)
     if !save_profile(read.config) { return false }
     read.config.active && should_retry
+}
+
+test "renewals exclude stale Vertex callbacks while allowing a concurrent user model change" {
+    let a = Identity { id: "one", kind: "compat", oauth_kind: "vertex-service", oauth_secret: "one", expires: 1 }
+    assert refresh_due(a, 1000)
+    let b = a.clone()
+    assert same_refresh_input(a, b)
+    b.oauth_secret = "two"
+    assert !same_refresh_input(a, b)
+    b.oauth_secret = "one"
+    b.revision += 1
+    assert !same_refresh_input(a, b)
+    b.token = "valid"
+    b.expires = 1091
+    assert !refresh_due(b, 1000) && refresh_due(b, 1001) && refresh_due(b, 2000)
+    b.oauth_kind = "huggingface"
+    let c = b.clone()
+    c.revision += 1
+    c.model = "another"
+    assert same_refresh_input(b, c)
+    c.oauth_refresh = "other"
+    assert !same_refresh_input(b, c)
+    assert !refresh_due(Identity { kind: "compat" }, 1000)
 }
 
 priv fn engine_live(generation: str) -> bool needs { Platform } {

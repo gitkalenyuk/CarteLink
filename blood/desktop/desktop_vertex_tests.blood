@@ -1,0 +1,204 @@
+namespace cartelink
+
+// All paths, projects and approvals here are synthetic. These tests exercise
+// the native view and messages only, never a dialog, file read or API call.
+priv fn desk_vertex_sample() -> Identity {
+    let project = "cartelink-demo-cloud-123456789"
+    let info = identity_source(PendingLogin { kind: "vertex", oauth_project: project.clone() })
+    Identity { oauth_project: project, base: info.base.clone() }
+}
+
+priv fn desk_vertex_fixture() -> UiState {
+    let state = desk_test_connected()
+    let demo = desk_vertex_sample()
+    state.accounts[1].kind = "compat"
+    state.accounts[1].preset = "vertex"
+    state.accounts[1].base = demo.base.clone()
+    state.accounts[1].oauth_kind = "vertex-service"
+    state.accounts[1].enabled = false
+    state.accounts[1].grant = true
+    move state
+}
+
+priv fn desk_vertex_test_review(mut s: Desk, revision: str) {
+    let result = vertex_preview_reply(desk_vertex_sample(), revision, s.vertex.target)
+    result.snapshot = s.state.clone()
+    s.job = DeskJob {}
+    desk_reply(mut s, "vertex-preview", move result)
+}
+
+test "desktop provider search routes Vertex JSON to consent without a generic API key form" {
+    let s = Desk { state: desk_test_state(), page: .Providers }
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let list = desk_test_body(.Providers).child("providers")
+    for query in ["Vertex AI", "JSON", "Google Cloud", "Сервісний акаунт"] {
+        desk_update(mut s, .Search(query.clone()))
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        assert scene.rect_of(list.child("custom")) is .None
+        assert desk_test_click(mut scene, mut s, list.child("vertex-account"))
+        assert s.page == .Authorization && s.preset == "vertex" && s.job.cmd == ""
+        desk_update(mut s, .Back)
+        assert s.page == .Providers && s.search == query
+    }
+    desk_update(mut s, .Search("https://vertex.example.invalid/v1"))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(list.child("vertex-account")) is .None
+    assert scene.rect_of(list.child("custom")) is .Some(_)
+}
+
+test "desktop compact Vertex service JSON is reviewed locally and enabled only on explicit approval" {
+    let s = Desk { state: desk_test_state(), page: .Providers, via_browser: true }
+    desk_update(mut s, .Go(.VertexFile))
+    assert s.page == .Providers && s.job.cmd == ""
+    desk_update(mut s, .Authorization("vertex"))
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let option = desk_test_body(.Authorization).child("more").child("json")
+    assert desk_test_tab_enter(mut scene, mut s, option)
+    assert s.page == .VertexFile && s.job.cmd == "" && !s.renew
+    desk_update(mut s, .Run("identity"))
+    desk_update(mut s, .Run("vertex-preview"))
+    desk_update(mut s, .Run("vertex-add"))
+    desk_update(mut s, .Go(.VertexReview))
+    assert s.page == .VertexFile && s.job.cmd == ""
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let pick = desk_test_body(.VertexFile).child("actions").child("choose")
+    assert desk_test_tab_enter(mut scene, mut s, pick)
+    assert s.job.cmd == "pick-vertex" && s.job.args.is_empty()
+    s.job = DeskJob {}
+    desk_vertex_select(mut s, "")
+    assert s.job.cmd == "" && s.vertex.path == ""
+    for bad in ["key.json", "C:\\..\\key.json", "C:\\*.json", "C:\\key.json:copy.json", "C:\\key.yml",
+                "\\\\server\\private.json", "D:\\.config\\gcloud\\example.json", "C:\\.codex\\auth.json"] {
+        desk_vertex_select(mut s, bad)
+        assert s.job.cmd == "" && s.vertex.path == "" && s.problem
+    }
+    let path = "D:\\Тест\\credentials.JSON"
+    desk_vertex_select(mut s, path)
+    assert s.job.cmd == "vertex-preview" && s.job.args.len() == 1 && s.job.args[0] == path
+    assert s.key == "" && s.import_path == "" && s.vertex.revision == ""
+    desk_vertex_test_review(mut s, "review-one")
+    assert s.page == .VertexReview && s.job.cmd == "" && desk_vertex_ready(s)
+    assert !s.vertex.detail.contains(path) && !s.vertex.detail.contains("@")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let actions = desk_test_body(.VertexReview).child("actions")
+    assert desk_test_tab_enter(mut scene, mut s, actions.child("cancel"))
+    assert s.page == .VertexFile && s.job.cmd == "" && s.vertex.path == "" && s.vertex.revision == ""
+    assert s.vertex.detail == ""
+    desk_update(mut s, .Run("vertex-add"))
+    assert s.job.cmd == ""
+    desk_vertex_select(mut s, path)
+    desk_vertex_test_review(mut s, "review-two")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, actions.child("apply"))
+    assert s.job.cmd == "vertex-add" && s.job.args.len() == 2 && s.job.args[0] == path && s.job.args[1] == "review-two"
+    s.job = DeskJob {}
+    let saved = desk_vertex_fixture()
+    saved.accounts[1].enabled = true
+    desk_reply(mut s, "vertex-add", UiReply { ok: true, snapshot: move saved })
+    assert s.page == .Accounts && s.state.accounts[1].enabled
+    assert s.vertex.path == "" && s.vertex.revision == "" && s.vertex.detail == "" && s.job.cmd == ""
+    desk_update(mut s, .Run("vertex-add"))
+    assert s.job.cmd == ""
+}
+
+test "desktop Vertex service key replacement stays bound to its disabled account across rotation" {
+    let s = Desk { state: desk_vertex_fixture(), page: .Accounts }
+    desk_update(mut s, .Account("two"))
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let renew = desk_scroller(s).child("maintenance").child("renew")
+    assert desk_test_tab_enter(mut scene, mut s, renew)
+    assert s.page == .VertexFile && s.job.cmd == "" && s.vertex.target == "two" && s.renew
+    desk_update(mut s, .Run("identity"))
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd == ""
+    let path = "C:\\Demo\\example.json"
+    desk_vertex_select(mut s, path)
+    assert s.job.cmd == "vertex-preview" && s.job.args.len() == 2 && s.job.args[1] == "two"
+    desk_vertex_test_review(mut s, "replace-review")
+    assert s.page == .VertexReview && s.job.cmd == ""
+    let snapshot = s.state.clone()
+    snapshot.accounts[0].active = false
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move snapshot })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_click(mut scene, mut s, desk_test_body(.VertexReview).child("actions").child("apply"))
+    assert s.job.cmd == "vertex-add" && s.job.args.len() == 3 && s.job.args[0] == path
+    assert s.job.args[1] == "replace-review" && s.job.args[2] == "two"
+    let saved = s.state.clone()
+    s.job = DeskJob {}
+    desk_reply(mut s, "vertex-add", UiReply { ok: true, snapshot: move saved })
+    assert s.page == .Account && s.account == "two" && s.job.cmd == "" && !s.renew
+    assert s.vertex.target == "" && s.vertex.path == "" && s.vertex.revision == "" && s.vertex.detail == ""
+    assert !s.state.accounts[1].enabled && s.state.accounts[1].grant && s.state.accounts[1].name == "Офіс"
+}
+
+test "desktop Vertex review blocks a changed target, stale revision, wrong endpoint or unsafe metadata" {
+    let s = Desk { state: desk_vertex_fixture(), page: .Accounts }
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Renew)
+    let path = "C:\\Demo\\example.json"
+    for bad in ["", "person@example.invalid", "-----BEGIN PRIVATE KEY-----", "private_key", "{\"client_email\":\"sample\"}"] {
+        desk_vertex_select(mut s, path)
+        let result = vertex_preview_reply(desk_vertex_sample(), "review", "two")
+        result.snapshot = s.state.clone()
+        result.detail.push("\n")
+        result.detail.push(bad)
+        result.message = bad.clone()
+        s.job = DeskJob {}
+        desk_reply(mut s, "vertex-preview", move result)
+        assert s.page == .VertexFile && s.problem && s.vertex.path == "" && s.vertex.detail == ""
+        if !bad.is_empty() { assert !s.notice.contains(bad) }
+    }
+    assert !desk_vertex_summary_ok("Vertex AI · sample-project\nhttps://example.invalid/\nGoogle Cloud · доступ cloud-platform")
+    desk_vertex_select(mut s, path)
+    desk_vertex_test_review(mut s, "")
+    assert s.page == .VertexFile && s.vertex.path == "" && s.problem
+    desk_vertex_select(mut s, path)
+    desk_vertex_test_review(mut s, "review")
+    assert s.page == .VertexReview
+    s.account = "one"
+    desk_update(mut s, .Run("vertex-add"))
+    assert s.job.cmd == ""
+    s.account = "two"
+    s.state.accounts[1].oauth_kind = "vertex"
+    desk_update(mut s, .Run("vertex-add"))
+    assert s.job.cmd == ""
+    s.state.accounts[1].oauth_kind = "vertex-service"
+    s.state.accounts[1].base = "https://example.invalid/"
+    desk_update(mut s, .Run("vertex-add"))
+    assert s.job.cmd == ""
+    s.state = desk_vertex_fixture()
+    desk_update(mut s, .Run("vertex-add"))
+    assert s.job.cmd == "vertex-add"
+    s.job = DeskJob {}
+    desk_reply(mut s, "vertex-add", UiReply { message: "private_key: sample", snapshot: desk_vertex_fixture() })
+    assert s.page == .VertexFile && s.problem && !s.notice.contains("sample")
+    assert s.vertex.revision == "" && s.vertex.path == "" && s.vertex.detail == ""
+    desk_update(mut s, .Run("vertex-add"))
+    assert s.job.cmd == ""
+    desk_vertex_select(mut s, path)
+    desk_vertex_test_review(mut s, "fresh")
+    let changed = s.state.clone()
+    changed.accounts[1].base = "https://example.invalid/"
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .VertexFile && s.vertex.revision == "" && s.vertex.path == "" && s.problem
+    s.state = desk_vertex_fixture()
+    desk_vertex_select(mut s, path)
+    desk_vertex_test_review(mut s, "last")
+    desk_reply(mut s, "state", UiReply { message: "Профіль зайнятий." })
+    assert s.sync_failed && s.page == .VertexFile && s.vertex.revision == "" && s.vertex.path == ""
+    desk_update(mut s, .Home)
+    assert s.vertex.target == "" && s.vertex.detail == "" && s.job.cmd == ""
+}

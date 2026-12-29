@@ -95,6 +95,7 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
     let online = desk_verified(s.state)
     let status = if online { "Модель відповіла" } else if local && issue { "Останній запит не вдався" }
                  else if local { "Підключено локально" } else if s.state.starting { "Запуск" }
+                 else if s.state.stopping { "Зупинка" }
                  else if s.state.error != "" { "Потрібна увага" }
                  else if !linked { "Без підключення" }
                  else if active is .None { "Немає активних акаунтів" } else { "Сервер зупинено" }
@@ -103,6 +104,7 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
     let title = if online { "Готово до роботи" } else if local && issue { "Перевірте акаунт" }
                 else if local && programs.contains(" і ") { "Програми підключено" }
                 else if local { "Програму підключено" } else if s.state.starting { "Запуск сервера" }
+                else if s.state.stopping { "Сервер зупиняється" }
                 else if s.state.error != "" { "Перевірте зв’язок" }
                 else if !linked { "Виберіть програму" }
                 else if active is .None { "Виберіть акаунт" } else { "Запустіть сервер" }
@@ -125,7 +127,7 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
         if s.state.accounts.is_empty() { desk_button(mut v, p, "add", "Додати акаунт", .Primary, .StartAdd) }
         else if desk_any_enabled(s.state) { desk_button(mut v, p, "pick", "Вибрати акаунт", .Primary, .Go(.PickAccount)) }
         else { desk_button(mut v, p, "enable", "Увімкнути акаунт", .Primary, .Go(.Accounts)) }
-    } else if !s.state.running && !s.state.starting {
+    } else if desk_stopped(s) {
         desk_button(mut v, p, "start", "Запустити сервер", .Primary, .Run("start"))
     } else if s.state.error != "" {
         desk_button(mut v, p, "inspect", "Відкрити сервер", .Normal, .Go(.Server))
@@ -326,6 +328,8 @@ fn desk_panel(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         .Providers => desk_providers(s, mut v, p, m)
         .Authorization => desk_authorization(s, mut v, p, m)
         .AuthFields => desk_auth_fields(s, mut v, p, m)
+        .VertexFile => desk_vertex_file(s, mut v, p, m)
+        .VertexReview => desk_vertex_review(s, mut v, p, m)
         .Key => desk_key(s, mut v, p, m)
         .Preview => desk_preview_page(s, mut v, p, m)
         .Changes => desk_changes(s, mut v, p, m)
@@ -334,6 +338,8 @@ fn desk_panel(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         .Change => desk_change(s, mut v, p, m)
         .PickAccount => desk_pick_account(s, mut v, p, m)
         .Revoke => desk_revoke(s, mut v, p, m)
+        .RotateKey => desk_rotate_key(s, mut v, p, m)
+        .KeyChanged => desk_key_changed(mut v, p, m)
         .Models => desk_models(s, mut v, p, m)
         .Import => desk_import_form(s, mut v, p, m)
         .ImportReview => desk_import_review(s, mut v, p, m)

@@ -30,7 +30,8 @@ fn desk_header(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
         v.space()
         if desk_settings_page(s.page) {
             desk_button(mut v, p, "close", "Готово", .Normal, .Home)
-        } else if s.page != .Waiting && s.page != .Key && s.page != .AuthFields && s.page != .Notice {
+        } else if s.page != .Waiting && s.page != .Key && s.page != .AuthFields && s.page != .Notice &&
+                  s.page != .VertexFile && s.page != .VertexReview {
             desk_top_action(mut v, p, "theme", .Screen, desk_theme_label(s.state.theme), .Go(.Theme))
             let style = v.style(ui.Style { bg: .Some(p.rule) })
             v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fixed(17.0), style })
@@ -42,10 +43,14 @@ fn desk_header(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
 fn desk_loading_label(cmd: str) -> str {
     if cmd == "connect" { "Зберігаю копію та перевіряю зв’язок…" }
     else if cmd == "pick-config" { "Виберіть файл налаштувань…" }
+    else if cmd == "pick-vertex" { "Виберіть JSON сервісного акаунта…" }
+    else if cmd == "vertex-preview" { "Перевіряю JSON на цьому комп’ютері…" }
+    else if cmd == "vertex-add" { "Зберігаю дані сервісного акаунта…" }
     else if cmd == "import-preview" { "Перевіряю попередні налаштування…" }
     else if cmd == "import" { "Зберігаю вимкнені акаунти…" }
     else if cmd == "discover" { "Запитую список моделей…" }
     else if cmd == "limits" { "Запитую ліміти ChatGPT…" }
+    else if cmd == "rotate-key" { "Замінюю спільний ключ…" }
     else if cmd == "grant-create" { "Створюю окремий ключ…" }
     else if cmd == "grant-revoke" { "Відкликаю окремий ключ…" }
     else if cmd == "grant-copy" || cmd == "copy-key" { "Копіюю локальний ключ…" }
@@ -60,6 +65,7 @@ fn desk_loading_label(cmd: str) -> str {
 
 fn desk_footer_text(s: Desk) -> str {
     if s.job.cmd != "" { return desk_loading_label(s.job.cmd) }
+    if s.state.stopping && !s.problem { return "Очікую на повну зупинку сервера…" }
     if s.notice != "" { return s.notice.clone() }
     if s.state.error != "" { return s.state.error.clone() }
     if s.state.signing_in { return "Очікую на вхід у браузері." }
@@ -77,7 +83,8 @@ fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let text = desk_footer_text(s)
     let discovery_failed = s.page == .Models && !s.state.discovering && !s.state.discovery_ok && !s.state.discovery_note.is_empty()
     let problem = s.problem || (s.notice == "" && (s.state.error != "" || discovery_failed))
-    let busy = s.job.cmd != "" || s.state.testing || s.state.starting || s.state.discovering || desk_limits_busy(s)
+    let busy = s.job.cmd != "" || s.state.testing || s.state.starting || s.state.stopping ||
+        s.state.discovering || desk_limits_busy(s)
     let color = if problem { p.danger } else if busy { p.link } else if s.notice != "" { p.good } else { p.muted }
     let interactive = s.page != .Waiting && (problem || s.notice.len() > 100)
     let tools = s.page == .Programs || desk_settings_page(s.page) || s.page == .Home
@@ -164,7 +171,8 @@ fn desk_draw(s: Desk, mut v: ui.View<DeskMsg>) {
     v.key(.Escape, ui.Mods {}, .Back)
     v.key(.PageDown, ui.Mods {}, .Scroll(true))
     v.key(.PageUp, ui.Mods {}, .Scroll(false))
-    if s.page != .Waiting && s.page != .AuthFields && s.page != .Key && s.page != .Notice && s.page != .HelpDetail {
+    if s.page != .Waiting && s.page != .AuthFields && s.page != .Key && s.page != .Notice && s.page != .HelpDetail &&
+       s.page != .VertexFile && s.page != .VertexReview {
         v.key(.F { n: 1 }, ui.Mods {}, .Go(.Help))
     }
     if desk_settings_page(s.page) || s.page == .Programs || s.page == .Home {

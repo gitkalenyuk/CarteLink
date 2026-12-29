@@ -28,7 +28,7 @@ priv struct MigrationPlan {
     error: str = ""
 }
 
-priv fn migration_path_ok(path: str) -> bool {
+priv fn client_import_path(path: str, selected_service: bool) -> bool {
     if path.is_empty() || path.len() > 4096 || !app_plain(path, true, false)
         || !std.path.is_abs_in(std.path.host_flavor(), path) { return false }
     let lower = std.text.replace(std.text.ascii_lower_str(path), "\\", "/")
@@ -43,11 +43,16 @@ priv fn migration_path_ok(path: str) -> bool {
         if lower.byte(i) == 58 && i != 1 { return false }
     }
     for name in ["/auths/", "/.codex/", "/.claude/", "/.gemini/", "/.qwen/",
-        "/.config/opencode/", "/auth.json", "/credentials.json", "/tokens.json"] {
+        "/.config/opencode/", "/auth.json", "/tokens.json", "/.config/gcloud/",
+        "/appdata/roaming/gcloud/", "/application_default_credentials.json"] {
         if lower.contains(name) { return false }
     }
+    if selected_service { return lower.ends_with(".json") }
+    if lower.contains("/credentials.json") { return false }
     lower.ends_with(".json") || lower.ends_with(".yaml") || lower.ends_with(".yml")
 }
+
+priv fn migration_path_ok(path: str) -> bool { client_import_path(path, false) }
 
 priv fn migration_file(path: str) -> str needs { std.sys.Fs } {
     if !migration_path_ok(path) { return "" }

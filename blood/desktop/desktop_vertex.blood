@@ -1,0 +1,188 @@
+namespace cartelink
+
+// Service JSON never enters a text field or the OAuth form. Keep this
+// short-lived approval separate from both app setup and the v3 import.
+struct DeskVertex {
+    target: str = ""
+    path: str = ""
+    revision: str = ""
+    detail: str = ""
+}
+
+priv fn desk_vertex_clear_file(mut s: Desk) {
+    s.vertex.path = ""
+    s.vertex.revision = ""
+    s.vertex.detail = ""
+}
+
+priv fn desk_vertex_target_ok(s: Desk) -> bool {
+    if s.sync_failed { return false }
+    if !s.renew { return s.preset == "vertex" && s.vertex.target.is_empty() }
+    if s.preset != "vertex-service" || s.vertex.target.is_empty() || s.vertex.target != s.account { return false }
+    let .Some(i) = desk_account_id(s.state, s.vertex.target) else { return false }
+    let a = s.state.accounts[i]
+    if !s.vertex.detail.is_empty() && !a.base.is_empty() && !s.vertex.detail.contains("\n${a.base}\n") { return false }
+    a.kind == "compat" && a.preset == "vertex" && a.oauth_kind == "vertex-service"
+}
+
+priv fn desk_vertex_begin(mut s: Desk) -> bool {
+    if s.renew {
+        if s.page != .Account || s.preset != "vertex-service" { return false }
+    } else if s.page != .Authorization || s.preset != "vertex" { return false }
+    s.vertex = DeskVertex { target: if s.renew { s.account.clone() } else { "" } }
+    if !desk_vertex_target_ok(s) {
+        s.vertex = DeskVertex {}
+        desk_alert(mut s, "Оновіть список акаунтів і повторіть спробу.", true)
+        return false
+    }
+    s.key = ""
+    s.oauth_client = ""
+    s.oauth_project = ""
+    true
+}
+
+// The only displayable project metadata is the fixed three-line summary.
+// In particular, never render the original JSON, email, path or private key.
+priv fn desk_vertex_summary_ok(detail: str) -> bool {
+    if detail.is_empty() || detail.len() > 512 { return false }
+    let lines = detail.split("\n")
+    let prefix = "Vertex AI · "
+    if lines.len() != 3 || !lines[0].starts_with(prefix) { return false }
+    let project = lines[0][prefix.len()..]
+    if !identity_project(project) { return false }
+    let source = identity_source(PendingLogin { kind: "vertex", oauth_project: project.clone() })
+    if source.base.is_empty() || lines[1] != source.base { return false }
+    let safe = Identity { oauth_project: project.clone(), base: source.base.clone() }
+    detail == vertex_preview_reply(safe, "", "").detail
+}
+
+priv fn desk_vertex_safe_note(text: str) -> bool {
+    if text.len() > 512 { return false }
+    let lower = text.ascii_lower_str()
+    for marker in ["@", "-----", "private_key", "private key", "client_email", "{", "}", ":\\", ":/", "\n", "\r"] {
+        if lower.contains(marker) { return false }
+    }
+    true
+}
+
+priv fn desk_vertex_ready(s: Desk) -> bool {
+    desk_vertex_target_ok(s) && !s.vertex.revision.is_empty() && !s.vertex.path.is_empty() &&
+        desk_drive_path(s.vertex.path, true) == s.vertex.path &&
+        desk_vertex_summary_ok(s.vertex.detail)
+}
+
+priv fn desk_vertex_select(mut s: Desk, path: str) {
+    if s.page != .VertexFile || !s.job.cmd.is_empty() || !desk_vertex_target_ok(s) { return }
+    desk_vertex_clear_file(mut s)
+    if path.is_empty() { return }
+    if desk_drive_path(path, true) != path {
+        desk_alert(mut s, "Виберіть локальний файл JSON сервісного акаунта Google Cloud.", true)
+        return
+    }
+    s.vertex.path = path.clone()
+    desk_queue(mut s, "vertex-preview")
+    s.job.args.push(path.clone())
+    if s.renew { s.job.args.push(s.vertex.target.clone()) }
+}
+
+priv fn desk_vertex_cmd(mut s: Desk, cmd: str) {
+    if cmd == "pick-vertex" {
+        if s.page == .VertexFile && desk_vertex_target_ok(s) {
+            desk_vertex_clear_file(mut s)
+            desk_queue(mut s, cmd)
+        }
+        return
+    }
+    // vertex-preview can originate only from the single-file dialog above.
+    if cmd != "vertex-add" || s.page != .VertexReview || !desk_vertex_ready(s) { return }
+    desk_queue(mut s, cmd)
+    s.job.args.push(s.vertex.path.clone())
+    s.job.args.push(s.vertex.revision.clone())
+    if s.renew { s.job.args.push(s.vertex.target.clone()) }
+}
+
+priv fn desk_vertex_previewed(mut s: Desk, detail: str, revision: str) {
+    if s.page != .VertexFile { return }
+    s.vertex.revision = revision.clone()
+    s.vertex.detail = detail.clone()
+    if !desk_vertex_ready(s) {
+        desk_vertex_clear_file(mut s)
+        desk_alert(mut s, "Не вдалося перевірити проєкт Vertex AI. Виберіть файл знову.", true)
+        return
+    }
+    desk_go(mut s, .VertexReview)
+}
+
+priv fn desk_vertex_saved(mut s: Desk) {
+    if s.page != .VertexReview { return }
+    if s.renew {
+        desk_back(mut s)
+        desk_back(mut s)
+        if s.page == .Account {
+            if desk_account_id(s.state, s.account) is .Some(i) { s.name = s.state.accounts[i].name.clone() }
+        }
+    } else {
+        s.vertex = DeskVertex {}
+        desk_after_add(mut s)
+    }
+}
+
+priv fn desk_vertex_unavailable(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    desk_title(mut v, p, "Перевірте акаунт", 28.0)
+    desk_paragraph(mut v, "notice", "Дані акаунта змінилися або недоступні. Поверніться до списку та повторіть спробу.",
+        p.muted, 15.0, m.column - 16.0)
+    desk_back_button(mut v, p)
+}
+
+priv fn desk_vertex_file(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    if !desk_vertex_target_ok(s) { desk_vertex_unavailable(mut v, p, m); return }
+    let w = m.column - 16.0
+    desk_title(mut v, p, if s.renew { "Заміна ключа Vertex AI" } else { "Сервісний акаунт Vertex AI" },
+        if m.compact { 25.0 } else { 29.0 })
+    desk_paragraph(mut v, "private",
+        "У JSON є приватний ключ сервісного акаунта Google Cloud. Використовуйте його лише з дозволу.",
+        p.ink, 15.0, w)
+    if s.renew {
+        let .Some(i) = desk_account_id(s.state, s.vertex.target) else { return }
+        let status = if s.state.accounts[i].enabled { "Акаунт залишиться ввімкненим." }
+                     else { "Акаунт залишиться вимкненим." }
+        desk_paragraph(mut v, "same", "Проєкт і адреса акаунта мають збігатися. ${status}",
+            p.muted, 14.5, w)
+    }
+    desk_paragraph(mut v, "billing",
+        "Увімкніть оплату в проєкті. Запити до глобального сервера Vertex AI можуть бути платними. Дозвіл cloud-platform дає широкий доступ у Google Cloud.",
+        p.muted, 14.5, w)
+    desk_paragraph(mut v, "local",
+        "Перевірка локальна. Лише після підтвердження CarteLink збереже ключ у зашифрованому профілі.",
+        p.muted, 14.5, w)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "choose", "Вибрати JSON…", .Primary, .Run("pick-vertex"))
+        desk_back_button(mut v, p)
+    }
+}
+
+priv fn desk_vertex_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    if !desk_vertex_ready(s) { desk_vertex_unavailable(mut v, p, m); return }
+    desk_title(mut v, p, if s.renew { "Замінити ключ Vertex AI?" } else { "Додати сервісний акаунт?" },
+        if m.compact { 25.0 } else { 29.0 })
+    let card = desk_card(mut v, p, false, false)
+    let lines = s.vertex.detail.split("\n")
+    let endpoint = std.text.replace(std.text.replace(lines[1], "/projects/", "/projects/\n"), "/locations/", "/\nlocations/")
+    v.col("summary", ui.Box { style: card, gap: 5.0, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+        desk_line(mut v, "project", lines[0], p.ink, 15.0, ui.FACE_SEMIBOLD, m.column - 40.0)
+        desk_paragraph(mut v, "detail", endpoint, p.muted, if m.compact { 13.0 } else { 14.0 }, m.column - 40.0)
+        v.describe_label(lines[1])
+        desk_line(mut v, "cloud", lines[2], p.ink, 13.5, ui.FACE_REGULAR, m.column - 40.0)
+    }
+    desk_paragraph(mut v, "storage",
+        "CarteLink зашифрує ключ на цьому комп’ютері. Вхід у Google відбудеться під час першого запиту.",
+        p.muted, 14.0, m.column - 16.0)
+    desk_paragraph(mut v, "scope",
+        "Дозвіл cloud-platform надає широкий доступ. Запити до глобального сервера можуть бути платними.",
+        p.link, 14.0, m.column - 16.0)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "cancel", "Назад", .Normal, .Back)
+        desk_button(mut v, p, "apply", if s.renew { "Замінити ключ" } else { "Додати й увімкнути" },
+            .Primary, .Run("vertex-add"))
+    }
+}

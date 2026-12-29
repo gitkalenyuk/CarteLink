@@ -159,6 +159,44 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     s.renew = true
     s.name = "Робочий"
     if !public_frame(mut win, mut s, .Authorization, "compact-vertex-renew") { return 37 }
+    s.renew = false
+    s.port = "${s.state.port}"
+    if !public_frame(mut win, mut s, .Server, "compact-server-running") { return 38 }
+    s.state.running = false
+    s.state.stopping = true
+    if !public_frame(mut win, mut s, .Server, "compact-server-stopping") { return 39 }
+    s.state.stopping = false
+    if !public_frame(mut win, mut s, .Server, "compact-server-stopped") { return 40 }
+    if !public_frame(mut win, mut s, .RotateKey, "compact-rotate-confirm") { return 41 }
+    s.state.clients[0].connected = false
+    s.notice = "Спільний ключ замінено. Підключіть програми знову."
+    if !public_frame(mut win, mut s, .KeyChanged, "compact-rotate-success") { return 42 }
+    s.notice = ""
+    s.preset = "vertex"
+    if !public_frame(mut win, mut s, .VertexFile, "compact-service-json") { return 43 }
+    let project = "cartelink-demo-cloud-123456789"
+    let resource = identity_source(PendingLogin { kind: "vertex", oauth_project: project.clone() })
+    s.vertex = DeskVertex {
+        path: "C:\\Demo\\example.json", revision: "sample",
+        detail: "Vertex AI · ${project}\n${resource.base}\nGoogle Cloud · доступ cloud-platform"
+    }
+    if !desk_vertex_ready(s) { return 44 }
+    if !public_frame(mut win, mut s, .VertexReview, "compact-service-review") { return 45 }
+    s.account = "work"
+    s.state.accounts[1].kind = "compat"
+    s.state.accounts[1].model = resource.model.clone()
+    s.state.accounts[1].base = resource.base.clone()
+    s.state.accounts[1].enabled = false
+    s.state.accounts[1].preset = "vertex"
+    s.state.accounts[1].oauth_kind = "vertex-service"
+    s.name = s.state.accounts[1].name.clone()
+    if !public_frame(mut win, mut s, .Account, "compact-service-account") { return 46 }
+    s.preset = "vertex-service"
+    s.renew = true
+    s.vertex.target = s.account.clone()
+    if !desk_vertex_ready(s) { return 47 }
+    if !public_frame(mut win, mut s, .VertexFile, "compact-service-replace") { return 48 }
+    if !public_frame(mut win, mut s, .VertexReview, "compact-service-replace-review") { return 49 }
     0
 }
 

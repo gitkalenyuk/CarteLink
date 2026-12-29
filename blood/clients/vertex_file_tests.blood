@@ -1,0 +1,209 @@
+namespace cartelink
+
+// A short DER sequence, intentionally NOT a private key. Unit tests cover
+// parsing, profile and approval logic without embedding credentials. The
+// public action must still reject this fixture at the Windows CNG boundary.
+priv fn vertex_test_document() -> str {
+    r#"{"type":"service_account","project_id":"synthetic-demo-42","private_key_id":"0123456789abcdef0123456789abcdef01234567","private_key":"-----BEGIN PRIVATE KEY-----\nMAMCAQE=\n-----END PRIVATE KEY-----\n","client_email":"synthetic-account@synthetic-demo-42.iam.gserviceaccount.com","client_id":"unused","auth_uri":"https://ignored.invalid","token_uri":"https://oauth2.googleapis.com/token","universe_domain":"googleapis.com","extra":"untrusted metadata"}"#
+}
+
+test "Vertex JSON imports only reviewed service identity fields and never previews private data" {
+    let candidate = vertex_document(vertex_test_document())?
+    assert candidate.name == "Vertex AI · synthetic-demo-42"
+    assert candidate.kind == "compat" && candidate.preset == "vertex"
+    assert candidate.oauth_kind == "vertex-service" && candidate.oauth_project == "synthetic-demo-42"
+    assert candidate.oauth_client == "synthetic-account@synthetic-demo-42.iam.gserviceaccount.com"
+    assert candidate.account_id == "0123456789abcdef0123456789abcdef01234567"
+    assert candidate.oauth_secret == "-----BEGIN PRIVATE KEY-----\nMAMCAQE=\n-----END PRIVATE KEY-----\n"
+    assert candidate.expires == 1 && candidate.token.is_empty() && candidate.oauth_refresh.is_empty()
+    assert candidate.enabled && !candidate.model.is_empty()
+    assert candidate.base == "https://aiplatform.googleapis.com/v1/projects/synthetic-demo-42/locations/global/endpoints/openapi"
+    assert !std.json.encode(candidate).contains("ignored.invalid")
+    assert !std.json.encode(candidate).contains("untrusted metadata")
+    candidate.name = "User-entered secret"
+    let preview = vertex_preview_reply(candidate, "approval", "target")
+    assert preview.ok && preview.revision == "approval"
+    assert preview.detail.contains("synthetic-demo-42") && preview.detail.contains("cloud-platform")
+    assert preview.detail.contains(candidate.base) && std.text.split(preview.detail, "\n").len() == 3
+    let visible = std.json.encode(preview)
+    for private_value in [candidate.oauth_client, candidate.account_id, "MAMCAQE=", "PRIVATE KEY", candidate.name] {
+        assert !visible.contains(private_value)
+    }
+}
+
+test "Vertex JSON rejects wrong authorities, duplicate fields, account types and malformed keys" {
+    let source = vertex_test_document()
+    let prefix = source[0..source.len() - 1]
+    let duplicate = "$prefix,\"project_id\":\"second-project\"}"
+    let escaped = "$prefix,\"\\u0074ype\":\"service_account\"}"
+    for text in [duplicate, escaped, "$source{}", "[]", "{}",
+        std.text.replace(source, "service_account", "authorized_user"),
+        std.text.replace(source, "service_account", "external_account"),
+        std.text.replace(source, "synthetic-demo-42", "../test"),
+        std.text.replace(source, "synthetic-account@", "invalid@@"),
+        std.text.replace(source, "iam.gserviceaccount.com", "iam.gserviceaccount.com.invalid"),
+        std.text.replace(source, "iam.gserviceaccount.com", ".gserviceaccount.com"),
+        std.text.replace(source, "01234567", "not-a-key"),
+        std.text.replace(source, "PRIVATE KEY", "RSA PRIVATE KEY"),
+        std.text.replace(source, "MAMCAQE=", "MAMCAQE!"),
+        std.text.replace(source, "oauth2.googleapis.com", "oauth2.googleapis.com.invalid"),
+        std.text.replace(source, "\"googleapis.com\"", "\"untrusted.invalid\""),
+        std.text.replace(source, "\"googleapis.com\"", "null"),
+        std.text.replace(source, "\"https://oauth2.googleapis.com/token\"", "null")] {
+        let candidate = vertex_document(text) ?? Identity {}
+        assert candidate.oauth_secret.is_empty()
+    }
+    let pem = vertex_document(source)?.oauth_secret
+    assert vertex_pem(std.text.replace(pem, "\n", "\r\n")) == pem
+    for bad in ["$pem$pem", " $pem", "$pem\n", std.text.replace(pem, "MAMCAQE=", "AQID"),
+        std.text.replace(pem, "MAMCAQE=", " MAMCAQE="), std.text.replace(pem, "PRIVATE KEY", "ENCRYPTED PRIVATE KEY")] {
+        assert vertex_pem(bad).is_empty()
+    }
+}
+
+// build.ps1 -Test generates this ephemeral fixture. All JSON files, including
+// the source for this full CNG round trip, live only in MemFs.
+priv fn vertex_fixture_round_trip(file: str, pem: str) needs { std.sys.Fs, std.sys.Random, Platform }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let fixture = vertex_test_document()
+    let old = std.json.encode(vertex_document(fixture)?.oauth_secret)
+    let raw = std.text.replace(fixture, old, std.json.encode(pem))
+    std.sys.Fs.write_atomic(file, raw)?
+    let p = Profile { key: "synthetic-only" }
+    let args = Vec.new<str>()
+    args.push(file.clone())
+    let review = vertex_file_action(mut p, "vertex-preview", args)
+    assert review.ok && review.revision.len() == 64 && p.accounts.is_empty()
+    assert !review.detail.contains("@") && !review.detail.contains("PRIVATE KEY")
+    args.push(review.revision.clone())
+    std.sys.Fs.write_atomic(file, "$raw\n")?
+    assert !vertex_file_action(mut p, "vertex-add", args).ok
+    assert p.accounts.is_empty()
+    std.sys.Fs.write_atomic(file, raw)?
+    assert vertex_file_action(mut p, "vertex-add", args).ok
+    assert p.accounts.len() == 1 && p.accounts[0].token.is_empty()
+    assert p.accounts[0].expires == 1 && p.accounts[0].enabled
+    assert !vertex_file_action(mut p, "vertex-add", args).ok
+    let a = p.accounts[0].clone()
+    let renew = Vec.new<str>()
+    renew.push(file.clone())
+    renew.push(a.id.clone())
+    let next = std.text.replace(raw, a.account_id, "5412345678901234567890123456789012345678")
+    std.sys.Fs.write_atomic(file, next)?
+    let preview = vertex_file_action(mut p, "vertex-preview", renew)
+    assert preview.ok
+    args[1] = preview.revision.clone()
+    args.push(a.id.clone())
+    p.accounts[0].model = "google/changed"
+    assert !vertex_file_action(mut p, "vertex-add", args).ok
+    assert p.accounts[0].account_id == a.account_id
+    let fresh = vertex_file_action(mut p, "vertex-preview", renew)
+    args[1] = fresh.revision.clone()
+    assert vertex_file_action(mut p, "vertex-add", args).ok
+    assert p.accounts.len() == 1 && p.accounts[0].model == "google/changed"
+    assert p.accounts[0].account_id != a.account_id && p.accounts[0].id == a.id
+    assert !vertex_file_action(mut p, "vertex-add", args).ok
+    assert std.sys.Fs.read_text(file)? == next
+}
+
+test "Vertex JSON files must be explicit, bounded and local and pass the platform validator" {
+    let pem = ""
+    provide { std.sys.Host, Platform } {
+        let fixture = platform_env("CARTELINK_FIXTURE_PEM")
+        if !fixture.is_empty() && !platform_env("CARTELINK_FIXTURE_SIGNATURE").is_empty() {
+            pem = std.sys.Fs.read_regular_bounded_nofollow(fixture, 12288)?.to_str()?
+            assert service_signature(pem, "CarteLink service verification") == platform_env("CARTELINK_FIXTURE_SIGNATURE")
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Random.Fixed, Platform } {
+        let home = client_test_home()
+        std.sys.Fs.make_dir_all(home)?
+        let file = client_join(home, "credentials.json")
+        assert vertex_path_ok(file) && !migration_path_ok(file)
+        for invalid in ["relative.json", "\\\\example\\share\\key.json", "C:\\file:stream.json",
+            client_join(home, ".config/gcloud/credentials.json"), client_join(home, "auth.json"),
+            client_join(home, "../key.json"), client_join(home, "credentials.yaml")] {
+            assert !vertex_path_ok(invalid)
+        }
+        let source = vertex_test_document()
+        std.sys.Fs.write_atomic(file, source)?
+        let link = client_join(home, "link.json")
+        std.sys.Fs.symlink(file, link)?
+        assert vertex_read_json(link).is_empty()
+        let p = Profile { key: "local-only" }
+        let initial = std.json.encode(p)
+        let args = Vec.new<str>()
+        assert !vertex_file_action(mut p, "vertex-preview", args).ok
+        args.push(file.clone())
+        let rejected = vertex_file_action(mut p, "vertex-preview", args)
+        assert !rejected.ok && rejected.detail.is_empty() && rejected.revision.is_empty()
+        assert !vertex_file_action(mut p, "vertex-add", args).ok
+        args.push("wrong-approval")
+        assert !vertex_file_action(mut p, "vertex-add", args).ok
+        args[1] = vertex_revision(p, file, source, "")
+        assert !vertex_file_action(mut p, "vertex-add", args).ok
+        assert std.json.encode(p) == initial && std.sys.Fs.read_text(file)? == source
+        let big = ""
+        for i in 0..160 { big.push(source) }
+        assert big.len() > 65536
+        std.sys.Fs.write_atomic(file, big)?
+        assert vertex_read_json(file).is_empty()
+        if !pem.is_empty() { vertex_fixture_round_trip(file, pem)? }
+    }
+}
+
+test "Vertex JSON rotation preserves grants, status preferences, order and model and invalidates previous approvals" {
+    provide { std.sys.Random.Fixed } {
+        let p = Profile { key: "local-only" }
+        let raw = vertex_test_document()
+        let file = client_join(client_test_home(), "service.json")
+        let first = vertex_document(raw)?
+        let original = vertex_revision(p, file, raw, "")
+        assert vertex_target(p, "", first).is_empty()
+        assert vertex_store(mut p, first, "").ok
+        assert p.accounts.len() == 1 && p.accounts[0].id.len() == 32
+        let id = p.accounts[0].id.clone()
+        assert p.selected == id && original != vertex_revision(p, file, raw, "")
+        assert !vertex_target(p, "", first).is_empty()
+        assert !vertex_target(p, "unknown", first).is_empty()
+        p.accounts[0].grant_id = "keep-grant"
+        p.accounts[0].grant_key = "keep-secret"
+        p.accounts[0].name = "Edited name"
+        p.accounts[0].model = "google/chosen"
+        p.accounts[0].enabled = false
+        p.accounts[0].token = "stale-token"
+        p.accounts[0].expires = 700
+        p.accounts[0].streak = 3
+        p.accounts[0].cooldown_until = 100
+        p.accounts[0].status = 401
+        p.accounts.push(Identity { id: "other", name: "Other", kind: "api" })
+        p.selected = "other"
+        let next = first.clone()
+        next.oauth_secret = "updated-synthetic-key"
+        next.account_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        assert vertex_target(p, id, next).is_empty()
+        let third = next.clone()
+        third.oauth_client = "other@synthetic-demo-42.iam.gserviceaccount.com"
+        assert !vertex_target(p, id, third).is_empty()
+        assert !vertex_target(p, "other", third).is_empty()
+        third.oauth_client = next.oauth_client.clone()
+        third.oauth_project = "different-project"
+        assert !vertex_target(p, id, third).is_empty()
+        let revision = vertex_revision(p, file, raw, id)
+        assert revision != vertex_revision(p, file, "$raw ", id)
+        assert revision != vertex_revision(p, "$file.json", raw, id)
+        assert revision != vertex_revision(p, file, raw, "")
+        p.accounts[0].requests += 1
+        assert revision == vertex_revision(p, file, raw, id)
+        assert vertex_store(mut p, next, id).ok
+        assert revision != vertex_revision(p, file, raw, id)
+        assert p.selected == "other" && p.accounts.len() == 2 && p.accounts[1].id == "other"
+        let a = p.accounts[0]
+        assert a.id == id && a.revision == 1 && a.requests == 1 && !a.enabled
+        assert a.name == "Edited name" && a.model == "google/chosen"
+        assert a.grant_id == "keep-grant" && a.grant_key == "keep-secret"
+        assert a.account_id == next.account_id && a.oauth_secret == next.oauth_secret
+        assert a.token.is_empty() && a.oauth_refresh.is_empty() && a.expires == 1
+        assert a.status == 0 && a.cooldown_until == 0 && a.streak == 0
+    }
+}

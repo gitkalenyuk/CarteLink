@@ -3,11 +3,13 @@ namespace cartelink
 priv fn app_clients() -> Vec<str> { "codex|opencode|claude|gemini|qwen".split("|") }
 
 priv fn app_snapshot(p: Profile, now: u64) -> UiState needs { Platform, std.sys.Fs, std.sys.Env } {
-    let running = p.active && engine_live(p.generation)
+    let live = engine_live(p.generation)
+    let running = p.active && live
     let view = UiState {
         port: p.port,
         running,
         starting: p.active && !running && p.starting + 8 > now,
+        stopping: !p.active && live,
         policy: p.policy.clone(),
         theme: p.theme.clone(),
         dark: p.theme == "dark" || (p.theme == "system" && platform_dark()),

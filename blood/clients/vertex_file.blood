@@ -1,0 +1,215 @@
+namespace cartelink
+
+// Only an explicitly selected local service-account document is eligible.
+// Neither the picker nor this adapter searches for Google credentials.
+priv fn vertex_path_ok(path: str) -> bool { client_import_path(path, true) }
+
+priv fn vertex_read_json(path: str) -> str needs { std.sys.Fs } {
+    if !vertex_path_ok(path) { return "" }
+    let stat = std.sys.Fs.lstat(path) ?? return ""
+    if !(stat.kind is .File) || stat.nlink > 1 || stat.len == 0 || stat.len > 65536 { return "" }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536) ?? return ""
+    let raw = bytes.to_str() ?? return ""
+    if raw.len() != stat.len { return "" }
+    raw
+}
+
+priv fn vertex_email_ok(value: str) -> bool {
+    if value.len() > 254 || !value.ends_with(".gserviceaccount.com") { return false }
+    let parts = std.text.split(value, "@")
+    if parts.len() != 2 || parts[0].is_empty() || parts[0].len() > 64 { return false }
+    for i in 0..parts.len() {
+        for label in std.text.split(parts[i], ".") {
+            if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+            for j in 0..label.len() {
+                let c = label.byte(j)
+                if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || i == 0 && c == '_') {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+priv fn vertex_key_id_ok(value: str) -> bool {
+    if value.len() != 40 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !(c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' || c >= '0' && c <= '9') { return false }
+    }
+    true
+}
+
+// Require one canonical unencrypted PKCS#8 envelope before Windows CNG
+// checks the actual private key. Never accept PKCS#1, a certificate or a
+// second PEM block silently ignored by a permissive decoder.
+priv fn vertex_pem(key: str) -> str {
+    if key.is_empty() || key.len() > 16384 { return "" }
+    let pem = std.text.replace(key, "\r\n", "\n")
+    if !pem.ends_with("\n") { pem.push("\n") }
+    let begin = "-----BEGIN PRIVATE KEY-----\n"
+    let end = "\n-----END PRIVATE KEY-----\n"
+    if !pem.starts_with(begin) || !pem.ends_with(end) || pem.len() <= begin.len() + end.len() { return "" }
+    let data = pem[begin.len()..pem.len() - end.len()].clone()
+    let lines = std.text.split(data, "\n")
+    let body = ""
+    for i in 0..lines.len() {
+        let length = lines[i].len()
+        if length == 0 || length > 64 || i + 1 < lines.len() && length != 64 { return "" }
+        body.push(lines[i])
+    }
+    let bytes = std.enc.base64_decode_vec_with(body, .Standard, .Strict) ?? return ""
+    defer bytes.zeroize()
+    if bytes.is_empty() || bytes[0] != 48u8 || std.enc.base64_str(bytes.view_of(), .Standard) != body { return "" }
+    pem
+}
+
+// Read just the fields the implementation needs. No URL from the file is
+// ever used as a destination for either an assertion or an inference call.
+priv fn vertex_document(raw: str) -> Identity fails { std.json.Bad, std.Malformed } {
+    let body = client_utf8(raw)
+    let check = std.json.Cursor.new(body)
+    if !(check.kind()? is .Object) { return Identity {} }
+    let seen = Map.new<str, bool>()
+    while true {
+        let .Some(field) = check.next_field()? else { break }
+        let name = field.key_str()?
+        if seen.contains(name) { return Identity {} }
+        // Inspect explicitly present fields, including null and non-string
+        // values. Only an absent optional field may use Google's default.
+        if name == "universe_domain" && field.value.as_str()? != "googleapis.com" { return Identity {} }
+        if name == "token_uri" && field.value.as_str()? != "https://oauth2.googleapis.com/token" { return Identity {} }
+        seen.insert(move name, true)
+    }
+    if !check.at_end() { fail std.Malformed { at: check.offset() } }
+    let root = std.json.Cursor.new(body)
+    if root.field("type")?.as_str()? != "service_account" { return Identity {} }
+    let project = root.field("project_id")?.as_str()?
+    let email = root.field("client_email")?.as_str()?
+    let key_id = root.field("private_key_id")?.as_str()?
+    if !identity_project(project) || !vertex_email_ok(email) || !vertex_key_id_ok(key_id) {
+        return Identity {}
+    }
+    let pem = vertex_pem(root.field("private_key")?.as_str()?)
+    if pem.is_empty() { return Identity {} }
+    let source = identity_source(PendingLogin { kind: "vertex", oauth_project: project.clone() })
+    if source.id != "vertex" || source.kind != "compat" || source.base.is_empty() { return Identity {} }
+    Identity {
+        name: "Vertex AI · $project", kind: source.kind.clone(), preset: source.id.clone(),
+        model: source.model.clone(), base: source.base.clone(), oauth_kind: "vertex-service",
+        oauth_project: project, oauth_client: email, oauth_secret: pem, account_id: key_id,
+        enabled: true, expires: 1
+    }
+}
+
+// A confirmation belongs to one source file, one local profile, one target
+// and the reviewed account order. Live request counters are irrelevant.
+priv fn vertex_revision(p: Profile, file: str, raw: str, replace: str) -> str {
+    let binding = "CarteLink/VertexService/1\n"
+    binding.push(client_hash(p.key))
+    binding.push(client_hash(file))
+    binding.push(client_hash(raw))
+    binding.push(client_hash(replace))
+    for a in p.accounts {
+        binding.push(client_hash(a.id))
+        if a.id == replace {
+            let revision = a.revision
+            binding.push(client_hash("$revision"))
+            binding.push(client_hash(a.oauth_secret))
+            binding.push(client_hash(a.account_id))
+            binding.push(client_hash(a.name))
+            binding.push(client_hash(a.model))
+            binding.push(client_hash(a.grant_id))
+            binding.push(client_hash(a.grant_key))
+            binding.push(if a.enabled { "on" } else { "off" })
+        }
+    }
+    client_hash(binding)
+}
+
+priv fn vertex_target(p: Profile, replace: str, candidate: Identity) -> str {
+    for a in p.accounts {
+        if a.id != replace && a.oauth_kind == "vertex-service" &&
+            (a.oauth_client == candidate.oauth_client || a.account_id == candidate.account_id ||
+             a.oauth_secret == candidate.oauth_secret) {
+            return "Цей сервісний акаунт уже додано. Щоб оновити ключ, виберіть його у списку."
+        }
+    }
+    if replace.is_empty() { return "" }
+    let index = account_index(p, replace)
+    if index >= p.accounts.len() { return "Акаунт змінився. Оновіть список." }
+    let a = p.accounts[index]
+    if a.oauth_kind != "vertex-service" || a.preset != candidate.preset || a.kind != candidate.kind ||
+        a.base != candidate.base || a.oauth_client != candidate.oauth_client || a.oauth_project != candidate.oauth_project {
+        return "Виберіть ключ того самого сервісного акаунта й проєкту."
+    }
+    ""
+}
+
+priv fn vertex_preview_reply(candidate: Identity, revision: str, replace: str) -> UiReply {
+    let project = candidate.oauth_project
+    let base = candidate.base
+    let verb = if replace.is_empty() { "Додати акаунт" } else { "Замінити ключ" }
+    UiReply {
+        ok: true, revision: revision.clone(), message: "$verb? Вхід у Google під час першого запиту.",
+        detail: "Vertex AI · $project\n$base\nGoogle Cloud · доступ cloud-platform"
+    }
+}
+
+priv fn vertex_store(mut p: Profile, candidate: Identity, replace: str) -> UiReply needs { std.sys.Random } {
+    if !replace.is_empty() {
+        let index = account_index(p, replace)
+        if index >= p.accounts.len() { return app_bad_id() }
+        // Keep the user's grant, model, name, order, enabled flag and history.
+        // The previous access token must never outlive a key rotation.
+        p.accounts[index].revision += 1
+        p.accounts[index].oauth_secret = candidate.oauth_secret.clone()
+        p.accounts[index].account_id = candidate.account_id.clone()
+        p.accounts[index].token = ""
+        p.accounts[index].oauth_refresh = ""
+        p.accounts[index].expires = 1
+        p.accounts[index].cooldown_until = 0
+        p.accounts[index].status = 0
+        p.accounts[index].streak = 0
+        return app_ok("Ключ сервісного акаунта оновлено.")
+    }
+    let id = app_nonce(16)
+    if id.is_empty() || account_index(p, id) < p.accounts.len() {
+        return app_error("Не вдалося створити акаунт. Змін немає.")
+    }
+    let added = candidate.clone()
+    added.id = id.clone()
+    p.accounts.push(move added)
+    if p.selected.is_empty() { app_activate(mut p, id) }
+    app_ok("Сервісний акаунт Vertex AI додано.")
+}
+
+priv fn vertex_file_action(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Random } {
+    if cmd != "vertex-preview" && cmd != "vertex-add" { return app_bad_args() }
+    let preview = cmd == "vertex-preview"
+    let count = if preview { 1u64 } else { 2u64 }
+    if args.len() < count || args.len() > count + 1 || args.len() > count && args[count].is_empty() {
+        return app_bad_args()
+    }
+    let file = args[0]
+    let replace = if args.len() > count { args[count].clone() } else { "" }
+    let raw = vertex_read_json(file)
+    if raw.is_empty() { return app_error("Виберіть локальний JSON сервісного акаунта до 64 КіБ без посилань.") }
+    let revision = vertex_revision(p, file, raw, replace)
+    if !preview && args[1] != revision {
+        return app_error("Файл або акаунт змінився. Перегляньте ще раз.")
+    }
+    let candidate = vertex_document(raw) ?? Identity {}
+    if candidate.oauth_secret.is_empty() || !service_key_valid(candidate.oauth_secret) {
+        return app_error("Потрібен JSON сервісного акаунта Google з дійсним ключем PKCS#8.")
+    }
+    let issue = vertex_target(p, replace, candidate)
+    if !issue.is_empty() { return app_error(issue) }
+    if preview { return vertex_preview_reply(candidate, revision, replace) }
+    if vertex_read_json(file) != raw {
+        return app_error("Файл змінився. Перегляньте його ще раз.")
+    }
+    vertex_store(mut p, candidate, replace)
+}

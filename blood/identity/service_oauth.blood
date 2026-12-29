@@ -1,0 +1,100 @@
+namespace cartelink
+
+// Only issue short-lived JWT bearer grants to Google's token service. The
+// audience and scope are fixed. No user impersonation or delegated subject.
+priv fn service_bound(a: Identity) -> bool {
+    if a.oauth_kind != "vertex-service" || a.preset != "vertex" || a.kind != "compat" ||
+       !vertex_email_ok(a.oauth_client) || !vertex_key_id_ok(a.account_id) || !identity_project(a.oauth_project) { return false }
+    let source = identity_source(PendingLogin { kind: "vertex", oauth_project: a.oauth_project.clone() })
+    source.base == a.base && !source.base.is_empty()
+}
+
+priv fn service_unsigned(a: Identity, now: u64) -> str {
+    if !service_bound(a) || now == 0 || now > std.u64.MAX - 600 { return "" }
+    let kid = a.account_id
+    let email = a.oauth_client
+    let end = now + 600
+    // vertex_email_ok and vertex_key_id_ok restrict both values to safe ASCII.
+    let header = "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"$kid\"}"
+    let claims = "{\"iss\":\"$email\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"aud\":\"https://oauth2.googleapis.com/token\",\"iat\":$now,\"exp\":$end}"
+    let head = std.enc.base64_str(header, .UrlNoPad)
+    let body = std.enc.base64_str(claims, .UrlNoPad)
+    "$head.$body"
+}
+
+priv fn service_assertion(a: Identity, now: u64) -> str needs { Platform } {
+    let payload = service_unsigned(a, now)
+    if payload.is_empty() { return "" }
+    let signature = service_signature(a.oauth_secret, payload)
+    if signature.is_empty() { return "" }
+    "$payload.$signature"
+}
+
+priv fn service_tokens(a: Identity, reply: HttpReply, now: u64) -> Identity {
+    if !service_bound(a) || reply.status != 200 || !reply.error.is_empty() || reply.body.len() > 262144 { return Identity {} }
+    let doc = std.json.Value.parse(reply.body) ?? return Identity {}
+    let token = app_field(doc, "access_token")
+    if token.is_empty() || token.len() > 16384 || !app_plain(token, false, true) ||
+       !app_field(doc, "token_type").eq_ignore_ascii_case("bearer") { return Identity {} }
+    let seconds = app_number(doc, "expires_in")
+    if seconds < 91 || seconds > 3600 || now > std.u64.MAX - seconds { return Identity {} }
+    let next = a.clone()
+    next.token = token
+    next.expires = now + seconds
+    next.oauth_refresh = ""
+    move next
+}
+
+priv fn service_refresh(a: Identity) -> Identity needs { Platform, GatewayWin, std.sys.Clock } {
+    let issued = app_now()
+    let jwt = service_assertion(a, issued)
+    if jwt.is_empty() { return Identity {} }
+    let body = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=$jwt"
+    let reply = http_json("POST", identity_exchange_url("vertex"), "Content-Type: application/x-www-form-urlencoded", body)
+    service_tokens(a, reply, issued)
+}
+
+test "Vertex service JWT binds identity, scope, project, time and fixed token destination" {
+    provide { std.sys.Host, Platform } {
+        let project = "demo-project"
+        let api = identity_source(PendingLogin { kind: "vertex", oauth_project: project.clone() })
+        let user = Identity {
+            id: "fixture", oauth_kind: "vertex-service", kind: "compat", preset: "vertex",
+            base: api.base.clone(), oauth_project: project.clone(), oauth_client: "test@demo-project.iam.gserviceaccount.com",
+            account_id: "abcdef0123456789abcdef0123456789abcdef01", oauth_secret: "bad"
+        }
+        let signed = service_unsigned(user, 12345)
+        let parts = signed.split(".")
+        assert parts.len() == 2 && !signed.contains("=")
+        let header = std.enc.base64_decode_vec(parts[0], .UrlNoPad)?
+        let payload = std.enc.base64_decode_vec(parts[1], .UrlNoPad)?
+        let h = std.json.Value.parse_bytes(header.view_of())?
+        let p = std.json.Value.parse_bytes(payload.view_of())?
+        assert app_field(h, "alg") == "RS256" && app_field(h, "kid") == user.account_id
+        assert app_field(p, "iss") == user.oauth_client && app_field(p, "sub").is_empty()
+        assert app_field(p, "aud") == identity_exchange_url("vertex")
+        assert app_field(p, "scope") == "https://www.googleapis.com/auth/cloud-platform"
+        assert app_number(p, "iat") == 12345 && app_number(p, "exp") == 12945
+        assert service_unsigned(user, std.u64.MAX).is_empty()
+        assert service_assertion(user, 12345).is_empty()
+        let path = platform_env("CARTELINK_FIXTURE_PEM")
+        if !path.is_empty() {
+            user.oauth_secret = std.sys.Fs.read_text(path)?
+            let jwt = service_assertion(user, 12345)
+            assert jwt.starts_with("$signed.") && jwt.split(".").len() == 3 && !jwt.contains("=")
+        }
+        let ok = HttpReply { status: 200, body: r#"{"access_token":"sample","token_type":"Bearer","expires_in":3600}"# }
+        let next = service_tokens(user, ok, 100)
+        assert next.token == "sample" && next.expires == 3700 && next.id == user.id && next.oauth_secret == user.oauth_secret
+        assert service_tokens(user, ok, std.u64.MAX).token.is_empty()
+        for bad in [r#"{"access_token":"a","expires_in":3600}"#, r#"{"access_token":"a","token_type":"Bearer","expires_in":89}"#,
+                    r#"{"access_token":"a\nb","token_type":"Bearer","expires_in":3600}"#, r#"{"access_token":"a","token_type":"Basic","expires_in":3600}"#] {
+            assert service_tokens(user, HttpReply { status: 200, body: bad.clone() }, 100).token.is_empty()
+        }
+        user.base = "https://unrelated.invalid/v1"
+        assert service_unsigned(user, 12345).is_empty() && service_tokens(user, ok, 100).token.is_empty()
+        user.base = api.base.clone()
+        user.oauth_client = "test\"@demo-project.iam.gserviceaccount.com"
+        assert service_unsigned(user, 12345).is_empty()
+    }
+}

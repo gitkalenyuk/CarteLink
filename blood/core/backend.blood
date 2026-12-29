@@ -6,6 +6,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply
         "state" => app_ok(""),
         "add-key" | "edit-key" => app_key_change(mut p, args, cmd == "edit-key"),
         "login" => login_begin(mut p, args, now),
+        "vertex-preview" | "vertex-add" => vertex_file_action(mut p, cmd, args),
         "import-preview" => {
             if args.len() != 1 { return app_bad_args() }
             migration_preview(p, args[0])
@@ -46,6 +47,19 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply
             p.test_ok = false
             app_ok("Локальний сервер зупинено.")
         },
+        "rotate-key" => {
+            if args.len() != 1 || args[0] != "confirm" { return app_error("Підтвердьте заміну спільного ключа.") }
+            if p.active || engine_live(p.generation) {
+                return app_error("Спершу повністю зупиніть локальний сервер.")
+            }
+            let key = app_nonce(32)
+            if key.len() != 64 { return app_error("Windows не вдалося створити ключ. Попередній ключ збережено.") }
+            p.key = "cl-$key"
+            p.test_id = ""
+            p.test_ok = false
+            p.test_note = ""
+            app_ok("Спільний ключ замінено. Підключіть програми знову.")
+        },
         "copy-key" => {
             if platform_clipboard(p.key) { app_ok("Локальний ключ скопійовано. Не передавайте його іншим.") }
             else { app_error("Не вдалося відкрити буфер обміну. Спробуйте ще раз.") }
@@ -70,13 +84,14 @@ priv fn app_locked(cmd: str, args: Vec<str>, generation: str) -> UiReply
     }
     let result = app_apply(mut read.config, cmd, args, now)
     if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" ||
-       cmd == "edit-key" || cmd == "model" || cmd == "policy" || cmd == "login" || cmd == "identity") {
+       cmd == "edit-key" || cmd == "model" || cmd == "policy" || cmd == "login" || cmd == "identity" || cmd == "vertex-add") {
         read.config.test_id = ""
         read.config.test_note = ""
         read.config.test_ok = false
     }
     let persist = cmd != "state" && cmd != "preview" && cmd != "connect" && cmd != "undo" &&
-        cmd != "copy-key" && cmd != "grant-copy" && cmd != "manual" && cmd != "portal" && cmd != "import-preview"
+        cmd != "copy-key" && cmd != "grant-copy" && cmd != "manual" && cmd != "portal" &&
+        cmd != "import-preview" && cmd != "vertex-preview"
     if (stale || (persist && result.ok)) && !save_profile(read.config) {
         result = app_serialize_error()
         let old = read_profile(false)

@@ -1,0 +1,14 @@
+# Візуальні матеріали
+
+- Чотири оригінальні PNG для майстра створено в генераторі зображень OpenAI. Скрипт збірки вбудовує їх у `CarteLink.exe`. [Запити та три анімовані SVG раннього макета](../../preview/assets/README.md).
+- [Помаранчевий перемикач](../../docs/assets/site/switch.png) створено окремо в генераторі зображень OpenAI. Він використовується на сайті та обкладинках репозиторію.
+- [Обкладинки](../../docs/assets/site/) створюються командою `node blood/packaging/cover.cjs` після встановлення [залежностей перевірки сайту](../test/browser/install.ps1).
+- [Екрани настільної програми](../../docs/assets/screens/) згенеровано нативним рендерером Blood на вигаданих профілях. [Як відтворити](../desktop/test/README.md).
+- Піктограма програми й логотип проєкту успадковані з CarteLink 3. [Джерела знаків сумісних програм](../../docs/assets/icons/icons-credits.json). Їхні назви й знаки належать відповідним власникам.
+- Сайт використовує локальні файли [Manrope](https://fonts.google.com/specimen/Manrope) за [SIL Open Font License](../../docs/assets/fonts/OFL.txt).
+
+## Запит для головної ілюстрації
+
+```text
+Create one original high-end art-directed 3D product illustration for the hero of CarteLink's desktop utility website. Subject: a tactile, beautifully engineered imaginary desktop switchboard for switching between three AI accounts. Transparent background, fully isolated, no floor, landscape 4:3 composition. Three-quarter view from above, showing a slightly diagonal squat thick rounded-square case in vivid glossy persimmon-orange lacquer, softly chamfered rounded corners and a narrow cream seam between halves. On the top panel, one oversized ivory rotary knob with a ribbed outer edge, orange pointer inset and exactly three chunky small unlabelled alignment marks spaced in a fan around it; one warm green status light. The design is a retro 1970s Braun hi-fi accessory reimagined by a playful premium industrial designer. Three carefully spaced cream braided cables with molded plugs enter the far edge and curve in three neatly staggered loose arcs over the top left behind the device, a single free braided cable leaves the near front edge and curves toward the lower right ending in an accurate small metallic USB-C tip. Keep the entire object and cord ends within the frame, 7% margin. Extra care for realistic cable attachment and elegant silhouette. Ceramic ivory, warm satin steel details, tiny screws, tactile rubber feet, very fine surface texture. Rich softbox studio lighting with a soft amber bounce, convincing ambient occlusion, gentle highlights, crisp focus everywhere. A physical collectible product, stylish functional art. The dial is the hero. No words, no letters, no numbers, no logos, no illustration panels, no icons, no people, no decorative backdrop, no frame, no fake checkerboard. Render a real transparent alpha channel with a restrained contact shadow just beneath the product.
+```

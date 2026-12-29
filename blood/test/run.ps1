@@ -1,0 +1,86 @@
+# Run in a child PowerShell 7 process on Windows x64. No interactive UI.
+[CmdletBinding()]
+param(
+    [switch]$Offline,
+    [switch]$Bootstrap,
+    [switch]$SkipBuild,
+    [switch]$Clients,
+    [switch]$AllClients,
+    [switch]$Screens,
+    [switch]$Site,
+    [switch]$LocalModel
+)
+$ErrorActionPreference = 'Stop'
+if ($Bootstrap -and $Offline) { throw 'Choose either offline or bootstrap mode.' }
+if (-not $IsWindows) { throw 'PowerShell 7 and Windows x64 are required.' }
+$root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$clientList = if ($AllClients) { 'codex,opencode,claude,gemini,qwen' } else { 'codex,opencode' }
+$checkClients = $AllClients -or $Clients -or $LocalModel
+$extra = if ($Offline) { @('-Offline') } else { @() }
+$timer = [Diagnostics.Stopwatch]::StartNew()
+$envBefore = [Environment]::GetEnvironmentVariable('PREVIEW_BROWSER','Process')
+
+function Invoke-CarteCheck([string]$Label,[string]$Exe,[string[]]$Arguments) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    Write-Host "Checking $Label"
+    & $Exe @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Label failed with exit code $LASTEXITCODE" }
+    Write-Host "OK $Label ($([math]::Round($clock.Elapsed.TotalSeconds,1)) s)"
+}
+function Invoke-CarteNode([string]$Label,[string[]]$Arguments) {
+    Invoke-CarteCheck $Label 'node.exe' $Arguments
+}
+function Invoke-CarteScript([string]$Label,[string[]]$Arguments) {
+    Invoke-CarteCheck $Label 'pwsh.exe' (@('-NoLogo','-NoProfile','-File') + $Arguments)
+}
+
+Push-Location -LiteralPath $root
+try {
+    if (!$SkipBuild) {
+        $build = @('blood/build.ps1','-Release','-Test','-Lint','-Package') + $extra
+        if ($Bootstrap) { $build += '-Bootstrap' }
+        if ($checkClients) { $build += '-TestCodex' }
+        Invoke-CarteScript 'Blood and Windows x64' $build
+    }
+    Invoke-CarteScript 'portable ZIP' @('blood/test/portable.ps1')
+    Invoke-CarteNode 'profile, grants and rollback' @('blood/test/profile.mjs')
+    Invoke-CarteNode 'isolated Codex sign-in' @('blood/test/signin.mjs')
+    Invoke-CarteNode 'Vertex AI service account' @('blood/test/vertex.mjs')
+    Invoke-CarteNode 'import from v3' @('blood/clients/test/import-v3.mjs')
+    Invoke-CarteNode 'gateway' @('blood/engine/test/wire-matrix.mjs')
+    Invoke-CarteNode 'gateway on one worker' @('blood/engine/test/wire-matrix.mjs','--threads','1')
+    if ($checkClients) {
+        Invoke-CarteNode 'installed clients and fallback' @('blood/clients/test/round-trip.mjs','--clients',$clientList,'--from-v3','--rotation','--backup')
+        Invoke-CarteNode 'installed clients across wire formats' @('blood/engine/test/cli-matrix.mjs','--clients',$clientList)
+    }
+    if ($Screens) {
+        Invoke-CarteScript 'native screens' (@('blood/desktop/test/render.ps1') + $extra)
+        Invoke-CarteScript 'compact native screens' (@('blood/desktop/test/render.ps1','-Compact') + $extra)
+        $screenFiles = Get-ChildItem -LiteralPath 'docs/assets/screens' -Filter '*.png' -File
+        if ($screenFiles.Count -ne 12) { throw 'Missing standard screenshots' }
+        foreach ($file in $screenFiles) {
+            $fresh = Join-Path 'target/desktop-dev/screens' $file.Name
+            if ((Get-FileHash -LiteralPath $fresh).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+                Write-Warning "Review screen changes or system font differences in $fresh"
+            }
+        }
+    }
+    if ($Site) {
+        Invoke-CarteScript 'local web test tools' (@('blood/test/browser/install.ps1') + $extra)
+        $browsers = @($envBefore, (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+            (Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft\Edge\Application\msedge.exe'))
+        $found = @($browsers | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Sort-Object -Unique)
+        if ($found.Count -eq 0) { throw 'Set PREVIEW_BROWSER to a compatible Chromium executable' }
+        foreach ($browser in $found) {
+            $env:PREVIEW_BROWSER = $browser
+            Invoke-CarteNode "website and ZIP in $(Split-Path -Leaf $browser)" @('blood/test/site.cjs','--package')
+        }
+    }
+    if ($LocalModel) {
+        Invoke-CarteScript 'Qwen3 CPU, Codex CLI and OpenCode' (@('blood/test/inference.ps1') + $extra)
+    }
+    Write-Host "PASS selected CarteLink checks ($([math]::Round($timer.Elapsed.TotalSeconds,1)) s)"
+} finally {
+    [Environment]::SetEnvironmentVariable('PREVIEW_BROWSER',$envBefore,'Process')
+    Pop-Location
+}

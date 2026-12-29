@@ -59,11 +59,13 @@ priv fn app_discovery_worker(ticket: str) -> u8 needs { Platform, GatewayWin, st
     if i == source.accounts.len() || !source.accounts[i].enabled { return 1 }
     if source.accounts[i].kind == "codex" { return codex_info_worker(ticket, false) }
     let account = source.accounts[i].clone()
-    if account.expires != 0 && account.expires < app_now() + 90 && !account.oauth_refresh.is_empty() && source.active {
-        if app_refresh_once(account.id) { account = current_identity(account.id) }
+    if refresh_due(account, app_now()) && app_refresh_once(account.id, false) {
+        let fresh = current_identity(account.id, false)
+        if fresh.id == account.id { account = move fresh }
     }
-    if account.id.is_empty() || !account.enabled { return 1 }
-    let result = gateway_models(account)
+    let result = if !account.enabled || refresh_due(account, app_now()) {
+        GatewayModels { error: "Не вдалося оновити доступ. Перевірте дані акаунта." }
+    } else { gateway_models(account) }
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return 1 }
     defer platform_unlock(lock)

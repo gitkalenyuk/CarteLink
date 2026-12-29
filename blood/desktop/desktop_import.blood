@@ -3,6 +3,10 @@ namespace cartelink
 // Only absolute paths on a Windows drive. Reject UNC, device paths, alternate
 // data streams, traversal, globs and non-configuration files before dispatch.
 priv fn desk_import_path(value: str) -> str {
+    desk_drive_path(value, false)
+}
+
+priv fn desk_drive_path(value: str, vertex: bool) -> str {
     let path = value.trim()
     if path.len() > 1 && path.starts_with("\"") && path.ends_with("\"") {
         path = path[1..path.len() - 1].clone()
@@ -11,7 +15,9 @@ priv fn desk_import_path(value: str) -> str {
     let letter = path.byte(0)
     if (letter < 65 || letter > 90) && (letter < 97 || letter > 122) { return "" }
     if path.byte(1) != 58 || (path.byte(2) != 92 && path.byte(2) != 47) { return "" }
-    if !migration_path_ok(path) { return "" }
+    if vertex {
+        if !vertex_path_ok(path) { return "" }
+    } else if !migration_path_ok(path) { return "" }
     let start = 3u64
     for i in 3..path.len() {
         let c = path.byte(i)

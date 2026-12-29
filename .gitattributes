@@ -1,5 +1,14 @@
 *.blood text eol=lf
 *.ps1 text eol=lf
+*.manifest text eol=lf
+*.rc text eol=lf
+*.md text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.lock text eol=lf
+blood/packaging/*.txt text eol=lf
+LICENSE text eol=lf
 *.mjs text eol=lf
 *.cjs text eol=lf
 *.woff2 binary

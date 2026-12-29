@@ -49,7 +49,8 @@ fn desk_theme(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
 }
 
 fn desk_account_kind(a: UiAccount) -> str {
-    if a.oauth_kind == "vertex" || a.kind == "vertex" { "Google Cloud · Vertex AI" }
+    if a.oauth_kind == "vertex-service" { "Vertex AI · JSON" }
+    else if a.oauth_kind == "vertex" || a.kind == "vertex" { "Google Cloud · Vertex AI" }
     else if a.kind == "codex" { "ChatGPT" } else if a.kind == "anthropic" { "Anthropic API" }
     else if a.kind == "gemini" { "Gemini API" } else if a.kind == "compat" { "Chat Completions" }
     else { "Responses API" }
@@ -168,7 +169,13 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             }
         } else {
             desk_line(mut v, "model", model, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 12.0)
-            if a.base != "" { desk_line(mut v, "base", a.base, p.muted, 13.5, ui.FACE_REGULAR, width - 12.0) }
+            if a.oauth_kind == "vertex" || a.oauth_kind == "vertex-service" {
+                let endpoint = std.text.replace(a.base, "/projects/", "/projects/\n")
+                desk_paragraph(mut v, "base", endpoint, p.muted, 13.0, width - 12.0)
+                v.describe_label(a.base)
+            } else if a.base != "" {
+                desk_line(mut v, "base", a.base, p.muted, 13.5, ui.FACE_REGULAR, width - 12.0)
+            }
             desk_label(mut v, "stats", stats, p.muted, 14.0, ui.FACE_REGULAR)
         }
         if a.error != "" { desk_paragraph(mut v, "error", a.error, p.danger, 14.0, width - 16.0) }
@@ -203,7 +210,8 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     }
     v.row("maintenance", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         let browser = a.kind == "codex" || !a.oauth_kind.is_empty()
-        let label = if browser { "Увійти знову" } else if width < 525.0 { "Ключ і адреса" } else { "Змінити ключ або адресу" }
+        let label = if a.oauth_kind == "vertex-service" { "Замінити JSON" }
+                    else if browser { "Увійти знову" } else if width < 525.0 { "Ключ і адреса" } else { "Змінити ключ або адресу" }
         desk_button(mut v, p, "renew", label, .Link, .Renew)
         desk_button(mut v, p, "grant", "Окремий ключ", .Normal, .Go(.Grant))
         desk_button(mut v, p, "delete", "Видалити", .Danger, .Go(.Delete))
@@ -307,7 +315,7 @@ fn desk_guide(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         if s.state.accounts.is_empty() { desk_button(mut v, p, "add", "Спочатку додайте акаунт", .Primary, .StartAdd) }
         else if desk_any_enabled(s.state) { desk_button(mut v, p, "pick", "Виберіть акаунт", .Primary, .Go(.PickAccount)) }
         else { desk_button(mut v, p, "enable", "Увімкніть акаунт", .Primary, .Go(.Accounts)) }
-    } else if !s.state.running && !s.state.starting {
+    } else if desk_stopped(s) {
         desk_button(mut v, p, "start", "Запустити локальний сервер", .Primary, .Run("start"))
     }
     let card = desk_card(mut v, p, false, false)
@@ -329,7 +337,9 @@ fn desk_guide(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
 fn desk_server(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_title(mut v, p, "Локальний сервер", 28.0)
-        if s.state.running { desk_badge(mut v, "state", "Працює", p.good, p.good_bg) }
+        if s.sync_failed { desk_badge(mut v, "state", "Стан невідомий", p.danger, p.danger_bg) }
+        else if s.state.running { desk_badge(mut v, "state", "Працює", p.good, p.good_bg) }
+        else if s.state.stopping { desk_badge(mut v, "state", "Зупинка", p.link, p.tint) }
         else { desk_badge(mut v, "state", if s.state.starting { "Запуск" } else { "Зупинено" }, p.link, p.tint) }
     }
     let url = desk_local_url(s.state.port)
@@ -340,19 +350,20 @@ fn desk_server(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             desk_button(mut v, p, "copy-url", "Копіювати адресу", .Normal, .Run("copy-url"))
             desk_button(mut v, p, "copy-key", "Копіювати ключ", .Normal, .Run("copy-key"))
         }
-        desk_paragraph(mut v, "hint", "Локальний ключ дає доступ до ваших акаунтів через CarteLink. Не передавайте його іншим.",
+        desk_paragraph(mut v, "hint", "Спільний ключ дає доступ до ваших акаунтів через CarteLink. Не передавайте його іншим.",
             p.muted, 13.5, width - 52.0)
     }
     v.row("control", ui.Box.row(9.0)) { mut v =>
         if s.state.running {
             desk_button(mut v, p, "verify", "Перевірити сервер", .Primary, .Run("verify"))
             desk_button(mut v, p, "stop", "Зупинити", .Normal, .Run("stop"))
-        } else if !s.state.starting {
+        } else if desk_stopped(s) {
             desk_button(mut v, p, "start", "Запустити сервер", .Primary, .Run("start"))
+            desk_button(mut v, p, "rotate", "Замінити спільний ключ", .Normal, .Go(.RotateKey))
         }
     }
     if s.state.error != "" { desk_paragraph(mut v, "fault", s.state.error, p.danger, 14.0, width - 18.0) }
-    if !s.state.running && !s.state.starting {
+    if desk_stopped(s) {
         let field = desk_field_style(mut v, p)
         v.row("port", ui.Box.row(10.0)) { mut v =>
             desk_field_title(mut v, p, "label", "Порт")
@@ -360,11 +371,52 @@ fn desk_server(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             desk_button(mut v, p, "save", "Змінити порт", .Normal, .Run("port"))
         }
     }
-    let hint = if s.state.running { "Сервер залишиться працювати після закриття вікна. Зупиніть його тут або через значок біля годинника перед оновленням чи зміною порту." }
-               else { "Після зміни порту підключіть програми повторно." }
+    let hint = if s.sync_failed { "Оновіть стан сервера, щоб змінити порт або спільний ключ." }
+               else if s.state.stopping { "Зачекайте, поки сервер зупиниться. Тоді можна буде замінити спільний ключ або змінити порт." }
+               else if s.state.running || s.state.starting { "Перед заміною спільного ключа, зміною порту чи оновленням зупиніть сервер тут або через значок біля годинника." }
+               else { "Якщо стороння людина отримала спільний ключ, замініть його. Після зміни ключа або порту підключіть програми повторно." }
     desk_paragraph(mut v, "note", hint, p.muted, 14.0, width - 18.0)
     if s.state.testing || s.state.test_note != "" {
         desk_button(mut v, p, "latest", "Остання перевірка моделі  →", .Link, .Go(.Result))
+    }
+}
+
+fn desk_rotate_key(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let width = m.column - 18.0
+    if !desk_stopped(s) {
+        desk_title(mut v, p, "Заміна недоступна", 28.0)
+        let next = if s.sync_failed { "Оновіть стан сервера й повторіть спробу." }
+                   else { "Спочатку зупиніть сервер і дочекайтеся статусу «Зупинено»." }
+        desk_paragraph(mut v, "explain", next, p.muted, 16.0, width)
+        desk_back_button(mut v, p)
+        return
+    }
+    desk_title(mut v, p, "Замінити спільний ключ?", if m.compact { 27.0 } else { 30.0 })
+    desk_paragraph(mut v, "effect",
+        "Старий ключ перестане діяти. Кожну програму, яка його використовує, потрібно буде підключити знову.",
+        p.ink, 16.0, width)
+    desk_paragraph(mut v, "retained",
+        "Збережені акаунти, окремі ключі й резервні копії залишаться. «Скасувати зміни» відновлює налаштування програми. Старий ключ повернути неможливо.",
+        p.muted, 15.0, width)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "cancel", "Залишити як є", .Normal, .Back)
+        desk_button(mut v, p, "confirm", "Замінити ключ", .Danger, .Run("rotate-key"))
+    }
+}
+
+fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let width = m.column - 18.0
+    desk_status(mut v, p, true, "Спільний ключ замінено")
+    desk_title(mut v, p, "Підключіть програми", if m.compact { 29.0 } else { 32.0 })
+    desk_paragraph(mut v, "next",
+        "У розділі «Програми» виберіть кожну програму зі старим ключем і підключіть її знову. Після цього перезапустіть програму.",
+        p.ink, 15.5, width)
+    desk_paragraph(mut v, "manual",
+        "Для ручного підключення скопіюйте новий ключ у розділі «Сервер» і вставте його в налаштування програми.",
+        p.muted, 14.5, width)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "apps", "До програм  →", .Primary, .Tab(.Clients))
+        desk_button(mut v, p, "server", "До сервера", .Normal, .Back)
     }
 }
 

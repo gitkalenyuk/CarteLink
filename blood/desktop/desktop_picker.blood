@@ -19,9 +19,10 @@ priv fn desk_decode_path(address: u64, capacity: u64) -> str needs { Platform } 
     std.sys.utf16_slice_to_utf8(buf.view_of()[0..n]) ?? ""
 }
 
-priv fn desk_picker_filter() -> Vec<u16> {
-    let filter = std.sys.utf8_to_utf16_nul("Налаштування CarteLink (*.json, *.yaml, *.yml)")
-    let patterns = std.sys.utf8_to_utf16_nul("*.json;*.yaml;*.yml")
+priv fn desk_picker_filter(vertex: bool) -> Vec<u16> {
+    let label = if vertex { "Сервісний акаунт Google Cloud (*.json)" } else { "Налаштування CarteLink (*.json, *.yaml, *.yml)" }
+    let filter = std.sys.utf8_to_utf16_nul(label)
+    let patterns = std.sys.utf8_to_utf16_nul(if vertex { "*.json" } else { "*.json;*.yaml;*.yml" })
     for ch in patterns { filter.push(ch) }
     filter.push(0)
     move filter
@@ -42,13 +43,17 @@ priv fn desk_picker_layout(owner: u64, filter: u64, file: u64, caption: u64) -> 
     move opts
 }
 
-priv fn desk_open_config(mut s: Desk) needs { Platform } {
-    if s.page != .Import { return }
-    let error = "Не вдалося відкрити вікно вибору. Введіть шлях до файлу вручну."
-    let caption = desk_wide_buffer(std.sys.utf8_to_utf16_nul("Виберіть файл налаштувань CarteLink 3"))
+priv fn desk_open_config(mut s: Desk, vertex: bool) needs { Platform } {
+    if vertex {
+        if s.page != .VertexFile || !desk_vertex_target_ok(s) { return }
+    } else if s.page != .Import { return }
+    let error = if vertex { "Не вдалося відкрити вікно вибору файлу. Спробуйте ще раз." }
+                else { "Не вдалося відкрити вікно вибору. Введіть шлях до файлу вручну." }
+    let title = if vertex { "Виберіть JSON сервісного акаунта Google Cloud" } else { "Виберіть файл налаштувань CarteLink 3" }
+    let caption = desk_wide_buffer(std.sys.utf8_to_utf16_nul(title))
     if caption == 0 { desk_alert(mut s, error, true); return }
     defer { let _ = Platform.free(caption) }
-    let filter = desk_wide_buffer(desk_picker_filter())
+    let filter = desk_wide_buffer(desk_picker_filter(vertex))
     if filter == 0 { desk_alert(mut s, error, true); return }
     defer { let _ = Platform.free(filter) }
     let file = Platform.allocate(64, 65536)
@@ -60,7 +65,7 @@ priv fn desk_open_config(mut s: Desk) needs { Platform } {
         return
     }
     let path = desk_decode_path(file, 32768)
-    desk_select_import(mut s, path)
+    if vertex { desk_vertex_select(mut s, path) } else { desk_select_import(mut s, path) }
 }
 
 test "desktop Win64 configuration picker preserves Cyrillic and surrogate pairs without opening a dialog" {
@@ -75,7 +80,11 @@ test "desktop Win64 configuration picker preserves Cyrillic and surrogate pairs 
         let opts = desk_picker_layout(15, 17, address, 18)
         assert opts.len() * 8 == opts[0] && opts[6] == address && opts[7] == 32768
         assert opts[1] == 15 && opts[3] == 17 && opts[11] == 18
-        let filter = desk_picker_filter()
+        let filter = desk_picker_filter(false)
         assert filter[filter.len() - 1] == 0 && filter[filter.len() - 2] == 0
+        let json = desk_picker_filter(true)
+        let pattern = std.sys.utf16_slice_to_utf8(json.view_of()[json.len() - 8..json.len() - 2]) ?? ""
+        assert pattern == "*.json" && json[json.len() - 1] == 0 && json[json.len() - 2] == 0
+        assert (opts[12] & 0x200) == 0
     }
 }

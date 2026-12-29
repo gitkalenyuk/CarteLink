@@ -71,14 +71,13 @@ fn desk_authorization(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSiz
         desk_button(mut v, p, "setup", "Створити застосунок ↗", .Link, .Portal("huggingface-application"))
     } else if vertex {
         desk_paragraph(mut v, "intro",
-            "Увімкніть оплату та Vertex AI API в проєкті Google Cloud. Створіть власний клієнт OAuth типу Desktop.",
+            "Рекомендуємо вхід через Google. Створіть клієнт OAuth типу Desktop і ввімкніть оплату та Vertex AI API у проєкті Google Cloud.",
             p.muted, 15.0, w)
         desk_paragraph(mut v, "billing",
-            "Запити надходять на глобальний сервер Vertex AI й можуть коштувати грошей. Для Gemini API виберіть Google Gemini.",
+            "Запити до глобального сервера Vertex AI можуть бути платними. Для Gemini API виберіть Google Gemini.",
             p.muted, 15.0, w)
         desk_paragraph(mut v, "permission", "Дозвіл cloud-platform надає широкий доступ до ресурсів Google Cloud.",
             p.link, 14.0, w)
-        desk_button(mut v, p, "setup", "Інструкція Google ↗", .Link, .Portal("vertex-application"))
     } else {
         desk_paragraph(mut v, "intro",
             "Потрібні проєкт Google Cloud із Gemini API та власний клієнт OAuth типу Desktop. Запити можуть тарифікуватися.",
@@ -95,6 +94,12 @@ fn desk_authorization(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSiz
             desk_button(mut v, p, "settings", "Ввести дані OAuth", .Primary, .Go(.AuthFields))
         }
         desk_back_button(mut v, p)
+    }
+    if vertex && !s.renew {
+        v.row("more", ui.Box.row(7.0)) { mut v =>
+            desk_button(mut v, p, "setup", "Інструкція Google ↗", .Link, .Portal("vertex-application"))
+            desk_button(mut v, p, "json", "Сервісний акаунт JSON", .Normal, .Go(.VertexFile))
+        }
     }
 }
 

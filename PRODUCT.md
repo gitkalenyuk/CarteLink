@@ -1,61 +1,34 @@
-# Product
+# CarteLink 4
 
-<!-- impeccable:product-schema 1 -->
+Людина відкриває Codex CLI або OpenCode, говорить з моделлю й продовжує працювати після перемикання акаунта. Для цього їй достатньо один раз підключити програму й вибрати правило. Технічні деталі залишаються доступними в налаштуваннях.
 
-## Platform
+## Перший запуск
 
-web
+| Крок | Що бачить користувач | Коли можна йти далі |
+| --- | --- | --- |
+| Програма | Знайдені клієнти, пошук, весь список і підключення вручну | Вибрано конкретний клієнт або ручний спосіб |
+| Акаунт | Сумісний спосіб входу, наявні акаунти й «Інші способи» | Є увімкнений акаунт і вибрана модель |
+| Перевірка | Назва клієнта, файли, адреса сервера й спосіб повернути попередній стан | Користувач підтвердив актуальні зміни, копію записано, підключення перевірено |
 
-## Users
-Anyone who downloads it (it started in the "Secret YT_cartel" / YouTube Cartel creators'
-community; there is no login) — mostly non-technical people who use AI coding/chat tools (Claude Code, Codex, Cursor, Cline…).
-They set CarteLink up once with a wizard and then open it rarely: to switch the model that
-answers, add or re-login an account, check limits, or see why a tool shows an error.
-The UI is used in Ukrainian by default and in 16 other languages (incl. RTL Arabic/Urdu).
+Рішення про платний запит окреме від рішення про зміну конфігурації. Під час очікування авторизації користувач може скасувати вхід. Запізнілий результат скасованої операції не повинен змінити профіль.
 
-## Product Purpose
-A local desktop AI gateway: it collects the user's own AI accounts (Google Antigravity,
-Claude, Codex, Kiro, Gemini CLI…) and API keys behind one local address and key, rotates
-accounts, and substitutes models so any tool works with whatever the user has. Success:
-the user's tools just work, and when something breaks the app says what and what to do.
+## Щоденна робота
 
-## Positioning
-One local address for every account the user already has, with model substitution rules
-("the tool asks for X, the gateway answers with Y") and account rotation — no login, it just runs.
+Головний екран показує стан, програму, акаунт і активну модель. «Змінити» відкриває вибір. У «Ще» є акаунти, перемикання, програми, сервер, вигляд і допомога. Відкат доступний для підключеної програми. Якщо конфігурація змінилася після підключення, CarteLink зупиняється та пояснює, чому її не можна безпечно замінити.
 
-## Operating Context
-- Windows desktop window (WebView2) plus tray; macOS window; a small always-on-top model
-  switcher window (two models + one switch button).
-- Runs in the background for days ("set and forget"); the main window is opened on demand.
-- First screen priorities (confirmed): the model that answers now and switching it;
-  state of accounts and limits; traffic and errors; the address and key to paste into tools.
+Для трьох доступних акаунтів зі спільною моделлю контрольні сценарії такі.
 
-## Capabilities and Constraints
-- Pages: Home, Connect an app (per-tool instructions), Accounts (OAuth + plugin accounts,
-  per-account model lists), Models (tiers / table, exact swaps), Providers (API-key
-  providers, native keys), Statistics (tokens, limits, error log), Settings, Help.
-- Static UI embedded in the Rust binary (`ui/`): plain HTML/CSS/JS, no build step,
-  no external network assets (fonts/icons must be local/inline). Talks to `/api/*`.
-- i18n: Ukrainian source strings in HTML/JS are the dictionary keys (`i18n/<lang>.js`);
-  new or changed text needs translation into 16 languages.
-- Short launch splash (`#gate`) while the UI assembles; there is no login.
+| Режим | Початок | Після обмеження першого акаунта |
+| --- | --- | --- |
+| До ліміту | 1 → 1 → 1 | 2 → 2 |
+| По колу | 1 → 2 → 3 | 2 → 3 |
+| Вручну | 1 → 1 → 1 | Пауза до вибору користувача або завершення обмеження |
+| Ключ окремого акаунта | Лише закріплений запис | Інші записи не використовуються |
 
-## Brand Commitments
-- Name **CarteLink** is binding (echoes "YouTube Cartel"). Logo and colours may change.
-- Visual direction (3.0, 2026-11-16): the user rejected the single dark-console look of
-  2.x ("AI slop") and chose **many worlds instead of one**: Graphite (dark developer
-  console, default) and Datamatics (pure black/white data field) first, plus eight
-  more (Departures split-flap board, Aurora, Paper, Synthwave, Phosphor, Nord, Sunset,
-  Swiss) and a custom theme editor. Themes only redefine tokens; components stay one
-  system. Every block and menu item is user-arrangeable (move, resize, hide), and any
-  interface element can be switched off. Motion stays purposeful and modern.
+Ротація розподіляє запити, а не цілі діалоги. Вибір сервісу визначає, кому можуть потрапити дані. Робочий і персональний контексти варто розділяти окремими ключами або профілями.
 
-## Evidence on Hand
-Real live data from the local engine (accounts, models, metrics, errors). No testimonials,
-customers or benchmarks — do not fabricate any.
+## Версія для Windows
 
-## Product Principles
-1. Set up once, then it runs itself — the UI answers "is it working, and with what?" at a glance.
-2. Plain language for non-technical people; technical detail only on demand.
-3. Every error comes with what happened and what to do next.
-4. The current model and one-click switching are always within reach.
+Пріоритет мають Windows 11 і 10 x64. Актуальна матриця підтримки наведена в [посібнику провайдерів](blood/docs/providers.md). Для macOS потрібні окремі адаптери вікна, сховища облікових даних і мережі. Попередній застосунок для macOS залишається в [історії версії 3](https://github.com/gitkalenyuk/CarteLink/tree/7e51465450b7c8d39018c8658b267e067ffd5891).
+
+[Перевірки](blood/docs/verification.md) · [Принципи дизайну](DESIGN.md) · [Архітектура](blood/docs/architecture.md)

@@ -250,7 +250,7 @@ test "desktop empty and populated pages in both themes build accessible controls
         for page in [DeskPage.Programs, .Login, .Providers, .Authorization, .AuthFields, .Key, .Waiting, .Preview, .Changes, .Ready, .Home,
                      .Change, .Models, .Accounts, .Account, .Delete, .Policy, .Clients, .Client, .Undo, .Test, .Result,
                      .Manual, .Guide, .Server, .Theme, .Help, .HelpDetail, .Notice, .Import, .ImportReview,
-                     .PickAccount, .Grant, .Revoke] {
+                     .PickAccount, .Grant, .Revoke, .RotateKey, .KeyChanged, .VertexFile, .VertexReview] {
             s.page = page
             scene.invalidate()
             let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
@@ -269,6 +269,107 @@ priv fn desk_test_tab_enter(mut scene: ui.Scene<DeskMsg>, mut s: Desk, target: u
         }
     }
     false
+}
+
+test "desktop compact shared key replacement waits for shutdown and requires explicit confirmation" {
+    let s = Desk { state: desk_test_connected(), page: .Home }
+    s.state.accounts[0].grant = true
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    desk_update(mut s, .Go(.Server))
+    let control = desk_scroller(s).child("control")
+    let rotate = control.child("rotate")
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(rotate) is .None
+    desk_update(mut s, .Go(.RotateKey))
+    desk_update(mut s, .Run("rotate-key"))
+    assert s.page == .Server && s.job.cmd == ""
+    s.state.running = false
+    s.state.starting = true
+    desk_update(mut s, .Go(.RotateKey))
+    assert s.page == .Server && !desk_stopped(s)
+    let stopping = s.state.clone()
+    stopping.starting = false
+    stopping.stopping = true
+    desk_reply(mut s, "stop", UiReply { ok: true, message: "Локальний сервер зупинено.", snapshot: move stopping })
+    assert s.notice == desk_loading_label("stop")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(rotate) is .None && scene.rect_of(control.child("start")) is .None
+    desk_update(mut s, .Go(.RotateKey))
+    desk_update(mut s, .Run("start"))
+    desk_update(mut s, .Run("port"))
+    assert s.page == .Server && s.job.cmd == ""
+    let stopped = s.state.clone()
+    stopped.stopping = false
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move stopped })
+    assert s.notice == "Локальний сервер зупинено."
+    s.sync_failed = true
+    desk_update(mut s, .Go(.RotateKey))
+    assert s.page == .Server && !desk_stopped(s)
+    s.sync_failed = false
+    desk_update(mut s, .Run("rotate-key"))
+    assert s.job.cmd == "" && desk_stopped(s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, rotate)
+    assert s.page == .RotateKey && s.job.cmd == ""
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let actions = desk_test_body(.RotateKey).child("actions")
+    assert desk_test_tab_enter(mut scene, mut s, actions.child("cancel"))
+    assert s.page == .Server && s.job.cmd == ""
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_click(mut scene, mut s, rotate)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, actions.child("confirm"))
+    assert s.job.cmd == "rotate-key" && s.job.args.len() == 1 && s.job.args[0] == "confirm"
+    let done = s.state.clone()
+    done.clients[0].connected = false
+    s.job = DeskJob {}
+    desk_reply(mut s, "rotate-key", UiReply { ok: true, snapshot: move done })
+    assert s.page == .KeyChanged && s.job.cmd == "" && s.state.accounts.len() == 2
+    assert s.state.accounts[0].grant && s.state.clients[0].backup
+    desk_update(mut s, .Run("rotate-key"))
+    assert s.job.cmd == ""
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let apps = desk_test_body(.KeyChanged).child("actions").child("apps")
+    assert desk_test_tab_enter(mut scene, mut s, apps)
+    assert s.page == .Clients && s.job.cmd == ""
+    desk_update(mut s, .Back)
+    assert s.page != .RotateKey && s.job.cmd == ""
+}
+
+test "desktop shared key confirmation rejects stale server state and backend failures" {
+    let s = Desk { state: desk_test_connected(), page: .Server }
+    s.state.running = false
+    desk_update(mut s, .Go(.RotateKey))
+    let started = s.state.clone()
+    started.running = true
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move started })
+    desk_update(mut s, .Run("rotate-key"))
+    assert s.page == .RotateKey && s.job.cmd == ""
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(desk_test_body(.RotateKey).child("actions").child("confirm")) is .None
+    s.state.running = false
+    desk_reply(mut s, "state", UiReply { message: "Профіль зайнятий." })
+    desk_update(mut s, .Run("rotate-key"))
+    assert s.sync_failed && s.job.cmd == ""
+    let current = s.state.clone()
+    current.error = ""
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move current })
+    desk_update(mut s, .Run("rotate-key"))
+    assert s.job.cmd == "rotate-key"
+    s.job = DeskJob {}
+    let declined = s.state.clone()
+    desk_reply(mut s, "rotate-key", UiReply { message: "Попередній ключ збережено.", snapshot: move declined })
+    assert s.page == .RotateKey && s.job.cmd == "" && s.problem
+    desk_update(mut s, .Back)
+    assert s.page == .Server && s.job.cmd == ""
 }
 
 test "desktop compact keyboard flow creates a scoped key, copies only on request, and confirms revocation" {
@@ -477,7 +578,7 @@ test "desktop compact Vertex login requests its own project and portal then rene
     assert scene.rect_of(consent.child("billing")) is .Some(_)
     desk_update(mut s, .Run("identity"))
     assert s.job.cmd == ""
-    assert desk_test_click(mut scene, mut s, consent.child("setup"))
+    assert desk_test_click(mut scene, mut s, consent.child("more").child("setup"))
     assert s.job.cmd == "portal" && s.job.args.len() == 1 && s.job.args[0] == "vertex-application"
     s.job = DeskJob {}
     assert desk_test_click(mut scene, mut s, consent.child("actions").child("settings"))

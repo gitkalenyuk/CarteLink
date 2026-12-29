@@ -74,8 +74,8 @@ fn desk_perform(mut window: ui.Window, mut s: Desk)
     let job = std.mem.replace(mut s.job, DeskJob {})
     let dark = s.state.dark
     let previous_notice = s.notice.clone()
-    if job.cmd == "pick-config" {
-        desk_open_config(mut s)
+    if job.cmd == "pick-config" || job.cmd == "pick-vertex" {
+        desk_open_config(mut s, job.cmd == "pick-vertex")
     } else if job.cmd == "paste" {
         desk_key_from_clipboard(mut s, window.clipboard_read() ?? "")
     } else if job.cmd == "copy-url" {
@@ -100,7 +100,7 @@ pub fn desktop_main() -> u8
     let initial = ui_backend("state", Vec.new<str>())
     let s = Desk {}
     desk_begin(mut s, move initial.snapshot)
-    if !initial.ok { desk_alert(mut s, initial.message, true) }
+    if !initial.ok { s.sync_failed = true; desk_alert(mut s, initial.message, true) }
     let width = 1032.0f32
     let height = 626.0f32
     let surface = ui.Window.open(width, height, "CarteLink", if s.state.dark { .Dark } else { .Light },

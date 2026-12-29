@@ -202,6 +202,15 @@ fn desk_providers(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let matched = 0u64
     let rows = desk_max(132.0, m.height - if m.compact { 166.0 } else { 183.0 })
     v.scroll("providers", ui.Box { gap: 7.0, h: .Fixed(rows), pad: ui.Insets.xy(1.0, 1.0) }) { mut v =>
+        // A service JSON is not an API key. Route searches to the Google
+        // consent screen instead of offering a generic secret field.
+        if query == "vertex" || query == "vertex ai" || query == "vertex json" || query == "vertex ai json" ||
+            query == "google cloud" || query == "google cloud vertex ai" || query == "json" ||
+            query == "сервісний акаунт" || query == "service account" {
+            desk_browser_card(mut v, p, m, "vertex-account", "Google Cloud · Vertex AI",
+                "Вхід через Google або з файлом JSON", .Authorization("vertex"))
+            matched = matched + 1
+        }
         for item in s.state.presets {
             if query == "" || item.name.lower().contains(query) || item.base.contains(query) || item.id.contains(query) {
                 matched = matched + 1

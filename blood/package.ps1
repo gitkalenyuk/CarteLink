@@ -17,17 +17,53 @@ try {
         if ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion -ne '4.0.0-alpha.1') { throw "Missing or unexpected version in $exe" }
         Copy-Item -LiteralPath $path -Destination $draft
     }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'packaging\START-HERE.txt'),(Join-Path $PSScriptRoot 'docs\clients.md') -Destination $draft
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'packaging\START-HERE.txt'),(Join-Path $PSScriptRoot 'docs\clients.md'),(Join-Path $PSScriptRoot 'docs\usage.md'),(Join-Path $PSScriptRoot 'docs\providers.md') -Destination $draft
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'identity\README.md') -Destination (Join-Path $draft 'signin.md')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'engine\README.md') -Destination (Join-Path $draft 'engine.md')
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $licenses 'CarteLink.txt')
     Copy-Item -LiteralPath (Join-Path $Sdk 'LICENSE') -Destination (Join-Path $licenses 'Blood.txt')
     Copy-Item -LiteralPath (Join-Path $Sdk 'THIRD-PARTY-NOTICES.md'),(Join-Path $Sdk 'UNICODE-LICENSE.txt') -Destination $licenses
     $temporary = Join-Path $draft 'out.zip'
-    $files = Get-ChildItem -LiteralPath $draft -Force | Select-Object -ExpandProperty FullName
-    Compress-Archive -LiteralPath $files -DestinationPath $temporary -CompressionLevel Optimal
+    # Keep local paths, archive member ordering, modification times and checkout
+    # line endings from varying between builds of the same version on Windows.
+    $files = [string[]]@(Get-ChildItem -LiteralPath $draft -Recurse -File | ForEach-Object {
+        [IO.Path]::GetRelativePath($draft,$_.FullName).Replace('\','/')
+    })
+    [array]::Sort($files,[StringComparer]::Ordinal)
+    $date = [DateTimeOffset]::new(2026,12,29,0,0,0,[TimeSpan]::Zero)
+    if ($env:SOURCE_DATE_EPOCH -match '^\d+$') {
+        $date = [DateTimeOffset]::FromUnixTimeSeconds([long]$env:SOURCE_DATE_EPOCH)
+        if ($date.Year -lt 1980 -or $date.Year -gt 2107) { throw 'Date outside ZIP range' }
+    }
+    $output = [IO.Compression.ZipFile]::Open($temporary,[IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($name in $files) {
+            $inputPath = Join-Path $draft $name
+            $entry = $output.CreateEntry($name,[IO.Compression.CompressionLevel]::Optimal)
+            $entry.LastWriteTime = $date
+            $entry.ExternalAttributes = 32
+            $stream = $entry.Open()
+            try {
+                if ($name -match '\.(txt|md|html)$') {
+                    $content = [IO.File]::ReadAllText($inputPath).Replace("`r`n","`n")
+                    if ($name -eq 'signin.md') {
+                        $content = $content.Replace('[Локальні тести](identity_tests.blood)','Локальні тести').Replace('../docs/clients.md','clients.md')
+                    }
+                    if ($name -eq 'providers.md') {
+                        $content = $content.Replace('../identity/README.md','signin.md').Replace('[catalog.blood](../core/catalog.blood)','catalog.blood')
+                    }
+                    $stream.Write([Text.Encoding]::UTF8.GetBytes($content))
+                } else {
+                    $inputFile = [IO.File]::OpenRead($inputPath)
+                    try { $inputFile.CopyTo($stream) } finally { $inputFile.Dispose() }
+                }
+            } finally { $stream.Dispose() }
+        }
+    } finally { $output.Dispose() }
     $archive = [System.IO.Compression.ZipFile]::OpenRead($temporary)
     try {
         $names = $archive.Entries | Select-Object -ExpandProperty FullName
-        foreach ($required in @('CarteLink.exe','CarteLink-CLI.exe','START-HERE.txt','clients.md')) {
+        foreach ($required in @('CarteLink.exe','CarteLink-CLI.exe','START-HERE.txt','clients.md','usage.md','providers.md','signin.md','engine.md')) {
             if ($names -notcontains $required) { throw "Missing archive entry $required" }
         }
         if ($names -match '\.(json|dat|bak|log|toml|yaml|env)$') { throw 'Refusing to package profile data.' }

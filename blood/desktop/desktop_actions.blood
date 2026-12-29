@@ -119,6 +119,17 @@ fn desk_save_key(mut s: Desk) {
 }
 
 fn desk_run(mut s: Desk, cmd: str) {
+    if cmd == "pick-vertex" || cmd == "vertex-preview" || cmd == "vertex-add" {
+        desk_vertex_cmd(mut s, cmd)
+        return
+    }
+    if cmd == "rotate-key" {
+        if s.page != .RotateKey || !desk_stopped(s) { return }
+        desk_queue(mut s, cmd)
+        s.job.args.push("confirm")
+        return
+    }
+    if (cmd == "start" || cmd == "port") && !desk_stopped(s) { return }
     if cmd == "grant-create" || cmd == "grant-copy" || cmd == "grant-revoke" {
         desk_grant_command(mut s, cmd)
         return
@@ -233,6 +244,9 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
                 s.name = s.state.accounts[i].name.clone()
                 if s.state.accounts[i].kind == "codex" {
                     desk_run(mut s, "login")
+                } else if s.state.accounts[i].oauth_kind == "vertex-service" {
+                    s.preset = "vertex-service"
+                    desk_go(mut s, .VertexFile)
                 } else if !s.state.accounts[i].oauth_kind.is_empty() {
                     s.preset = s.state.accounts[i].oauth_kind.clone()
                     desk_go(mut s, .Authorization)
@@ -347,11 +361,22 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     let signing_in = s.state.signing_in
     let testing = s.state.testing
     let discovering = s.state.discovering
+    let stopping = s.state.stopping
     let limits = desk_limits_busy(s)
+    if cmd == "vertex-preview" || cmd == "vertex-add" {
+        if !desk_vertex_safe_note(reply.message) {
+            reply.message = if reply.ok { "" } else { "Не вдалося перевірити дані сервісного акаунта." }
+        }
+        if !reply.ok {
+            if s.page == .VertexReview { desk_back(mut s) }
+            desk_vertex_clear_file(mut s)
+        }
+    }
     if cmd == "import" && !reply.ok && s.page == .ImportReview { desk_back(mut s) }
     // Busy and unreadable profiles do not contain a complete snapshot.
     // Keep progress while suppressing any previously healthy status.
     if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() {
+        if s.page == .VertexReview { desk_back(mut s) }
         s.sync_failed = true
         s.state.error = reply.message.clone()
         if cmd == "connect" { s.revision = "" }
@@ -363,6 +388,9 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if cmd == "state" {
         if !reply.ok {
             desk_alert(mut s, reply.message, true)
+        } else if s.page == .VertexReview && !desk_vertex_ready(s) {
+            desk_back(mut s)
+            desk_alert(mut s, "Акаунт змінився. Перегляньте дані сервісного акаунта знову.", true)
         } else if s.page == .Waiting && signing_in && !s.state.signing_in {
             desk_finished_login(mut s)
         } else if (s.page == .Change || s.page == .Models) &&
@@ -385,6 +413,9 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
                 let problem = !s.state.accounts[i].limits_ok
                 if !note.is_empty() { desk_alert(mut s, note, problem) }
             }
+        } else if stopping && !s.state.stopping && !s.problem && s.notice == desk_loading_label("stop") {
+            let note = if desk_stopped(s) { "Локальний сервер зупинено." } else { "" }
+            desk_alert(mut s, note, false)
         } else if !s.problem && !s.notice.is_empty() && s.page != .Notice {
             s.notice_polls = s.notice_polls + 1
             if s.notice_polls >= 3 { s.notice = "" }
@@ -401,8 +432,18 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         if cmd == "connect" { s.revision = "" }
         return
     }
+    if cmd == "stop" && s.state.stopping {
+        desk_alert(mut s, desk_loading_label("stop"), false)
+        return
+    }
+    if cmd == "vertex-preview" {
+        desk_vertex_previewed(mut s, reply.detail, reply.revision)
+        return
+    }
     desk_alert(mut s, reply.message, false)
-    if cmd == "import-preview" {
+    if cmd == "vertex-add" {
+        desk_vertex_saved(mut s)
+    } else if cmd == "import-preview" {
         s.import_detail = if reply.detail.is_empty() { reply.message.clone() } else { move reply.detail }
         s.import_revision = move reply.revision
         desk_go(mut s, .ImportReview)
@@ -442,6 +483,12 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         }
     } else if cmd == "grant-revoke" {
         desk_back(mut s)
+    } else if cmd == "rotate-key" {
+        // Replace the confirmation so neither Back nor a repeated Enter
+        // submits it again. Connecting an app remains a separate decision.
+        s.page = .KeyChanged
+        s.revision = ""
+        s.changes = ""
     } else if cmd == "model" {
         desk_back(mut s)
     } else if cmd == "theme" {

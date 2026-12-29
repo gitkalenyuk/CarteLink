@@ -4,9 +4,9 @@ namespace cartelink
 // replies change the connection, account, model and server state shown to users.
 @derive(Copy, Eq, Show)
 enum DeskPage {
-    Programs, Login, Providers, Authorization, AuthFields, Key, Waiting, Preview, Changes, Ready,
+    Programs, Login, Providers, Authorization, AuthFields, VertexFile, VertexReview, Key, Waiting, Preview, Changes, Ready,
     Home, Change, Models, PickAccount, Accounts, Account, Grant, Revoke, Delete, Policy, Clients, Client, Manual, Guide,
-    Undo, Test, Result, Server, Theme, Help, HelpDetail, Notice, Import, ImportReview
+    Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Notice, Import, ImportReview
 }
 
 @derive(Copy, Eq)
@@ -47,6 +47,7 @@ struct Desk {
     import_path: str = ""
     import_revision: str = ""
     import_detail: str = ""
+    vertex: DeskVertex = DeskVertex {}
 
     account: str = ""
     renew: bool = false
@@ -160,6 +161,12 @@ fn desk_has_clients(state: UiState) -> bool {
     false
 }
 
+// A stop request only signals the worker. Wait for a snapshot that confirms
+// the listener has actually exited before offering a key or port change.
+fn desk_stopped(s: Desk) -> bool {
+    !s.sync_failed && !s.state.running && !s.state.starting && !s.state.stopping
+}
+
 fn desk_verified(state: UiState) -> bool {
     let .Some(i) = desk_active(state) else { return false }
     let a = state.accounts[i]
@@ -251,6 +258,7 @@ fn desk_begin(mut s: Desk, move state: UiState) {
 
 fn desk_home(mut s: Desk) {
     desk_clear_import(mut s)
+    s.vertex = DeskVertex {}
     s.back.clear()
     s.client = ""
     s.setup = false
@@ -267,6 +275,10 @@ fn desk_home(mut s: Desk) {
 
 fn desk_go(mut s: Desk, to: DeskPage) {
     if s.page == to { return }
+    if to == .VertexFile && !desk_vertex_begin(mut s) { return }
+    if to == .VertexReview && (s.page != .VertexFile || !desk_vertex_ready(s)) { return }
+    if s.page == .VertexReview && to != .Notice { desk_back(mut s) }
+    if to == .KeyChanged || (to == .RotateKey && (s.page != .Server || !desk_stopped(s))) { return }
     if to == .PickAccount && (s.page == .Home || s.page == .Account || s.page == .Accounts || s.page == .Guide) { s.setup = false }
     if to == .Notice && s.notice.is_empty() {
         s.notice = desk_footer_text(s)
@@ -295,6 +307,8 @@ fn desk_back(mut s: Desk) {
     if s.page == .PickAccount { s.setup = false }
     if s.page == .Import { desk_clear_import(mut s) }
     if s.page == .ImportReview { s.import_revision = ""; s.import_detail = "" }
+    if s.page == .VertexReview { desk_vertex_clear_file(mut s) }
+    if s.page == .VertexFile { s.vertex = DeskVertex {}; s.renew = false }
     if s.back.is_empty() { desk_home(mut s) } else { s.page = s.back.pop() ?? .Programs }
     if s.page == .Login { s.name = s.chat_name.clone() }
 }
@@ -323,6 +337,7 @@ fn desk_preview(mut s: Desk) {
 }
 
 fn desk_add(mut s: Desk, for_setup: bool) {
+    s.vertex = DeskVertex {}
     s.setup = for_setup
     s.renew = false
     s.name = desk_unique_name(s.state, "ChatGPT")

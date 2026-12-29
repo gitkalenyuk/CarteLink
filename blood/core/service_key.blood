@@ -1,0 +1,73 @@
+namespace cartelink
+
+// PKCS#8 private keys are unnamed, in-memory CNG handles. Never create a
+// persisted key container. Silence any UI even on invalid input.
+priv fn service_open(pem: str) -> u64 needs { Platform } {
+    if pem.len() < 1000 || pem.len() > 12288 { return 0 }
+    let body = pem.trim().strip_prefix("-----BEGIN PRIVATE KEY-----") ?? return 0
+    let encoded = body.strip_suffix("-----END PRIVATE KEY-----") ?? return 0
+    let ksp: u64 = 0
+    let n = std.sys.utf8_to_utf16_nul("Microsoft Software Key Storage Provider")
+    if Platform.service_provider(mut ksp, n.view_of(), 0) != 0 { return 0 }
+    defer { let _ = Platform.service_close(ksp) }
+    let key: u64 = 0
+    let kind = std.sys.utf8_to_utf16_nul("PKCS8_PRIVATEKEY")
+    let der = std.enc.base64_decode_vec(encoded.trim().replace("\r", "").replace("\n", ""), .Standard) ?? return 0
+    let ok = der.len() >= 1000 && Platform.service_load(ksp, 0, kind.view_of(), 0, mut key, der.view_of(), der.len().to_u32(), 0x40) == 0
+    der.zeroize()
+    if !ok { return 0 }
+    key
+}
+
+priv fn service_verify_kind(key: u64) -> bool needs { Platform } {
+    let count: u32 = 0
+    let data = Vec.zeroed_u8(64)
+    let group = std.sys.utf8_to_utf16_nul("Algorithm Group")
+    if Platform.service_property(key, group.view_of(), mut data.view_of_mut(), 64, mut count, 0) != 0 { return false }
+    if count != 8 || std.bytes.load_u32_le(data.view_of(), 0) != 0x00530052 || std.bytes.load_u32_le(data.view_of(), 4) != 65 { return false }
+    let length = std.sys.utf8_to_utf16_nul("Length")
+    if Platform.service_property(key, length.view_of(), mut data.view_of_mut(), 64, mut count, 0) != 0 || count != 4 { return false }
+    let bits = std.bytes.load_u32_le(data.view_of(), 0)
+    bits >= 2048 && bits <= 4096
+}
+
+priv fn service_key_valid(pem: str) -> bool needs { Platform } {
+    let key = service_open(pem)
+    if key == 0 { return false }
+    defer { let _ = Platform.service_close(key) }
+    service_verify_kind(key)
+}
+
+priv fn service_signature(pem: str, message: str) -> str needs { Platform } {
+    let key = service_open(pem)
+    if key == 0 { return "" }
+    defer { let _ = Platform.service_close(key) }
+    if !service_verify_kind(key) { return "" }
+    let algorithm = std.sys.utf8_to_utf16_nul("SHA256")
+    let name = Platform.allocate(0, algorithm.len() * 2)
+    if name == 0 { return "" }
+    defer { let _ = Platform.free(name) }
+    Platform.copy_wide(name, algorithm.view_of(), algorithm.len() * 2)
+    let hash = std.crypto.sha256(message)
+    let bytes = Vec.zeroed_u8(512)
+    let count: u32 = 0
+    let pad = ServicePadding { alg: name }
+    if Platform.service_sign(key, pad, hash, 32, mut bytes.view_of_mut(), 512, mut count, 0x42) != 0 { return "" }
+    if count < 256 || count > 512 { return "" }
+    std.enc.base64_str(bytes.view_of()[0..count.to_u64()], .UrlNoPad)
+}
+
+test "Windows CNG verifies the ephemeral Google key input and signs a fixed test message" {
+    provide { std.sys.Host, Platform } {
+        assert !service_key_valid("bad key")
+        assert service_signature("not a PEM", "message").is_empty()
+        let path = platform_env("CARTELINK_FIXTURE_PEM")
+        if !path.is_empty() {
+            let pem = std.sys.Fs.read_text(path)?
+            assert service_key_valid(pem)
+            let signature = service_signature(pem, "CarteLink service verification")
+            assert signature.len() == 342
+            assert signature == platform_env("CARTELINK_FIXTURE_SIGNATURE")
+        }
+    }
+}

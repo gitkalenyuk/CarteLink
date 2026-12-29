@@ -38,7 +38,7 @@ $workspace = Join-Path $stageRoot ([Guid]::NewGuid().ToString('N'))
 $source = Join-Path $workspace 'src'
 $stamp = Join-Path $workspace 'stamp'
 $envBefore = @{}
-foreach ($key in @('BLOOD_CC','BLOOD_CPU','BLOOD_HOME','BLOOD_CACHE','BLOOD_CACHE_DIR','BLOOD_PKG_CACHE','PATH','CARTELINK_TEST_CODEX','CARTELINK_FIXTURE_EXE','GIT_TERMINAL_PROMPT')) {
+foreach ($key in @('BLOOD_CC','BLOOD_CPU','BLOOD_HOME','BLOOD_CACHE','BLOOD_CACHE_DIR','BLOOD_PKG_CACHE','PATH','CARTELINK_TEST_CODEX','CARTELINK_FIXTURE_EXE','CARTELINK_FIXTURE_PEM','CARTELINK_FIXTURE_SIGNATURE','GIT_TERMINAL_PROMPT')) {
     $envBefore[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 function Invoke-CarteCompiler {
@@ -82,12 +82,21 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'package.blood'),(Join-Path $PSScriptRoot 'package.lock') -Destination $source
     Copy-Item -Path "$PSScriptRoot\tools\stamp\*.blood","$PSScriptRoot\packaging\*","$root\build\icon.ico","$root\preview\assets\*.png" -Destination $stamp
+    $manifestPath = Join-Path $stamp 'app.manifest'
+    [IO.File]::WriteAllText($manifestPath,[IO.File]::ReadAllText($manifestPath).Replace("`r`n","`n"))
     Push-Location -LiteralPath $stamp
     try {
         Invoke-CarteCompiler check --offline
         Invoke-CarteCompiler build --offline -o (Join-Path $stamp 'stamp.exe')
     } finally { Pop-Location }
     if ($Test -or $TestCodex) {
+        $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+        try {
+            $env:CARTELINK_FIXTURE_PEM = Join-Path $workspace 'fixture-key.pem'
+            [System.IO.File]::WriteAllText($env:CARTELINK_FIXTURE_PEM, $rsa.ExportPkcs8PrivateKeyPem())
+            $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes('CarteLink service verification'), [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            $env:CARTELINK_FIXTURE_SIGNATURE = [Convert]::ToBase64String($signature).TrimEnd('=').Replace('+','-').Replace('/','_')
+        } finally { $rsa.Dispose() }
         $qa = Join-Path $root 'target\blood\qa'
         $mock = Join-Path $workspace 'fixture'
         $null = New-Item -ItemType Directory -Force -Path $qa,$mock

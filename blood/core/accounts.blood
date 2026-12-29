@@ -214,7 +214,7 @@ priv fn app_preference(mut p: Profile, cmd: str, value: str) -> UiReply {
             if n < 1024 || n > 65535 { return app_error("Виберіть порт від 1024 до 65535.") }
             if p.active { return app_error("Спершу зупиніть локальний сервер.") }
             for a in p.accounts {
-                if !app_endpoint_issue(a.base, n.to_u16(), !a.token.is_empty()).is_empty() {
+                if !app_endpoint_issue(a.base, n.to_u16(), !a.token.is_empty() || a.oauth_kind == "vertex-service").is_empty() {
                     return app_error("Цей порт уже використовує локальний провайдер.")
                 }
             }

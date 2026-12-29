@@ -12,10 +12,12 @@ priv fn console_usage() -> str {
     text.push("  add-key <name> <base> <model> [preset]       (API key via stdin)\n")
     text.push("  edit-key <id> <name> <base> <model> [preset] (new key via stdin)\n")
     text.push("  import-preview <absolute-path>  |  import <absolute-path> <revision>\n")
+    text.push("  vertex-preview <absolute-json> [id] | vertex-add <absolute-json> <revision> [id]\n")
     text.push("  choose <id> | toggle <id> | move <id> <up|down> | delete <id>\n")
     text.push("  rename <id> <name> | policy <drain|round-robin|manual>\n")
     text.push("  discover [expected-id] | limits <codex-id> | model <model> [expected-id] | port <port>\n")
     text.push("  grant-create <id> | grant-copy <id> | grant-revoke <id>\n")
+    text.push("  rotate-key confirm   Replaces the shared key after stop. Reconnect your clients.\n")
     text.push("  theme <system|light|dark>\n")
     text.push("  test [client]   Sends a real request. Provider usage may be billed.\n")
     text

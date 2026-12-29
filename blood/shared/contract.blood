@@ -84,6 +84,7 @@ pub struct UiState {
     pub port: u16 = 8317
     pub running: bool = false
     pub starting: bool = false
+    pub stopping: bool = false
     pub policy: str = "drain"
     pub model: str = ""
     pub models: Vec<str> = Vec.new<str>()

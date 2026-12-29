@@ -1,0 +1,58 @@
+name: Повідомити про помилку
+description: Що не вдалося зробити в CarteLink
+title: "[Помилка] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Не вставляйте ключі, конфігурації, профілі, коди входу або повні посилання OAuth.
+        Для проблем із доступом до приватних даних прочитайте SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Версії CarteLink і Windows
+      placeholder: 4.0.0-alpha.1, Windows 11 x64
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: На якому етапі з'явилася помилка?
+      options:
+        - Встановлення або запуск
+        - Вхід чи додавання ключа
+        - Підключення програми
+        - Запит до моделі
+        - Перемикання акаунтів
+        - Скасування змін
+        - Вікно або клавіатура
+        - Сайт або документація
+        - Інше
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Програма, її версія та тип API
+      placeholder: OpenCode 1.x, Chat Completions
+  - type: textarea
+    id: steps
+    attributes:
+      label: Як відтворити на чистому тестовому профілі?
+      description: Додайте короткі кроки й очікуваний результат.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Що сталося насправді?
+      description: Наведіть лише очищене повідомлення та код стану, якщо він є.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Приватність
+      options:
+        - label: Я прибрав особисті дані та секрети з тексту і зображень.
+          required: true

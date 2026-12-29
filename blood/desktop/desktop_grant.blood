@@ -46,7 +46,7 @@ priv fn desk_grant(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     if !a.enabled {
         desk_paragraph(mut v, "disabled", "Акаунт вимкнено. Для запитів увімкніть його у списку акаунтів.",
             p.link, 14.0, width - 18.0)
-    } else if !s.state.running && !s.state.starting {
+    } else if desk_stopped(s) {
         desk_button(mut v, p, "server", "Запустити сервер", .Normal, .Run("start"))
     }
     let hint = if a.grant { "Після відкликання ключа всі програми, які його використовують, втратять доступ." }

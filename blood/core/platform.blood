@@ -1,6 +1,6 @@
 namespace cartelink
 
-// All imports here use the x64 Windows ABI. Pointers stay inside this file.
+// All imports below use the x64 Windows ABI.
 // DPAPI's two buffers belong to LocalAlloc and must both be released by LocalFree.
 @repr(C)
 @derive(Copy)
@@ -9,7 +9,18 @@ priv struct PlatformBlob {
     data: u64 = 0
 }
 
+@repr(C)
+@derive(Copy)
+priv struct ServicePadding {
+    alg: u64 = 0
+}
+
 pub shareable extern service Platform {
+    fn service_provider(mut out: u64, @ptr name: [u16], flags: u32) -> i32 = "NCryptOpenStorageProvider"
+    fn service_load(provider: u64, wrap: u64, @ptr kind: [u16], params: u64, mut out: u64, @ptr bytes: [u8], size: u32, flags: u32) -> i32 = "NCryptImportKey"
+    fn service_property(handle: u64, @ptr name: [u16], @ptr mut bytes: [u8], size: u32, mut count: u32, flags: u32) -> i32 = "NCryptGetProperty"
+    fn service_sign(handle: u64, padding: ServicePadding, @ptr hash: [u8], size: u32, @ptr mut result: [u8], limit: u32, mut count: u32, flags: u32) -> i32 = "NCryptSignHash"
+    fn service_close(handle: u64) -> i32 = "NCryptFreeObject"
     fn spawn(@ptr exe: [u16], @ptr mut command: [u16], process_access: u64, thread_access: u64, inherit: i32, flags: u32, @ptr env: Option<[u16]>, @ptr cwd: [u16], startup: AppStartup, mut result: AppProcess) -> i32 = "CreateProcessW"
     fn exit_code(handle: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
     fn terminate(handle: u64, code: u32) -> i32 = "TerminateProcess"

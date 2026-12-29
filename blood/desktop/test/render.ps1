@@ -66,7 +66,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Native rendering failed with code $LASTEXITCODE." }
     } finally { Pop-Location }
     $images = Get-ChildItem -LiteralPath $work -File -Filter '*.png'
-    $expectedCount = if ($Compact) { 48 } else { 12 }
+    $expectedCount = if ($Compact) { 68 } else { 12 }
     if ($images.Count -ne $expectedCount) { throw "Expected $expectedCount images, got $($images.Count)." }
     foreach ($file in $images) { Copy-Item -LiteralPath $file.FullName -Destination $OutputPath -Force }
     Write-Host "Rendered $expectedCount native UI screenshots in $OutputPath"

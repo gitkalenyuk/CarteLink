@@ -1,0 +1,26 @@
+name: Запропонувати покращення
+description: Клієнт, провайдер або сценарій роботи
+title: "[Ідея] "
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Яку дію ви хочете виконати?
+      description: Додайте приклад без приватних даних.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: Як ви робите це зараз і що заважає?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Як перевірити, що зміна працює?
+  - type: input
+    id: docs
+    attributes:
+      label: Офіційна документація клієнта чи сервісу
+      description: Лише публічна адреса без кодів доступу.
