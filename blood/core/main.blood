@@ -6,10 +6,14 @@ priv fn console_usage() -> str {
     text.push("  preview <codex|opencode|claude|gemini|qwen> [account-id]\n")
     text.push("  connect <client> <revision> [account-id]  |  undo <client>  |  manual <id>\n")
     text.push("  To pin a client, first use grant-create <account-id>. Without an ID you choose the shared policy.\n")
-    text.push("  login [name] [account-id]  |  cancel-login\n")
+    text.push("  login [name] [codex-profile-id]  |  cancel-login  (official Codex only)\n")
+    text.push("  codex-open <profile-id> <project-directory>  |  codex-rename <profile-id> <name>\n")
+    text.push("  codex-check <profile-id> <project-directory>  (preflight, no interactive window)\n")
+    text.push("  codex-models <profile-id>  |  codex-model <profile-id> <model>  |  codex-logout <profile-id>\n")
     text.push("  identity openrouter <name>\n")
     text.push("  identity huggingface <name> <client-id>\n")
     text.push("  identity <gemini-native|vertex> <name> <client-id> <project>  (client secret via stdin)\n")
+    text.push("  draft-models <base> <preset> [account-id]    (API key via stdin)\n")
     text.push("  add-key <name> <base> <model> [preset]       (API key via stdin)\n")
     text.push("  edit-key <id> <name> <base> <model> [preset] (new key via stdin)\n")
     text.push("  import-preview <absolute-path>  |  import <absolute-path> <revision>\n")
@@ -40,8 +44,8 @@ priv fn app_cli_args(argv: Vec<str>) -> UiReply
             args.push(secret.trim())
         } else if args.len() > 3 { return app_bad_args() }
     }
-    if cmd == "add-key" || cmd == "edit-key" {
-        let n: u64 = if cmd == "add-key" { 3 } else { 4 }
+    if cmd == "add-key" || cmd == "edit-key" || cmd == "draft-models" {
+        let n: u64 = if cmd == "draft-models" { 2 } else if cmd == "add-key" { 3 } else { 4 }
         if args.len() < n || args.len() > n + 1 { return app_bad_args() }
         if std.sys.Stdio.is_tty(0) { return app_error("Передайте ключ через стандартний ввід або скористайтеся вікном CarteLink.") }
         let input = std.sys.Stdio.read_all_bytes(16392) ?? return app_bad_args()
@@ -86,13 +90,13 @@ pub fn main() -> u8 {
             if args[0] == "--identity" { return identity_worker(args[1]) }
             if args[0] == "--discover" { return app_discovery_worker(args[1]) }
             if args[0] == "--limits" { return codex_info_worker(args[1], true) }
+            if args[0] == "--codex-models" { return codex_info_worker(args[1], false) }
             if args[0] == "--test-model" { return app_test_worker(args[1]) }
         }
         let path = std.sys.Process.self_path() ?? return 1
         if !args.is_empty() || path.ascii_lower_str().ends_with("-cli.exe") {
             return app_console(args)
         }
-        app_prune_scratch()
         desktop_main()
     }
 }

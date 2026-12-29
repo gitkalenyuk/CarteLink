@@ -199,7 +199,7 @@ priv fn client_changed() -> ClientProblem {
 }
 
 priv fn client_edited_after_connect() -> ClientProblem {
-    ClientProblem { message: "Файл змінено після підключення. Збережіть правки окремо й поверніть останню версію CarteLink перед скасуванням." }
+    ClientProblem { message: "Файл змінено після підключення. Збережіть нові правки окремо й поверніть файл до стану одразу після підключення." }
 }
 
 // The host serializes actions with its profile mutex. Check again at the

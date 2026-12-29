@@ -7,6 +7,8 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
         "add-key" | "edit-key" => app_key_change(mut p, args, cmd == "edit-key"),
         "daily-limit" => app_daily_limit(mut p, args, now),
         "login" => login_begin(mut p, args, now),
+        "codex-rename" | "codex-model" => codex_profile_action(mut p, cmd, args),
+        "codex-models" => app_codex_models_begin(mut p, args, now),
         "vertex-preview" | "vertex-add" => vertex_file_action(mut p, cmd, args),
         "import-preview" => {
             if args.len() != 1 { return app_bad_args() }
@@ -105,7 +107,7 @@ priv fn app_locked_with(cmd: str, args: Vec<str>, generation: str, ctx: ClientCo
     }
     let result = app_apply(mut read.config, cmd, args, now, ctx)
     if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" ||
-       cmd == "edit-key" || cmd == "model" || cmd == "policy" || cmd == "login" || cmd == "identity" ||
+       cmd == "edit-key" || cmd == "model" || cmd == "policy" || cmd == "identity" ||
        cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "rotate-key" || cmd == "stop" || cmd == "scope") {
         app_forget_test(mut read.config)
     }
@@ -141,6 +143,16 @@ pub fn ui_backend(cmd: str, args: Vec<str>) -> UiReply
 
 priv fn ui_backend_for(cmd: str, args: Vec<str>, ctx: ClientContext) -> UiReply
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    if cmd == "draft-models" || cmd == "codex-browse" || cmd == "codex-open" || cmd == "codex-check" || cmd == "codex-logout" {
+        let reply = if cmd == "draft-models" { app_draft_models(args) }
+        else if cmd == "codex-browse" {
+            if args.is_empty() && Platform.active_window() != 0 { codex_folder() } else { app_bad_args() }
+        } else { codex_manage(cmd, args) }
+        let current = app_locked_with("state", Vec.new<str>(), "", ctx)
+        if !current.ok { return current }
+        reply.snapshot = current.snapshot
+        return reply
+    }
     if cmd != "connect" && cmd != "verify" && cmd != "start" {
         return app_locked_with(cmd, args, "", ctx)
     }

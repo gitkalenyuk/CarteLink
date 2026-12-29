@@ -24,7 +24,7 @@ priv struct AppReservation {
 
 priv fn refresh_due(a: Identity, now: u64) -> bool {
     if a.oauth_kind == "vertex-service" && (a.token.is_empty() || a.expires == 0) { return true }
-    return (a.kind == "codex" || !a.oauth_kind.is_empty()) && a.expires != 0 && (a.expires <= now || a.expires - now <= 90)
+    return !a.oauth_kind.is_empty() && a.expires != 0 && (a.expires <= now || a.expires - now <= 90)
 }
 
 priv fn same_refresh_input(old: Identity, live: Identity) -> bool {
@@ -35,7 +35,7 @@ priv fn same_refresh_input(old: Identity, live: Identity) -> bool {
     old.id == live.id && old.base == live.base && old.kind == live.kind && old.token == live.token &&
         old.account_id == live.account_id && old.oauth_kind == live.oauth_kind &&
         old.oauth_client == live.oauth_client && old.oauth_secret == live.oauth_secret &&
-        old.oauth_refresh == live.oauth_refresh && old.managed_auth == live.managed_auth
+        old.oauth_refresh == live.oauth_refresh
 }
 
 priv fn try_reserve(want: str, excluded: Vec<str>, grant: str) -> AppReservation needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random } {
@@ -84,9 +84,7 @@ priv fn app_refresh_once(id: str, gateway: bool, grant: str) -> bool needs { Pla
     if current.id.is_empty() || !current.enabled || current.cooldown_until > now || (gateway && daily_blocked(current.usage, now)) { return false }
     if gateway && ((grant.is_empty() && current.private_only) || (!grant.is_empty() && grant != current.grant_id)) { return false }
     if !refresh_due(current, app_now()) { return true }
-    let renewed = if current.kind == "codex" {
-        codex_refresh(current)
-    } else if current.oauth_kind == "vertex-service" {
+    let renewed = if current.oauth_kind == "vertex-service" {
         service_refresh(current)
     } else { identity_refresh(current) }
     let lock = platform_lock("profile", 8000)
@@ -105,7 +103,6 @@ priv fn app_refresh_once(id: str, gateway: bool, grant: str) -> bool needs { Pla
     }
     read.config.accounts[i].revision += 1
     read.config.accounts[i].token = renewed.token.clone()
-    read.config.accounts[i].managed_auth = renewed.managed_auth.clone()
     read.config.accounts[i].oauth_refresh = renewed.oauth_refresh.clone()
     read.config.accounts[i].expires = renewed.expires
     read.config.accounts[i].cooldown_until = 0
@@ -139,7 +136,7 @@ pub fn engine_measured_result(id: str, status: u64, retry_after: u64, revision: 
     if i >= read.config.accounts.len() || read.config.accounts[i].revision != revision { return false }
     let delay = retry_after
     if status == 401 && i < read.config.accounts.len() &&
-       (read.config.accounts[i].kind == "codex" || read.config.accounts[i].oauth_kind == "vertex-service" ||
+        (read.config.accounts[i].oauth_kind == "vertex-service" ||
         !read.config.accounts[i].oauth_refresh.is_empty()) {
         read.config.accounts[i].expires = now
         if delay == 0 { delay = 15 }

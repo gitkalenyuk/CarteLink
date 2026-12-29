@@ -47,6 +47,12 @@ priv fn app_close(handle: u64) needs { Platform } {
 // Launch a fully qualified binary directly. No shell, interpolated script or
 // credential on a command line. The caller owns the returned process handle.
 priv fn app_spawn(exe: str, args: Vec<str>, cwd: str, environment: Vec<u16>, startup: AppStartup) -> u64 needs { Platform } {
+    app_spawn_mode(exe, args, cwd, environment, startup, false)
+}
+
+// Only an explicit user action can request an interactive console for Codex.
+// Background workers always start with CREATE_NO_WINDOW and without a shell.
+priv fn app_spawn_mode(exe: str, args: Vec<str>, cwd: str, environment: Vec<u16>, startup: AppStartup, console: bool) -> u64 needs { Platform } {
     if !std.path.is_fully_qualified_win(exe) || !std.path.is_fully_qualified_win(cwd) ||
        !exe.ascii_lower_str().ends_with(".exe") { return 0 }
     let file = std.sys.utf8_to_utf16_nul(exe)
@@ -55,7 +61,8 @@ priv fn app_spawn(exe: str, args: Vec<str>, cwd: str, environment: Vec<u16>, sta
     let info = AppProcess {}
     let inherit: i32 = if startup.input != 0 { 1 } else { 0 }
     let env: Option<[u16]> = if environment.is_empty() { .None } else { .Some(environment.view_of()) }
-    let success = Platform.spawn(file.view_of(), mut command.view_of_mut(), 0, 0, inherit, 0x08000400,
+    let flags: u32 = if console { 0x00000410 } else { 0x08000400 }
+    let success = Platform.spawn(file.view_of(), mut command.view_of_mut(), 0, 0, inherit, flags,
         env, work.view_of(), startup, mut info)
     if success == 0 { return 0 }
     app_close(info.thread)
@@ -117,7 +124,7 @@ priv fn app_codex_binary() -> str needs { Platform, std.sys.Fs } {
     app_codex_at(app_join(platform_env("APPDATA"), "npm"))
 }
 
-// The official CLI only receives its own temporary CODEX_HOME and ordinary
+// The official CLI only receives its own private CODEX_HOME and ordinary
 // Windows/network settings, never ambient OpenAI credentials or access keys.
 priv fn app_codex_environment(home: str) -> Vec<u16> needs { Platform } {
     let block = Vec.new<u16>()

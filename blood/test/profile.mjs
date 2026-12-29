@@ -48,7 +48,7 @@ const server = createServer(async(req,res)=>{
     if(i<0){res.writeHead(401).end();return}
     if(req.url!=='/v1/models'){res.writeHead(404).end();return}
     res.writeHead(200,{'Content-Type':'application/json'})
-    res.end(JSON.stringify({object:'list',data:['alpha','beta','beta'].map(id=>({id,object:'model'}))}))
+    res.end(JSON.stringify({object:'list',data:['alpha','beta','beta',keys[i],'model-'+keys[i]].map(id=>({id,object:'model'}))}))
     return
   }
   const id='id_'+seen.length
@@ -140,6 +140,24 @@ try {
   assert.equal(sealed.includes('Особистий'),false)
   const b=accounts[1]
   assert.deepEqual(discovered,[],'opening a profile must not contact a provider')
+  // An explicit catalog request may use a typed API key, or an account's own
+  // saved credential at precisely the previously approved endpoint.
+  await run(['draft-models',base,'custom','wrong','extra'],{ok:false,input:keys[1]})
+  await run(['draft-models','http://example.test/v1','custom'],{ok:false,input:keys[1]})
+  await run(['draft-models',base+'/another','custom',alice.id],{ok:false})
+  await run(['draft-models',base,'custom','missing'],{ok:false})
+  assert.deepEqual(discovered,[])
+  // daily_reset is a countdown to the next UTC day, not persisted state.
+  const comparable=items=>items.map(({daily_reset,...account})=>account)
+  const options=await run(['draft-models',base,'custom'],{input:keys[2]})
+  assert.deepEqual(options.model_options,['alpha','beta'])
+  assert.deepEqual(comparable(options.snapshot.accounts),comparable(accounts))
+  const reusable=await run(['draft-models',base+'/','custom',alice.id])
+  assert.deepEqual(reusable.model_options,['alpha','beta'])
+  assert.deepEqual(comparable(reusable.snapshot.accounts),comparable(accounts))
+  await run(['draft-models',base,'custom'],{ok:false,input:'invalid-example'})
+  assert.deepEqual(discovered.splice(0),[2,0,-1].map(i=>({i,path:'/v1/models'})))
+  assert.deepEqual(await readFile(profile),sealed,'draft listing rewrote the vault')
   await run(['discover',b.id],{ok:false})
   await run(['discover',alice.id])
   const discovery=await waitFor(s=>!s.discovering)

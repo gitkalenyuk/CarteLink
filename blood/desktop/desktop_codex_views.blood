@@ -1,0 +1,296 @@
+namespace cartelink
+
+priv fn desk_codex_model_name(name: str) -> str {
+    if name.is_empty() { "Стандартна модель Codex" } else { name.clone() }
+}
+
+priv fn desk_codex_badge(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount) {
+    if a.active { desk_badge(mut v, "session", "Сеанс відкрито", p.good, p.good_bg) }
+    else if a.enabled { desk_badge(mut v, "signed", "Вхід виконано", p.muted, p.soft) }
+    else { desk_badge(mut v, "unsigned", "Потрібен вхід", p.link, p.tint) }
+}
+
+priv fn desk_codex_missing(mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    desk_title(mut v, p, "Профіль недоступний", 28.0)
+    desk_button(mut v, p, "profiles", "До профілів Codex", .Normal, .Tab(.CodexProfiles))
+}
+
+fn desk_codex_profiles(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let found = desk_found(s.state, "codex")
+    let empty = s.state.codex_profiles.is_empty()
+    v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Профілі Codex", 29.0)
+        if found && !empty && !s.state.signing_in {
+            desk_button(mut v, p, "add", "+  Новий профіль", .Primary, .CodexNew)
+        } else if !found {
+            desk_button(mut v, p, "detect", "Оновити список", .Normal, .Run("state"))
+        }
+    }
+    if !found {
+        desk_paragraph(mut v, "install",
+            "Codex CLI не знайдено. Встановіть його й оновіть список програм.", p.link, 14.5, width - 18.0)
+    } else {
+        desk_paragraph(mut v, "intro",
+            "Виберіть профіль ChatGPT і теку проєкту. Codex CLI відкриється окремо. Профілі не беруть участі в черзі API.",
+            p.muted, 15.0, width - 18.0)
+    }
+    if s.state.signing_in {
+        desk_button(mut v, p, "waiting", "Повернутися до входу", .Normal, .Go(.Waiting))
+    } else if empty && found {
+        desk_button(mut v, p, "first", "Додати профіль ChatGPT  →", .Primary, .CodexNew)
+    }
+    for a in s.state.codex_profiles {
+        if a.kind != "codex" || a.id.is_empty() { continue }
+        let style = desk_card(mut v, p, true, false)
+        let model = desk_codex_model_name(a.model)
+        let summary = if a.active { "Сеанс відкрито" } else if a.enabled { "Вхід виконано" } else { "Потрібен вхід" }
+        v.row(a.id, ui.Box {
+            style, h: .Fixed(68.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0, 0.0)
+        }) { mut v =>
+            desk_icon_tile(mut v, "icon", .Account, p.link, p.tint, 37.0)
+            v.col("summary", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                desk_line(mut v, "name", a.name, p.ink, 16.5, ui.FACE_SEMIBOLD, width - 246.0)
+                desk_line(mut v, "model", model, p.muted, 13.5, ui.FACE_REGULAR, width - 246.0)
+            }
+            desk_codex_badge(mut v, p, a)
+            desk_icon(mut v, "arrow", .Arrow, p.muted)
+        }
+        v.on_click(.CodexProfile(a.id.clone()))
+        v.describe_label("${a.name}. ${summary}. ${model}")
+    }
+    if empty && found {
+        desk_button(mut v, p, "help", "Як працюють профілі?  →", .Link, .Topic(.ChatGPT))
+    }
+}
+
+fn desk_codex_login(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let adding = s.codex.id.is_empty()
+    let width = m.column - 18.0
+    desk_title(mut v, p, if adding { "Профіль ChatGPT" } else { "Повторний вхід" }, 31.0)
+    if !desk_found(s.state, "codex") {
+        desk_paragraph(mut v, "missing", "Встановіть Codex CLI і спробуйте ще раз.", p.muted, 16.0, width)
+        desk_back_button(mut v, p)
+        return
+    }
+    if adding {
+        desk_paragraph(mut v, "info",
+            "Після входу виберіть теку проєкту й відкрийте офіційний Codex CLI вручну. Цей профіль не потрапить до черги API.",
+            p.muted, 15.5, width)
+        let field = desk_field_style(mut v, p)
+        v.col("alias", ui.Box { gap: 6.0 }) { mut v =>
+            desk_field_title(mut v, p, "title", "Назва профілю")
+            v.field("name", "Наприклад, Робочий", s.codex.name, field) { move value => .CodexName(move value) }
+            v.describe_label("Назва профілю Codex")
+        }
+    } else {
+        let .Some(i) = desk_codex_id(s.state, s.codex.id) else {
+            desk_codex_missing(mut v, p)
+            return
+        }
+        let a = s.state.codex_profiles[i]
+        if a.active || a.name != s.codex.name {
+            desk_paragraph(mut v, "changed", "Стан профілю змінився. Поверніться до його картки.", p.muted, 15.0, width)
+            desk_back_button(mut v, p)
+            return
+        }
+        desk_paragraph(mut v, "name", "Ви оновите вхід у профіль «${a.name}». Виберіть той самий акаунт у браузері.",
+            p.muted, 15.5, width)
+    }
+    desk_paragraph(mut v, "privacy",
+        "Сторінка входу відкриється в браузері. Дані входу зберігає Codex у сховищі облікових даних Windows.",
+        p.muted, 14.0, width)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        if !s.state.signing_in {
+            desk_button(mut v, p, "login", "Увійти через ChatGPT  →", .Primary, .Run("login"))
+        }
+        desk_back_button(mut v, p)
+    }
+}
+
+fn desk_codex_profile(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let .Some(i) = desk_codex_id(s.state, s.codex.id) else {
+        desk_codex_missing(mut v, p)
+        return
+    }
+    let a = s.state.codex_profiles[i]
+    let found = desk_found(s.state, "codex")
+    v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Профіль Codex", 29.0)
+        desk_codex_badge(mut v, p, a)
+    }
+    let field = desk_field_style(mut v, p)
+    v.col("alias", ui.Box { gap: 5.0 }) { mut v =>
+        desk_field_title(mut v, p, "label", "Назва профілю ChatGPT")
+        v.row("input", ui.Box.row(9.0)) { mut v =>
+            v.field("name", "Назва профілю", s.codex.name, field) { move value => .CodexName(move value) }
+            v.describe_label("Назва профілю ChatGPT")
+            desk_button(mut v, p, "rename", "Перейменувати", .Normal, .Run("codex-rename"))
+        }
+    }
+    if a.enabled {
+        v.row("model", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_line(mut v, "name", desk_codex_model_name(a.model), p.ink, 16.0, ui.FACE_SEMIBOLD, width - 194.0)
+            desk_button(mut v, p, "models", if a.active { "Список моделей" } else { "Змінити модель" },
+                .Link, .Go(.CodexModels))
+        }
+        if found { desk_codex_limits(mut v, p, a, width) }
+    }
+    if a.active {
+        desk_paragraph(mut v, "active",
+            "Codex працює. Щоб змінити модель, відкрити інший проєкт або вийти з профілю, завершіть цей сеанс у терміналі.",
+            p.muted, 14.0, width - 18.0)
+    } else {
+        if !found {
+            desk_paragraph(mut v, "missing", "Встановіть Codex CLI й оновіть список програм.", p.link, 14.0, width - 16.0)
+        } else if a.enabled {
+            desk_paragraph(mut v, "manual", "Виберіть теку проєкту. Перед запуском ви зможете перевірити шлях.",
+                p.muted, 14.0, width - 16.0)
+        } else {
+            desk_paragraph(mut v, "signed-out", "Увійдіть у ChatGPT, щоб відкрити Codex для цього профілю.",
+                p.muted, 14.0, width - 16.0)
+        }
+        v.row("actions", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            if !found {
+                desk_button(mut v, p, "detect", "Оновити список", .Normal, .Run("state"))
+            } else if a.enabled {
+                desk_button(mut v, p, "browse", "Вибрати теку  →", .Primary, .Run("codex-browse"))
+                if !s.state.signing_in { desk_button(mut v, p, "renew", "Увійти знову", .Link, .Go(.CodexLogin)) }
+            } else if !s.state.signing_in {
+                desk_button(mut v, p, "login", "Увійти через ChatGPT", .Primary, .Go(.CodexLogin))
+            }
+            if !s.state.signing_in {
+                desk_button(mut v, p, "logout", if a.enabled { "Вийти" } else { "Прибрати" }, .Danger, .Go(.CodexLogout))
+            }
+        }
+    }
+}
+
+fn desk_codex_models(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let .Some(i) = desk_codex_id(s.state, s.codex.id) else {
+        desk_codex_missing(mut v, p)
+        return
+    }
+    let a = s.state.codex_profiles[i]
+    v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Модель Codex", 29.0)
+        desk_line(mut v, "profile", a.name, p.muted, 14.0, ui.FACE_SEMIBOLD, width - 240.0)
+    }
+    if !a.enabled {
+        desk_paragraph(mut v, "missing", "Спочатку увійдіть у цей профіль.", p.muted, 15.0, width - 18.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    if a.active {
+        desk_paragraph(mut v, "busy", "Щоб змінити модель, завершіть поточний сеанс у терміналі.",
+            p.muted, 14.0, width - 18.0)
+        desk_line(mut v, "current", desk_codex_model_name(a.model), p.ink, 15.0, ui.FACE_SEMIBOLD, width - 18.0)
+    } else {
+        let field = desk_field_style(mut v, p)
+        v.row("manual", ui.Box.row(8.0)) { mut v =>
+            v.field("value", "Стандартна модель Codex", s.codex.model, field) { move value => .CodexModel(move value) }
+            v.describe_label("Назва моделі Codex. Залиште поле порожнім для стандартної моделі.")
+            desk_button(mut v, p, "save", "Зберегти", .Primary, .Run("codex-model"))
+        }
+        if !a.model.is_empty() {
+            desk_button(mut v, p, "default", "Повернути стандартну модель Codex", .Link, .UseCodexModel(""))
+        } else {
+            desk_label(mut v, "hint", "Введіть назву або виберіть модель зі списку.", p.muted, 14.0, ui.FACE_REGULAR)
+        }
+    }
+    v.row("lookup", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_label(mut v, "label", "Доступні моделі", p.ink, 16.5, ui.FACE_SEMIBOLD)
+        if a.discovering { desk_badge(mut v, "busy", "Оновлюю…", p.link, p.tint) }
+        else if desk_found(s.state, "codex") {
+            desk_button(mut v, p, "refresh", "Запитати Codex", .Normal, .Run("codex-models"))
+        }
+    }
+    if !desk_found(s.state, "codex") {
+        desk_paragraph(mut v, "missing", "Установіть Codex CLI, щоб отримати список моделей.", p.muted, 14.0, width - 16.0)
+    } else if !a.discovery_note.is_empty() && !a.discovering {
+        desk_paragraph(mut v, "note", a.discovery_note, if a.discovery_ok { p.muted } else { p.danger }, 14.0, width - 16.0)
+    } else if a.models.is_empty() && !a.discovering {
+        desk_paragraph(mut v, "empty", "Кнопка «Запитати Codex» отримує моделі саме цього профілю.",
+            p.muted, 14.0, width - 16.0)
+    }
+    for j in 0..a.models.len() {
+        let name = a.models[j]
+        if name.is_empty() || !desk_codex_valid_model(name) { continue }
+        let chosen = name == a.model
+        let selectable = !chosen && !a.active && !s.sync_failed
+        let style = desk_card(mut v, p, selectable, chosen)
+        v.row("choice-${j}", ui.Box {
+            style, align: .Center, justify: .SpaceBetween, h: .Fixed(45.0), pad: ui.Insets.xy(13.0, 0.0)
+        }) { mut v =>
+            desk_line(mut v, "name", name, p.ink, 15.0, ui.FACE_SEMIBOLD, width - 135.0)
+            if chosen { desk_badge(mut v, "chosen", "Вибрано", p.good, p.good_bg) }
+            else if selectable { desk_label(mut v, "action", "Вибрати", p.link, 14.0, ui.FACE_SEMIBOLD) }
+        }
+        if selectable { v.on_click(.UseCodexModel(name.clone())) }
+        v.describe_label(if selectable { "Вибрати модель ${name}" } else { name.clone() })
+    }
+}
+
+// Keep every character of a reviewed project path, including consecutive
+// spaces. Never truncate the user-selected target to fit the preview.
+priv fn desk_codex_exact(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, text: str, width: f32) {
+    let font = ui.Font { size_pt: 15.0, face: ui.FACE_SEMIBOLD }
+    let style = v.style(ui.Style { color: .Some(p.ink), font })
+    v.col(key, ui.Box { gap: 2.0 }) { mut v =>
+        let start = 0u64
+        let at = 0u64
+        while at < text.len() {
+            let next = std.text.next_grapheme(text, at)
+            if start < at && v.measure_text(text[start..next], font) > width {
+                v.label_styled(text[start..at], style)
+                start = at
+            }
+            at = next
+        }
+        if start < at { v.label_styled(text[start..at], style) }
+    }
+    v.describe_label(text)
+}
+
+fn desk_codex_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let opening = s.page == .CodexLaunch
+    let width = m.column - 16.0
+    if !desk_codex_review_ok(s, opening) {
+        desk_title(mut v, p, "Перевірте профіль", 28.0)
+        desk_paragraph(mut v, "stale", "Стан профілю змінився. Поверніться й перегляньте його ще раз.",
+            p.muted, 15.0, width)
+        desk_back_button(mut v, p)
+        return
+    }
+    let signed = s.codex.reviewed_enabled
+    let title = if opening { "Відкрити Codex?" } else if signed { "Вийти з профілю?" } else { "Прибрати профіль?" }
+    desk_title(mut v, p, title, 31.0)
+    let style = desk_card(mut v, p, false, false)
+    v.col("review", ui.Box { gap: 5.0, style, pad: ui.Insets.all(14.0) }) { mut v =>
+        desk_field_title(mut v, p, "who", "Профіль ChatGPT")
+        desk_codex_exact(mut v, p, "profile", s.codex.reviewed_name, width - 28.0)
+        if opening {
+            desk_field_title(mut v, p, "what", "Модель")
+            desk_codex_exact(mut v, p, "model", desk_codex_model_name(s.codex.reviewed_model), width - 28.0)
+            desk_field_title(mut v, p, "where", "Тека проєкту")
+            desk_codex_exact(mut v, p, "path", s.codex.folder, width - 28.0)
+        }
+    }
+    let note = if opening {
+        "Codex CLI відкриється в окремому терміналі. Відкривайте лише проєкти, яким довіряєте."
+    } else if signed {
+        "Ви вийдете з ChatGPT у цьому профілі. CarteLink прибере його зі списку. Локальна історія Codex збережеться."
+    } else {
+        "CarteLink прибере цей профіль зі списку. Локальна історія Codex збережеться."
+    }
+    desk_paragraph(mut v, "note", note, p.muted, 15.0, width)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        if opening {
+            desk_button(mut v, p, "open", "Відкрити Codex  →", .Primary, .Run("codex-open"))
+            desk_button(mut v, p, "cancel", "Скасувати", .Normal, .Back)
+        } else {
+            desk_button(mut v, p, "cancel", "Скасувати", .Normal, .Back)
+            let label = if signed { "Вийти й прибрати профіль" } else { "Прибрати профіль" }
+            desk_button(mut v, p, "logout", label, .Danger, .Run("codex-logout"))
+        }
+    }
+}

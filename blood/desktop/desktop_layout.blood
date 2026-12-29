@@ -2,6 +2,7 @@ namespace cartelink
 
 fn desk_settings_page(page: DeskPage) -> bool {
     match page {
+        .CodexProfiles | .CodexProfile | .CodexModels => true
         .Accounts | .Account | .Usage | .Grant | .Clients | .Client | .Manual | .Guide | .Policy | .Server | .Theme | .Help | .HelpDetail => true
         _ => false
     }
@@ -30,8 +31,9 @@ fn desk_header(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
         v.space()
         if desk_settings_page(s.page) {
             desk_button(mut v, p, "close", "Готово", .Normal, .Home)
-        } else if s.page != .Waiting && s.page != .Key && s.page != .AuthFields && s.page != .Notice &&
-                  s.page != .VertexFile && s.page != .VertexReview {
+        } else if s.page != .Waiting && s.page != .Key && s.page != .KeyModels && s.page != .AuthFields && s.page != .Notice &&
+                  s.page != .VertexFile && s.page != .VertexReview && s.page != .CodexLogin &&
+                  s.page != .CodexLaunch && s.page != .CodexLogout {
             desk_top_action(mut v, p, "theme", .Screen, desk_theme_label(s.state.theme), .Go(.Theme))
             let style = v.style(ui.Style { bg: .Some(p.rule) })
             v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fixed(17.0), style })
@@ -48,8 +50,12 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "vertex-add" { "Зберігаю дані сервісного акаунта…" }
     else if cmd == "import-preview" { "Перевіряю попередні налаштування…" }
     else if cmd == "import" { "Зберігаю вимкнені акаунти…" }
-    else if cmd == "discover" || cmd == "discover-for" { "Запитую список моделей…" }
+    else if cmd == "discover" || cmd == "discover-for" || cmd == "draft-models" { "Запитую список моделей…" }
     else if cmd == "limits" { "Запитую ліміти ChatGPT…" }
+    else if cmd == "codex-models" { "Запитую моделі в Codex CLI…" }
+    else if cmd == "codex-browse" { "Виберіть теку проєкту…" }
+    else if cmd == "codex-open" { "Відкриваю Codex CLI…" }
+    else if cmd == "codex-logout" { "Завершую сеанс цього профілю…" }
     else if cmd == "daily-limit" { "Зберігаю денний ліміт…" }
     else if cmd == "rotate-key" { "Замінюю спільний ключ…" }
     else if cmd == "grant-create" { "Створюю окремий ключ…" }
@@ -72,6 +78,7 @@ fn desk_footer_text(s: Desk) -> str {
     if s.state.error != "" { return s.state.error.clone() }
     if s.state.signing_in { return "Очікую на вхід у браузері." }
     if s.state.testing { return "Очікую на відповідь моделі." }
+    if desk_codex_discovering(s) { return "Очікую на список моделей від Codex CLI." }
     if desk_discovering(s) { return "Очікую на список моделей від сервісу." }
     if desk_limits_busy(s) { return "Очікую на ліміти ChatGPT від Codex CLI." }
     if s.page == .Models && !desk_discovery_note(s).is_empty() { return desk_discovery_note(s) }
@@ -86,7 +93,7 @@ fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let discovery_failed = s.page == .Models && !desk_discovering(s) && !desk_discovery_ok(s) && !desk_discovery_note(s).is_empty()
     let problem = s.problem || (s.notice == "" && (s.state.error != "" || discovery_failed))
     let busy = s.job.cmd != "" || s.state.testing || s.state.starting || s.state.stopping ||
-        desk_discovering(s) || desk_limits_busy(s)
+        desk_discovering(s) || desk_limits_busy(s) || desk_codex_discovering(s)
     let color = if problem { p.danger } else if busy { p.link } else if s.notice != "" { p.good } else { p.muted }
     let interactive = s.page != .Waiting && (problem || s.notice.len() > 100)
     let tools = s.page == .Programs || desk_settings_page(s.page) || s.page == .Home
@@ -134,13 +141,15 @@ fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, current: DeskPage, key: str,
                  icon: DeskIcon, title: str, to: DeskPage) {
     let chosen = current == to || ((current == .Account || current == .Usage || current == .Grant) && to == .Accounts) ||
+                 ((current == .CodexProfile || current == .CodexModels) && to == .CodexProfiles) ||
                  (current == .HelpDetail && to == .Help) ||
                  ((current == .Client || current == .Manual || current == .Guide) && to == .Clients)
     let color = if chosen { p.link } else { p.muted }
     let style = v.style(ui.Style {
         bg: .Some(if chosen { p.tint } else { p.paper }), hover_bg: .Some(p.soft), pressed_bg: .Some(p.tint), radius: 11.0
     })
-    v.row(key, ui.Box { h: .Fixed(44.0), pad: ui.Insets.xy(13.0, 0.0), gap: 11.0, align: .Center, style }) { mut v =>
+    let h = if v.height() < 588.0 { 38.0 } else { 44.0 }
+    v.row(key, ui.Box { h: .Fixed(h), pad: ui.Insets.xy(13.0, 0.0), gap: 11.0, align: .Center, style }) { mut v =>
         desk_icon(mut v, "icon", icon, color)
         desk_label(mut v, "title", title, if chosen { p.link } else { p.ink }, 15.0, ui.FACE_SEMIBOLD)
     }
@@ -150,11 +159,13 @@ fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, current: DeskPage, key: 
 }
 
 fn desk_sidebar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, w: f32) {
-    v.col("navigation", ui.Box { w: .Fixed(w), h: .Fill, gap: 6.0 }) { mut v =>
+    let gap = if v.height() < 588.0 { 4.0 } else { 6.0 }
+    v.col("navigation", ui.Box { w: .Fixed(w), h: .Fill, gap }) { mut v =>
         desk_label(mut v, "heading", "Налаштування", p.muted, 14.0, ui.FACE_SEMIBOLD)
         v.spacer("gap", .Fixed(1.0), .Fixed(4.0))
-        desk_nav_item(mut v, p, s.page, "accounts", .Account, "Акаунти", .Accounts)
+        desk_nav_item(mut v, p, s.page, "accounts", .Key, "Акаунти", .Accounts)
         desk_nav_item(mut v, p, s.page, "strategy", .Loop, "Перемикання", .Policy)
+        desk_nav_item(mut v, p, s.page, "profiles", .Account, "Профілі Codex", .CodexProfiles)
         desk_nav_item(mut v, p, s.page, "programs", .Terminal, "Програми", .Clients)
         desk_nav_item(mut v, p, s.page, "server", .Server, "Сервер", .Server)
         desk_nav_item(mut v, p, s.page, "theme", .Screen, "Вигляд", .Theme)
@@ -173,8 +184,9 @@ fn desk_draw(s: Desk, mut v: ui.View<DeskMsg>) {
     v.key(.Escape, ui.Mods {}, .Back)
     v.key(.PageDown, ui.Mods {}, .Scroll(true))
     v.key(.PageUp, ui.Mods {}, .Scroll(false))
-    if s.page != .Waiting && s.page != .AuthFields && s.page != .Key && s.page != .Notice && s.page != .HelpDetail &&
-       s.page != .VertexFile && s.page != .VertexReview {
+    if s.page != .Waiting && s.page != .AuthFields && s.page != .Key && s.page != .KeyModels && s.page != .Notice && s.page != .HelpDetail &&
+       s.page != .VertexFile && s.page != .VertexReview && s.page != .CodexLogin &&
+       s.page != .CodexLaunch && s.page != .CodexLogout {
         v.key(.F { n: 1 }, ui.Mods {}, .Go(.Help))
     }
     if desk_settings_page(s.page) || s.page == .Programs || s.page == .Home {

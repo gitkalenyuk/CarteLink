@@ -4,7 +4,7 @@ namespace cartelink
 // the window thread. Only owned, bounded messages cross this boundary.
 priv fn desk_on_window(cmd: str) -> bool {
     match cmd {
-        "pick-config" | "pick-vertex" | "paste" | "copy-url" | "copy-key" | "grant-copy" | "portal" => true,
+        "pick-config" | "pick-vertex" | "codex-browse" | "paste" | "copy-url" | "copy-key" | "grant-copy" | "portal" => true,
         _ => false
     }
 }
@@ -53,7 +53,7 @@ test "desktop worker rejects window operations and joins on shutdown" {
         defer std.sync.Channel.release(move done)
         scope {
             let service = fork { desk_worker(queue, done) }
-            for cmd in ["pick-config", "pick-vertex", "copy-key", "grant-copy", "paste", "copy-url", "portal"] {
+            for cmd in ["pick-config", "pick-vertex", "codex-browse", "copy-key", "grant-copy", "paste", "copy-url", "portal"] {
                 assert desk_on_window(cmd)
                 assert queue.try_send(DeskRequest { job: DeskJob { cmd: cmd.clone() }, clients: ClientContext {} }) is .Ok(_)
                 let reply = done.recv() ?? UiReply { ok: true }

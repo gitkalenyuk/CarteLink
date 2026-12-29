@@ -10,8 +10,6 @@ struct GateRequest {
     chunked: bool = false
     expect: bool = false
     body: str = ""
-    session: str = ""
-    thread: str = ""
     version: str = ""
     beta: str = ""
 }
@@ -181,10 +179,6 @@ priv fn gate_parse_head(head: str, settings: EngineSettings) -> GateRequest {
         } else if name == "expect" {
             if !value.eq_ignore_ascii_case("100-continue") { return GateRequest { status: 417 } }
             request.expect = true
-        } else if (name == "session_id" || name == "session-id") && value.len() <= 128 && !gate_contains_key(value, settings) {
-            request.session = value.clone()
-        } else if name == "thread-id" && value.len() <= 128 && !gate_contains_key(value, settings) {
-            request.thread = value.clone()
         } else if name == "anthropic-version" && value.len() <= 32 && !gate_contains_key(value, settings) {
             request.version = value.clone()
         } else if name == "anthropic-beta" && value.len() <= 2048 && !gate_contains_key(value, settings) {

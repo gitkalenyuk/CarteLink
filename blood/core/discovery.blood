@@ -12,7 +12,7 @@ priv fn app_discovery_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply
 priv fn app_discover_for(mut p: Profile, id: str, now: u64) -> UiReply needs { Platform, std.sys.Process, std.sys.Random } {
     let i = account_index(p, id)
     if i == p.accounts.len() || !p.accounts[i].enabled { return app_error("Спершу виберіть активний акаунт.") }
-    if p.accounts[i].kind == "codex" && !p.limits_id.is_empty() && p.limits_account == id { return app_error("Зачекайте, поки Codex оновить ліміти.") }
+    if !gate_provider_kind(p.accounts[i].kind) { return app_error("Виберіть акаунт із доступом до API.") }
     if !p.discover_id.is_empty() { return app_error("Оновлення списку вже триває.") }
     let ticket = app_nonce(16)
     if ticket.is_empty() || !app_worker("--discover", ticket) { return app_error("Не вдалося почати пошук моделей.") }
@@ -62,7 +62,7 @@ priv fn app_discovery_worker(ticket: str) -> u8 needs { Platform, GatewayWin, st
     if ticket.is_empty() || source.discover_id != ticket { return 1 }
     let i = account_index(source, source.discover_account)
     if i == source.accounts.len() || !source.accounts[i].enabled { return 1 }
-    if source.accounts[i].kind == "codex" { return codex_info_worker(ticket, false) }
+    if !gate_provider_kind(source.accounts[i].kind) { return 1 }
     let account = source.accounts[i].clone()
     if refresh_due(account, app_now()) && app_refresh_once(account.id, false, "") {
         let fresh = current_identity(account.id, false)

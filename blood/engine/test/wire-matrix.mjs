@@ -32,6 +32,14 @@ Object.assign(env, {
 if (values.threads) env.BLOOD_THREADS = values.threads
 const keys = Array.from({ length: 3 }, () => 'fixture-' + randomBytes(16).toString('hex'))
 const replacement = 'fixture-' + randomBytes(16).toString('hex')
+// Synthetic client-only metadata must never be copied into an API request.
+const privateHeaders = {
+  'chatgpt-account-id': 'private-fixture-account',
+  originator: 'private-fixture-originator',
+  'session-id': 'private-fixture-session',
+  session_id: 'private-fixture-legacy-session',
+  'thread-id': 'private-fixture-thread'
+}
 const cooldowns = [
   [{ Date: 'Sat, 31 Jan 2026 23:59:54 GMT', 'Retry-After': 'Sun, 01 Feb 2026 00:00:15 GMT' }, '21'],
   [{ 'Retry-After-Ms': '1' }, '1'],
@@ -145,6 +153,9 @@ const provider = createServer(async (req, res) => {
       req.headers['x-api-key'] || req.headers['x-goog-api-key']
     const index = auth === replacement ? 3 : keys.indexOf(auth)
     assert(index >= 0, 'Gateway did not replace local auth')
+    for (const name of Object.keys(privateHeaders)) {
+      assert(!Object.hasOwn(req.headers, name), 'Forwarded a client-only identity header')
+    }
     if (connectionOwners.has(req.socket)) {
       assert.equal(connectionOwners.get(req.socket), index, 'Shared a connection between credentials')
     } else {
@@ -254,7 +265,7 @@ async function run() {
   const config = await readFile(path.join(home, '.codex', 'config.toml'), 'utf8')
   const token = config.match(/^experimental_bearer_token\s*=\s*"([^"]+)"/m)?.[1]
   assert(token && !keys.includes(token), 'Missing local client credential')
-  const headers = { 'Content-Type': 'application/json', authorization: 'Bearer ' + token }
+  const headers = { ...privateHeaders, 'Content-Type': 'application/json', authorization: 'Bearer ' + token }
   const get = (url, headers) => fetch(origin + url, { headers, signal: AbortSignal.timeout(6000) })
   const post = (body, route = '/v1/responses', signal = AbortSignal.timeout(6000)) =>
     fetch(origin + route, { headers, method: 'POST', signal, body: JSON.stringify(body) })

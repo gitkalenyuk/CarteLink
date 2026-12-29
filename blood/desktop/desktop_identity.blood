@@ -17,19 +17,12 @@ fn desk_browser_card(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize, id: str
     v.describe_label("${title}. ${note}")
 }
 
-fn desk_browsers(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+fn desk_browsers(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     v.col("browser-choices", ui.Box { gap: if m.compact { 5.0 } else { 8.0 } }) { mut v =>
-        if desk_found(s.state, "codex") {
-            desk_browser_card(mut v, p, m, "codex", "ChatGPT", "Через Codex CLI · експериментально", .Run("login"))
-        }
         desk_browser_card(mut v, p, m, "openrouter", "OpenRouter", "Створити окремий ключ для CarteLink", .Authorization("openrouter"))
         desk_browser_card(mut v, p, m, "huggingface", "Hugging Face", "Через власний застосунок OAuth", .Authorization("huggingface"))
         desk_browser_card(mut v, p, m, "gemini", "Google Gemini", "Через власний проєкт Google Cloud", .Authorization("gemini-native"))
         desk_browser_card(mut v, p, m, "vertex", "Google Cloud · Vertex AI", "Через власний проєкт Google Cloud", .Authorization("vertex"))
-    }
-    if !desk_found(s.state, "codex") {
-        desk_paragraph(mut v, "codex-note", "Для входу через ChatGPT потрібна встановлена програма Codex CLI.",
-            p.muted, 14.0, m.column - 14.0)
     }
 }
 

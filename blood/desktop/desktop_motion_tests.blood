@@ -76,8 +76,11 @@ test "desktop reduced motion suppresses events and cancels outstanding accents" 
 }
 
 test "desktop waiting for sign in ends once or cancels without a false success" {
-    let s = Desk { state: desk_test_state(), page: .Login }
-    desk_queue(mut s, "login")
+    let s = Desk { state: desk_test_state(), page: .CodexProfiles }
+    desk_update(mut s, .CodexNew)
+    desk_update(mut s, .Run("login"))
+    assert s.job.cmd == "login"
+    s.job = DeskJob {}
     let waiting = desk_test_state()
     waiting.signing_in = true
     desk_reply(mut s, "login", UiReply { ok: true, snapshot: move waiting })
@@ -88,8 +91,10 @@ test "desktop waiting for sign in ends once or cancels without a false success" 
     assert s.motion == .Linking && s.pulse == 23
     let done = desk_test_connected()
     done.login_ok = true
+    done.codex_profile_id = "profile"
+    done.codex_profiles.push(UiAccount { id: "profile", name: "Особистий", kind: "codex", enabled: true })
     desk_reply(mut s, "state", UiReply { ok: true, snapshot: move done })
-    assert s.motion == .Success && s.pulse == 24
+    assert s.motion == .Success && s.pulse == 24 && s.page == .CodexProfile
     desk_motion_step(mut s)
     let repeat = s.state.clone()
     desk_reply(mut s, "state", UiReply { ok: true, snapshot: move repeat })

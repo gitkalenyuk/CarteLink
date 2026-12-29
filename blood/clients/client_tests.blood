@@ -276,12 +276,14 @@ test "OpenCode uses JSONC and rejects out of date previews and undo after extern
     }
 }
 
-test "Codex preserves third party TOML and replaces stale auth" {
-    let before = "# test\nmodel = \"other\" # існує\n\n[model_providers.third]\nname=\"third\"\n\n[model_providers.cartelink]\nenv_key=\"SHARED\"\n"
+test "Codex preserves third party TOML and replaces only recognized legacy CarteLink auth" {
+    let before = "# test\nmodel = \"other\" # існує\n\n[model_providers.third]\nname=\"third\"\n\n[model_providers.cartelink]\nname='CarteLink'\nwire_api='responses'\nbase_url='http://127.0.0.1:8245/v1'\nenv_key='CARTELINK_API_KEY'\n"
     let text = client_codex(before, "http://127.0.0.1:8317", "demo-token")?
     assert text.contains("model = \"cartelink-main\" # існує")
     assert text.contains("[model_providers.third]\nname=\"third\"")
-    assert !text.contains("SHARED")
+    assert !text.contains("CARTELINK_API_KEY")
+    let shared = std.text.replace(before, "CARTELINK_API_KEY", "SHARED")
+    assert client_merge("codex", shared, "http://127.0.0.1:8317", "demo-token").is_empty()
     assert text.contains("http://127.0.0.1:8317/v1")
     assert text.contains("experimental_bearer_token = \"demo-token\"")
     assert text.contains("request_max_retries = 0")

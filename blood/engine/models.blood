@@ -25,7 +25,7 @@ priv fn gate_contains_secret(candidate: str, secret: str) -> bool {
 }
 
 priv fn gate_sensitive_value(text: str, account: Identity) -> bool {
-    gate_contains_secret(text, account.token) || gate_contains_secret(text, account.account_id) ||
+    gate_contains_secret(text, account.token) ||
     gate_contains_secret(text, account.grant_key) || gate_contains_secret(text, account.grant_id) ||
     gate_contains_secret(text, account.oauth_secret) || gate_contains_secret(text, account.oauth_refresh)
 }
@@ -95,6 +95,7 @@ priv fn gate_collect_models(mut out: Vec<str>, list: std.json.DocNode, account: 
 }
 
 priv fn gate_model_page(mut out: Vec<str>, body: str, account: Identity) -> GateModelPage {
+    if !gate_provider_kind(account.kind) { return GateModelPage {} }
     let doc = gate_document(body) ?? return GateModelPage {}
     let root = doc.root()
     if root.get("error") is .Some(error) && !error.is_null() { return GateModelPage {} }
@@ -136,11 +137,10 @@ priv fn gate_model_url(base: str, kind: str, cursor: str) -> str {
 // Explicit refresh only. No chat request, account rotation or settings write.
 // Follow only encoded cursors on the configured service, never provider URLs.
 pub fn gateway_models(account: Identity) -> GatewayModels needs { GatewayWin } {
-    let kind = account.kind.clone()
-    if kind == "codex" { return GatewayModels { models: app_models("codex") } }
-    if kind != "api" && kind != "compat" && kind != "anthropic" && kind != "gemini" {
-        return GatewayModels { error: "Введіть модель для цього сервісу вручну." }
+    if !gate_provider_kind(account.kind) {
+        return GatewayModels { error: "Виберіть підтримуваний API-сервіс для оновлення списку моделей." }
     }
+    let kind = account.kind.clone()
     if account.base.contains("?") || account.base.contains("#") || gate_endpoint(account.base).port == 0 ||
        gate_contains_secret(account.base, account.grant_key) || gate_contains_secret(account.base, account.token) ||
        gate_contains_secret(account.base, account.oauth_refresh) || gate_contains_secret(account.base, account.oauth_secret) {

@@ -10,64 +10,24 @@ priv fn app_number(v: std.json.Value, key: str) -> u64 {
     value.as_u64() ?? 0
 }
 
-// The expiry claim is a scheduling hint only. The provider authenticates the
-// request. No identity or authorization decision depends on decoded claims.
-priv fn codex_expires(token: str) -> u64 {
-    let pieces = token.split(".")
-    if pieces.len() != 3 { return 0 }
-    let bytes = std.enc.base64_decode_vec(pieces[1], .UrlNoPad) ?? return 0
-    let fields = std.json.Value.parse_bytes(bytes.view_of()) ?? return 0
-    app_number(fields, "exp")
+priv struct CodexCheck {
+    ok: bool = false
+    match_id: str = ""
 }
 
-priv fn codex_credentials(text: str) -> Identity {
-    if text.len() > 262144 { return Identity {} }
-    let auth = std.json.Value.parse(text) ?? return Identity {}
-    let tokens = auth.get("tokens") ?? return Identity {}
-    let token = app_field(tokens, "access_token")
-    let account_id = app_field(tokens, "account_id")
-    if token.is_empty() || token.len() > 32768 || !app_plain(token, false, true) ||
-       account_id.len() > 512 || !app_plain(account_id, false, true) { return Identity {} }
-    let expires = codex_expires(token)
-    Identity {
-        kind: "codex",
-        preset: "codex",
-        base: "https://chatgpt.com/backend-api/codex",
-        model: "gpt-6.2-sol",
-        token,
-        account_id,
-        managed_auth: text.clone(),
-        expires
-    }
+// Read the signed-in state from the documented account/read response. A
+// local comparison value, if available, protects a returning login. The CLI
+// need not disclose an email and email is not a workspace identifier.
+priv fn codex_check(result: std.json.Value) -> CodexCheck {
+    let account = result.get("account") ?? return CodexCheck {}
+    if app_field(account, "type") != "chatgpt" { return CodexCheck {} }
+    let email = app_field(account, "email").trim().ascii_lower_str()
+    if email.len() > 512 || !app_plain(email, false, false) { return CodexCheck {} }
+    CodexCheck { ok: true, match_id: if email.is_empty() { "" } else { client_hash(email) } }
 }
 
-priv fn codex_load(home: str) -> Identity needs { std.sys.Fs } {
-    let file = std.sys.Fs.read_regular_bounded_nofollow(app_join(home, "auth.json"), 262144) ?? return Identity {}
-    let body = file.to_str() ?? return Identity {}
-    codex_credentials(body)
-}
-
-priv fn codex_scratch(ticket: str, stored: str) -> str needs { Platform, std.sys.Fs, std.sys.Clock } {
-    codex_scratch_at(app_home(), ticket, stored)
-}
-
-priv fn codex_scratch_at(root: str, ticket: str, stored: str) -> str needs { Platform, std.sys.Fs, std.sys.Clock } {
-    if ticket.len() != 32 { return "" }
-    for i in 0..ticket.len() { if !std.text.is_ascii_hexdigit(ticket.byte(i)) { return "" } }
-    if !std.path.is_fully_qualified_win(root) { return "" }
-    let home = app_join(root, "CarteLink-rpc-$ticket")
-    if std.sys.Fs.exists(home) ?? true { return "" }
-    try {
-        std.sys.Fs.make_dir_all(home)?
-        std.sys.Fs.write_atomic(app_join(home, ".cartelink-session"), "1")?
-        let config = "cli_auth_credentials_store = \"file\"\n[analytics]\nenabled = false\n"
-        std.sys.Fs.write_atomic(app_join(home, "config.toml"), config)?
-        if !stored.is_empty() { std.sys.Fs.write_atomic(app_join(home, "auth.json"), stored)? }
-        home.clone()
-    } catch { std.sys.IoError { .. } => {
-        let _ = app_clean_scratch(home)
-        ""
-    } }
+priv fn codex_matches(saved: str, current: CodexCheck) -> bool {
+    current.ok && (saved.is_empty() || current.match_id == saved)
 }
 
 priv fn login_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs { Platform, std.sys.Fs, std.sys.Process, std.sys.Random } {
@@ -76,14 +36,16 @@ priv fn login_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs {
     let name = if args.len() > 0 { args[0].trim() } else { "" }
     let replace = if args.len() == 2 { args[1].clone() } else { "" }
     if !replace.is_empty() {
-        let i = account_index(p, replace)
-        if i >= p.accounts.len() || p.accounts[i].kind != "codex" { return app_bad_id() }
-        if name.is_empty() { name = p.accounts[i].name.clone() }
+        let i = codex_index(p, replace)
+        if i >= p.codex_profiles.len() { return app_bad_id() }
+        if codex_running(p.codex_profiles[i]) { return app_error("Спершу закрийте цей сеанс Codex.") }
+        if codex_operation_busy(p, replace) { return app_error("Зачекайте завершення запиту до Codex.") }
+        if name.is_empty() { name = p.codex_profiles[i].name.clone() }
     }
     if name.is_empty() { name = "ChatGPT" }
-    if !app_name_valid(name) { return app_error("Вкажіть коротку назву акаунта.") }
+    if !app_name_valid(name) { return app_error("Вкажіть коротку назву профілю.") }
     if app_codex_binary().is_empty() {
-        return app_error("Для входу в ChatGPT потрібен Codex CLI. Встановіть його або виберіть спосіб «Ключ API».")
+        return app_error("Для входу в ChatGPT встановіть Codex CLI. Для спільної черги додайте ключ API.")
     }
     let id = app_nonce(16)
     if id.is_empty() || !app_worker("--sign-in", id) { return app_error("Не вдалося відкрити вхід. Спробуйте ще раз.") }
@@ -91,45 +53,33 @@ priv fn login_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs {
     app_ok("Завершіть вхід у браузері.")
 }
 
-priv fn login_finish(mut p: Profile, ticket: str, new: Identity, problem: str) -> bool {
-    if p.login.id != ticket || ticket.is_empty() { return false }
+priv fn login_finish(mut p: Profile, ticket: str, result: CodexCheck, problem: str) -> bool {
+    if p.login.id != ticket || ticket.is_empty() || p.login.kind != "codex" { return false }
     let pending = p.login.clone()
     p.login = PendingLogin { note: problem.clone() }
     if !problem.is_empty() { return true }
-    if new.token.is_empty() || new.kind != "codex" {
-        p.login.note = "Вхід не завершено. Спробуйте ще раз або виберіть ключ API."
+    if !result.ok {
+        p.login.note = "Codex не підтвердив вхід. Перевірте доступ до сховища облікових даних Windows."
         return true
     }
-    for existing in p.accounts {
-        if existing.kind == "codex" && existing.id != pending.replace &&
-            (existing.token == new.token || (!new.account_id.is_empty() && existing.account_id == new.account_id)) {
-            p.login.note = "Цей акаунт уже додано. Щоб оновити вхід, виберіть його в списку."
-            return true
-        }
-    }
+    let id = ticket.clone()
     if !pending.replace.is_empty() {
-        let index = account_index(p, pending.replace)
-        if index >= p.accounts.len() || p.accounts[index].kind != "codex" ||
-          (!p.accounts[index].account_id.is_empty() && p.accounts[index].account_id != new.account_id) {
-            p.login.note = "Ви ввійшли в інший акаунт. Додайте його окремо або повторіть вхід."
+        let i = codex_index(p, pending.replace)
+        if i >= p.codex_profiles.len() { p.login.note = "Профіль уже видалено."; return true }
+        if !codex_matches(p.codex_profiles[i].match_id, result) {
+            p.codex_profiles[i].signed_in = false
+            p.login.note = "Це інший акаунт. Увійдіть у попередній або створіть новий профіль."
             return true
         }
-        p.accounts[index].revision += 1
-        p.accounts[index].token = new.token.clone()
-        p.accounts[index].account_id = new.account_id.clone()
-        p.accounts[index].expires = new.expires
-        p.accounts[index].managed_auth = new.managed_auth.clone()
-        p.accounts[index].cooldown_until = 0
-        p.accounts[index].status = 0
-        p.accounts[index].streak = 0
+        id = pending.replace.clone()
+        let model = p.codex_profiles[i].model.clone()
+        p.codex_profiles[i] = CodexSpace { id: id.clone(), name: pending.name.clone(), model,
+            signed_in: true, match_id: result.match_id.clone() }
     } else {
-        let added = new.clone()
-        added.id = ticket.clone()
-        added.name = pending.name.clone()
-        p.accounts.push(added)
-        if p.selected.is_empty() { app_activate(mut p, ticket) }
+        p.codex_profiles.push(CodexSpace { id: id.clone(), name: pending.name.clone(),
+            signed_in: true, match_id: result.match_id.clone() })
     }
-    p.login = PendingLogin { ok: true, note: "Акаунт ChatGPT готовий." }
+    p.login = PendingLogin { ok: true, profile_id: id, note: "Профіль Codex готовий. Виберіть теку проєкту." }
     true
 }
 
@@ -141,107 +91,69 @@ priv fn login_is_current(ticket: str) -> bool needs { Platform, std.sys.Fs, std.
     loaded.error.is_empty() && loaded.config.login.id == ticket
 }
 
-priv fn login_publish(ticket: str, credentials: Identity, problem: str) -> u8 needs { Platform, std.sys.Fs, std.sys.Random } {
+priv fn login_publish(ticket: str, result: CodexCheck, problem: str) -> u8 needs { Platform, std.sys.Fs, std.sys.Random } {
     let lock = platform_lock("profile", 10000)
     if lock == 0 { return 1 }
     defer platform_unlock(lock)
     let loaded = read_profile(false)
     if !loaded.error.is_empty() { return 1 }
-    if !login_finish(mut loaded.config, ticket, credentials, problem) { return 1 }
+    if !login_finish(mut loaded.config, ticket, result, problem) { return 1 }
     if !save_profile(loaded.config) || !loaded.config.login.ok { return 1 }
     0
 }
 
-priv fn login_wait(exe: str, home: str, ticket: str) -> Identity needs { Platform, std.sys.Fs, std.sys.Random } {
-    let child = app_spawn(exe, "login".split("|"), app_home(), app_codex_environment(home), AppStartup {})
-    if child == 0 { return Identity {} }
+priv fn codex_auth_command(exe: str, home: str, action: str, ticket: str) -> bool needs { Platform, std.sys.Fs, std.sys.Random } {
+    let child = app_spawn(exe, codex_args(action, ""), app_home(), app_codex_environment(home), AppStartup {})
+    if child == 0 { return false }
     defer app_stop_child(child)
-    let deadline = Platform.ticks() + 300000
+    let deadline = Platform.ticks() + if action == "login" { 300000 } else { 20000 }
     while Platform.ticks() < deadline {
-        let status = Platform.wait(child, 600)
+        let status = Platform.wait(child, 350)
         if status == 0 {
             let code: u32 = 1
-            if Platform.exit_code(child, mut code) != 0 && code == 0 { return codex_load(home) }
-            return Identity {}
+            return Platform.exit_code(child, mut code) != 0 && code == 0
         }
-        if status != 258 || !login_is_current(ticket) { return Identity {} }
+        if status != 258 || (!ticket.is_empty() && !login_is_current(ticket)) { return false }
     }
-    Identity {}
+    false
+}
+
+priv fn codex_identify(exe: str, home: str) -> CodexCheck needs { Platform, std.sys.Clock } {
+    let rpc = rpc_open(exe, home)
+    if rpc.child == 0 { return CodexCheck {} }
+    defer rpc_close(rpc)
+    if !rpc_initialize(rpc) { return CodexCheck {} }
+    let query = r#"{"id":2,"method":"account/read","params":{"refreshToken":false}}"#
+    codex_check(rpc_result(rpc, query, 2, 15000))
 }
 
 priv fn login_worker(ticket: str) -> u8 needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
-    if ticket.is_empty() || !login_is_current(ticket) { return 1 }
-    let exe = app_codex_binary()
-    if exe.is_empty() { return login_publish(ticket, Identity {}, "Не вдалося знайти Codex CLI.") }
-    let home = codex_scratch(ticket, "")
-    if home.is_empty() { return login_publish(ticket, Identity {}, "Не вдалося створити окрему теку для входу.") }
-    let account = login_wait(exe, home, ticket)
-    let clean = app_clean_scratch(home)
-    if !clean { return login_publish(ticket, Identity {}, "Не вдалося очистити тимчасовий профіль Codex. Перевірте доступ до теки CarteLink.") }
-    login_publish(ticket, account, "")
-}
-
-priv fn codex_refresh(current: Identity) -> Identity needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
-    if current.kind != "codex" || current.managed_auth.is_empty() { return Identity {} }
-    codex_refresh_in(current, app_codex_binary(), app_home())
-}
-
-priv fn codex_refresh_in(current: Identity, exe: str, root: str) -> Identity needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
-    if exe.is_empty() { return Identity {} }
-    let home = codex_scratch_at(root, app_nonce(16), current.managed_auth)
-    if home.is_empty() { return Identity {} }
-    let refreshed = codex_account_read(exe, home, true)
-    let account = if refreshed { codex_load(home) } else { Identity {} }
-    if !app_clean_scratch(home) || account.account_id != current.account_id { return Identity {} }
-    account
-}
-
-test "isolated refresh reloads the updated cache, rejects another workspace and cleans its scratch directory" {
-    provide { std.sys.Host, Platform } {
-        assert codex_refresh_in(Identity {}, "", "").token.is_empty()
-        assert codex_scratch_at("relative-path", "01234567890123456789012345678901", "").is_empty()
-        let fixture = platform_env("CARTELINK_FIXTURE_EXE")
-        if !fixture.is_empty() {
-            assert fixture.ends_with("codex-test-fixture.exe") && std.path.is_fully_qualified_win(fixture)
-            let nonce = app_nonce(16)
-            assert nonce.len() == 32
-            let home = app_join(platform_env("TEMP"), "signin-tests-$nonce")
-            assert std.path.is_fully_qualified_win(home) && !std.sys.Fs.exists(home)?
-            std.sys.Fs.make_dir_all(home)?
-            let scenario = app_join(home, "scenario.txt")
-            std.sys.Fs.write_atomic(scenario, "refresh")?
-            let cache = r#"{"tokens":{"account_id":"test-refresh","access_token":"fake-old","refresh_token":"fake-only"}}"#
-            let old = codex_credentials(cache)
-            let updated = codex_refresh_in(old, fixture, home)
-            assert updated.token == "fake-new"
-            assert updated.account_id == old.account_id && updated.managed_auth != cache
-            old.account_id = "different"
-            assert codex_refresh_in(old, fixture, home).token.is_empty()
-            std.sys.Fs.remove(scenario)?
-            for e in std.sys.Fs.list(home)? {
-                assert e.kind == .Dir && app_empty_scratch(app_join(home, e.name))
-            }
-            std.sys.Fs.remove_tree(home)?
+    if !codex_id_ok(ticket) || !login_is_current(ticket) { return 1 }
+    let pending = app_read_current().login
+    if pending.kind != "codex" || pending.id != ticket { return 1 }
+    let id = if pending.replace.is_empty() { ticket.clone() } else { pending.replace.clone() }
+    let gate = platform_lock("codex-user.$id", 1000)
+    if gate == 0 { return login_publish(ticket, CodexCheck {}, "Цей профіль Codex зайнятий.") }
+    defer platform_unlock(gate)
+    let source = app_read_current()
+    if source.login.id != ticket || source.login.replace != pending.replace { return 1 }
+    if !pending.replace.is_empty() {
+        let i = codex_index(source, id)
+        if i >= source.codex_profiles.len() || codex_running(source.codex_profiles[i]) {
+            return login_publish(ticket, CodexCheck {}, "Профіль змінився. Перевірте його й повторіть вхід.")
         }
     }
-}
-
-test "managed login validates tokens and refresh cannot silently replace a different account" {
-    let cache = r#"{"tokens":{"account_id":"test-workspace","access_token":"fake.eyJleHAiOjEyMzR9.signature","refresh_token":"fake"}} "#
-    let account = codex_credentials(cache)
-    assert account.expires == 1234
-    assert account.account_id == "test-workspace"
-    let p = Profile { login: PendingLogin { id: "ticket", name: "Один" } }
-    assert !login_finish(mut p, "stale", account, "")
-    assert login_finish(mut p, "ticket", account, "") && p.login.ok
-    assert p.accounts.len() == 1
-    assert p.accounts[0].name == "Один" && p.selected == "ticket"
-    p.login = PendingLogin { id: "ticket2", name: "Два" }
-    assert login_finish(mut p, "ticket2", account, "") && !p.login.ok
-    p.login = PendingLogin { id: "renew", replace: "ticket" }
-    let other = account.clone()
-    other.account_id = "other"
-    assert login_finish(mut p, "renew", other, "") && !p.login.ok
-    assert p.accounts[0].account_id == "test-workspace"
-    assert codex_credentials(r#"{"tokens":{"access_token":"bad\r\nX:"}}"#).token == ""
+    let exe = app_codex_binary()
+    if exe.is_empty() { return login_publish(ticket, CodexCheck {}, "Не вдалося знайти Codex CLI.") }
+    let home = codex_home(id, true)
+    if home.is_empty() { return login_publish(ticket, CodexCheck {}, "Перевірте доступ до теки профілю Codex.") }
+    if !login_is_current(ticket) { return 1 }
+    let ok = codex_auth_command(exe, home, "login", ticket)
+    let result = if ok && login_is_current(ticket) { codex_identify(exe, home) } else { CodexCheck {} }
+    let code = login_publish(ticket, result, "")
+    if code != 0 && (pending.replace.is_empty() || ok) {
+        // A cancelled or rejected attempt never leaves an untracked login.
+        let _ = codex_auth_command(exe, home, "logout", "")
+    }
+    code
 }

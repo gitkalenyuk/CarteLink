@@ -77,52 +77,64 @@ priv fn app_choose_remaining(mut p: Profile, now: u64) {
     }
 }
 
+// Normalize and validate an API key once for both the form's model lookup
+// and the eventual save. A saved secret may only return to its existing URL.
+priv fn app_key_target(p: Profile, mut draft: Identity, index: u64) -> str {
+    let edit = index < p.accounts.len()
+    if edit && (p.accounts[index].kind == "codex" || !p.accounts[index].oauth_kind.is_empty()) {
+        return app_bad_id().message
+    }
+    draft.base = app_endpoint(draft.base)
+    draft.token = draft.token.trim()
+    if draft.preset.is_empty() && edit { draft.preset = p.accounts[index].preset.clone() }
+    if draft.preset.is_empty() { draft.preset = if draft.base == "https://api.openai.com/v1" { "openai" } else { "custom" } }
+    let provider = app_preset(draft.preset)
+    if provider.id.is_empty() { return "Оберіть тип API." }
+    draft.kind = provider.kind.clone()
+    if draft.name.is_empty() { draft.name = provider.name.clone() }
+    if draft.token.is_empty() && edit {
+        if draft.base != p.accounts[index].base {
+            return "Адресу змінено. Вставте новий ключ, щоб старий не потрапив до іншого сервісу."
+        }
+        draft.token = p.accounts[index].token.clone()
+    }
+    if !app_plain(draft.token, false, true) || draft.token.len() > 16384 || app_key_local(p, draft.token) {
+        return "Перевірте ключ провайдера. Локальний ключ CarteLink сюди не підходить."
+    }
+    if !draft.token.is_empty() && (draft.name == draft.token || draft.model == draft.token ||
+        (draft.token.len() >= 12 && draft.base.contains(draft.token))) {
+        return "Залиште ключ лише в полі для ключа API."
+    }
+    app_endpoint_issue(draft.base, p.port, !draft.token.is_empty())
+}
+
 priv fn app_key_change(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply needs { std.sys.Random } {
     let first: u64 = if edit { 1 } else { 0 }
     if args.len() < first + 4 || args.len() > first + 5 { return app_bad_args() }
     let index = if edit { account_index(p, args[0]) } else { p.accounts.len() }
-    if edit && (index == p.accounts.len() || p.accounts[index].kind == "codex" || !p.accounts[index].oauth_kind.is_empty()) { return app_bad_id() }
-    let name = args[first].trim()
-    let base = app_endpoint(args[first + 1])
-    let model = args[first + 2].trim()
-    let token = args[first + 3].trim()
-    let preset = if args.len() > first + 4 { args[first + 4].clone() } else { "" }
-    if preset.is_empty() && edit { preset = p.accounts[index].preset.clone() }
-    if preset.is_empty() { preset = if base == "https://api.openai.com/v1" { "openai" } else { "custom" } }
-    let provider = app_preset(preset)
-    if provider.id.is_empty() { return app_error("Оберіть тип API.") }
-    if name.is_empty() { name = provider.name.clone() }
-    if !app_name_valid(name) { return app_error("Вкажіть коротку назву акаунта.") }
-    if !app_model_valid(model) { return app_error("Вкажіть назву моделі з кабінету вашого сервісу.") }
-    if token.is_empty() && edit {
-        if base != p.accounts[index].base {
-            return app_error("Адресу змінено. Вставте новий ключ, щоб старий не потрапив до іншого сервісу.")
-        }
-        token = p.accounts[index].token.clone()
+    if edit && index == p.accounts.len() { return app_bad_id() }
+    let draft = Identity {
+        name: args[first].trim(), base: args[first + 1].clone(), model: args[first + 2].trim(),
+        token: args[first + 3].clone(), preset: if args.len() > first + 4 { args[first + 4].clone() } else { "" }
     }
-    if !app_plain(token, false, true) || token.len() > 16384 || app_key_local(p, token) {
-        return app_error("Перевірте ключ провайдера. Локальний ключ CarteLink сюди не підходить.")
-    }
-    if !token.is_empty() && (name == token || model == token || (token.len() >= 12 && base.contains(token))) {
-        return app_error("Залиште ключ лише в полі для ключа API.")
-    }
-    let error = app_endpoint_issue(base, p.port, !token.is_empty())
+    let error = app_key_target(p, mut draft, index)
     if !error.is_empty() { return app_error(error) }
+    if !app_name_valid(draft.name) { return app_error("Вкажіть коротку назву акаунта.") }
+    if !app_model_valid(draft.model) { return app_error("Вкажіть назву моделі з кабінету вашого сервісу.") }
     for i in 0..p.accounts.len() {
-        if i != index && p.accounts[i].token == token && p.accounts[i].base == base && p.accounts[i].model == model {
+        if i != index && p.accounts[i].token == draft.token && p.accounts[i].base == draft.base && p.accounts[i].model == draft.model {
             return app_error("Цей ключ і модель уже є у списку.")
         }
     }
-    let kind = provider.kind.clone()
     if edit {
-        let changed = p.accounts[index].token != token || p.accounts[index].base != base ||
-            p.accounts[index].model != model || p.accounts[index].kind != kind
-        p.accounts[index].name = name
-        p.accounts[index].base = base
-        p.accounts[index].model = model
-        p.accounts[index].token = token
-        p.accounts[index].kind = kind
-        p.accounts[index].preset = preset
+        let changed = p.accounts[index].token != draft.token || p.accounts[index].base != draft.base ||
+            p.accounts[index].model != draft.model || p.accounts[index].kind != draft.kind
+        p.accounts[index].name = draft.name
+        p.accounts[index].base = draft.base
+        p.accounts[index].model = draft.model
+        p.accounts[index].token = draft.token
+        p.accounts[index].kind = draft.kind
+        p.accounts[index].preset = draft.preset
         if changed {
             p.accounts[index].revision += 1
             p.accounts[index].model_list = Vec.new<str>()
@@ -136,7 +148,8 @@ priv fn app_key_change(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply ne
     }
     let id = app_nonce(16)
     if id.is_empty() { return app_error("Не вдалося створити акаунт.") }
-    p.accounts.push(Identity { id: id.clone(), name, base, model, token, preset, kind })
+    draft.id = id.clone()
+    p.accounts.push(move draft)
     if p.selected.is_empty() { app_activate(mut p, id) }
     app_ok("Акаунт додано.")
 }

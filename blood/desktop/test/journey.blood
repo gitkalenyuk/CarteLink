@@ -85,8 +85,17 @@ priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str
     if !journey_type(mut v, mut s, mut win, "filter", "Responses") || s.search != "Responses" { return 18 }
     if !journey_click(mut v, mut s, mut win, "providers/custom") || s.page != .Key { return 19 }
     if !journey_type(mut v, mut s, mut win, "fields/base", endpoint) || s.base != endpoint { return 20 }
-    if !journey_type(mut v, mut s, mut win, "fields/model", "journey") || s.model != "journey" { return 21 }
     if !journey_type(mut v, mut s, mut win, "fields/secret/masked", secret) || s.key != secret { return 22 }
+    if client == "codex" {
+        if !journey_type(mut v, mut s, mut win, "fields/selection/model", "journey") || s.model != "journey" { return 21 }
+    } else {
+        if !journey_click(mut v, mut s, mut win, "fields/selection/lookup") || s.job.cmd != "draft-models" { return 51 }
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .KeyModels { return 52 }
+        if !s.state.accounts.is_empty() || s.key_models.len() != 2 || s.key != secret { return 53 }
+        if !journey_type(mut v, mut s, mut win, "filter", "ourn") || s.search != "ourn" { return 54 }
+        if !journey_click(mut v, mut s, mut win, "choices/journey") || s.page != .Key { return 55 }
+        if s.key != secret || s.model != "journey" || !s.key_models.is_empty() { return 56 }
+    }
     if !journey_click(mut v, mut s, mut win, "actions/save") || s.job.cmd != "add-key" || !s.key.is_empty() { return 23 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Preview || s.revision.is_empty() { return 24 }
     if s.state.accounts.len() != 1 || s.state.running || s.changes.contains(secret) { return 25 }

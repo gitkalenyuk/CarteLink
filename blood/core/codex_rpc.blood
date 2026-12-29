@@ -40,7 +40,7 @@ priv fn rpc_open(exe: str, home: str) -> AppPipes needs { Platform } {
     let startup = AppStartup { flags: 256, input: outgoing.read, output: incoming.write, error: incoming.write }
     // A Windows console broker can retain the working directory after exit.
     let cwd = std.path.parent_in(std.path.host_flavor(), home) ?? home.clone()
-    let child = app_spawn(exe, "app-server|--listen|stdio://".split("|"), cwd, app_codex_environment(home), startup)
+    let child = app_spawn(exe, codex_args("app-server", ""), cwd, app_codex_environment(home), startup)
     if child == 0 {
         app_close(incoming.read)
         app_close(outgoing.write)
@@ -125,32 +125,6 @@ priv fn app_empty_scratch(path: str) -> bool needs { std.sys.Fs } {
     entries.is_empty()
 }
 
-priv fn app_prune_scratch() needs { Platform, std.sys.Fs, std.sys.Clock } {
-    let root = app_home()
-    if root.is_empty() { return }
-    let entries = std.sys.Fs.list(root) ?? return
-    let now = app_now()
-    for entry in entries {
-        if entry.kind != .Dir || !entry.name.starts_with("CarteLink-rpc-") { continue }
-        let suffix = entry.name.strip_prefix("CarteLink-rpc-") ?? continue
-        if suffix.len() != 32 { continue }
-        let safe = true
-        for i in 0..suffix.len() { if !std.text.is_ascii_hexdigit(suffix.byte(i)) { safe = false } }
-        if !safe { continue }
-        let path = app_join(root, entry.name)
-        let info = std.sys.Fs.stat(path) ?? continue
-        if info.kind != .Dir || info.modified.ns < 0 { continue }
-        let modified = info.modified.ns.to_u64() / 1000000000
-        if now <= modified + 660 { continue }
-        if app_empty_scratch(path) {
-            let wide = std.sys.utf8_to_utf16_nul(path)
-            let _ = Platform.remove_folder(wide.view_of())
-        } else if app_exists(app_join(path, ".cartelink-session")) {
-            let _ = app_clean_scratch(path)
-        }
-    }
-}
-
 // Called only for a newly created, randomly named CarteLink working directory.
 // Windows can briefly retain directory handles after the CLI has closed.
 priv fn app_clean_scratch(home: str) -> bool needs { std.sys.Fs, std.sys.Clock, Platform } {
@@ -172,8 +146,8 @@ priv fn app_clean_scratch(home: str) -> bool needs { std.sys.Fs, std.sys.Clock, 
         if done || !(std.sys.Fs.exists(path) ?? true) { return true }
         let wide = std.sys.utf8_to_utf16_nul(path)
         if Platform.remove_folder(wide.view_of()) != 0 { return true }
-        // A process can hold an empty directory open. The next launch removes
-        // that directory. Never treat a remaining auth file as a success.
+        // A child can briefly retain an empty directory. Never scan other
+        // folders or treat a remaining auth file as a successful cleanup.
         if i >= 2 && app_empty_scratch(path) { return true }
     }
     false

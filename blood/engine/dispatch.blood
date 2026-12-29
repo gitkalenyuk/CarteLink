@@ -101,16 +101,21 @@ priv fn gate_models(fd: u64, halt: std.sync.Atomic<bool>, path: str, settings: E
     let _sent = gate_json(fd, halt, 200, body, 0)
 }
 
+// Only these API protocols may receive a request or a provider credential.
+// Check the kind before looking at an address, token or account metadata.
+priv fn gate_provider_kind(kind: str) -> bool {
+    kind == "api" || kind == "compat" || kind == "anthropic" || kind == "gemini"
+}
+
 priv fn gate_wire(kind: str, want: str) -> str {
+    if !gate_provider_kind(kind) { return "" }
     if want == "embeddings" && (kind == "api" || kind == "compat") { return "embeddings" }
-    if kind == "codex" { return "responses" }
     if kind == "api" {
         if want == "chat" { return "chat" }
         return "responses"
     }
     if kind == "compat" { return "chat" }
-    if kind == "anthropic" || kind == "gemini" { return kind.clone() }
-    ""
+    kind.clone()
 }
 
 priv fn gate_url(base: str, target: GateTarget, wire: str, model: str) -> str {
@@ -138,9 +143,9 @@ priv fn gate_url(base: str, target: GateTarget, wire: str, model: str) -> str {
 }
 
 priv fn gate_upstream_headers(req: GateRequest, target: GateTarget, route: EngineRoute) -> str {
-    if !gate_ascii(route.token, false) || !gate_ascii(route.account_id, false) ||
-       !gate_ascii(route.oauth_project, false) { return "" }
-    let stream = !target.compact && !target.count && (target.stream || route.kind == "codex")
+    if !gate_provider_kind(route.kind) { return "" }
+    if !gate_ascii(route.token, false) || !gate_ascii(route.oauth_project, false) { return "" }
+    let stream = !target.compact && !target.count && target.stream
     let out = if stream { "Accept: text/event-stream\r\n" } else { "Accept: application/json\r\n" }
     if route.kind == "anthropic" {
         let version = if req.version.is_empty() { "2023-06-01" } else { req.version.clone() }
@@ -155,39 +160,24 @@ priv fn gate_upstream_headers(req: GateRequest, target: GateTarget, route: Engin
         } else if !route.token.is_empty() {
             out.push("x-goog-api-key: ${route.token}\r\n")
         }
-    } else {
-        if !route.token.is_empty() {
-            let host = gate_endpoint(route.base).host
-            if host.ends_with(".openai.azure.com") || host.ends_with(".services.ai.azure.com") ||
-               host.ends_with(".cognitiveservices.azure.com") {
-                out.push("api-key: ${route.token}\r\n")
-            } else {
-                out.push("Authorization: Bearer ${route.token}\r\n")
-            }
-        }
-        if route.kind == "codex" {
-            out.push("Originator: cartelink\r\n")
-            if !route.account_id.is_empty() { out.push("ChatGPT-Account-Id: ${route.account_id}\r\n") }
-            if !req.session.is_empty() && gate_ascii(req.session, false) {
-                out.push("session-id: ${req.session}\r\n")
-            }
-            if !req.thread.is_empty() && gate_ascii(req.thread, false) {
-                out.push("thread-id: ${req.thread}\r\n")
-            }
+    } else if !route.token.is_empty() {
+        let host = gate_endpoint(route.base).host
+        if host.ends_with(".openai.azure.com") || host.ends_with(".services.ai.azure.com") ||
+           host.ends_with(".cognitiveservices.azure.com") {
+            out.push("api-key: ${route.token}\r\n")
+        } else {
+            out.push("Authorization: Bearer ${route.token}\r\n")
         }
     }
     out
 }
 
 priv fn gate_payload(node: std.json.DocNode, target: GateTarget, route: EngineRoute, wire: str, memo: std.sync.Mutex<GateSignatures>) -> str {
+    if wire.is_empty() || wire != gate_wire(route.kind, target.wire) { return "" }
     if target.wire != wire {
         if target.compact || target.count || target.wire == "embeddings" { return "" }
-        let converted = gate_bridge_request(node, target, route, wire, memo)
-        if route.kind != "codex" || converted.is_empty() { return converted }
-        let doc = gate_document(converted) ?? return ""
-        return gate_coding_request(doc.root(), route.model, false)
+        return gate_bridge_request(node, target, route, wire, memo)
     }
-    if route.kind == "codex" { return gate_coding_request(node, route.model, target.compact) }
     gate_model_request(node, route.model, wire)
 }
 
@@ -302,6 +292,10 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
     for _attempt in 0..128 {
         if gate_cancelled(fd, halt) { return }
         let route = engine_route_for(target.model, excluded, req.grant_id)
+        if (!route.id.is_empty() || !route.kind.is_empty()) && !gate_provider_kind(route.kind) {
+            gate_failure(fd, halt, 503, "Choose a supported API provider in CarteLink.", 0)
+            return
+        }
         if route.id.is_empty() {
             if excluded.len() == 0 && !route.error.is_empty() && !gate_contains_key(route.error, settings) {
                 gate_failure(fd, halt, if route.limited { 429 } else { 503 }, route.error, route.retry_after)

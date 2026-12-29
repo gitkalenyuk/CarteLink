@@ -16,6 +16,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
         reduced_motion: platform_reduce_motion(),
         signing_in: !p.login.id.is_empty(),
         login_note: p.login.note.clone(),
+        codex_profile_id: p.login.profile_id.clone(),
         login_ok: p.login.ok,
         testing: !p.test_id.is_empty(),
         test_client: p.test_client.clone(),
@@ -24,10 +25,10 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
         error: p.engine_error.clone(),
         presets: app_catalog()
     }
+    for a in p.codex_profiles { view.codex_profiles.push(codex_record(p, a, now)) }
     for a in p.accounts {
         let active = a.id == p.selected
         let card = identity_snapshot(a, active, now)
-        if a.kind == "codex" { show_limits(mut card, a.limits, now, !p.limits_id.is_empty() && p.limits_account == a.id) }
         if active || card.grant {
             card.models = if a.model_list.is_empty() { app_models(a.preset) } else { a.model_list.clone() }
             if !card.models.contains(a.model) { card.models.push(a.model.clone()) }
@@ -58,9 +59,9 @@ priv fn app_state_expired(mut p: Profile, now: u64) -> bool needs { Platform } {
         changed = true
     }
     if !p.limits_id.is_empty() && p.limits_since + 90 < now {
-        let i = account_index(p, p.limits_account)
-        if i < p.accounts.len() {
-            p.accounts[i].limits.error = "Час очікування минув. Спробуйте ще раз."
+        let i = codex_index(p, p.limits_account)
+        if i < p.codex_profiles.len() {
+            p.codex_profiles[i].limits.error = "Час очікування минув. Спробуйте ще раз."
         }
         p.limits_id = ""
         p.limits_account = ""
@@ -68,7 +69,11 @@ priv fn app_state_expired(mut p: Profile, now: u64) -> bool needs { Platform } {
     }
     if !p.discover_id.is_empty() && p.discover_since + 90 < now {
         let i = account_index(p, p.discover_account)
-        if i < p.accounts.len() {
+        let j = codex_index(p, p.discover_account)
+        if j < p.codex_profiles.len() {
+            p.codex_profiles[j].discovery_note = "Не вдалося отримати список вчасно."
+            p.codex_profiles[j].discovery_ok = false
+        } else if i < p.accounts.len() {
             p.accounts[i].discovery_note = "Не вдалося отримати список вчасно."
             p.accounts[i].discovery_ok = false
         }

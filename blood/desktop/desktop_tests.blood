@@ -1,5 +1,41 @@
 namespace cartelink
 
+test "draft model picker keeps a masked key in the form and does not add an account or modify the queue" {
+    let s = Desk { page: .Key, state: desk_test_connected(), base: "https://example.invalid/v1", preset: "custom" }
+    desk_update(mut s, .DraftModels)
+    assert s.job.cmd.is_empty() && s.problem
+    desk_update(mut s, .SecretText("fake-provider"))
+    let before = std.json.encode(s.state)
+    desk_update(mut s, .DraftModels)
+    assert s.job.cmd == "draft-models" && s.job.args.len() == 3 && s.job.args[2] == "fake-provider"
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd == "draft-models" && s.key == "fake-provider"
+    s.job = DeskJob {}
+    desk_reply(mut s, "draft-models", UiReply { ok: true, model_options: "one|two".split("|"), snapshot: desk_test_connected() })
+    assert s.page == .KeyModels && !desk_model_discoverable(s) && desk_model_names(s).len() == 2
+    desk_update(mut s, .Search("tw"))
+    desk_update(mut s, .SecretText("ignored"))
+    desk_update(mut s, .PickModel("unknown"))
+    assert s.page == .KeyModels && s.key == "fake-provider"
+    desk_update(mut s, .PickModel("two"))
+    assert s.page == .Key && s.key_models.is_empty() && s.model == "two" && s.key == "fake-provider"
+    assert s.search.is_empty() && s.job.cmd.is_empty() && !s.typing_key
+    assert std.json.encode(s.state) == before
+    desk_update(mut s, .Base("https://changed.invalid/v1"))
+    assert s.key.is_empty()
+}
+
+test "model lookup can fail or be dismissed without losing the key or saving a suggestion" {
+    let s = Desk { page: .Key, state: desk_test_connected(), model: "typed", key: "fake-secret" }
+    desk_reply(mut s, "draft-models", UiReply { message: "Помилка", snapshot: desk_test_connected() })
+    assert s.page == .Key && s.key == "fake-secret" && s.problem
+    desk_reply(mut s, "draft-models", UiReply { ok: true, model_options: "one|two".split("|"), snapshot: desk_test_connected() })
+    desk_update(mut s, .Back)
+    assert s.page == .Key && s.model == "typed" && s.key == "fake-secret"
+    desk_update(mut s, .Back)
+    assert s.key.is_empty() && s.key_models.is_empty()
+}
+
 priv fn desk_test_state() -> UiState {
     let state = UiState {}
     state.clients.push(ClientInfo { id: "codex", found: true })
@@ -16,7 +52,10 @@ priv fn desk_test_connected() -> UiState {
     state.model = "example"
     state.clients[0].connected = true
     state.clients[0].backup = true
-    state.accounts.push(UiAccount { id: "one", name: "Робочий", enabled: true, active: true, kind: "codex", model: "example" })
+    state.accounts.push(UiAccount {
+        id: "one", name: "Робочий", enabled: true, active: true, kind: "api", model: "example",
+        preset: "openai", base: "https://example.invalid/v1"
+    })
     state.accounts.push(UiAccount {
         id: "two", name: "Офіс", kind: "api", preset: "office", base: "https://example.invalid/v1", model: "example"
     })
@@ -77,10 +116,14 @@ test "desktop wizard only offers detected programs until the user expands the li
     assert s.page == .Programs
 }
 
-test "desktop login waits for the browser then requests only a preview" {
+test "desktop ChatGPT sign in returns to the manual Codex profile without queuing a preview" {
     let s = Desk { state: desk_test_state() }
     desk_update(mut s, .Setup("codex"))
-    desk_update(mut s, .Name("Особистий"))
+    desk_update(mut s, .Run("login"))
+    assert s.page == .Login && s.job.cmd == ""
+    desk_update(mut s, .CodexAccess)
+    assert s.page == .CodexLogin && s.codex.id.is_empty()
+    desk_update(mut s, .CodexName("Особистий"))
     desk_update(mut s, .Run("login"))
     assert s.job.cmd == "login" && s.job.args[0] == "Особистий"
     s.job = DeskJob {}
@@ -92,9 +135,12 @@ test "desktop login waits for the browser then requests only a preview" {
     assert s.page == .Waiting
     let done = desk_test_state()
     done.login_ok = true
-    done.accounts.push(UiAccount { id: "id", name: "Особистий", active: true })
+    done.codex_profile_id = "profile"
+    done.codex_profiles.push(UiAccount { id: "profile", name: "Особистий", kind: "codex", enabled: true })
     desk_reply(mut s, "state", UiReply { ok: true, snapshot: move done })
-    assert s.job.cmd == "preview" && s.job.args[0] == "codex"
+    assert s.page == .CodexProfile && s.codex.id == "profile" && s.codex.name == "Особистий"
+    assert !s.setup && s.job.cmd == "" && s.account == "" && s.state.accounts.is_empty()
+    assert !desk_any_enabled(s.state) && desk_active_id(s.state) == "" && !s.state.running
 }
 
 test "desktop preview requires a fresh revision and explicit confirmation" {
@@ -522,23 +568,23 @@ test "desktop Page Up and Page Down reach items beyond compact list and wizard v
     }
 }
 
-test "desktop repeated providers get distinct aliases and browser login restores the chosen name" {
+test "desktop repeated providers get distinct aliases independently of Codex profiles" {
     let s = Desk { state: desk_test_connected() }
-    s.state.accounts[0].name = "ChatGPT"
-    s.state.accounts.push(UiAccount { id: "third", name: "ChatGPT 2" })
+    s.state.accounts[0].name = "OpenRouter"
+    s.state.accounts.push(UiAccount { id: "third", name: "OpenRouter 2" })
+    s.state.codex_profiles.push(UiAccount { id: "profile", name: "OpenRouter 3", kind: "codex" })
     desk_update(mut s, .StartAdd)
-    assert s.name == "ChatGPT 3"
-    desk_update(mut s, .Name("Свій акаунт"))
+    assert s.name.is_empty() && desk_recommend(s) == "openrouter"
     desk_update(mut s, .Go(.Providers))
     desk_update(mut s, .SelectPreset("office"))
     assert s.name == "Офіс 2"
     desk_update(mut s, .Back)
     desk_update(mut s, .Browser(true))
     desk_update(mut s, .Authorization("openrouter"))
-    assert s.name == "OpenRouter"
+    assert s.name == "OpenRouter 3"
     desk_update(mut s, .Back)
     desk_update(mut s, .Run("login"))
-    assert s.job.cmd == "login" && s.job.args[0] == "Свій акаунт"
+    assert s.page == .Providers && s.job.cmd == ""
 }
 
 test "desktop OAuth forms only submit credentials to their own identity command" {
@@ -662,7 +708,7 @@ test "desktop model search stages a choice and never applies it to a rotated acc
     assert s.job.cmd == "" && s.problem && s.model_owner == "two"
 }
 
-test "desktop asks for Codex or API models only on explicit request for the current account" {
+test "desktop asks for API models only on explicit request for the current account" {
     let s = Desk { state: desk_test_connected(), page: .Home }
     desk_update(mut s, .Go(.Change))
     desk_update(mut s, .Go(.Models))
@@ -701,13 +747,14 @@ test "desktop asks for Codex or API models only on explicit request for the curr
     assert s.job.cmd.is_empty() && s.model == "example"
 }
 
-test "desktop looks up quotas only for the ChatGPT account opened on explicit keyboard request" {
-    let s = Desk { state: desk_test_connected(), page: .Accounts }
+test "desktop looks up quotas only for the ChatGPT profile opened on explicit keyboard request" {
+    let s = Desk { state: desk_test_connected(), page: .CodexProfiles }
     s.state.accounts[0].active = false
     s.state.accounts[1].active = true
+    s.state.codex_profiles.push(UiAccount { id: "profile", name: "Особистий", kind: "codex", enabled: true })
     desk_update(mut s, .Run("limits"))
     assert s.job.cmd == ""
-    desk_update(mut s, .Account("one"))
+    desk_update(mut s, .CodexProfile("profile"))
     let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
     scene.prefer(.Instant)
     let shell = ui.Window.headless(.Light)
@@ -715,11 +762,11 @@ test "desktop looks up quotas only for the ChatGPT account opened on explicit ke
     let card = desk_scroller(s).child("limits")
     assert s.job.cmd == "" && !desk_limits_busy(s)
     assert desk_test_tab_enter(mut scene, mut s, card.child("refresh"))
-    assert s.job.cmd == "limits" && s.job.args.len() == 1 && s.job.args[0] == "one"
+    assert s.job.cmd == "limits" && s.job.args.len() == 1 && s.job.args[0] == "profile"
     assert desk_active_id(s.state) == "two"
     let pending = s.state.clone()
-    pending.accounts[0].limits_busy = true
-    pending.accounts[0].limits_primary = "Попередні дані"
+    pending.codex_profiles[0].limits_busy = true
+    pending.codex_profiles[0].limits_primary = "Попередні дані"
     s.job = DeskJob {}
     desk_reply(mut s, "limits", UiReply { ok: true, snapshot: move pending })
     scene.invalidate()
@@ -730,11 +777,11 @@ test "desktop looks up quotas only for the ChatGPT account opened on explicit ke
     desk_update(mut s, .Run("limits"))
     assert s.job.cmd == ""
     let done = s.state.clone()
-    done.accounts[0].limits_busy = false
-    done.accounts[0].limits_ok = true
-    done.accounts[0].limits_note = "Ліміти оновлено."
-    done.accounts[0].limits_primary = "5 год · використано 34% · скидання за 2 год"
-    done.accounts[0].limits_secondary = "7 днів · використано 66% · скидання за 4 дні"
+    done.codex_profiles[0].limits_busy = false
+    done.codex_profiles[0].limits_ok = true
+    done.codex_profiles[0].limits_note = "Ліміти оновлено."
+    done.codex_profiles[0].limits_primary = "5 год · використано 34% · скидання за 2 год"
+    done.codex_profiles[0].limits_secondary = "7 днів · використано 66% · скидання за 4 дні"
     desk_reply(mut s, "state", UiReply { ok: true, snapshot: move done })
     assert s.job.cmd == "" && !s.problem && !desk_limits_busy(s) && s.notice == "Ліміти оновлено."
     assert desk_active_id(s.state) == "two"
@@ -743,13 +790,13 @@ test "desktop looks up quotas only for the ChatGPT account opened on explicit ke
     assert scene.rect_of(card.child("summary").child("first")) is .Some(_)
     assert scene.rect_of(card.child("summary").child("second")) is .Some(_)
     assert desk_test_click(mut scene, mut s, card.child("refresh"))
-    assert s.job.cmd == "limits" && s.job.args[0] == "one"
+    assert s.job.cmd == "limits" && s.job.args[0] == "profile"
     s.job = DeskJob {}
-    s.state.accounts[0].limits_busy = true
+    s.state.codex_profiles[0].limits_busy = true
     let failed = s.state.clone()
-    failed.accounts[0].limits_busy = false
-    failed.accounts[0].limits_ok = false
-    failed.accounts[0].limits_note = "Не вдалося прочитати ліміти."
+    failed.codex_profiles[0].limits_busy = false
+    failed.codex_profiles[0].limits_ok = false
+    failed.codex_profiles[0].limits_note = "Не вдалося прочитати ліміти."
     desk_reply(mut s, "state", UiReply { ok: true, snapshot: move failed })
     assert s.problem && s.notice == "Не вдалося прочитати ліміти."
     desk_update(mut s, .Back)

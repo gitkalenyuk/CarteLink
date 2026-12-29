@@ -51,6 +51,7 @@ try {
     Invoke-CarteNode 'provider usage across JSON and SSE' @('blood/engine/test/usage.mjs')
     Invoke-CarteNode 'gateway on one worker' @('blood/engine/test/wire-matrix.mjs','--threads','1')
     if ($checkClients) {
+        Invoke-CarteNode 'Codex and OpenCode configuration conflicts' @('blood/clients/test/config-safety.mjs')
         Invoke-CarteNode 'installed clients and fallback' @('blood/clients/test/round-trip.mjs','--clients',$clientList,'--from-v3','--rotation','--backup')
         Invoke-CarteNode 'pinned clients, disabled and revoked access' @('blood/clients/test/scoped-clients.mjs','--clients',$clientList)
         Invoke-CarteNode 'installed clients across wire formats' @('blood/engine/test/cli-matrix.mjs','--clients',$clientList)

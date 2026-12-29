@@ -1,0 +1,125 @@
+namespace cartelink
+
+test "Codex profile migration retains names, drops old grants and requires a fresh interactive login" {
+    let p = route_fixture("manual")
+    let id = "012345678901234567890123456789ab"
+    p.accounts[0] = Identity { id: id.clone(), name: "Окремий", kind: "codex", managed_auth: "synthetic-state",
+        token: "synthetic-token", grant_id: "prior", grant_key: "synthetic-grant", model: "was-private" }
+    p.cursor = id.clone()
+    p.selected = id.clone()
+    assert reserve_for(mut p, 0, 0, true).id.is_empty()
+    codex_upgrade(mut p)
+    codex_upgrade(mut p)
+    assert p.accounts.len() == 2 && p.codex_profiles.len() == 1
+    assert p.selected.is_empty() && p.cursor.is_empty()
+    assert !p.codex_profiles[0].signed_in && p.codex_profiles[0].name == "Окремий"
+    assert !std.json.encode(p).contains("synthetic-")
+    let settings = app_settings(p)
+    assert settings.grants.is_empty() && !settings.models.contains("was-private")
+    assert account_for_grant(p, "", Vec.new<str>(), 1, "prior") == 2
+    assert !app_account_action(mut p, "choose", id.split("|"), 1).ok
+    assert !app_daily_limit(mut p, "$id|1".split("|"), 1).ok
+}
+
+test "Codex sign-ins bind to the pending attempt and leave every API selection untouched" {
+    let p = route_fixture("drain")
+    let id = "012345678901234567890123456789ab"
+    p.login = PendingLogin { kind: "codex", id: id.clone(), name: "Робочий" }
+    let one = codex_check(std.json.Value.parse(r#"{"account":{"type":"chatgpt","email":"a@example.invalid"}}"#) ?? .Null)
+    let other = codex_check(std.json.Value.parse(r#"{"account":{"type":"chatgpt","email":"b@example.invalid"}}"#) ?? .Null)
+    assert one.ok && !one.match_id.contains("@") && !codex_matches(one.match_id, other)
+    assert !codex_check(std.json.Value.parse(r#"{"account":{"type":"apiKey"}}"#) ?? .Null).ok
+    assert !login_finish(mut p, "unknown", one, "")
+    assert login_finish(mut p, id, one, "") && p.login.ok
+    assert p.codex_profiles.len() == 1 && p.login.profile_id == id
+    assert p.accounts.len() == 3 && p.selected == "a"
+    p.login = PendingLogin { kind: "codex", id: "again", replace: id.clone() }
+    assert login_finish(mut p, "again", other, "") && !p.login.ok
+    assert !p.codex_profiles[0].signed_in && p.codex_profiles[0].match_id == one.match_id
+    assert p.accounts.len() == 3 && p.selected == "a"
+}
+
+test "Codex metadata replies are scoped to one live request and one login" {
+    let p = Profile { limits_id: "one", limits_account: "c" }
+    let old = CodexSpace { id: "c", match_id: "before", signed_in: true }
+    p.codex_profiles.push(old.clone())
+    let info = CodexDetails { limits: CodexLimits { updated: 500 } }
+    assert !codex_store_details(mut p, "two", true, old, info)
+    assert codex_store_details(mut p, "one", true, old, info)
+    assert p.codex_profiles[0].limits.updated == 500
+    assert !codex_store_details(mut p, "one", true, old, info)
+    p.limits_id = "three"
+    p.limits_account = old.id.clone()
+    p.codex_profiles[0].match_id = "after"
+    assert !codex_store_details(mut p, "three", true, old, info)
+    let names = Vec.new<str>()
+    let rows = std.json.Value.parse(r#"{"data":[{"id":"visible"},{"id":"visible"},{"id":"hidden","hidden":true},{"id":"bad key"},{"id":"-c"},{"id":"cartelink-main"}]}"#) ?? .Null
+    assert codex_collect_models(mut names, rows)
+    assert names.len() == 1 && names[0] == "visible"
+}
+
+test "Codex launch binds the project, profile, model, and CLI keyring settings" {
+    provide { Platform } {
+        let p = Profile {}
+        let id = "012345678901234567890123456789ab"
+        p.codex_profiles.push(CodexSpace { id: id.clone(), signed_in: true, model: "sample", name: "Профіль" })
+        let args = "$id|C:\\Проєкт з  пробілами|sample|Профіль".split("|")
+        assert codex_approval(p, "codex-open", args).ok
+        args[2] = "changed"
+        assert !codex_approval(p, "codex-open", args).ok
+        args[2] = "sample"
+        args[3] = "Нова назва"
+        assert !codex_approval(p, "codex-open", args).ok
+        args[3] = "Профіль"
+        p.login = PendingLogin { id: "other", replace: id.clone() }
+        assert !codex_approval(p, "codex-open", args).ok
+        assert !codex_approval(p, "codex-logout", id.split("|")).ok
+        let actual = codex_args("open", "sample")
+        assert actual.contains("cli_auth_credentials_store=\"keyring\"")
+        assert actual.contains("--model") && actual.contains("sample")
+        assert !actual.contains("--dangerously-bypass-approvals-and-sandbox")
+        assert !codex_args("open", "").contains("--model")
+        assert !codex_model_ok("--profile") && !codex_model_ok("test\nname") && codex_model_ok("test.v1-4")
+    }
+}
+
+test "optional hidden Codex fixture launches in a marked profile and Windows disambiguates reused PIDs" {
+    provide { std.sys.Host, Platform } {
+        assert !codex_running(CodexSpace {})
+        let exe = platform_env("CARTELINK_FIXTURE_EXE")
+        if !exe.is_empty() {
+            assert exe.ends_with("codex-test-fixture.exe") && std.path.is_fully_qualified_win(exe)
+            let id = app_nonce(16)
+            assert codex_id_ok(id)
+            let root = app_join(platform_env("TEMP"), "signin-tests-$id")
+            assert std.path.is_fully_qualified_win(root) && !std.sys.Fs.exists(root)?
+            std.sys.Fs.make_dir_all(root)?
+            let home = codex_home_at(root, id, true)
+            assert !home.is_empty() && codex_home_at(root, id, false) == home
+            assert codex_home_at(root, "../", true).is_empty()
+            let scenario = app_join(root, "scenario.txt")
+            std.sys.Fs.write_atomic(scenario, "hidden-test")?
+            let p = Profile {}
+            p.codex_profiles.push(CodexSpace { id: id.clone(), name: "Зразок", model: "test-model", signed_in: true })
+            assert codex_launch(mut p, 0, exe, root, home, false).ok
+            let active = p.codex_profiles[0].clone()
+            assert active.pid > 0 && active.created > 0 && codex_running(active)
+            let wrong = active.clone()
+            wrong.created += 1
+            assert !codex_running(wrong)
+            let stored = std.json.decode<CodexSpace>(std.json.encode(active))?
+            assert codex_running(stored)
+            assert !codex_profile_action(mut p, "codex-model", "$id|new".split("|")).ok
+            assert !codex_approval(p, "codex-logout", id.split("|")).ok
+            let watcher = Platform.process_open(0x00100000, 0, active.pid)
+            assert watcher != 0
+            let done = Platform.wait(watcher, 12000)
+            app_close(watcher)
+            assert done == 0
+            assert !codex_running(active) && std.sys.Fs.exists(app_join(home, "launched"))?
+            assert !std.sys.Fs.exists(app_join(home, "auth.json"))?
+            assert codex_approval(p, "codex-logout", id.split("|")).ok
+            std.sys.Fs.remove_tree(root)?
+        }
+    }
+}

@@ -24,7 +24,7 @@ priv fn client_codex_owned(provider: toml.Value) -> bool {
         provider.get_int("stream_max_retries").unwrap_or(1) == 0
 }
 
-priv fn client_codex_checked(source: str, base: str, key: str) -> str fails { ClientProblem } {
+priv fn client_codex(source: str, base: str, key: str) -> str fails { ClientProblem } {
     let root = try { toml.parse(source)? } catch {
         toml.Error { line, col, .. } => {
             fail ClientProblem { message: "Помилка в config.toml. Перевірте рядок $line, стовпчик $col." }

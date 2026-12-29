@@ -1,0 +1,194 @@
+namespace cartelink
+
+test "Codex preserves third party TOML and comments when the local route changes" {
+    let foreign = "[model_providers.\"third.party\"]\r\nname='Дослід 🌲'\r\nbase_url='http://127.0.0.1:8137/v1'\r\nwire_api='responses'\r\n"
+    let profiles = "[profiles.'other work']\r\nmodel='other'\r\nmodel_provider='third.party'\r\n"
+    let before = "# Мій профіль\r\nmodel='old' # active\r\n$foreign$profiles"
+    let base = "http://127.0.0.1:8317"
+    let first = client_codex(before, base, "local-one")?
+    assert first.contains(foreign) && first.contains(profiles) && first.contains("# active")
+    let annotated = std.text.replace(first, "\"local-one\"", "\"local-one\" # only local")
+    let refreshed = client_codex(annotated, "http://127.0.0.1:8624", "cl-api-two")?
+    assert refreshed.contains("# only local") && refreshed.contains("# active")
+    assert refreshed.contains(foreign) && refreshed.contains(profiles)
+    assert refreshed.contains("127.0.0.1:8624/v1") && !refreshed.contains("local-one")
+    assert refreshed.contains("cl-api-two") && !refreshed.contains("127.0.0.1:8317")
+    let legacy = "[model_providers.cartelink]\nname='CarteLink'\nwire_api='responses'\nbase_url='$base/v1'\nenv_key='CARTELINK_API_KEY'\n"
+    let upgraded = client_codex(legacy, base, "local-new")?
+    assert upgraded.contains("local-new") && !upgraded.contains("CARTELINK_API_KEY")
+    for reject in [
+        std.text.replace(legacy, "CARTELINK_API_KEY", "OTHER_ENV"),
+        std.text.replace(legacy, "127.0.0.1", "localhost.invalid"),
+        "$first\n[model_providers.cartelink.http_headers]\nAuthorization='foreign'\n",
+        "model_providers = { cartelink = { name='Keep', wire_api='responses' } }\n",
+        "model_providers.'cartelink'.name='Keep'\n"
+    ] {
+        assert client_merge("codex", reject, base, "new-key").is_empty()
+    }
+}
+
+test "Codex gives a concrete safe hint without overwriting an incompatible profile or provider" {
+    provide { std.sys.MemFs, Platform } {
+        let home = client_test_home()
+        let ctx = ClientContext { home: home.clone() }
+        let path = client_path_for("codex", ctx)?
+        std.sys.Fs.make_dir_all(client_join(home, ".codex"))?
+        let base = "http://127.0.0.1:8317"
+        let bad = "model = 'private'\n[missing\n"
+        std.sys.Fs.write_atomic(path, bad)?
+        let syntax = client_action_for("preview", "codex", ctx, base, "local", "")
+        assert !syntax.ok && syntax.message.contains("рядок") && !syntax.message.contains("private")
+        let old = "profile='private'\n[profiles.private]\nmodel='old'\n"
+        std.sys.Fs.write_atomic(path, old)?
+        let obsolete = client_action_for("preview", "codex", ctx, base, "local", "")
+        assert !obsolete.ok && obsolete.message.contains("profile") && !obsolete.message.contains("private")
+        let owner = "[model_providers.\"cartelink\"]\nname='private'\nexperimental_bearer_token='private'\n"
+        std.sys.Fs.write_atomic(path, owner)?
+        let conflict = client_action_for("preview", "codex", ctx, base, "local", "")
+        assert !conflict.ok && conflict.message.contains("model_providers.cartelink")
+        assert !conflict.message.contains("private") && !conflict.detail.contains("private")
+        assert std.sys.Fs.read_text(path)? == owner && !std.sys.Fs.exists("$path.cartelink.v2.bak")?
+    }
+}
+
+test "OpenCode protects an occupied provider even when escaped and keeps valid JSONC comments" {
+    let source = r#"{"prov\u0069der":{/* профіль */"other":{"options":{"apiKey":"private"}}}, "agent":{"plan":{"model":"other/demo"}},}"#
+    let base = "http://127.0.0.1:8317"
+    let first = client_opencode(source, base, "local-one")?
+    let annotated = std.text.replace(first, "\"local-one\"", "\"local-one\" /* лише тут */")
+    let refreshed = client_opencode(annotated, "http://127.0.0.1:8624", "cl-api-two")?
+    assert refreshed.contains("/* лише тут */") && refreshed.contains("/* профіль */")
+    assert refreshed.contains("\"apiKey\":\"private\"") && refreshed.contains("other/demo")
+    assert refreshed.contains("127.0.0.1:8624/v1") && refreshed.contains("cl-api-two")
+    assert !refreshed.contains("local-one") && !refreshed.contains("127.0.0.1:8317")
+    for reject in [
+        r#"{"provider":{"carte\u006cink":{"options":{"apiKey":"private"}}}}"#,
+        r#"{"provider":{"cartelink":{"name":"CarteLink","npm":"@ai-sdk/openai","options":{"baseURL":"http://127.0.0.1:8317/v1","apiKey":"old","headers":{"Authorization":"private"}},"models":{"cartelink-main":{"name":"CarteLink"}}}}}"#,
+        std.text.replace(first, "127.0.0.1", "not-local.invalid")
+    ] {
+        let issue = client_opencode_conflict(reject)?
+        assert issue.contains("provider.cartelink") && !issue.contains("private")
+        assert client_merge("opencode", reject, base, "new").is_empty()
+    }
+    let dup = r#"{"provider":{"cartelink":{},"carte\u006cink":{}}}"#
+    assert client_opencode_conflict(dup)?.contains("повторів")
+    let old = r#"{"provider":{"cartelink":{"name":"CarteLink","npm":"@ai-sdk/openai-compatible","options":{"baseURL":"http://127.0.0.1:8317/v1","apiKey":"old"},"models":{"legacy":{"name":"legacy"}}}}}"#
+    assert client_opencode_conflict(old)?.is_empty()
+    let migrated = client_opencode(old, base, "new-key")?
+    assert migrated.contains("new-key") && !migrated.contains("legacy") && !migrated.contains("openai-compatible")
+}
+
+test "OpenCode considers the active agent and generated title without changing idle agents" {
+    for source in [
+        r#"{"agent":{"build":{"model":"private/other"}}}"#,
+        r#"{"mode":{"build":{"model":"private/other"}}}"#,
+        r#"{"agent":{"title":{"model":"private/other"}}}"#,
+        r#"{"default_agent":"private","agent":{"private":{"model":"private/other"}}}"#,
+        r#"{"agent":{"build":{"disable":true},"plan":{"model":"private/other"}}}"#
+    ] {
+        let issue = client_opencode_conflict(source)?
+        assert issue.contains(".model") && !issue.contains("private")
+    }
+    for source in [
+        r#"{"agent":{"plan":{"model":"other/a"},"spare":{"model":"other/b"}}}"#,
+        r#"{"agent":{"title":{"model":"other/a","disable":true}}}"#,
+        r#"{"agent":{"build":{"model":"cartelink/cartelink-main"}}}"#,
+        r#"{"default_agent":"custom","agent":{"custom":{"temperature":0.2},"build":{"model":"other/a"}}}"#
+    ] {
+        assert client_opencode_conflict(source)?.is_empty()
+    }
+}
+
+test "OpenCode uses the standard absolute configuration folder without XDG_CONFIG_HOME" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let ctx = client_context(home)
+        assert ctx.xdg_config_home.is_empty() && ctx.opencode_config.is_empty()
+        let dir = client_join(client_join(home, ".config"), "opencode")
+        let path = client_path_for("opencode", ctx)?
+        assert path == client_join(dir, "opencode.json") && std.path.is_abs_in(std.path.host_flavor(), path)
+        let base = "http://127.0.0.1:8317"
+        let preview = client_action_for("preview", "opencode", ctx, base, "local", "")
+        assert preview.ok && preview.detail.contains(path)
+        std.sys.Fs.make_dir_all(dir)?
+        let first = client_join(dir, "config.json")
+        std.sys.Fs.write_atomic(first, r#"{"disabled_providers":["cartelink"]}"#)?
+        let refused = client_action_for("apply", "opencode", ctx, base, "local", preview.revision)
+        assert !refused.ok && refused.message.contains("config.json") && refused.message.contains("disabled_providers")
+        assert !std.sys.Fs.exists(path)? && !std.sys.Fs.exists("$path.cartelink.v2.bak")?
+    }
+}
+
+test "OpenCode default global layers guard a preview and Undo only restores the selected JSONC" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        std.sys.Env.Test.set("CARTELINK_CLIENT_HOME", home)
+        std.sys.Env.Test.set("OPENCODE_CONFIG", "unrelated")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "unrelated")
+        let ctx = client_context(home)
+        let dir = client_join(client_join(home, ".config"), "opencode")
+        let first = client_join(dir, "config.json")
+        let lower = client_join(dir, "opencode.json")
+        let path = client_join(dir, "opencode.jsonc")
+        let base = "http://127.0.0.1:8317"
+        let key = "test-key"
+        let p = Profile { key: key.clone() }
+        std.sys.Fs.make_dir_all(dir)?
+        let blocked = r#"{"disabled_providers":["cartelink"],"enabled_providers":["other"]}"#
+        std.sys.Fs.write_atomic(first, blocked)?
+        let override = r#"{"disabled_providers":[],"enabled_providers":["cartelink"]}"#
+        std.sys.Fs.write_atomic(lower, override)?
+        let before = "{ /* Залишити */ }\r\n"
+        std.sys.Fs.write_atomic(path, before)?
+        assert client_path_for("opencode", ctx)? == path
+        let one = client_action_for("preview", "opencode", ctx, base, key, "")
+        assert one.ok
+        let changed = "$override\n"
+        std.sys.Fs.write_atomic(lower, changed)?
+        let outdated = client_action_for("apply", "opencode", ctx, base, key, one.revision)
+        assert !outdated.ok && outdated.message.contains("після перегляду")
+        assert std.sys.Fs.read_text(path)? == before && !std.sys.Fs.exists("$path.cartelink.v2.bak")?
+        let two = client_action_for("preview", "opencode", ctx, base, key, "")
+        let applied = client_action_for("apply", "opencode", ctx, base, key, two.revision)
+        assert two.ok && applied.ok
+        assert client_action_for("commit", "opencode", ctx, base, key, applied.revision).ok
+        assert client_scoped_for("opencode", ctx, base, p).connected
+        std.sys.Fs.write_atomic(lower, "{}")?
+        let denied = client_scoped_for("opencode", ctx, base, p)
+        assert !denied.connected && denied.error.contains("config.json") && denied.error.contains("enabled_providers")
+        assert client_action_for("undo", "opencode", ctx, base, key, "").ok
+        assert std.sys.Fs.read_text(path)? == before && std.sys.Fs.read_text(first)? == blocked
+        assert std.sys.Fs.read_text(lower)? == "{}" && !std.sys.Fs.exists("$path.cartelink.v2.bak")?
+    }
+}
+
+test "OpenCode explicit file cannot mask inherited auth and rollback leaves other files alone" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, "Глобальні")
+        let app = client_join(dir, "opencode")
+        let first = client_join(app, "opencode.jsonc")
+        let path = client_join(home, "Особисте.json")
+        std.sys.Env.Test.set("OPENCODE_CONFIG", path)
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", dir)
+        let ctx = client_context(home)
+        let base = "http://127.0.0.1:8317"
+        std.sys.Fs.make_dir_all(app)?
+        let headers = r#"{"provider":{"cartelink":{"options":{"headers":{"Authorization":"private"}}}}}"#
+        std.sys.Fs.write_atomic(first, headers)?
+        let denied = client_action_for("preview", "opencode", ctx, base, "local", "")
+        assert !denied.ok && denied.message.contains("opencode.jsonc") && denied.message.contains("provider.cartelink")
+        assert !denied.message.contains("private") && !std.sys.Fs.exists(path)?
+        std.sys.Fs.write_atomic(first, r#"{"agent":{"build":{"model":"foreign/other"}}}"#)?
+        let override = r#"{"agent":{"build":{"model":"cartelink/cartelink-main"}}}"#
+        std.sys.Fs.write_atomic(path, override)?
+        let preview = client_action_for("preview", "opencode", ctx, base, "local", "")
+        let applied = client_action_for("apply", "opencode", ctx, base, "local", preview.revision)
+        assert preview.ok && applied.ok
+        std.sys.Fs.write_atomic(first, headers)?
+        let commit = client_action_for("commit", "opencode", ctx, base, "local", applied.revision)
+        assert !commit.ok && commit.message.contains("provider.cartelink")
+        assert client_action_for("rollback", "opencode", ctx, base, "local", applied.revision).ok
+        assert std.sys.Fs.read_text(path)? == override && std.sys.Fs.read_text(first)? == headers
+    }
+}

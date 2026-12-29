@@ -19,14 +19,16 @@ priv fn public_wizard(dark: bool, art: DeskArt) -> Desk {
 priv fn public_accounts(mut s: Desk) {
     s.state.model = "gpt-6.2-sol"
     s.state.accounts.push(UiAccount {
-        id: "personal", name: "Особистий", model: "gpt-6.2-sol", active: true, kind: "codex"
+        id: "personal", name: "Особистий", model: "gpt-6.2-sol", active: true, kind: "api", preset: "openai",
+        base: "https://api.openai.com/v1"
     })
     s.state.accounts.push(UiAccount {
         id: "work", name: "Робочий", model: "gpt-6.2-sol", kind: "api", preset: "openai",
         base: "https://api.openai.com/v1"
     })
     s.state.accounts.push(UiAccount {
-        id: "spare", name: "Резервний", model: "gpt-6.2-sol", kind: "codex"
+        id: "spare", name: "Резервний", model: "openai/gpt-6.2-sol", kind: "compat", preset: "openrouter",
+        base: "https://openrouter.ai/api/v1"
     })
     s.revision = "preview"
     desk_binding_reset(mut s)
@@ -89,6 +91,74 @@ priv fn public_series(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys
     0
 }
 
+// Separate public Codex fixtures. No CLI, picker, OAuth or backend call runs.
+priv fn public_codex(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
+    let s = public_wizard(dark, art)
+    if !public_frame(mut win, mut s, .Login, "compact-codex-choice") { return false }
+    s.client = "opencode"
+    if !public_frame(mut win, mut s, .Login, "compact-opencode-choice") { return false }
+    s.client = "codex"
+    s.setup = false
+    if !public_frame(mut win, mut s, .CodexProfiles, "compact-codex-empty") { return false }
+    desk_update(mut s, .CodexNew)
+    if !public_frame(mut win, mut s, .CodexLogin, "compact-codex-login") { return false }
+    s.codex.waiting = true
+    s.state.signing_in = true
+    if !public_frame(mut win, mut s, .Waiting, "compact-codex-waiting") { return false }
+    s.codex.waiting = false
+    s.state.signing_in = false
+    s.state.codex_profiles.push(UiAccount {
+        id: "profile-one", name: "Особистий", model: "gpt-6.2-sol", kind: "codex", enabled: true
+    })
+    s.state.codex_profiles.push(UiAccount {
+        id: "profile-two", name: "Робочий", kind: "codex", enabled: true, active: true
+    })
+    s.state.codex_profiles.push(UiAccount {
+        id: "profile-three", name: "Навчання", kind: "codex", enabled: false
+    })
+    if !public_frame(mut win, mut s, .CodexProfiles, "compact-codex-profiles") { return false }
+    desk_update(mut s, .CodexProfile("profile-one"))
+    s.state.codex_profiles[0].limits_ok = true
+    s.state.codex_profiles[0].limits_note = "Щойно оновлено в Codex CLI."
+    s.state.codex_profiles[0].limits_primary = "5 год · використано 34% · скидання за 2 год"
+    s.state.codex_profiles[0].limits_secondary = "7 дн. · використано 100% · скидання за 6 дн."
+    if !public_frame(mut win, mut s, .CodexProfile, "compact-codex-limits") { return false }
+    desk_codex_reply(mut s, "codex-browse", "C:\\Проєкти\\Мій застосунок")
+    if s.page != .CodexLaunch || !public_frame(mut win, mut s, .CodexLaunch, "compact-codex-launch") { return false }
+    desk_back(mut s)
+    desk_go(mut s, .CodexLogout)
+    if s.page != .CodexLogout || !public_frame(mut win, mut s, .CodexLogout, "compact-codex-logout") { return false }
+    desk_back(mut s)
+    s.state.codex_profiles[0].models = "gpt-6.2-sol|gpt-6.3-astra".split("|")
+    s.state.codex_profiles[0].discovery_note = "Список оновлено в Codex CLI."
+    s.state.codex_profiles[0].discovery_ok = true
+    desk_go(mut s, .CodexModels)
+    if !public_frame(mut win, mut s, .CodexModels, "compact-codex-models") { return false }
+    desk_back(mut s)
+    s.state.codex_profiles[0].limits_busy = true
+    if !public_frame(mut win, mut s, .CodexProfile, "compact-codex-busy") { return false }
+    s.state.codex_profiles[0].limits_busy = false
+    s.state.codex_profiles[0].limits_ok = false
+    s.state.codex_profiles[0].limits_note = "Не вдалося запустити Codex CLI. Дані з попереднього запиту."
+    s.state.codex_profiles[0].limits_secondary = "Додатковий · використано 100% · період минув"
+    s.notice = s.state.codex_profiles[0].limits_note.clone()
+    s.problem = true
+    if !public_frame(mut win, mut s, .CodexProfile, "compact-codex-error") { return false }
+    s.notice = ""
+    s.problem = false
+    desk_back(mut s)
+    desk_update(mut s, .CodexProfile("profile-two"))
+    if !public_frame(mut win, mut s, .CodexProfile, "compact-codex-active") { return false }
+    desk_back(mut s)
+    desk_update(mut s, .CodexProfile("profile-three"))
+    if !public_frame(mut win, mut s, .CodexProfile, "compact-codex-signed-out") { return false }
+    s.state.codex_profiles[1].active = false
+    s.state.clients[0].found = false
+    if !public_frame(mut win, mut s, .CodexProfiles, "compact-codex-missing") { return false }
+    s.topic = .ChatGPT
+    public_frame(mut win, mut s, .HelpDetail, "compact-codex-help")
+}
+
 priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !win.is_open() { return 12 }
@@ -112,6 +182,9 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_frame(mut win, mut s, .Key, "compact-key") { return 17 }
     s.notice = ""
     s.problem = false
+    s.key_models = app_models("openai")
+    if !public_frame(mut win, mut s, .KeyModels, "compact-key-models") { return 90 }
+    s.key_models.clear()
     public_accounts(mut s)
     s.state.running = true
     s.state.clients[0].connected = true
@@ -150,27 +223,11 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     s.name = s.state.accounts[0].name.clone()
     s.state.accounts[0].status = 0
     s.state.accounts[0].cooldown = 0
-    s.state.accounts[0].limits_ok = true
-    s.state.accounts[0].limits_note = "Щойно оновлено в Codex CLI."
-    s.state.accounts[0].limits_primary = "5 год · використано 34% · скидання за 2 год"
-    s.state.accounts[0].limits_secondary = "7 дн. · використано 100% · скидання за 6 дн."
-    if !public_frame(mut win, mut s, .Account, "compact-codex-limits") { return 31 }
-    s.state.accounts[0].limits_busy = true
-    if !public_frame(mut win, mut s, .Account, "compact-codex-busy") { return 32 }
-    s.state.accounts[0].limits_busy = false
-    s.state.accounts[0].limits_ok = false
-    s.state.accounts[0].limits_note = "Не вдалося запустити Codex CLI. Дані з попереднього запиту."
-    s.state.accounts[0].limits_secondary = "Додатковий · використано 100% · період минув"
-    s.notice = s.state.accounts[0].limits_note.clone()
-    s.problem = true
-    if !public_frame(mut win, mut s, .Account, "compact-codex-error") { return 33 }
-    s.notice = ""
-    s.problem = false
+    if !public_codex(mut win, dark, art) { return 31 }
     s.state.accounts[0].active = true
     s.state.model = s.state.accounts[0].model.clone()
-    s.state.models = app_models("codex")
+    s.state.models = app_models("openai")
     desk_model_reset(mut s)
-    if !public_frame(mut win, mut s, .Models, "compact-codex-models") { return 34 }
     s.preset = "vertex"
     s.name = identity_name(s.preset)
     if !public_frame(mut win, mut s, .Authorization, "compact-vertex-consent") { return 35 }

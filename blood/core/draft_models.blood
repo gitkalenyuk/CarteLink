@@ -1,0 +1,47 @@
+namespace cartelink
+
+// Explicit lookup from the key form. No worker files or saved credentials.
+// Drop the profile lock before any network I/O, just as for saved accounts.
+priv fn draft_target(p: Profile, args: Vec<str>, mut draft: Identity) -> str {
+    if args.len() < 3 || args.len() > 4 { return app_bad_args().message }
+    let i = if args.len() == 4 { account_index(p, args[3]) } else { p.accounts.len() }
+    if args.len() == 4 && i == p.accounts.len() { return app_bad_id().message }
+    draft = Identity { base: args[0].clone(), preset: args[1].clone(), token: args[2].clone() }
+    app_key_target(p, mut draft, i)
+}
+
+priv fn app_draft_models(args: Vec<str>) -> UiReply needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random } {
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return profile_busy() }
+    let read = read_profile(true)
+    platform_unlock(lock)
+    if !read.error.is_empty() { return app_error(read.error) }
+    let account = Identity {}
+    let problem = draft_target(read.config, args, mut account)
+    if !problem.is_empty() { return app_error(problem) }
+    let result = gateway_models(account)
+    if !result.error.is_empty() { return app_error(result.error) }
+    UiReply { ok: true, model_options: move result.models, message: "Виберіть модель зі списку сервісу." }
+}
+
+test "model lookup validates draft keys and only reuses saved access at an unchanged API endpoint" {
+    let p = Profile { key: "fake-local-key" }
+    p.accounts.push(Identity { id: "original", token: "old-api", grant_key: "fake-grant", preset: "openai",
+        base: "https://api.openai.com/v1", model: "same" })
+    let draft = Identity {}
+    let before = std.json.encode(p)
+    assert draft_target(p, "https://api.openai.com/v1/|openai||original".split("|"), mut draft).is_empty()
+    assert draft.token == "old-api" && draft.model.is_empty()
+    assert !draft_target(p, "https://other.invalid/v1|custom||original".split("|"), mut draft).is_empty()
+    assert draft.token.is_empty()
+    for item in ["https://other.invalid/v1|custom|fake-grant", "https://other.invalid/v1|custom|fake-local-key",
+                 "http://insecure.invalid/v1|custom|new-key", "http://127.0.0.1:8317/v1|custom|new-api",
+                 "https://other.invalid/v1|custom|new-key|missing", "https://other.invalid/v1|missing|new-key"] {
+        assert !draft_target(p, item.split("|"), mut draft).is_empty()
+    }
+    assert draft_target(p, "https://other.invalid/v1|custom|different|original".split("|"), mut draft).is_empty()
+    assert draft.token == "different"
+    assert std.json.encode(p) == before
+    p.accounts[0].oauth_kind = "google"
+    assert !draft_target(p, "https://api.openai.com/v1|openai||original".split("|"), mut draft).is_empty()
+}

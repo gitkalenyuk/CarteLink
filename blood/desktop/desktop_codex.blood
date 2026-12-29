@@ -1,0 +1,277 @@
+namespace cartelink
+
+// Codex profiles belong exclusively to the official CLI. Keep selection,
+// draft model and project path out of every API account and routing field.
+struct DeskCodex {
+    id: str = ""
+    name: str = ""
+    model: str = ""
+    saved: str = ""
+    waiting: bool = false
+    folder: str = ""
+    reviewed_id: str = ""
+    reviewed_name: str = ""
+    reviewed_model: str = ""
+    reviewed_enabled: bool = false
+}
+
+priv fn desk_codex_page(page: DeskPage) -> bool {
+    match page {
+        .CodexProfiles | .CodexProfile | .CodexModels | .CodexLogin | .CodexLaunch | .CodexLogout => true
+        _ => false
+    }
+}
+
+fn desk_codex_id(state: UiState, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in 0..state.codex_profiles.len() {
+        let a = state.codex_profiles[i]
+        if a.kind == "codex" && a.id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn desk_codex_discovering(s: Desk) -> bool {
+    if s.page != .CodexModels { return false }
+    let .Some(i) = desk_codex_id(s.state, s.codex.id) else { return false }
+    s.state.codex_profiles[i].discovering
+}
+
+priv fn desk_codex_clear_review(mut s: Desk) {
+    s.codex.folder = ""
+    s.codex.reviewed_id = ""
+    s.codex.reviewed_name = ""
+    s.codex.reviewed_model = ""
+    s.codex.reviewed_enabled = false
+}
+
+// Only the native folder picker can supply a launch target. Do not silently
+// reinterpret relative, device or traversal paths when rendering a review.
+priv fn desk_codex_folder(path: str) -> bool {
+    if path.len() < 3 { return false }
+    let normalized = std.text.replace(path, "/", "\\")
+    let drive = std.text.is_ascii_alpha(normalized.byte(0)) && normalized.byte(1) == 58 && normalized.byte(2) == 92
+    let unc = normalized.starts_with("\\\\")
+    if !drive && !unc { return false }
+    for i in 0..normalized.len() {
+        let ch = normalized.byte(i)
+        if ch < 32 || ch == 34 || ch == 42 || ch == 60 || ch == 62 || ch == 63 || ch == 124 { return false }
+        if ch == 58 && (!drive || i != 1) { return false }
+    }
+    let start = if drive { 3u64 } else { 2u64 }
+    let tail = normalized[start..normalized.len()].clone()
+    let parts = tail.split("\\")
+    if unc && (parts.len() < 2 || parts[0].is_empty() || parts[1].is_empty()) { return false }
+    for part in parts {
+        if part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn desk_codex_valid_model(value: str) -> bool {
+    if value.len() > 128 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !std.text.is_ascii_alnum(b) && (i == 0 || (b != 45 && b != 46 && b != 58 && b != 95)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn desk_codex_review_ok(s: Desk, opening: bool) -> bool {
+    if s.sync_failed || s.codex.reviewed_id != s.codex.id { return false }
+    let .Some(i) = desk_codex_id(s.state, s.codex.id) else { return false }
+    let a = s.state.codex_profiles[i]
+    if a.active || a.enabled != s.codex.reviewed_enabled ||
+       a.name != s.codex.reviewed_name || a.model != s.codex.reviewed_model { return false }
+    if opening {
+        return a.enabled && desk_found(s.state, "codex") && desk_codex_folder(s.codex.folder)
+    }
+    !s.state.signing_in
+}
+
+priv fn desk_codex_transition(mut s: Desk, to: DeskPage) -> bool {
+    if to == .CodexLogin {
+        if s.state.signing_in || !desk_found(s.state, "codex") { return false }
+        if s.codex.id.is_empty() {
+            return s.page == .CodexProfiles || (s.page == .Login && s.setup && s.client == "codex")
+        }
+        let .Some(i) = desk_codex_id(s.state, s.codex.id) else { return false }
+        let a = s.state.codex_profiles[i]
+        if s.page != .CodexProfile || a.active { return false }
+        s.codex.name = a.name.clone()
+    }
+    if to == .CodexModels || to == .CodexLaunch || to == .CodexLogout {
+        if s.page != .CodexProfile || s.sync_failed { return false }
+        let .Some(i) = desk_codex_id(s.state, s.codex.id) else { return false }
+        let a = s.state.codex_profiles[i]
+        if to == .CodexModels {
+            if !a.enabled { return false }
+            s.codex.model = a.model.clone()
+            s.codex.saved = a.model.clone()
+        } else {
+            if a.active || (to == .CodexLogout && s.state.signing_in) { return false }
+            if to == .CodexLaunch && (!a.enabled || !desk_found(s.state, "codex") ||
+                                     !desk_codex_folder(s.codex.folder)) { return false }
+            s.codex.reviewed_id = a.id.clone()
+            s.codex.reviewed_name = a.name.clone()
+            s.codex.reviewed_model = a.model.clone()
+            s.codex.reviewed_enabled = a.enabled
+        }
+    }
+    true
+}
+
+priv fn desk_codex_new(mut s: Desk) {
+    if s.page != .CodexProfiles && !(s.page == .Login && s.setup && s.client == "codex") { return }
+    if !desk_found(s.state, "codex") || s.state.signing_in { return }
+    s.codex = DeskCodex { name: desk_free_name(s.state.codex_profiles, "Особистий") }
+    desk_go(mut s, .CodexLogin)
+}
+
+priv fn desk_codex_choose(mut s: Desk, id: str) {
+    if s.page != .CodexProfiles { return }
+    let .Some(i) = desk_codex_id(s.state, id) else { return }
+    let a = s.state.codex_profiles[i]
+    s.codex = DeskCodex { id: a.id.clone(), name: a.name.clone() }
+    desk_go(mut s, .CodexProfile)
+}
+
+priv fn desk_codex_select_model(mut s: Desk, value: str) {
+    if s.page != .CodexModels { return }
+    let .Some(i) = desk_codex_id(s.state, s.codex.id) else { return }
+    let a = s.state.codex_profiles[i]
+    if a.active || !a.enabled || (!value.is_empty() && !a.models.contains(value)) { return }
+    s.codex.model = value.clone()
+    desk_codex_command(mut s, "codex-model")
+}
+
+priv fn desk_codex_command(mut s: Desk, cmd: str) {
+    if s.sync_failed { return }
+    let found = desk_found(s.state, "codex")
+    if cmd == "login" {
+        if s.page != .CodexLogin || s.state.signing_in || !found { return }
+        let name = s.codex.name.trim()
+        if name.is_empty() { desk_alert(mut s, "Введіть назву профілю.", true); return }
+        if !s.codex.id.is_empty() {
+            let .Some(i) = desk_codex_id(s.state, s.codex.id) else { return }
+            if s.state.codex_profiles[i].active || s.state.codex_profiles[i].name != name { return }
+        }
+        s.codex.waiting = true
+        desk_queue(mut s, "login")
+        s.job.args.push(move name)
+        if !s.codex.id.is_empty() { s.job.args.push(s.codex.id.clone()) }
+        return
+    }
+    let .Some(i) = desk_codex_id(s.state, s.codex.id) else { return }
+    let a = s.state.codex_profiles[i]
+    if cmd == "codex-browse" {
+        if s.page != .CodexProfile || !found || !a.enabled || a.active { return }
+        desk_codex_clear_review(mut s)
+        desk_queue(mut s, cmd)
+        return
+    }
+    if cmd == "codex-open" {
+        if s.page != .CodexLaunch || !desk_codex_review_ok(s, true) { return }
+        desk_queue(mut s, cmd)
+        s.job.args.push(s.codex.id.clone())
+        s.job.args.push(s.codex.folder.clone())
+        s.job.args.push(s.codex.reviewed_model.clone())
+        s.job.args.push(s.codex.reviewed_name.clone())
+        return
+    }
+    if cmd == "codex-logout" {
+        if s.page != .CodexLogout || !desk_codex_review_ok(s, false) { return }
+    } else if cmd == "codex-rename" {
+        if s.page != .CodexProfile { return }
+        if s.codex.name.trim().is_empty() { desk_alert(mut s, "Введіть назву профілю.", true); return }
+    } else if cmd == "limits" {
+        if s.page != .CodexProfile || !found || !a.enabled || a.limits_busy { return }
+    } else if cmd == "codex-models" {
+        if s.page != .CodexModels || !found || !a.enabled || a.discovering { return }
+    } else if cmd == "codex-model" {
+        if s.page != .CodexModels || !a.enabled || a.active { return }
+        if a.model != s.codex.saved {
+            desk_alert(mut s, "Модель профілю змінилася. Відкрийте список знову.", true)
+            return
+        }
+        if !desk_codex_valid_model(s.codex.model.trim()) {
+            desk_alert(mut s, "Почніть із латинської літери або цифри. Далі можна додати крапку, дефіс, двокрапку чи підкреслення. До 128 символів.", true)
+            return
+        }
+    } else { return }
+    desk_queue(mut s, cmd)
+    s.job.args.push(s.codex.id.clone())
+    if cmd == "codex-rename" { s.job.args.push(s.codex.name.trim()) }
+    if cmd == "codex-model" { s.job.args.push(s.codex.model.trim()) }
+}
+
+priv fn desk_codex_signed_in(mut s: Desk) {
+    let id = s.state.codex_profile_id.clone()
+    let expected = s.codex.id.clone()
+    let note = s.state.login_note.clone()
+    desk_home(mut s)
+    s.page = .CodexProfiles
+    if (!expected.is_empty() && expected != id) || desk_codex_id(s.state, id) is .None {
+        desk_alert(mut s, "Перевірте профіль Codex у списку.", true)
+        return
+    }
+    desk_codex_choose(mut s, id)
+    if !note.is_empty() { desk_alert(mut s, note, false) }
+}
+
+priv fn desk_codex_poll(mut s: Desk, limits: bool, discovering: bool) -> bool {
+    if s.page == .CodexLaunch || s.page == .CodexLogout {
+        if !desk_codex_review_ok(s, s.page == .CodexLaunch) {
+            desk_back(mut s)
+            desk_alert(mut s, "Стан профілю змінився. Перегляньте його ще раз.", true)
+            return true
+        }
+    }
+    let .Some(i) = desk_codex_id(s.state, s.codex.id) else { return false }
+    let a = s.state.codex_profiles[i]
+    if s.page == .CodexModels && (a.model != s.codex.saved || !a.enabled) {
+        desk_back(mut s)
+        desk_alert(mut s, "Профіль змінився. Відкрийте список моделей знову.", true)
+        return true
+    }
+    if limits && !a.limits_busy && !a.limits_note.is_empty() {
+        let note = a.limits_note.clone()
+        let problem = !a.limits_ok
+        desk_alert(mut s, note, problem)
+        return true
+    }
+    if discovering && !a.discovering && !a.discovery_note.is_empty() {
+        let note = a.discovery_note.clone()
+        let problem = !a.discovery_ok
+        desk_alert(mut s, note, problem)
+        return true
+    }
+    false
+}
+
+priv fn desk_codex_reply(mut s: Desk, cmd: str, detail: str) {
+    if cmd == "codex-browse" {
+        if s.page != .CodexProfile { return }
+        desk_codex_clear_review(mut s)
+        if detail.is_empty() { return }
+        if !desk_codex_folder(detail) {
+            desk_alert(mut s, "Виберіть повний шлях до теки проєкту.", true)
+            return
+        }
+        s.codex.folder = detail.clone()
+        desk_go(mut s, .CodexLaunch)
+        if s.page != .CodexLaunch {
+            desk_codex_clear_review(mut s)
+            desk_alert(mut s, "Стан профілю змінився. Перегляньте його ще раз.", true)
+        }
+    } else if cmd == "codex-logout" {
+        desk_home(mut s)
+        s.page = .CodexProfiles
+    } else if cmd == "codex-rename" {
+        if desk_codex_id(s.state, s.codex.id) is .Some(i) { s.codex.name = s.state.codex_profiles[i].name.clone() }
+    } else if (cmd == "codex-open" && s.page == .CodexLaunch) || (cmd == "codex-model" && s.page == .CodexModels) {
+        desk_back(mut s)
+    }
+}

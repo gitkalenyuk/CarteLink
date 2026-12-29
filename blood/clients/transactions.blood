@@ -302,7 +302,7 @@ priv fn client_prepare(action: str, id: str, s: ClientSession, base: str, key: s
         layers = review.revision.clone()
     }
     let text = if id == "codex" {
-        client_codex_checked(client_utf8(s.file.text), base, key)?
+        client_codex(client_utf8(s.file.text), base, key)?
     } else { client_merge(id, s.file.text, base, key) }
     if text.is_empty() {
         fail ClientProblem { message: "Не вдалося безпечно об’єднати налаштування. Перевірте формат файлу. Змін немає." }

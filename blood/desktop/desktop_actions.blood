@@ -85,7 +85,7 @@ fn desk_optional_key(s: Desk) -> bool {
         return std.text.trim(s.base) == s.state.accounts[i].base
     }
     let base = s.base.trim().ascii_lower_str()
-    for host in ["localhost", "127.0.0.1", "[::1]"] {
+    for host in ["localhost", "127.0.0.1"] {
         for protocol in ["http", "https"] {
             let prefix = "${protocol}://${host}"
             if base == prefix || base.starts_with("${prefix}:") || base.starts_with("${prefix}/") {
@@ -94,6 +94,24 @@ fn desk_optional_key(s: Desk) -> bool {
         }
     }
     false
+}
+
+fn desk_draft_models(mut s: Desk) {
+    if s.page != .Key || !s.job.cmd.is_empty() { return }
+    if s.base.trim().is_empty() { desk_alert(mut s, "Вкажіть адресу API.", true); return }
+    if s.key.is_empty() && !desk_optional_key(s) {
+        desk_alert(mut s, "Введіть ключ API, щоб запитати список моделей.", true)
+        return
+    }
+    s.typing_key = false
+    s.key_models.clear()
+    desk_queue(mut s, "draft-models")
+    s.job.args.push(s.base.trim())
+    s.job.args.push(s.preset.clone())
+    // The form stays masked. Only the local, transient worker message needs
+    // this value. Never put it in a snapshot, result, file or command line.
+    s.job.args.push(s.key.clone())
+    if s.renew { s.job.args.push(s.account.clone()) }
 }
 
 fn desk_save_key(mut s: Desk) {
@@ -119,6 +137,9 @@ fn desk_save_key(mut s: Desk) {
 }
 
 fn desk_run(mut s: Desk, cmd: str) {
+    if desk_codex_page(s.page) && cmd != "state" && cmd != "login" && cmd != "limits" && !cmd.starts_with("codex-") {
+        return
+    }
     if cmd == "pick-vertex" || cmd == "vertex-preview" || cmd == "vertex-add" {
         desk_vertex_cmd(mut s, cmd)
         return
@@ -142,14 +163,8 @@ fn desk_run(mut s: Desk, cmd: str) {
     if cmd == "preview" { desk_preview(mut s); return }
     if cmd == "daily-limit" { desk_usage_save(mut s); return }
     if cmd == "identity" { desk_identity(mut s); return }
-    // The shown account may differ from the one selected by rotation.
-    // Reading its quota never changes the active account or the model.
-    if cmd == "limits" {
-        if s.page != .Account { return }
-        let .Some(i) = desk_account_id(s.state, s.account) else { return }
-        if s.state.accounts[i].kind != "codex" || s.state.accounts[i].limits_busy { return }
-        desk_queue(mut s, cmd)
-        s.job.args.push(s.account.clone())
+    if cmd == "login" || cmd == "limits" || cmd.starts_with("codex-") {
+        desk_codex_command(mut s, cmd)
         return
     }
     if cmd == "model" || cmd == "discover" || cmd == "model-for" || cmd == "discover-for" {
@@ -170,15 +185,7 @@ fn desk_run(mut s: Desk, cmd: str) {
         return
     }
     desk_queue(mut s, cmd)
-    if cmd == "login" {
-        if s.page == .Providers {
-            s.name = if s.chat_name.is_empty() { desk_unique_name(s.state, "ChatGPT") } else { s.chat_name.clone() }
-            s.renew = false
-        }
-        s.preset = "codex"
-        s.job.args.push(std.text.trim(s.name))
-        if s.renew { s.job.args.push(s.account.clone()) }
-    } else if cmd == "rename" || cmd == "toggle" || cmd == "delete" {
+    if cmd == "rename" || cmd == "toggle" || cmd == "delete" {
         s.job.args.push(s.account.clone())
         if cmd == "rename" { s.job.args.push(std.text.trim(s.name)) }
     } else if cmd == "connect" || cmd == "undo" || cmd == "test" {
@@ -242,9 +249,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
                 s.renew = true
                 s.key = ""
                 s.name = s.state.accounts[i].name.clone()
-                if s.state.accounts[i].kind == "codex" {
-                    desk_run(mut s, "login")
-                } else if s.state.accounts[i].oauth_kind == "vertex-service" {
+                if s.state.accounts[i].oauth_kind == "vertex-service" {
                     s.preset = "vertex-service"
                     desk_go(mut s, .VertexFile)
                 } else if !s.state.accounts[i].oauth_kind.is_empty() {
@@ -274,6 +279,23 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .OAuthClient(value) => s.oauth_client = move value
         .OAuthProject(value) => s.oauth_project = move value
         .Portal(id) => { desk_queue(mut s, "portal"); s.job.args.push(move id) }
+        .CodexAccess => {
+            if s.page != .Login || !s.setup || s.client != "codex" { return }
+            if s.state.codex_profiles.is_empty() && desk_found(s.state, "codex") {
+                desk_codex_new(mut s)
+            } else { desk_go(mut s, .CodexProfiles) }
+        }
+        .CodexNew => desk_codex_new(mut s)
+        .CodexProfile(id) => desk_codex_choose(mut s, id)
+        .CodexName(value) => {
+            if s.page == .CodexProfile || (s.page == .CodexLogin && s.codex.id.is_empty()) {
+                s.codex.name = move value
+            }
+        }
+        .CodexModel(value) => {
+            if s.page == .CodexModels { s.codex.model = move value }
+        }
+        .UseCodexModel(value) => desk_codex_select_model(mut s, value)
         .Account(id) => {
             if desk_account_id(s.state, id) is .Some(i) {
                 s.name = s.state.accounts[i].name.clone()
@@ -291,7 +313,10 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         }
         .Model(value) => s.model = move value
         .PickModel(value) => {
-            if s.page == .Models && desk_model_names(s).contains(value) && !desk_editor_changed(s) {
+            if s.page == .KeyModels && s.key_models.contains(value) {
+                s.model = move value
+                desk_back(mut s)
+            } else if s.page == .Models && desk_model_names(s).contains(value) && !desk_editor_changed(s) {
                 s.model = move value
                 desk_back(mut s)
             }
@@ -322,6 +347,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .Paste => desk_queue(mut s, "paste")
         .ClearKey => { s.key = ""; s.notice = ""; s.problem = false }
         .SaveKey => desk_save_key(mut s)
+        .DraftModels => desk_draft_models(mut s)
         .Select(id) => {
             let .Some(i) = desk_account_id(s.state, id) else { return }
             if !s.state.accounts[i].enabled || s.state.accounts[i].private_only ||
@@ -360,6 +386,10 @@ fn desk_after_add(mut s: Desk) {
 
 fn desk_finished_login(mut s: Desk) {
     if s.state.login_ok {
+        if s.codex.waiting || !s.state.codex_profile_id.is_empty() {
+            desk_codex_signed_in(mut s)
+            return
+        }
         if s.state.login_note != "" {
             let note = s.state.login_note.clone()
             desk_alert(mut s, note, false)
@@ -380,6 +410,8 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     let discovering = desk_discovering(s)
     let stopping = s.state.stopping
     let limits = desk_limits_busy(s)
+    let profile_models = desk_codex_discovering(s)
+    if cmd == "login" && !reply.ok { s.codex.waiting = false }
     if cmd == "vertex-preview" || cmd == "vertex-add" {
         if !desk_vertex_safe_note(reply.message) {
             reply.message = if reply.ok { "" } else { "Не вдалося перевірити дані сервісного акаунта." }
@@ -410,6 +442,8 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
             desk_alert(mut s, "Акаунт змінився. Перегляньте дані сервісного акаунта знову.", true)
         } else if s.page == .Waiting && signing_in && !s.state.signing_in {
             desk_finished_login(mut s)
+        } else if desk_codex_poll(mut s, limits, profile_models) {
+            return
         } else if (s.page == .Change || s.page == .Models) && desk_editor_changed(s) {
             desk_editor_refresh(mut s)
         } else if (s.page == .Preview || s.page == .Changes) && !s.revision.is_empty() && !desk_binding_reviewed(s) {
@@ -425,12 +459,6 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
             let note = desk_discovery_note(s)
             let problem = !desk_discovery_ok(s)
             desk_alert(mut s, note, problem)
-        } else if limits && !desk_limits_busy(s) {
-            if desk_account_id(s.state, s.account) is .Some(i) {
-                let note = s.state.accounts[i].limits_note.clone()
-                let problem = !s.state.accounts[i].limits_ok
-                if !note.is_empty() { desk_alert(mut s, note, problem) }
-            }
         } else if stopping && !s.state.stopping && !s.problem && s.notice == desk_loading_label("stop") {
             let note = if desk_stopped(s) { "Локальний сервер зупинено." } else { "" }
             desk_alert(mut s, note, false)
@@ -454,12 +482,26 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         desk_alert(mut s, desk_loading_label("stop"), false)
         return
     }
+    if cmd == "draft-models" {
+        if s.page != .Key { return }
+        if reply.model_options.is_empty() {
+            desk_alert(mut s, "Немає списку. Введіть назву моделі вручну.", true)
+            return
+        }
+        s.key_models = move reply.model_options
+        s.notice = ""
+        s.problem = false
+        desk_go(mut s, .KeyModels)
+        return
+    }
     if cmd == "vertex-preview" {
         desk_vertex_previewed(mut s, reply.detail, reply.revision)
         return
     }
     desk_alert(mut s, reply.message, false)
-    if cmd == "vertex-add" {
+    if cmd.starts_with("codex-") {
+        desk_codex_reply(mut s, cmd, reply.detail)
+    } else if cmd == "vertex-add" {
         desk_vertex_saved(mut s)
     } else if cmd == "import-preview" {
         s.import_detail = if reply.detail.is_empty() { reply.message.clone() } else { move reply.detail }

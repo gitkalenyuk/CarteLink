@@ -49,88 +49,140 @@ async function until(f) {
   }
   throw Error('local sign-in worker did not finish in time')
 }
-async function cleaned() {
-  await until(async()=>!(await readdir(root)).some(name=>name.startsWith('CarteLink-rpc-')))
-  assert.deepEqual(await readFile(join(decoy,'auth.json')),original)
-  assert.deepEqual(await readdir(decoy),['auth.json'])
-  const bytes=await readFile(join(root,'profile.dat'))
-  for(const text of ['fake-','unit-one','refresh_token','access_token'])assert.ok(!bytes.includes(text),'unencrypted token cache')
-}
+
 async function signIn(mode,name,replace=null) {
   await writeFile(config,mode)
   const result=await run('login',name,...(replace?[replace]:[]))
   assert.ok(result.ok,result.message)
-  assert.ok(result.snapshot.signing_in)
-  const state=await until(async()=>{
+  return until(async()=>{
     const s=(await run('state')).snapshot
-    return !s.signing_in && s
+    return !s.signing_in&&s
   })
-  await cleaned()
-  return state
 }
+const codexHome=id=>join(root,'Codex',id)
+const readState=async()=>(await run('state')).snapshot
 try {
   const one=await signIn('one','Домашній')
   assert.ok(one.login_ok,one.login_note)
-  assert.equal(one.accounts.length,1)
-  const id=one.accounts[0].id
-  assert.equal(one.accounts[0].kind,'codex')
-  assert.equal(one.accounts[0].active,true)
+  const id=one.codex_profile_id
+  assert.match(id,/^[a-f0-9]{32}$/)
+  assert.equal(one.codex_profiles.length,1)
+  assert.equal(one.codex_profiles[0].name,'Домашній')
+  assert.equal(one.codex_profiles[0].id,id)
+  assert.ok(one.codex_profiles[0].enabled)
+  assert.deepEqual(one.accounts,[])
+  assert.equal(one.model,'')
+  assert.equal(one.running,false)
+
+  // A profile is a client of the official Codex session, never a gateway
+  // account. Invalid approvals must never reach an interactive command.
+  for(const args of [['choose',id],['grant-create',id],['scope',id,'shared'],['daily-limit',id,'3'],
+      ['preview','codex',id],['discover',id],['codex-check',id,'relative-path'],
+      ['codex-check',id,config],['codex-check',id,clients,'other'],['codex-check',id,clients,'','changed'],
+      ['codex-model',id,'-c'],['codex-model',id,'model/name'],['codex-model',id,'bad model']]) {
+    assert.equal((await run(...args)).ok,false,args[0])
+  }
+  assert.ok((await run('codex-check',id,clients)).ok)
   const two=await signIn('two','Другий')
   assert.ok(two.login_ok,two.login_note)
-  assert.equal(two.accounts.length,2)
-  assert.notEqual(two.accounts[1].id,id)
-  for(const [mode,replace] of [['one',null],['three',id],['two',id],['corrupt',null],['error',null]]){
-    const state=await signIn(mode,'Повторний',replace)
-    assert.equal(state.login_ok,false)
-    assert.equal(state.accounts.length,2)
-    assert.equal(state.accounts[0].id,id)
-  }
-  const refreshed=await signIn('one','Домашній',id)
-  assert.ok(refreshed.login_ok,refreshed.login_note)
-  assert.equal(refreshed.accounts[0].id,id)
-  assert.equal(refreshed.accounts.length,2)
+  assert.equal(two.codex_profiles.length,2)
+  const second=two.codex_profile_id
+  assert.notEqual(id,second)
+  assert.deepEqual(two.accounts,[])
+  assert.equal((await run('codex-rename',id,'Особистий')).snapshot.codex_profiles[0].name,'Особистий')
+  assert.equal((await run('codex-model',id,'user-selected')).snapshot.codex_profiles[0].model,'user-selected')
+  const mismatch=await signIn('three','Невірний',id)
+  assert.equal(mismatch.login_ok,false)
+  assert.equal(mismatch.codex_profiles[0].enabled,false)
+  assert.equal(mismatch.codex_profiles[0].name,'Особистий')
+  assert.equal(mismatch.codex_profiles[1].enabled,true)
+  const refreshed=await signIn('one','Особистий',id)
+  assert.equal(refreshed.login_ok,true)
+  assert.equal(refreshed.codex_profiles.length,2)
+  assert.equal(refreshed.codex_profiles[0].model,'user-selected')
+  assert.equal((await run('codex-check',id,clients,'user-selected','Особистий')).ok,true)
+  assert.equal((await run('codex-model',id,'')).snapshot.codex_profiles[0].model,'')
+  const bad=await signIn('corrupt','Хибні дані')
+  assert.equal(bad.login_ok,false)
+  assert.equal(bad.codex_profiles.length,2)
+
   await writeFile(config,'models')
-  assert.ok((await run('discover',id)).ok)
+  assert.ok((await run('codex-models',id)).ok)
   const info=await until(async()=>{
-    const s=(await run('state')).snapshot
-    return !s.discovering&&s
+    const s=await readState()
+    return !s.codex_profiles[0].discovering && s
   })
-  assert.ok(info.discovery_ok,info.discovery_note)
-  assert.ok(info.models.includes('model-a')&&info.models.includes('model-b')&&!info.models.includes('hidden'))
-  assert.equal(info.models.filter(name=>name==='model-a').length,1)
-  await cleaned()
-  const second=info.accounts[1].id
-  for(const mode of ['limits','no-limits']){
+  assert.ok(info.codex_profiles[0].discovery_ok,info.codex_profiles[0].discovery_note)
+  assert.deepEqual(info.codex_profiles[0].models,['model-a','model-b'])
+  assert.deepEqual(info.models,[])
+  assert.deepEqual(info.codex_profiles[1].models,[])
+  for(const mode of ['limits','no-limits']) {
     await writeFile(config,mode)
     assert.ok((await run('limits',second)).ok)
     const snapshot=await until(async()=>{
-      const s=(await run('state')).snapshot
-      return !s.accounts[1].limits_busy && s
+      const s=await readState()
+      return !s.codex_profiles[1].limits_busy&&s
     })
-    const a=snapshot.accounts[1]
+    const a=snapshot.codex_profiles[1]
     assert.equal(a.limits_ok,mode==='limits',a.limits_note)
     assert.ok(a.limits_primary.includes('43%')&&a.limits_secondary.includes('72%'))
     if(mode==='no-limits')assert.match(a.limits_note,/попереднього/)
-    assert.equal(snapshot.accounts[0].limits_primary,'')
-    assert.equal(snapshot.accounts[0].active,true)
+    assert.equal(snapshot.codex_profiles[0].limits_primary,'')
     assert.equal(snapshot.running,false)
-    await cleaned()
   }
   await writeFile(config,'hang')
   assert.ok((await run('login','Незавершений')).ok)
   await until(async()=>(await readdir(root)).includes('waiting.txt'))
+  const pendingId=await readFile(join(root,'waiting.txt'),'utf8')
   assert.equal((await run('login','Паралельний')).ok,false)
   const cancelled=await run('cancel-login')
   assert.ok(cancelled.ok)
   assert.equal(cancelled.snapshot.signing_in,false)
-  await cleaned()
-  const after=(await run('state')).snapshot
-  assert.equal(after.accounts.length,2)
+  await until(async()=>(await readdir(codexHome(pendingId))).includes('logout-done'))
+  const after=await readState()
+  assert.equal(after.codex_profiles.length,2)
   assert.ok(!after.login_ok && !after.signing_in)
-  console.log('PASS isolated sign-in • two accounts • renew • duplicates • workspace • invalid data • cancellation • model pagination • quota staleness • no ambient keys • cleanup')
-}finally{
+
+  // Simulated provider logout failure must not discard the selected entry.
+  await writeFile(config,'logout-denied')
+  assert.equal((await run('codex-logout',id)).ok,false)
+  assert.equal((await readState()).codex_profiles.length,2)
+  await writeFile(config,'expired')
+  assert.equal((await run('codex-check',id,clients)).ok,false)
+  assert.ok((await run('codex-models',id)).ok)
+  await until(async()=>!(await readState()).codex_profiles[0].enabled)
+  await writeFile(config,'ok')
+  await writeFile(join(codexHome(id),'history-sample'),'retain me')
+  assert.equal((await run('codex-logout',id)).ok,true)
+  assert.equal(await readFile(join(codexHome(id),'history-sample'),'utf8'),'retain me')
+  assert.equal(await readFile(join(codexHome(id),'test-state.txt'),'utf8'),'')
+  assert.equal((await run('codex-check',second,clients)).ok,true)
+  assert.deepEqual((await readState()).codex_profiles.map(a=>a.id),[second])
+  // Hold a real subprocess in the middle of logout. A second CarteLink
+  // instance must not start a sign-in or repopulate stale profile metadata.
+  await writeFile(config,'logout-pending')
+  const logout=run('codex-logout',second)
+  try {
+    await until(async()=>stat(join(codexHome(second),'logging-out')).catch(()=>false))
+    for (const args of [['login','Повторний',second],['codex-models',second],['limits',second]]) {
+      const rejected=await run(...args)
+      assert.equal(rejected.ok,false,args[0])
+      assert.equal(rejected.snapshot.signing_in,false)
+    }
+  } finally { await writeFile(config,'ok') }
+  assert.equal((await logout).ok,true)
+  assert.deepEqual((await readState()).codex_profiles,[])
+  for (const leaf of await readdir(join(root,'Codex'))) {
+    assert.match(leaf,/^[a-f0-9]{32}$/)
+    assert.ok(!(await readdir(codexHome(leaf))).includes('auth.json'))
+  }
+  assert.deepEqual(await readFile(join(decoy,'auth.json')),original)
+  const protectedBytes=await readFile(join(root,'profile.dat'))
+  assert.ok(!protectedBytes.includes('unit-one')&&!protectedBytes.includes('synthetic-must-not-pass'))
+  console.log('PASS isolated Codex profiles • separate homes • no API grants • preflight • stale selection • re-login • invalid identity • cancellation • models • limits • no ambient keys • logout • retained history')
+} finally {
   await run('cancel-login').catch(()=>{})
-  if(dirname(root)===target && basename(root).startsWith('signin-tests-')){
+  if(dirname(root)===target && /^signin-tests-[a-zA-Z0-9]{6}$/.test(basename(root))) {
     await rm(root,{recursive:true,force:true,maxRetries:30,retryDelay:75})
   }
 }

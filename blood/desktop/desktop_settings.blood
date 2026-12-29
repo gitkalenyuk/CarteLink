@@ -51,23 +51,24 @@ fn desk_theme(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
 fn desk_account_kind(a: UiAccount) -> str {
     if a.oauth_kind == "vertex-service" { "Vertex AI · JSON" }
     else if a.oauth_kind == "vertex" || a.kind == "vertex" { "Google Cloud · Vertex AI" }
-    else if a.kind == "codex" { "ChatGPT" } else if a.kind == "anthropic" { "Anthropic API" }
+    else if a.kind == "anthropic" { "Anthropic API" }
     else if a.kind == "gemini" { "Gemini API" } else if a.kind == "compat" { "Chat Completions" }
     else { "Responses API" }
 }
 
 fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-        desk_title(mut v, p, "Акаунти", 30.0)
+        desk_title(mut v, p, "Акаунти API", 30.0)
         v.space()
         desk_button(mut v, p, "import", if width < 525.0 { "Імпорт" } else { "Імпорт із версії 3" }, .Link, .Go(.Import))
         desk_button(mut v, p, "add", "+  Додати акаунт", .Primary, .StartAdd)
     }
     if s.state.accounts.is_empty() {
         desk_paragraph(mut v, "empty",
-            "Додайте акаунт ChatGPT або ключ API. З кількома акаунтами CarteLink зможе перемикатися між ними.",
+            "Додайте ключ API або увійдіть у сумісний сервіс. За наявності кількох акаунтів можна ввімкнути автоматичне перемикання.",
             p.muted, 16.0, width - 24.0)
         desk_button(mut v, p, "how", "Як працює перемикання?", .Link, .Tab(.Policy))
+        desk_button(mut v, p, "profiles", "Для ChatGPT відкрийте профілі Codex  →", .Link, .Tab(.CodexProfiles))
         return
     }
     v.row("strategy", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
@@ -97,7 +98,7 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             h: .Fixed(72.0), style: card, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0)
         }) { mut v =>
             desk_label(mut v, "place", "${i + 1}", p.muted, 13.0, ui.FACE_SEMIBOLD)
-            desk_icon_tile(mut v, "account", if a.kind == "codex" { .Account } else { .Key },
+            desk_icon_tile(mut v, "account", .Key,
                 if a.enabled { p.ink } else { p.muted }, if in_use { p.card } else { p.soft }, 37.0)
             v.col("name", ui.Box { gap: 3.0 }) { mut v =>
                 desk_line(mut v, "label", a.name, p.ink, 16.5, ui.FACE_SEMIBOLD, label_width)
@@ -113,7 +114,7 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         p.muted, 13.5, width - 16.0)
 }
 
-fn desk_account_limits(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, width: f32) {
+fn desk_codex_limits(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, width: f32) {
     let style = desk_card(mut v, p, false, false)
     let values = !a.limits_primary.is_empty() || !a.limits_secondary.is_empty()
     let failed = !a.limits_busy && !a.limits_ok && !a.limits_note.is_empty()
@@ -160,9 +161,7 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     }
     let field = desk_field_style(mut v, p)
     v.col("alias", ui.Box { gap: 5.0 }) { mut v =>
-        if v.height() >= 588.0 || a.kind != "codex" {
-            desk_field_title(mut v, p, "label", "Назва акаунта")
-        }
+        desk_field_title(mut v, p, "label", "Назва акаунта")
         v.row("input", ui.Box.row(9.0)) { mut v =>
             v.field("name", "Назва акаунта", s.name, field) { move value => .Name(move value) }
             v.describe_label("Назва акаунта")
@@ -172,22 +171,15 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let stats = "Запитів — ${a.requests}     Помилок — ${a.failures}"
     let model = if a.model == "" { "Модель не вибрано" } else { a.model.clone() }
     v.col("stats", ui.Box { gap: 5.0 }) { mut v =>
-        if a.kind == "codex" {
-            v.row("summary", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-                desk_line(mut v, "model", model, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 240.0)
-                desk_line(mut v, "stats", stats, p.muted, 13.5, ui.FACE_REGULAR, 215.0)
-            }
-        } else {
-            desk_line(mut v, "model", model, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 12.0)
-            if a.oauth_kind == "vertex" || a.oauth_kind == "vertex-service" {
-                let endpoint = std.text.replace(a.base, "/projects/", "/projects/\n")
-                desk_paragraph(mut v, "base", endpoint, p.muted, 13.0, width - 12.0)
-                v.describe_label(a.base)
-            } else if a.base != "" {
-                desk_line(mut v, "base", a.base, p.muted, 13.5, ui.FACE_REGULAR, width - 12.0)
-            }
-            desk_label(mut v, "stats", stats, p.muted, 14.0, ui.FACE_REGULAR)
+        desk_line(mut v, "model", model, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 12.0)
+        if a.oauth_kind == "vertex" || a.oauth_kind == "vertex-service" {
+            let endpoint = std.text.replace(a.base, "/projects/", "/projects/\n")
+            desk_paragraph(mut v, "base", endpoint, p.muted, 13.0, width - 12.0)
+            v.describe_label(a.base)
+        } else if a.base != "" {
+            desk_line(mut v, "base", a.base, p.muted, 13.5, ui.FACE_REGULAR, width - 12.0)
         }
+        desk_label(mut v, "stats", stats, p.muted, 14.0, ui.FACE_REGULAR)
         if a.daily_blocked {
             let hint = if a.private_only || !a.enabled { "Денний ліміт вичерпано. Нова доба о 00:00 UTC." }
                        else { "Лічильник спроб обнулиться о 00:00 UTC." }
@@ -201,7 +193,6 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             desk_paragraph(mut v, "error", "Остання відповідь — HTTP ${a.status}. ${hint}", p.danger, 14.0, width - 16.0)
         }
     }
-    if a.kind == "codex" { desk_account_limits(mut v, p, a, width) }
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         if !a.enabled {
             desk_button(mut v, p, "enable", "Увімкнути", .Primary, .Run("toggle"))
@@ -231,7 +222,7 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         }
     }
     v.row("maintenance", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-        let browser = a.kind == "codex" || !a.oauth_kind.is_empty()
+        let browser = !a.oauth_kind.is_empty()
         let label = if a.oauth_kind == "vertex-service" { "Замінити JSON" }
                     else if browser { "Увійти знову" } else if width < 525.0 { "Ключ і адреса" } else { "Змінити ключ або адресу" }
         desk_button(mut v, p, "renew", label, .Link, .Renew)
@@ -456,12 +447,15 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 }
 
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
-    let gap = if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage { 7.0 } else { 9.0 }
+    let gap = if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .CodexProfile { 7.0 } else { 9.0 }
     v.scroll("settings-${s.page}", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
         match s.page {
             .Accounts => desk_accounts(s, mut v, p, width)
             .Account => desk_account(s, mut v, p, width)
             .Usage => desk_usage(s, mut v, p, width)
+            .CodexProfiles => desk_codex_profiles(s, mut v, p, width)
+            .CodexProfile => desk_codex_profile(s, mut v, p, width)
+            .CodexModels => desk_codex_models(s, mut v, p, width)
             .Grant => desk_grant(s, mut v, p, width)
             .Policy => desk_policy(s, mut v, p, width)
             .Clients => desk_clients(s, mut v, p, width)

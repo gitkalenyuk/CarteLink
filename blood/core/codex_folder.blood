@@ -1,0 +1,67 @@
+namespace cartelink
+
+// BROWSEINFOW (Win64). Only the human-initiated "codex-browse" command calls
+// this. Return a proposed directory; starting Codex requires a separate click.
+@repr(C)
+@derive(Copy)
+priv struct CodexFolderDialog {
+    owner: u64 = 0
+    root: u64 = 0
+    display: u64 = 0
+    title: u64 = 0
+    flags: u32 = 0
+    callback: u64 = 0
+    param: u64 = 0
+    image: i32 = 0
+}
+
+priv fn codex_path_ok(path: str) -> bool {
+    if path.is_empty() || !app_plain(path, true, false) || !std.path.is_fully_qualified_win(path) { return false }
+    let win = path.replace("/", "\\")
+    if win.starts_with("\\\\?\\") || win.starts_with("\\\\.\\") || win.contains("\"") { return false }
+    for name in win.split("\\") {
+        if name == ".." || name == "." { return false }
+    }
+    true
+}
+
+priv fn codex_folder() -> UiReply needs { Platform } {
+    let owned = Platform.com_start(0, 6)
+    // RPC_E_CHANGED_MODE: the drawing backend may already own an MTA.
+    if owned < 0 && owned != -2147417850 { return app_error("Не вдалося відкрити вибір теки.") }
+    defer { if owned >= 0 { Platform.com_end() } }
+    let text = std.sys.utf8_to_utf16_nul("Виберіть теку проєкту для Codex")
+    let label = Platform.allocate(64, text.len() * 2)
+    if label == 0 { return app_error("Немає пам’яті для назви діалогу.") }
+    defer { let _ = Platform.free(label) }
+    Platform.copy_wide(label, text.view_of(), text.len() * 2)
+    let display = Platform.allocate(64, 65536)
+    if display == 0 { return app_error("Немає пам’яті для шляху.") }
+    defer { let _ = Platform.free(display) }
+    let dialog = CodexFolderDialog { owner: Platform.active_window(), display, title: label,
+        flags: if owned < 0 { 0x0211 } else { 0x0251 } }
+    let item = Platform.folder_dialog(mut dialog)
+    if item == 0 { return app_ok("") }
+    defer Platform.com_free(item)
+    let path = Vec.filled<u16>(32768, 0)
+    if Platform.folder_path(item, mut path.view_of_mut(), 32768, 0) == 0 {
+        return app_error("Виберіть теку на диску.")
+    }
+    let n = 0u64
+    while n < path.len() && path[n] != 0 { n += 1 }
+    let selected = std.sys.utf16_slice_to_utf8(path.view_of()[0..n]) ?? ""
+    if n == path.len() || !codex_path_ok(selected) { return app_error("Перевірте шлях до теки проєкту.") }
+    UiReply { ok: true, detail: selected }
+}
+
+test "Codex project selector rejects relative, traversal and device paths" {
+    assert codex_path_ok("C:\\Код для мене\\test & v1")
+    assert codex_path_ok("\\\\server\\share\\folder")
+    assert !codex_path_ok("wip")
+    assert !codex_path_ok("file:///C:/project")
+    assert !codex_path_ok("C:relative")
+    assert !codex_path_ok("C:\\safe\\..\\moved")
+    assert !codex_path_ok("\\\\?\\C:\\device")
+    assert !codex_path_ok("//./COM1")
+    assert !codex_path_ok("C:\\a\nb")
+}

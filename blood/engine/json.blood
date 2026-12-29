@@ -102,49 +102,6 @@ priv fn gate_envelope_valid(node: std.json.DocNode) -> bool {
     true
 }
 
-priv fn gate_coding_request(node: std.json.DocNode, model: str, compact: bool) -> str {
-    let out = ""
-    // ChatGPT Codex uses streamed, non-stored Responses and a narrower
-    // sampling surface. Preserve the client's tools, instructions and input.
-    let omitted = "|model|stream|store|max_output_tokens|max_completion_tokens|temperature|top_p|frequency_penalty|presence_penalty|truncation|stream_options|user|input|instructions|"
-    gate_inherit(mut out, node, omitted)
-    gate_field(mut out, "model", gate_quote(model))
-    if !compact {
-        gate_field(mut out, "stream", "true")
-        gate_field(mut out, "store", "false")
-    }
-    let instructions = gate_text(node, "instructions")
-    if node.get("input") is .Some(input) {
-        if input.is_str() {
-            gate_field(mut out, "input", "[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":${gate_raw(input)}}]}]")
-        } else if input.is_array() {
-            let items = ""
-            let entries = input.elems()
-            while entries.next(input) is .Some(entry) {
-                if gate_text(entry, "role") == "system" {
-                    if items.is_empty() && entry.get("content") is .Some(content) {
-                        let text = gate_text_parts(content)
-                        if !text.is_empty() {
-                            gate_paragraph(mut instructions, text)
-                            continue
-                        }
-                    }
-                    let developer = "\"role\":\"developer\""
-                    gate_inherit(mut developer, entry, "|role|")
-                    gate_item(mut items, "{$developer}")
-                } else {
-                    gate_item(mut items, gate_raw(entry))
-                }
-            }
-            gate_field(mut out, "input", "[$items]")
-        } else {
-            gate_field(mut out, "input", gate_raw(input))
-        }
-    }
-    if !instructions.is_empty() { gate_field(mut out, "instructions", gate_quote(instructions)) }
-    "{$out}"
-}
-
 priv fn gate_model_request(node: std.json.DocNode, model: str, wire: str) -> str {
     let out = ""
     if wire == "responses" {

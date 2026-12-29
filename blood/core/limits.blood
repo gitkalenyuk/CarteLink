@@ -85,10 +85,10 @@ priv fn show_limits(mut out: UiAccount, limits: CodexLimits, now: u64, busy: boo
 
 priv fn app_limits_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs { Platform, std.sys.Process, std.sys.Random } {
     if args.len() != 1 { return app_bad_args() }
-    let i = account_index(p, args[0])
-    if i == p.accounts.len() || p.accounts[i].kind != "codex" { return app_error("Ліміти доступні для акаунтів ChatGPT.") }
-    if !p.accounts[i].enabled { return app_error("Спершу ввімкніть акаунт.") }
-    if !p.limits_id.is_empty() || (!p.discover_id.is_empty() && p.discover_account == args[0]) {
+    let i = codex_index(p, args[0])
+    if i == p.codex_profiles.len() { return app_error("Ліміти доступні для профілів Codex.") }
+    if !p.codex_profiles[i].signed_in { return app_error("Спершу увійдіть у профіль Codex.") }
+    if !p.limits_id.is_empty() || codex_operation_busy(p, args[0]) {
         return app_error("Оновлення вже триває.")
     }
     let ticket = app_nonce(16)

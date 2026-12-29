@@ -29,6 +29,9 @@ for (const client of ['codex', 'opencode']) {
     received.push([req.method, req.url, req.headers.authorization === 'Bearer qa-fixture-123', JSON.parse(data || '{}').model])
     await delay(120)
     res.writeHead(200, { 'Content-Type': 'application/json' })
+    if (req.url === '/v1/models') {
+      return res.end(JSON.stringify({data: ['other', 'journey', 'qa-fixture-123', 'journey'].map(id => ({id}))}))
+    }
     res.end(JSON.stringify({ id: 'resp_journey', object: 'response', status: 'completed', model: 'journey',
       output: [{ id: 'msg_1', type: 'message', role: 'assistant', status: 'completed',
         content: [{ type: 'output_text', text: 'OK', annotations: [] }] }] }))
@@ -68,8 +71,11 @@ for (const client of ['codex', 'opencode']) {
     assert.equal(result.accounts[0].grant, true)
     assert(!result.clients.some(c => c.backup || c.connected))
     assert.deepEqual(await readFile(file), before)
-    assert.deepEqual(received, [['POST', '/v1/responses', true, 'journey']])
-    console.log('PASS headless Blood • ' + client + ' • selection, typing, add, pin, commit, test, exact undo')
+    const expected = [['POST', '/v1/responses', true, 'journey']]
+    if (client === 'opencode') expected.unshift(['GET', '/v1/models', true, undefined])
+    assert.deepEqual(received, expected)
+    const selection = client === 'opencode' ? 'model lookup before save' : 'manual model'
+    console.log('PASS headless Blood • ' + client + ' • ' + selection + ', add, pin, commit, test, exact undo')
   } finally {
     await invoke(cli, ['stop']).catch(() => {})
     await delay(300)

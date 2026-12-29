@@ -4,7 +4,8 @@ namespace cartelink
 // replies change the connection, account, model and server state shown to users.
 @derive(Copy, Eq, Show)
 enum DeskPage {
-    Programs, Login, Providers, Authorization, AuthFields, VertexFile, VertexReview, Key, Waiting, Preview, Changes, Ready,
+    Programs, Login, Providers, Authorization, AuthFields, VertexFile, VertexReview, Key, KeyModels, Waiting, Preview, Changes, Ready,
+    CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
     Routes, RouteGrant,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, Grant, Revoke, Delete, Policy, Clients, Client, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Notice, Import, ImportReview
@@ -55,16 +56,17 @@ struct Desk {
     vertex: DeskVertex = DeskVertex {}
 
     account: str = ""
+    codex: DeskCodex = DeskCodex {}
     usage: DeskUsage = DeskUsage {}
     renew: bool = false
     name: str = ""
-    chat_name: str = ""
     preset: str = ""
     base: str = ""
     model: str = ""
     model_owner: str = ""
     saved_model: str = ""
     key: str = ""
+    key_models: Vec<str> = Vec.new<str>()
     typing_key: bool = false
     via_browser: bool = false
     oauth_client: str = ""
@@ -106,6 +108,12 @@ enum DeskMsg {
     OAuthProject(str)
     Portal(str)
     Account(str)
+    CodexAccess
+    CodexNew
+    CodexProfile(str)
+    CodexName(str)
+    CodexModel(str)
+    UseCodexModel(str)
     Name(str)
     Base(str)
     Model(str)
@@ -121,6 +129,7 @@ enum DeskMsg {
     Paste
     ClearKey
     SaveKey
+    DraftModels
     Select(str)
     Scope(str)
     Move(str)
@@ -218,13 +227,13 @@ fn desk_active_id(state: UiState) -> str {
 fn desk_can_discover(state: UiState) -> bool {
     let .Some(i) = desk_active(state) else { return false }
     let a = state.accounts[i]
-    !a.id.is_empty() && !a.kind.is_empty() && (a.kind == "codex" || !a.base.is_empty())
+    !a.id.is_empty() && !a.kind.is_empty() && !a.base.is_empty()
 }
 
 fn desk_limits_busy(s: Desk) -> bool {
-    if s.page != .Account { return false }
-    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
-    s.state.accounts[i].kind == "codex" && s.state.accounts[i].limits_busy
+    if s.page != .CodexProfile { return false }
+    let .Some(i) = desk_codex_id(s.state, s.codex.id) else { return false }
+    s.state.codex_profiles[i].limits_busy
 }
 
 fn desk_model_reset(mut s: Desk) {
@@ -236,8 +245,12 @@ fn desk_model_reset(mut s: Desk) {
 // Keep multiple sign-ins with the same provider distinguishable even if the
 // user keeps every suggested account name.
 fn desk_unique_name(state: UiState, base: str) -> str {
+    desk_free_name(state.accounts, base)
+}
+
+priv fn desk_free_name(accounts: Vec<UiAccount>, base: str) -> str {
     let used = Vec.new<str>()
-    for a in state.accounts { used.push(a.name.lower()) }
+    for a in accounts { used.push(a.name.lower()) }
     let candidate = base.clone()
     let suffix = 2u64
     while used.contains(candidate.lower()) {
@@ -280,11 +293,14 @@ fn desk_begin(mut s: Desk, move state: UiState) {
         s.page = .Waiting
     } else if desk_has_clients(s.state) {
         s.page = .Home
+    } else if !s.state.codex_profiles.is_empty() {
+        s.page = .CodexProfiles
     }
 }
 
 fn desk_home(mut s: Desk) {
     desk_clear_import(mut s)
+    s.codex = DeskCodex {}
     s.vertex = DeskVertex {}
     s.back.clear()
     s.client = ""
@@ -295,6 +311,7 @@ fn desk_home(mut s: Desk) {
     s.setup = false
     s.renew = false
     s.key = ""
+    s.key_models.clear()
     s.typing_key = false
     s.oauth_client = ""
     s.oauth_project = ""
@@ -306,6 +323,9 @@ fn desk_home(mut s: Desk) {
 
 fn desk_go(mut s: Desk, to: DeskPage) {
     if s.page == to { return }
+    if to == .KeyModels && (s.page != .Key || s.key_models.is_empty()) { return }
+    if s.page == .KeyModels && to != .Notice { return }
+    if !desk_codex_transition(mut s, to) { return }
     if to == .Usage && (s.page != .Account || !desk_usage_reset(mut s)) { return }
     if to == .Test {
         let .Some(i) = desk_client_id(s.state, s.client) else { return }
@@ -321,24 +341,26 @@ fn desk_go(mut s: Desk, to: DeskPage) {
         s.problem = !s.state.error.is_empty() || (s.page == .Models && !desk_discovery_ok(s))
     }
     if s.page == .Key || s.page == .AuthFields {
-        if to != .Notice { s.key = "" }
+        if to != .Notice && to != .KeyModels { s.key = ""; s.key_models.clear() }
         s.typing_key = false
     }
-    if s.page == .Login { s.chat_name = s.name.clone() }
     s.back.push(s.page)
     s.page = to
     if to == .Change { desk_model_reset(mut s) }
     if to == .Import { desk_clear_import(mut s) }
     if to == .Server { s.port = "${s.state.port}" }
-    if to == .Providers || to == .Manual || to == .Models { s.search = "" }
+    if to == .Providers || to == .Manual || to == .Models || to == .KeyModels { s.search = "" }
     if to == .Providers { s.via_browser = false }
 }
 
 fn desk_back(mut s: Desk) {
-    if s.page == .Key || s.page == .AuthFields { s.key = ""; s.typing_key = false }
+    if s.page == .KeyModels { s.key_models.clear(); s.search = ""; s.notice = ""; s.problem = false }
+    if s.page == .Key || s.page == .AuthFields { s.key = ""; s.key_models.clear(); s.typing_key = false }
     if s.page == .Ready { desk_home(mut s); return }
     if s.page == .Notice { s.notice = ""; s.problem = false }
     if s.page == .Waiting && s.state.signing_in { return }
+    if s.page == .CodexLaunch || s.page == .CodexLogout { desk_codex_clear_review(mut s) }
+    if s.page == .CodexLogin || s.page == .Waiting { s.codex.waiting = false }
     if s.page == .Preview { s.revision = ""; s.changes = "" }
     if s.page == .RouteGrant { s.binding.pending = "" }
     if s.page == .Change { s.model_client = ""; s.model_for = "" }
@@ -348,7 +370,6 @@ fn desk_back(mut s: Desk) {
     if s.page == .VertexReview { desk_vertex_clear_file(mut s) }
     if s.page == .VertexFile { s.vertex = DeskVertex {}; s.renew = false }
     if s.back.is_empty() { desk_home(mut s) } else { s.page = s.back.pop() ?? .Programs }
-    if s.page == .Login { s.name = s.chat_name.clone() }
 }
 
 fn desk_alert(mut s: Desk, text: str, problem: bool) {
@@ -381,8 +402,7 @@ fn desk_add(mut s: Desk, for_setup: bool) {
     s.vertex = DeskVertex {}
     s.setup = for_setup
     s.renew = false
-    s.name = desk_unique_name(s.state, "ChatGPT")
-    s.chat_name = s.name.clone()
+    s.name = ""
     s.key = ""
     s.search = ""
     s.preset = ""

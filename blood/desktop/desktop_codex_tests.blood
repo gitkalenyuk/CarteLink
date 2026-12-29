@@ -1,0 +1,370 @@
+namespace cartelink
+
+// All profiles, paths and snapshots here are inert fixtures. These tests
+// inspect outbound messages only; never run the picker, CLI or an OAuth flow.
+priv fn desk_codex_fixture() -> Desk {
+    let s = Desk { page: .CodexProfiles, state: desk_test_connected() }
+    s.state.codex_profiles.push(UiAccount {
+        id: "p1", name: "Особистий", kind: "codex", enabled: true
+    })
+    s.state.codex_profiles.push(UiAccount {
+        id: "p2", name: "Робочий", kind: "codex", enabled: true, model: "example-mini"
+    })
+    s.state.models.push("api-only")
+    move s
+}
+
+priv fn desk_codex_selected() -> Desk {
+    let s = desk_codex_fixture()
+    desk_update(mut s, .CodexProfile("p1"))
+    move s
+}
+
+priv fn desk_codex_pick_fixture(mut s: Desk, folder: str) {
+    desk_update(mut s, .Run("codex-browse"))
+    let reply = UiReply { ok: true, detail: folder.clone(), snapshot: s.state.clone() }
+    s.job = DeskJob {}
+    desk_reply(mut s, "codex-browse", move reply)
+}
+
+test "desktop manual Codex and API wizard choices remain separate" {
+    let s = Desk { state: desk_test_state() }
+    s.state.presets.push(UiPreset { id: "openai", name: "OpenAI", base: "https://example.invalid/v1", model: "example" })
+    desk_update(mut s, .Setup("codex"))
+    assert s.page == .Login && desk_recommend(s) == "openai"
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let page = desk_test_body(.Login)
+    assert scene.rect_of(page.child("profiles")) is .Some(_)
+    assert desk_test_tab_enter(mut scene, mut s, page.child("login").child("api"))
+    assert s.page == .Key && s.preset == "openai" && s.name == "OpenAI" && s.job.cmd == ""
+    desk_update(mut s, .Back)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, page.child("profiles"))
+    assert s.page == .CodexLogin && s.codex.name == "Особистий" && s.job.cmd == ""
+    desk_update(mut s, .Back)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_click(mut scene, mut s, page.child("choices").child("other"))
+    assert s.page == .Providers && !s.via_browser
+    desk_update(mut s, .Browser(true))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let list = desk_test_body(.Providers).child("browser-choices")
+    assert scene.rect_of(list.child("openrouter")) is .Some(_)
+    assert scene.rect_of(list.child("codex")) is .None
+    desk_update(mut s, .Run("login"))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Home)
+    desk_update(mut s, .Setup("opencode"))
+    assert s.page == .Login && desk_recommend(s) == "openrouter"
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(page.child("profiles")) is .None
+    desk_update(mut s, .CodexAccess)
+    assert s.page == .Login
+    assert desk_test_click(mut scene, mut s, page.child("login").child("browser"))
+    assert s.page == .Authorization && s.preset == "openrouter" && s.job.cmd == ""
+}
+
+test "desktop compact Codex launch requires reviewed profile folder and a second keyboard action" {
+    let s = desk_codex_fixture()
+    s.page = .Accounts
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let navigation = ui.Id.root().child("app").child("settings").child("navigation")
+    assert desk_test_tab_enter(mut scene, mut s, navigation.child("profiles"))
+    assert s.page == .CodexProfiles
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, desk_scroller(s).child("p1"))
+    assert s.page == .CodexProfile && s.codex.id == "p1" && s.job.cmd == ""
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let controls = desk_scroller(s).child("actions")
+    assert scene.rect_of(controls.child("choose")) is .None
+    assert scene.rect_of(controls.child("usage")) is .None
+    assert desk_test_tab_enter(mut scene, mut s, controls.child("browse"))
+    assert s.job.cmd == "codex-browse" && s.job.args.is_empty() && desk_on_window(s.job.cmd)
+    let path = "C:\\Мій  проєкт\\Дані 🐈"
+    let picked = UiReply { ok: true, snapshot: s.state.clone(), detail: path.clone() }
+    s.job = DeskJob {}
+    desk_reply(mut s, "codex-browse", move picked)
+    assert s.page == .CodexLaunch && s.codex.folder == path && s.job.cmd == ""
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let launch = desk_test_body(.CodexLaunch)
+    assert scene.rect_of(launch.child("review").child("path")) is .Some(_)
+    scene.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .CodexProfile && s.codex.folder.is_empty() && s.job.cmd == ""
+    desk_update(mut s, .Run("codex-open"))
+    assert s.job.cmd == ""
+    desk_codex_pick_fixture(mut s, path)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, launch.child("actions").child("open"))
+    assert s.job.cmd == "codex-open" && !desk_on_window(s.job.cmd) && s.job.args.len() == 4
+    assert s.job.args[0] == "p1" && s.job.args[1] == path && s.job.args[2] == "" && s.job.args[3] == "Особистий"
+    s.job = DeskJob {}
+    let active = s.state.clone()
+    active.codex_profiles[0].active = true
+    desk_reply(mut s, "codex-open", UiReply { ok: true, snapshot: move active })
+    assert s.page == .CodexProfile && s.codex.folder.is_empty() && s.state.codex_profiles[0].active
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(controls.child("browse")) is .None && scene.rect_of(controls.child("logout")) is .None
+    assert desk_active_id(s.state) == "one" && s.state.model == "example" && s.job.cmd == ""
+}
+
+test "desktop Codex picker cancellation malformed paths and stale reviews cannot launch a terminal" {
+    let s = desk_codex_selected()
+    desk_update(mut s, .Go(.CodexLaunch))
+    assert s.page == .CodexProfile
+    desk_codex_pick_fixture(mut s, "")
+    assert s.page == .CodexProfile && s.job.cmd == "" && !s.problem
+    for bad in ["relative", "C:project", "C:\\x\\..", "\\\\server", "\\\\.\\pipe\\name", "\\\\?\\C:\\data",
+                "C:\\one\ntwo", "C:\\data:alt", "C:\\bad\"path", "a🙂", "/root/path"] {
+        desk_codex_pick_fixture(mut s, bad)
+        assert s.page == .CodexProfile && s.codex.folder.is_empty() && s.problem
+        desk_update(mut s, .Run("codex-open"))
+        assert s.job.cmd == ""
+    }
+    assert desk_codex_folder("C:\\") && desk_codex_folder("D:/Код")
+    let unc = "\\\\команда\\спільні проєкти\\приклад"
+    desk_codex_pick_fixture(mut s, unc)
+    assert s.page == .CodexLaunch && desk_codex_review_ok(s, true)
+    let changed = s.state.clone()
+    changed.codex_profiles[0].model = "new-model"
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .CodexProfile && s.codex.folder.is_empty() && s.problem
+    desk_update(mut s, .Run("codex-open"))
+    assert s.job.cmd == ""
+    desk_codex_pick_fixture(mut s, unc)
+    s.state.codex_profiles[0].name = "Нова назва"
+    desk_update(mut s, .Run("codex-open"))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Back)
+    desk_codex_pick_fixture(mut s, unc)
+    s.state.codex_profiles[0].active = true
+    desk_update(mut s, .Run("codex-open"))
+    assert s.job.cmd == ""
+    s.state.codex_profiles.clear()
+    desk_update(mut s, .Run("codex-open"))
+    assert s.job.cmd == ""
+}
+
+test "desktop running Codex allows names limits and discovery while protecting session settings" {
+    let s = desk_codex_selected()
+    s.state.codex_profiles[0].active = true
+    for cmd in ["codex-browse", "codex-open", "login", "codex-logout", "codex-model", "grant-create",
+                "rename", "daily-limit", "toggle", "test", "copy-key", "connect"] {
+        desk_update(mut s, .Run(cmd.clone()))
+        assert s.job.cmd == ""
+    }
+    desk_update(mut s, .Go(.CodexLogin))
+    desk_update(mut s, .Go(.CodexLogout))
+    assert s.page == .CodexProfile
+    desk_update(mut s, .CodexName("  Новий  "))
+    desk_update(mut s, .Run("codex-rename"))
+    assert s.job.cmd == "codex-rename" && s.job.args[0] == "p1" && s.job.args[1] == "Новий"
+    s.job = DeskJob {}
+    let renamed = s.state.clone()
+    renamed.codex_profiles[0].name = "Новий"
+    desk_reply(mut s, "codex-rename", UiReply { ok: true, snapshot: move renamed })
+    assert s.codex.name == "Новий" && s.state.accounts[0].name == "Робочий"
+    desk_update(mut s, .Run("limits"))
+    assert s.job.cmd == "limits" && s.job.args[0] == "p1"
+    s.job = DeskJob {}
+    desk_update(mut s, .Go(.CodexModels))
+    assert s.page == .CodexModels && s.job.cmd == ""
+    desk_update(mut s, .CodexModel("test"))
+    desk_update(mut s, .Run("codex-model"))
+    desk_update(mut s, .UseCodexModel(""))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Run("codex-models"))
+    assert s.job.cmd == "codex-models" && s.job.args.len() == 1 && s.job.args[0] == "p1"
+}
+
+test "desktop Codex profile models are independent of API model discovery and support default reset" {
+    let s = desk_codex_selected()
+    desk_update(mut s, .Go(.CodexModels))
+    desk_update(mut s, .UseCodexModel("api-only"))
+    desk_update(mut s, .Run("discover"))
+    assert s.job.cmd == "" && !desk_codex_discovering(s)
+    desk_update(mut s, .Run("codex-models"))
+    assert s.job.cmd == "codex-models" && s.job.args[0] == "p1"
+    s.job = DeskJob {}
+    let pending = s.state.clone()
+    pending.codex_profiles[0].discovering = true
+    desk_reply(mut s, "codex-models", UiReply { ok: true, snapshot: move pending })
+    desk_update(mut s, .Run("codex-models"))
+    assert s.job.cmd == "" && desk_codex_discovering(s)
+    let result = s.state.clone()
+    result.codex_profiles[0].models.push("example-full")
+    result.codex_profiles[0].discovering = false
+    result.codex_profiles[0].discovery_ok = true
+    result.codex_profiles[0].discovery_note = "Список оновлено."
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move result })
+    assert !desk_codex_discovering(s) && s.notice == "Список оновлено."
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, desk_scroller(s).child("choice-0"))
+    assert s.job.cmd == "codex-model" && s.job.args[0] == "p1" && s.job.args[1] == "example-full"
+    s.job = DeskJob {}
+    let saved = s.state.clone()
+    saved.codex_profiles[0].model = "example-full"
+    desk_reply(mut s, "codex-model", UiReply { ok: true, snapshot: move saved })
+    assert s.page == .CodexProfile && s.state.model == "example" && s.state.models[0] == "api-only"
+    desk_update(mut s, .Go(.CodexModels))
+    desk_update(mut s, .UseCodexModel(""))
+    assert s.job.cmd == "codex-model" && s.job.args[0] == "p1" && s.job.args[1] == ""
+    s.job = DeskJob {}
+    for value in ["-flag", "a b", "a/b", "Модель", ".hidden", "a;cmd", "a\nb"] {
+        desk_update(mut s, .CodexModel(value.clone()))
+        desk_update(mut s, .Run("codex-model"))
+        assert s.job.cmd == "" && s.problem
+    }
+    desk_update(mut s, .CodexModel("  a_B:3.1-mini  "))
+    desk_update(mut s, .Run("codex-model"))
+    assert s.job.cmd == "codex-model" && s.job.args[1] == "a_B:3.1-mini"
+}
+
+test "desktop Codex logout requires confirmation and leaves all API accounts untouched" {
+    let s = desk_codex_selected()
+    desk_update(mut s, .Run("codex-logout"))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Go(.CodexLogout))
+    assert s.page == .CodexLogout && desk_codex_review_ok(s, false)
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let actions = desk_test_body(.CodexLogout).child("actions")
+    assert desk_test_tab_enter(mut scene, mut s, actions.child("cancel"))
+    assert s.page == .CodexProfile && s.job.cmd == ""
+    desk_update(mut s, .Go(.CodexLogout))
+    let changed = s.state.clone()
+    changed.codex_profiles[0].enabled = false
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .CodexProfile && s.problem
+    desk_update(mut s, .Go(.CodexLogout))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, actions.child("logout"))
+    assert s.job.cmd == "codex-logout" && s.job.args.len() == 1 && s.job.args[0] == "p1"
+    s.job = DeskJob {}
+    let removed = s.state.clone()
+    removed.codex_profiles.clear()
+    desk_reply(mut s, "codex-logout", UiReply { ok: true, snapshot: move removed })
+    assert s.page == .CodexProfiles && s.codex.id.is_empty() && s.state.codex_profiles.is_empty()
+    assert s.state.accounts.len() == 2 && desk_active_id(s.state) == "one" && s.state.clients[0].connected
+    desk_update(mut s, .Run("codex-logout"))
+    assert s.job.cmd == ""
+}
+
+test "desktop Codex reauthentication and restored login never trigger API setup" {
+    let s = desk_codex_selected()
+    desk_update(mut s, .Go(.CodexLogin))
+    desk_update(mut s, .Run("login"))
+    assert s.job.cmd == "login" && s.job.args.len() == 2
+    assert s.job.args[0] == "Особистий" && s.job.args[1] == "p1"
+    s.job = DeskJob {}
+    let waiting = s.state.clone()
+    waiting.signing_in = true
+    desk_reply(mut s, "login", UiReply { ok: true, snapshot: move waiting })
+    assert s.page == .Waiting && s.codex.waiting
+    desk_update(mut s, .Run("cancel-login"))
+    assert s.job.cmd == "cancel-login"
+    s.job = DeskJob {}
+    let cancelled = s.state.clone()
+    cancelled.signing_in = false
+    desk_reply(mut s, "cancel-login", UiReply { ok: true, snapshot: move cancelled })
+    assert s.page == .CodexLogin && !s.codex.waiting && s.job.cmd == ""
+    let restored = Desk {}
+    let state = s.state.clone()
+    state.signing_in = true
+    desk_begin(mut restored, move state)
+    assert restored.page == .Waiting
+    let done = s.state.clone()
+    done.login_ok = true
+    done.codex_profile_id = "p2"
+    desk_reply(mut restored, "state", UiReply { ok: true, snapshot: move done })
+    assert restored.page == .CodexProfile && restored.codex.id == "p2" && restored.job.cmd == ""
+    assert desk_active_id(restored.state) == "one" && restored.state.model == "example"
+    let only = desk_test_state()
+    only.codex_profiles.push(UiAccount { id: "p1", kind: "codex", name: "Приклад", enabled: true })
+    let start = Desk {}
+    desk_begin(mut start, move only)
+    assert start.page == .CodexProfiles && !desk_any_enabled(start.state)
+}
+
+test "desktop API journey keeps the same Other methods path for Codex CLI and OpenCode" {
+    for client in ["codex", "opencode"] {
+        let s = Desk { state: desk_test_state() }
+        s.state.codex_profiles.push(UiAccount { id: "p1", name: "Окремий", enabled: true, active: true, kind: "codex" })
+        s.state.presets.push(UiPreset { id: "custom", name: "Responses API", kind: "api", model: "fixture" })
+        let scene = ui.Scene.new<DeskMsg>(1032.0, 626.0)
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Light)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        assert desk_test_click(mut scene, mut s, desk_test_body(.Programs).child("programs").child(client))
+        assert s.page == .Login && s.job.cmd == ""
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        assert desk_test_click(mut scene, mut s, desk_test_body(.Login).child("choices").child("other"))
+        assert s.page == .Providers && !s.via_browser
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        let body = desk_test_body(.Providers)
+        assert desk_test_click(mut scene, mut s, body.child("filter"))
+        scene.input_with(mut s, .Commit { text: "Responses" }, desk_draw, desk_on)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        assert desk_test_click(mut scene, mut s, body.child("providers").child("custom"))
+        assert s.page == .Key && s.preset == "custom"
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        let key = desk_test_body(.Key)
+        assert desk_test_click(mut scene, mut s, key.child("fields").child("base"))
+        scene.input_with(mut s, .Commit { text: "https://example.invalid/v1" }, desk_draw, desk_on)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        assert desk_test_click(mut scene, mut s, key.child("fields").child("secret").child("masked"))
+        scene.input_with(mut s, .Commit { text: "fixture" }, desk_draw, desk_on)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        assert desk_test_click(mut scene, mut s, key.child("actions").child("save"))
+        assert s.job.cmd == "add-key" && s.job.args[4] == "custom" && s.key.is_empty()
+        let account = s.state.clone()
+        account.accounts.push(UiAccount {
+            id: "api", name: "Responses API", kind: "api", model: "fixture", active: true, enabled: true
+        })
+        account.model = "fixture"
+        s.job = DeskJob {}
+        desk_reply(mut s, "add-key", UiReply { ok: true, snapshot: move account })
+        assert s.job.cmd == "preview" && s.job.args.len() == 1 && s.job.args[0] == client
+        assert desk_active_id(s.state) == "api" && s.state.codex_profiles[0].active
+    }
+}
+
+test "desktop missing Codex sign in result never falls through to API setup" {
+    let s = Desk { state: desk_test_state() }
+    desk_update(mut s, .Setup("codex"))
+    desk_update(mut s, .CodexAccess)
+    desk_update(mut s, .Run("login"))
+    let done = desk_test_connected()
+    done.login_ok = true
+    s.job = DeskJob {}
+    desk_reply(mut s, "login", UiReply { ok: true, snapshot: move done })
+    assert s.page == .CodexProfiles && s.problem && s.job.cmd.is_empty() && !s.setup
+    let model = ""
+    for _i in 0..128u64 { std.text.push(mut model, "a") }
+    assert desk_codex_valid_model(model)
+    std.text.push(mut model, "b")
+    assert !desk_codex_valid_model(model)
+}

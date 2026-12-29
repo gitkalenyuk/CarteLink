@@ -252,14 +252,10 @@ fn desk_models(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         desk_back_button(mut v, p)
     }
     let discovery = desk_model_discoverable(s)
-    let codex = match desk_account_id(s.state, s.model_owner) {
-        .Some(i) => s.state.accounts[i].kind == "codex"
-        .None => false
-    }
-    let note = if !s.model_for.is_empty() {
+    let note = if s.page == .KeyModels {
+        "Список від сервісу. Виберіть модель для форми. Зміни ще не збережено."
+    } else if !s.model_for.is_empty() {
         "${desk_client_title(s.model_client)}  ·  ${desk_route_name(s.state, s.model_for)}"
-    } else if discovery && codex {
-        "Отримайте список моделей цього акаунта через Codex CLI або введіть назву вручну на попередньому екрані."
     } else if discovery {
         "Запитайте список у сервісу для цього акаунта або введіть назву моделі вручну на попередньому екрані."
     } else { "Доступність залежить від тарифу акаунта. Назву іншої моделі можна ввести вручну." }
@@ -387,6 +383,8 @@ fn desk_panel(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     match s.page {
         .Programs => desk_programs(s, mut v, p, m)
         .Login => desk_login(s, mut v, p, m)
+        .CodexLogin => desk_codex_login(s, mut v, p, m)
+        .CodexLaunch | .CodexLogout => desk_codex_review(s, mut v, p, m)
         .Waiting => desk_waiting(s, mut v, p, m)
         .Providers => desk_providers(s, mut v, p, m)
         .Authorization => desk_authorization(s, mut v, p, m)
@@ -405,7 +403,7 @@ fn desk_panel(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         .Revoke => desk_revoke(s, mut v, p, m)
         .RotateKey => desk_rotate_key(s, mut v, p, m)
         .KeyChanged => desk_key_changed(mut v, p, m)
-        .Models => desk_models(s, mut v, p, m)
+        .Models | .KeyModels => desk_models(s, mut v, p, m)
         .Import => desk_import_form(s, mut v, p, m)
         .ImportReview => desk_import_review(s, mut v, p, m)
         .Test | .Undo | .Delete => desk_confirm(s, mut v, p, m)

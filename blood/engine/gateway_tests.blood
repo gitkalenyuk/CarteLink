@@ -100,9 +100,9 @@ test "gateway scopes local keys on every input channel and filters both model ca
     s.grants.push(EngineGrant { id: "blue-id", key: "key-blue", model: "blue" })
     let local = "GET /v1/models HTTP/1.1\r\nHost: localhost:8317"
     let scoped = "$local\r\nAuthorization: Bearer key-red"
-    let red = gate_parse_head("$scoped\r\nSession-id: extra-master-demo\r\nThread-id: key-blue\r\nanthropic-beta: one,key-red\r\nanthropic-version: key-blue", s)
+    let red = gate_parse_head("$scoped\r\nanthropic-beta: one,key-red\r\nanthropic-version: key-blue", s)
     assert red.status == 200 && red.grant_id == "red-id"
-    assert red.session.is_empty() && red.thread.is_empty() && red.beta.is_empty() && red.version.is_empty()
+    assert red.beta.is_empty() && red.version.is_empty()
     assert gate_parse_head("$local\r\nx-api-key: key-blue", s).grant_id == "blue-id"
     assert gate_parse_head("$local\r\nx-goog-api-key: key-red", s).grant_id == "red-id"
     assert gate_parse_head("$scoped\r\nx-api-key: master-demo", s).status == 401
@@ -144,12 +144,14 @@ test "gateway validates the host, origin, authorization and length before dispat
 }
 
 test "gateway builds fresh credentials and header framing for each provider" {
-    let request = GateRequest { session: "demo-session" }
+    let headers = "POST /v1/responses HTTP/1.1\r\nHost: localhost:8317\r\nContent-Length: 2\r\nAuthorization: Bearer test-key"
+    let private = "ChatGPT-Account-Id: private-account\r\nOriginator: private-origin\r\nSession-Id: private-session\r\nThread-Id: private-thread"
+    let request = gate_parse_head("$headers\r\n$private", EngineSettings { port: 8317, key: "test-key" })
+    assert request.status == 200
     let target = GateTarget { wire: "responses" }
     let profile = EngineRoute { base: "https://example.invalid/v1", kind: "api", token: "provider" }
     let auth = gate_upstream_headers(request, target, profile)
-    assert auth.contains("Authorization: Bearer provider\r\n")
-    assert !auth.contains("demo-session")
+    assert auth == "Accept: application/json\r\nAuthorization: Bearer provider\r\n"
     profile.token = "provider\r\nX-Injected: blocked"
     assert gate_upstream_headers(request, target, profile).is_empty()
     profile.token = "provider"
@@ -177,17 +179,49 @@ test "gateway changes the envelope without rewriting user data or tool schemas" 
     assert !gate_envelope_valid(duplicate.root())
 }
 
-test "Codex normalizes streaming requests without persisting the conversation" {
-    let doc = gate_document("{\"input\":[{\"role\":\"system\",\"content\":\"Read only\"},{\"role\":\"user\",\"content\":\"Check\"}],\"max_output_tokens\":42,\"temperature\":1,\"store\":true}")?
-    let transformed = gate_document(gate_coding_request(doc.root(), "actual", false))?
+test "gateway rejects unknown and retired provider kinds before credential or payload handling" {
+    let memo = std.sync.Mutex.new(GateSignatures {})
+    defer gate_clear_signatures(move memo)
+    let doc = gate_document(r#"{"model":"alias","input":"test prompt"}"#)?
+    let target = GateTarget { wire: "responses" }
+    for kind in ["codex", "other", "", "API", "api-preview"] {
+        let route = EngineRoute { kind: kind.clone(), id: "fixture", base: "http://127.0.0.1:0", token: "private-fixture" }
+        assert !gate_provider_kind(kind)
+        assert gate_wire(kind, "responses").is_empty()
+        assert gate_wire(kind, "chat").is_empty()
+        assert gate_wire(kind, "embeddings").is_empty()
+        assert gate_upstream_headers(GateRequest {}, target, route).is_empty()
+        assert gate_payload(doc.root(), target, route, "responses", memo).is_empty()
+        let identity = Identity { kind: kind.clone(), token: "private-fixture" }
+        let models = Vec.new<str>()
+        assert !gate_model_page(mut models, r#"{"data":[{"id":"private-model"}]}"#, identity).ok
+        assert models.is_empty()
+        provide { GatewayWin } {
+            let discovery = gateway_models(identity)
+            assert discovery.models.is_empty() && !discovery.error.is_empty()
+            assert !discovery.error.contains("private-fixture")
+        }
+    }
+}
+
+test "API Responses preserves client options without subscription-specific rewriting" {
+    let memo = std.sync.Mutex.new(GateSignatures {})
+    defer gate_clear_signatures(move memo)
+    let doc = gate_document(r#"{"input":[{"role":"system","content":"Read only"},{"role":"user","content":"Check"}],"max_output_tokens":42,"temperature":1,"stream":false,"store":true,"client_metadata":{"private":"fixture"}}"#)?
+    let target = GateTarget { wire: "responses" }
+    let route = EngineRoute { kind: "api", model: "actual" }
+    let payload = gate_payload(doc.root(), target, route, gate_wire(route.kind, target.wire), memo)
+    let transformed = gate_document(payload)?
     let output = transformed.root()
-    assert gate_bool(output, "stream")
-    assert gate_value(output, "store") == "false"
-    assert gate_text(output, "instructions") == "Read only"
-    assert gate_value(output, "input") == "[{\"role\":\"user\",\"content\":\"Check\"}]"
-    assert output.get("max_output_tokens") is .None && output.get("temperature") is .None
-    let compact = gate_document(gate_coding_request(doc.root(), "actual", true))?
-    assert compact.root().get("stream") is .None
+    assert gate_text(output, "model") == "actual"
+    assert gate_value(output, "input") == gate_value(doc.root(), "input")
+    assert gate_value(output, "stream") == "false" && gate_bool(output, "store")
+    assert gate_number(output, "max_output_tokens") == 42 && gate_number(output, "temperature") == 1
+    assert output.get("client_metadata") is .None
+    assert gate_wire("compat", "responses") == "chat"
+    assert gate_wire("api", "chat") == "chat"
+    assert gate_wire("anthropic", "responses") == "anthropic"
+    assert gate_wire("gemini", "responses") == "gemini"
 }
 
 test "gateway handles native compact, token count and embedding responses explicitly" {

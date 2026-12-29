@@ -1,9 +1,5 @@
 namespace cartelink
 
-priv fn client_codex(source: str, base: str, key: str) -> str fails { toml.EditError, toml.Error, std.Malformed } {
-    client_codex_edit(source, base, key, false)?
-}
-
 priv fn client_codex_edit(source: str, base: str, key: str, refresh: bool) -> str fails { toml.EditError, toml.Error, std.Malformed } {
     let v1 = "$base/v1"
     // Refresh a known current table in place so inline comments and custom
@@ -15,27 +11,30 @@ priv fn client_codex_edit(source: str, base: str, key: str, refresh: bool) -> st
             .Set { path: "model_providers.cartelink.base_url", raw_value: v1.clone(), as_string: true },
             .Set { path: "model_providers.cartelink.experimental_bearer_token", raw_value: key.clone(), as_string: true }
         ])?
-    } else { toml.edit(source, [
-        .Set { path: "model", raw_value: "cartelink-main", as_string: true },
-        .Set { path: "model_provider", raw_value: "cartelink", as_string: true },
-        .Del { path: "model_providers.cartelink", if_exists: true },
-        .Set { path: "model_providers.cartelink.name", raw_value: "CarteLink", as_string: true },
-        .Set { path: "model_providers.cartelink.base_url", raw_value: v1.clone(), as_string: true },
-        .Set { path: "model_providers.cartelink.wire_api", raw_value: "responses", as_string: true },
-        .Set { path: "model_providers.cartelink.supports_websockets", raw_value: "false", as_string: false },
-        // Keep retry decisions in the gateway so a partial response does
-        // not trigger a replay of the entire request in Codex.
-        .Set { path: "model_providers.cartelink.request_max_retries", raw_value: "0", as_string: false },
-        .Set { path: "model_providers.cartelink.stream_max_retries", raw_value: "0", as_string: false },
-        .Set { path: "model_providers.cartelink.experimental_bearer_token", raw_value: key.clone(), as_string: true }
-    ])? }
+    } else {
+        toml.edit(source, [
+            .Set { path: "model", raw_value: "cartelink-main", as_string: true },
+            .Set { path: "model_provider", raw_value: "cartelink", as_string: true },
+            .Del { path: "model_providers.cartelink", if_exists: true },
+            .Set { path: "model_providers.cartelink.name", raw_value: "CarteLink", as_string: true },
+            .Set { path: "model_providers.cartelink.base_url", raw_value: v1.clone(), as_string: true },
+            .Set { path: "model_providers.cartelink.wire_api", raw_value: "responses", as_string: true },
+            .Set { path: "model_providers.cartelink.supports_websockets", raw_value: "false", as_string: false },
+            // Keep retry decisions in the gateway so a partial response does
+            // not trigger a replay of the entire request in Codex.
+            .Set { path: "model_providers.cartelink.request_max_retries", raw_value: "0", as_string: false },
+            .Set { path: "model_providers.cartelink.stream_max_retries", raw_value: "0", as_string: false },
+            .Set { path: "model_providers.cartelink.experimental_bearer_token", raw_value: key.clone(), as_string: true }
+        ])?
+    }
     let root = toml.parse(edited)?
     let .Some(providers) = root.get_table("model_providers") else { fail std.Malformed { at: 0 } }
     let .Some(provider) = providers.get_table("cartelink") else { fail std.Malformed { at: 0 } }
     if root.get_str("model").unwrap_or("") != "cartelink-main"
         || root.get_str("model_provider").unwrap_or("") != "cartelink"
         || provider.get_str("base_url").unwrap_or("") != v1
-        || provider.get_str("experimental_bearer_token").unwrap_or("") != key {
+        || provider.get_str("experimental_bearer_token").unwrap_or("") != key
+        || !client_codex_owned(provider) {
         fail std.Malformed { at: 0 }
     }
     edited
@@ -91,7 +90,7 @@ priv fn client_utf8(source: str) -> str {
 
 priv fn client_merge(id: str, source: str, base: str, key: str) -> str {
     let text = client_utf8(source)
-    if id == "codex" { return client_codex_checked(text, base, key) ?? "" }
+    if id == "codex" { return client_codex(text, base, key) ?? "" }
     if id == "opencode" { return client_opencode(text, base, key) ?? "" }
     if id == "claude" { return client_claude(text, base, key) ?? "" }
     if id == "gemini" { return client_gemini_env(text, base, key) ?? "" }

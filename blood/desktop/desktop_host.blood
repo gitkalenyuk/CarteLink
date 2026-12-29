@@ -40,7 +40,7 @@ priv fn desk_scroller(s: Desk) -> ui.Id {
     if desk_settings_page(s.page) { return app.child("settings").child("settings-${s.page}") }
     let outer = app.child("split").child("flow-${s.page}")
     if s.page == .Providers && !s.via_browser { return outer.child("content").child("providers") }
-    if s.page == .Models { return outer.child("content").child("choices") }
+    if s.page == .Models || s.page == .KeyModels { return outer.child("content").child("choices") }
     outer
 }
 

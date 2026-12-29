@@ -16,7 +16,7 @@ priv struct Identity {
     grant_key: str = ""
     private_only: bool = false
     account_id: str = ""
-    managed_auth: str = ""
+    managed_auth: str = "" // Read-only compatibility with pre-release imports.
     oauth_kind: str = ""
     oauth_client: str = ""
     oauth_project: str = ""
@@ -49,6 +49,7 @@ priv struct PendingLogin {
     started: u64 = 0
 
     ok: bool = false
+    profile_id: str = ""
     note: str = ""
 }
 
@@ -62,6 +63,7 @@ priv struct Profile {
     selected: str = ""
     cursor: str = ""
     accounts: Vec<Identity> = Vec.new<Identity>()
+    codex_profiles: Vec<CodexSpace> = Vec.new<CodexSpace>()
     active: bool = false
     generation: str = ""
     starting: u64 = 0
@@ -159,6 +161,7 @@ priv fn read_profile_at(root: str, create: bool) -> ProfileRead needs { Platform
     if p.schema != 1 || !p.key.starts_with("cl-") || p.key.len() != 67 || p.port == 0 {
         return ProfileRead { error: "Ця версія CarteLink не підтримує ваш профіль." }
     }
+    codex_upgrade(mut p)
     ProfileRead { config: p }
 }
 

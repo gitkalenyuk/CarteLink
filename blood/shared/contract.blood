@@ -34,7 +34,6 @@ pub struct EngineRoute {
     pub base: str = ""
     pub model: str = ""
     pub token: str = ""
-    pub account_id: str = ""
     pub oauth_project: str = ""
     pub retry_after: u64 = 0
     pub limited: bool = false
@@ -117,6 +116,9 @@ pub struct UiState {
     pub model: str = ""
     pub models: Vec<str> = Vec.new<str>()
     pub accounts: Vec<UiAccount> = Vec.new<UiAccount>()
+    // Official Codex sessions, kept entirely separate from all API routing.
+    pub codex_profiles: Vec<UiAccount> = Vec.new<UiAccount>()
+    pub codex_profile_id: str = ""
     pub clients: Vec<ClientInfo> = Vec.new<ClientInfo>()
     pub presets: Vec<UiPreset> = Vec.new<UiPreset>()
     pub theme: str = "system"
@@ -141,5 +143,6 @@ pub struct UiReply {
     pub message: str = ""
     pub detail: str = ""
     pub revision: str = ""
+    pub model_options: Vec<str> = Vec.new<str>()
     pub snapshot: UiState = UiState {}
 }
