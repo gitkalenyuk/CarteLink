@@ -1,0 +1,89 @@
+namespace cartelink
+
+test "client macOS path checks reject relative traversal before normalization" {
+    for bad in ["", "cli", "bin/cli", "~/bin", "//network/dir", "/Users/a/../b", "/Users/./a",
+                "/Users/a/..", "/a/.", "/tmp/name\nother", "C:\\Users\\client"] {
+        assert !client_posix_path(bad)
+    }
+    for path in ["/Users/Ірина Шевчук", "/private/var/folders/123/Тест 🚀", "/opt/homebrew/bin/"] {
+        assert client_posix_path(path)
+    }
+    assert client_macos_executable(493u16)
+    assert client_macos_executable(448u16)
+    assert !client_macos_executable(0u16)
+    assert !client_macos_executable(420u16)
+    assert !client_macos_executable(511u16)
+}
+
+test "client macOS installation search includes Homebrew, official installers and npm shims without PATH" {
+    provide { std.sys.Env.Test } {
+        let home = "/Users/Ірина й Сергій"
+        std.sys.Env.Test.set("PATH", ":relative:.:/usr/bin:/bad/../bin:/bin:/usr/bin/")
+        std.sys.Env.Test.set("CODEX_INSTALL_DIR", "/tools/CLI Code")
+        std.sys.Env.Test.set("QWEN_INSTALL_BIN_DIR", "/tools/qwen")
+        std.sys.Env.Test.set("QWEN_INSTALL_ROOT", "/tools/standalone")
+        std.sys.Env.Test.set("npm_config_prefix", "/tools/npm")
+        std.sys.Env.Test.set("PNPM_HOME", "/tools/pnpm")
+        std.sys.Env.Test.set("BUN_INSTALL", "/tools/bun")
+        std.sys.Env.Test.set("NVM_BIN", "/tools/nvm")
+        std.sys.Env.Test.set("VOLTA_HOME", "relative")
+        let codex = client_macos_bins("codex", home)
+        assert codex[0] == "/usr/bin" && codex[1] == "/bin" && codex[2] == "/tools/CLI Code"
+        for folder in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin",
+                       "$home/.local/bin", "$home/Library/pnpm", "$home/.volta/bin"] {
+            assert codex.contains(folder)
+        }
+        assert !codex.contains("relative/bin") && !codex.contains("/tools/CLI Code/bin")
+        assert !codex.contains("/tools/qwen")
+        let qwen = client_macos_bins("qwen", home)
+        for folder in ["/tools/qwen", "/tools/npm/bin", "/tools/pnpm", "/tools/pnpm/bin", "/tools/bun/bin", "/tools/nvm"] {
+            assert qwen.contains(folder)
+        }
+        assert !qwen.contains("/tools/standalone/bin")
+        std.sys.Env.Test.set("QWEN_INSTALL_BIN_DIR", "")
+        assert client_macos_bins("qwen", home).contains("/tools/standalone/bin")
+        assert !qwen.contains("/tools/CLI Code")
+        std.sys.Env.Test.set("PATH", "")
+        let open = client_macos_bins("opencode", home)
+        assert open[0] == "$home/.opencode/bin" && open.contains("$home/.local/bin")
+    }
+}
+
+test "client QWEN_HOME selects its settings directory directly and binds confirmation" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let first = client_join(home, "Перший")
+        let second = client_join(home, "Другий")
+        let base = "http://127.0.0.1:8317"
+        std.sys.Env.Test.set("QWEN_HOME", first)
+        assert client_path("qwen", home)? == client_join(first, "settings.json")
+        let preview = client_action("preview", "qwen", home, base, "test-key", "")
+        assert preview.ok
+        std.sys.Env.Test.set("QWEN_HOME", second)
+        let stale = client_action("apply", "qwen", home, base, "test-key", preview.revision)
+        assert !stale.ok && !std.sys.Fs.exists(first)? && !std.sys.Fs.exists(second)?
+        std.sys.Env.Test.set("QWEN_HOME", "relative")
+        assert !client_action("preview", "qwen", home, base, "test-key", "").ok
+        std.sys.Env.Test.set("CARTELINK_CLIENT_HOME", home)
+        assert client_path("qwen", home)? == client_join(client_join(home, ".qwen"), "settings.json")
+    }
+}
+
+test "client imports reject symlinked parent folders in v3 and Vertex profiles" {
+    provide { std.sys.MemFs } {
+        let home = client_test_home()
+        let source = client_join(home, "Файли")
+        let alias = client_join(home, "Посилання")
+        let real = client_join(source, "config.json")
+        let linked = client_join(alias, "config.json")
+        std.sys.Fs.make_dir_all(source)?
+        std.sys.Fs.write_atomic(real, "{}")?
+        std.sys.Fs.symlink(source, alias)?
+        assert migration_file(real) == "{}" && vertex_read_json(real) == "{}"
+        assert migration_file(linked).is_empty() && vertex_read_json(linked).is_empty()
+        for folder in [".local/share/opencode", "Library/Application Support/opencode"] {
+            let file = client_join(client_join(home, folder), "data.json")
+            assert !migration_path_ok(file) && !vertex_path_ok(file)
+        }
+    }
+}

@@ -222,6 +222,7 @@ priv fn client_open_review(ctx: ClientContext, path: str, source: str) -> Client
             let saved = client_read_file(file, CLIENT_MAX_CONFIG, false) ?? return ClientOpenReview {
                 issue: "OpenCode також читає $label. Перевірте доступ, розмір і формат UTF-8 цього файлу."
             }
+            if saved.exists && client_macos_alias(path, file) { continue }
             state.push(client_hash(file))
             state.push(client_stamp(saved))
             if !saved.exists { continue }

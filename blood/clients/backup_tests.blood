@@ -1,7 +1,7 @@
 namespace cartelink
 
 priv fn client_assert_sealed(text: str, original: str, token: str) needs { Platform } fails { ClientProblem, std.json.Bad } {
-    assert text.starts_with(CLIENT_VAULT_HEADER)
+    assert text.starts_with(client_vault_header())
     assert !text.contains("original")
     assert !text.contains(original)
     assert !text.contains(token)
@@ -101,11 +101,13 @@ test "client backup rejects missing, tampered, misplaced and unsealed copies and
         legacy.checksum = client_hash(std.json.encode(legacy))
         let older = std.json.encode(legacy)
         let wrong_version = client_backup_bytes(legacy)?
-        let altered = std.enc.base64_decode_vec(pending[CLIENT_VAULT_HEADER.len()..pending.len()], .Standard)?
+        let header = client_vault_header()
+        let altered = std.enc.base64_decode_vec(pending[header.len()..pending.len()], .Standard)?
         altered[altered.len() - 1] = altered[altered.len() - 1] ^ 1
         let body = std.enc.base64_str(altered.view_of(), .Standard)
-        let tampered = "$CLIENT_VAULT_HEADER$body"
-        for bad in ["", CLIENT_VAULT_HEADER, "$CLIENT_VAULT_HEADER!", plain, older, tampered, misplaced.text, wrong_version.text] {
+        let tampered = "$header$body"
+        let foreign = if std.os.macos() { "CarteLink Windows DPAPI v1\n" } else { "CarteLink macOS Vault v1\n" }
+        for bad in ["", header, "$header!", "$foreign$body", plain, older, tampered, misplaced.text, wrong_version.text] {
             std.sys.Fs.write_atomic(backup, bad)?
             for action in ["preview", "apply", "commit", "rollback", "undo"] {
                 let rejected = client_action(action, "codex", home, base, "key", active.revision)

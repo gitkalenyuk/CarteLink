@@ -1,0 +1,117 @@
+namespace cartelink
+
+// Keep explicit settings paths literal. In particular, normalizing a/../b
+// before lstat would let a symlink change which file the client itself sees.
+priv fn client_posix_path(path: str) -> bool {
+    if !path.starts_with("/") || path.starts_with("//") || !app_plain(path, true, false) { return false }
+    for piece in path.split("/") {
+        if piece == "." || piece == ".." { return false }
+    }
+    true
+}
+
+priv fn client_macos_add_bin(mut bins: Vec<str>, prefix: str, subdir: str) {
+    if !client_posix_path(prefix) { return }
+    let folder = if subdir.is_empty() { prefix.clone() } else { std.path.join_in(.Posix, prefix, subdir) }
+    let clean = std.path.normalize_in(.Posix, folder)
+    if clean != "/" && !bins.contains(clean) { bins.push(move clean) }
+}
+
+// Finder does not source shell profiles. Keep PATH first and check the
+// documented standalone installers, Homebrew (Apple Silicon and Intel),
+// MacPorts and package manager shims without evaluating any shell scripts.
+priv fn client_macos_default_bins(id: str, home: str, path: str, install: str) -> Vec<str> {
+    let bins = Vec.new<str>()
+    for folder in std.path.split_paths_in(.Posix, path) {
+        client_macos_add_bin(mut bins, folder, "")
+    }
+    client_macos_add_bin(mut bins, install, "")
+    if id == "opencode" { client_macos_add_bin(mut bins, home, ".opencode/bin") }
+    client_macos_add_bin(mut bins, home, ".local/bin")
+    for folder in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+        client_macos_add_bin(mut bins, folder, "")
+    }
+    for folder in [".npm-global/bin", ".bun/bin", ".volta/bin", "Library/pnpm", "Library/pnpm/bin"] {
+        client_macos_add_bin(mut bins, home, folder)
+    }
+    bins
+}
+
+priv fn client_macos_bins(id: str, home: str) -> Vec<str> needs { std.sys.Env } {
+    let path = std.sys.Env.var_non_empty("PATH").unwrap_or("")
+    let install = ""
+    if id == "codex" {
+        install = std.sys.Env.var_non_empty("CODEX_INSTALL_DIR").unwrap_or("")
+    } else if id == "qwen" {
+        install = std.sys.Env.var_non_empty("QWEN_INSTALL_BIN_DIR").unwrap_or("")
+        let root = std.sys.Env.var_non_empty("QWEN_INSTALL_ROOT").unwrap_or("")
+        if install.is_empty() && client_posix_path(root) { install = std.path.join_in(.Posix, root, "bin") }
+    }
+    let bins = client_macos_default_bins(id, home, path, install)
+    if id == "codex" { return bins }
+    for name in ["NPM_CONFIG_PREFIX", "npm_config_prefix", "BUN_INSTALL", "VOLTA_HOME"] {
+        client_macos_add_bin(mut bins, std.sys.Env.var_non_empty(name).unwrap_or(""), "bin")
+    }
+    client_macos_add_bin(mut bins, std.sys.Env.var_non_empty("NVM_BIN").unwrap_or(""), "")
+    let pnpm = std.sys.Env.var_non_empty("PNPM_HOME").unwrap_or("")
+    client_macos_add_bin(mut bins, pnpm, "")
+    client_macos_add_bin(mut bins, pnpm, "bin")
+    bins
+}
+
+// A Homebrew command or an npm launcher is normally a symlink. Follow it
+// only for command metadata. Client configuration and imports use lstat.
+priv fn client_macos_executable(mode: u16) -> bool {
+    // At least one execute bit, no write permission for everyone.
+    (mode & 73u16) != 0 && (mode & 2u16) == 0
+}
+
+priv fn client_macos_command(path: str) -> bool needs { std.sys.Fs } {
+    if !client_posix_path(path) { return false }
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return false
+    info.kind is .File && info.len > 0 && client_macos_executable(info.mode)
+}
+
+priv fn client_macos_resolve(id: str, folders: Vec<str>) -> str needs { std.sys.Fs } {
+    for folder in folders {
+        let candidate = std.path.join_in(.Posix, folder, id)
+        if client_macos_command(candidate) { return candidate }
+    }
+    // Early V2 installations offered a second name next to OpenCode 1.
+    if id == "opencode" {
+        for folder in folders {
+            let candidate = std.path.join_in(.Posix, folder, "opencode2")
+            if client_macos_command(candidate) { return candidate }
+        }
+    }
+    ""
+}
+
+priv fn client_macos_codex_with(home: str, path: str, install: str) -> str needs { std.sys.Fs } {
+    client_macos_resolve("codex", client_macos_default_bins("codex", home, path, install))
+}
+
+priv fn client_macos_codex(home: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var_non_empty("CARTELINK_CODEX_EXE") is .Some(explicit) {
+        if client_macos_command(explicit) { return explicit.clone() }
+        return ""
+    }
+    client_macos_codex_with(home, std.sys.Env.var_non_empty("PATH").unwrap_or(""),
+        std.sys.Env.var_non_empty("CODEX_INSTALL_DIR").unwrap_or(""))
+}
+
+priv fn client_macos_binary(id: str, home: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if !client_known(id) { return "" }
+    if id == "codex" { return client_macos_codex(home) }
+    client_macos_resolve(id, client_macos_bins(id, home))
+}
+
+// APFS can be case-sensitive or case-insensitive. Only skip an OpenCode
+// layer when the actual two entries are the same non-linked regular file.
+priv fn client_macos_alias(path: str, file: str) -> bool needs { std.sys.Fs } {
+    if !std.os.macos() { return false }
+    let a = std.sys.Fs.lstat(path) ?? return false
+    let b = std.sys.Fs.lstat(file) ?? return false
+    a.kind is .File && b.kind is .File && a.nlink == 1 && b.nlink == 1 &&
+        (a.inode != 0 || a.inode_hi != 0) && a.dev == b.dev && a.inode == b.inode && a.inode_hi == b.inode_hi
+}

@@ -29,6 +29,9 @@ priv fn client_known(id: str) -> bool {
 
 priv fn client_detected(id: str, home: str) -> bool needs { std.sys.Fs, std.sys.Env } {
     if !client_known(id) { return false }
+    if std.os.macos() {
+        return !client_macos_binary(id, home).is_empty()
+    }
     if std.path.host_flavor() is .Windows && (id == "codex" || id == "opencode") {
         return client_windows_detected(id, home)
     }
@@ -56,6 +59,7 @@ priv struct ClientContext {
     xdg_config_home: str = ""
     claude_config_dir: str = ""
     gemini_cli_home: str = ""
+    qwen_home: str = ""
 }
 
 // Single-client adapters can avoid looking up unrelated executables or
@@ -84,6 +88,11 @@ priv fn client_paths(home: str, only: str) -> ClientContext needs { std.sys.Env 
     }
     if only.is_empty() || only == "gemini" {
         ctx.gemini_cli_home = std.sys.Env.var_non_empty("GEMINI_CLI_HOME").unwrap_or("")
+    }
+    if only.is_empty() || only == "qwen" {
+        // QWEN_HOME is the directory containing settings.json itself.
+        // GEMINI_CLI_HOME, in contrast, is the parent of .gemini.
+        ctx.qwen_home = std.sys.Env.var_non_empty("QWEN_HOME").unwrap_or("")
     }
     ctx
 }
@@ -147,7 +156,7 @@ priv fn client_path_for(id: str, ctx: ClientContext) -> str needs { std.sys.Fs }
     } else if id == "gemini" {
         path = client_join(client_join(client_directory(ctx.gemini_cli_home, home, ""), ".gemini"), ".env")
     } else {
-        path = client_join(client_join(home, ".qwen"), "settings.json")
+        path = client_join(client_directory(ctx.qwen_home, home, ".qwen"), "settings.json")
     }
     if !client_absolute(path) { fail client_location_error() }
     std.path.normalize_in(flavor, path)
@@ -223,11 +232,13 @@ priv fn client_replace(path: str, old: ClientFile, next: ClientFile, limit: u64,
     if next.exists && !old.exists {
         let parent = std.path.parent_in(std.path.host_flavor(), path) ?? ""
         if parent.is_empty() { fail ClientProblem { message: "Не вдалося визначити папку налаштувань." } }
-        std.sys.Fs.make_dir_all(parent)?
+        client_create_parent(parent)?
     }
     let bound = client_parent_key(path)?
     if !bound.starts_with(parent_key) { fail client_changed() }
-    if client_same(old, next) {
+    // Reconnecting can tighten a mode changed externally even when the
+    // address, local key and file bytes have all stayed the same.
+    if client_same(old, next) && (!next.exists || client_file_private(path)?) {
         if !client_same(client_read(path, limit)?, old) { fail client_changed() }
         return
     }
@@ -250,6 +261,7 @@ priv fn client_replace(path: str, old: ClientFile, next: ClientFile, limit: u64,
             fail client_changed()
         }
         std.sys.AtomicFile.commit(move stage)?
+        if !client_file_private(path)? { fail client_permissions_error() }
     } else {
         if client_parent_key(path)? != bound || !client_same(client_read(path, limit)?, old) { fail client_changed() }
         std.sys.Fs.remove(path)?

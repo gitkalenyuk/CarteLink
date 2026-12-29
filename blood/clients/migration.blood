@@ -29,8 +29,7 @@ priv struct MigrationPlan {
 }
 
 priv fn client_import_path(path: str, selected_service: bool) -> bool {
-    if path.is_empty() || path.len() > 4096 || !app_plain(path, true, false)
-        || !std.path.is_abs_in(std.path.host_flavor(), path) { return false }
+    if path.is_empty() || path.len() > 4096 || !client_absolute(path) { return false }
     let lower = std.text.replace(std.text.ascii_lower_str(path), "\\", "/")
     if lower.starts_with("//") || lower.contains("/../") || lower.contains("/./") { return false }
     if std.path.host_flavor() is .Windows {
@@ -43,7 +42,8 @@ priv fn client_import_path(path: str, selected_service: bool) -> bool {
         if lower.byte(i) == 58 && i != 1 { return false }
     }
     for name in ["/auths/", "/.codex/", "/.claude/", "/.gemini/", "/.qwen/",
-        "/.config/opencode/", "/auth.json", "/tokens.json", "/.config/gcloud/",
+        "/.config/opencode/", "/.local/share/opencode/", "/library/application support/opencode/",
+        "/auth.json", "/tokens.json", "/.config/gcloud/",
         "/appdata/roaming/gcloud/", "/application_default_credentials.json"] {
         if lower.contains(name) { return false }
     }
@@ -54,14 +54,26 @@ priv fn client_import_path(path: str, selected_service: bool) -> bool {
 
 priv fn migration_path_ok(path: str) -> bool { client_import_path(path, false) }
 
-priv fn migration_file(path: str) -> str needs { std.sys.Fs } {
-    if !migration_path_ok(path) { return "" }
+// A nofollow read protects the last component only. Check ancestors before
+// opening a selected JSON/YAML file and again before trusting the result.
+priv fn client_import_read(path: str, limit: u64) -> str needs { std.sys.Fs } {
+    let parents = client_parent_key(path) ?? return ""
     let stat = std.sys.Fs.lstat(path) ?? return ""
-    if !(stat.kind is .File) || stat.nlink > 1 || stat.len == 0 || stat.len > 8388608 { return "" }
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 8388608) ?? return ""
+    if !(stat.kind is .File) || stat.nlink > 1 || stat.len == 0 || stat.len > limit { return "" }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) ?? return ""
+    let after = client_parent_key(path) ?? return ""
+    if after != parents { return "" }
+    let current = std.sys.Fs.lstat(path) ?? return ""
+    if !(current.kind is .File) || current.nlink > 1 || current.len != stat.len ||
+        current.dev != stat.dev || current.inode != stat.inode || current.inode_hi != stat.inode_hi { return "" }
     let text = bytes.to_str() ?? return ""
     if text.len() != stat.len { return "" }
     text
+}
+
+priv fn migration_file(path: str) -> str needs { std.sys.Fs } {
+    if !migration_path_ok(path) { return "" }
+    client_import_read(path, 8388608)
 }
 
 priv fn migration_forbid(mut src: MigrationSource, value: str) {

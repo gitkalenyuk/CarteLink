@@ -15,7 +15,9 @@ test "client context snapshots discovered names and only the applicable explicit
         std.sys.Env.Test.set("CLAUDE_CONFIG_DIR", custom)
         std.sys.Env.Test.set("GEMINI_CLI_HOME", custom)
         let ctx = client_context(home)
-        assert ctx.home == home && ctx.found.contains("qwen") && !ctx.found.contains("codex")
+        // MemFs lacks execute bits. macOS only discovers real executables,
+        // which are tested by test/macos-clients.mjs on a physical volume.
+        assert ctx.home == home && ctx.found.contains("qwen") == !std.os.macos() && !ctx.found.contains("codex")
         assert ctx.opencode_config == opencode && ctx.xdg_config_home.is_empty()
         assert client_path_for("codex", ctx)? == client_join(custom, "config.toml")
         assert client_path_for("opencode", ctx)? == opencode
@@ -30,7 +32,7 @@ test "client context snapshots discovered names and only the applicable explicit
         std.sys.Env.Test.set("OPENCODE_CONFIG", "")
         assert client_path_for("codex", ctx)? == client_join(custom, "config.toml")
         assert client_path_for("opencode", ctx)? == opencode
-        assert client_scoped_for("qwen", ctx, "http://127.0.0.1:8317", Profile {}).found
+        assert client_scoped_for("qwen", ctx, "http://127.0.0.1:8317", Profile {}).found == !std.os.macos()
         let changed = client_context(home)
         assert !changed.found.contains("qwen") && changed.xdg_config_home == "ignored/relative"
         assert !client_scoped_for("codex", changed, "http://127.0.0.1:8317", Profile {}).error.is_empty()
@@ -46,12 +48,12 @@ test "client context ignores ambient overrides under CARTELINK_CLIENT_HOME" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         let home = client_test_home()
         std.sys.Env.Test.set("CARTELINK_CLIENT_HOME", home)
-        for name in ["CODEX_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME"] {
+        for name in ["CODEX_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "QWEN_HOME"] {
             std.sys.Env.Test.set(name, "ignored")
         }
         let ctx = client_context(home)
         assert ctx.codex_home.is_empty() && ctx.xdg_config_home.is_empty() && ctx.opencode_config.is_empty()
-        assert ctx.claude_config_dir.is_empty() && ctx.gemini_cli_home.is_empty()
+        assert ctx.claude_config_dir.is_empty() && ctx.gemini_cli_home.is_empty() && ctx.qwen_home.is_empty()
         let bare = ClientContext { home: home.clone() }
         for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
             assert client_path_for(id, ctx)? == client_path_for(id, bare)?

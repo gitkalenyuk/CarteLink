@@ -16,7 +16,7 @@ test "Codex Windows installer folders honor CODEX_INSTALL_DIR as the bin itself"
 }
 
 test "Codex discovery finds both standalone Windows installers without PATH or a client profile" {
-    assert std.path.host_flavor() is .Windows
+    if !(std.path.host_flavor() is .Windows) { return }
     provide { std.sys.MemFs, std.sys.Env.Test } {
         let home = client_test_home()
         let tools = client_join(home, "CLI Tools")
@@ -46,7 +46,7 @@ test "Codex discovery finds both standalone Windows installers without PATH or a
 }
 
 test "client detection recognizes npm, Bun and pnpm shims with stale Windows PATH" {
-    assert std.path.host_flavor() is .Windows
+    if !(std.path.host_flavor() is .Windows) { return }
     provide { std.sys.MemFs, std.sys.Env.Test } {
         let home = client_test_home()
         let roaming = client_join(home, "Roaming")

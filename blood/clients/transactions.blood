@@ -1,11 +1,15 @@
 namespace cartelink
 
 priv const CLIENT_MAX_CONFIG: u64 = 2097152
-// DPAPI is scoped to the current Windows user. The public magic identifies
-// the on-disk encoding; the protected version separates journals from other
-// DPAPI blobs. The local gateway key can rotate independently of Undo.
-priv const CLIENT_VAULT_HEADER: str = "CarteLink Windows DPAPI v1\n"
-priv const CLIENT_VAULT_VERSION: str = "CarteLink/ClientBackup/DPAPI/1"
+// Never try a different platform's vault or accept a plaintext journal.
+// The protected version separates backups from other sealed documents.
+// Retain the Windows magic byte for byte to preserve existing Undo.
+priv fn client_vault_header() -> str {
+    if std.os.macos() { "CarteLink macOS Vault v1\n" } else { "CarteLink Windows DPAPI v1\n" }
+}
+priv fn client_vault_version() -> str {
+    if std.os.macos() { "CarteLink/ClientBackup/macOS/1" } else { "CarteLink/ClientBackup/DPAPI/1" }
+}
 priv const CLIENT_MAX_BACKUP: u64 = 22369651 // magic + Base64 of 16 MiB
 
 // One sibling journal per target. The original survives reconnects. A second
@@ -13,7 +17,7 @@ priv const CLIENT_MAX_BACKUP: u64 = 22369651 // magic + Base64 of 16 MiB
 // restore the immediately previous connection instead of the original file.
 @derive(std.Json)
 priv struct ClientJournal {
-    version: str = CLIENT_VAULT_VERSION
+    version: str = ""
     id: str = ""
     path: str = ""
     original: ClientFile = ClientFile {}
@@ -46,29 +50,37 @@ priv fn client_backup_bytes(value: ClientJournal) -> ClientFile needs { Platform
     journal.checksum = ""
     journal.checksum = client_hash(std.json.encode(journal))
     let sealed = platform_vault(std.json.encode(journal), true)
-    if sealed.is_empty() {
+    if sealed.is_empty() || sealed.len() > 16777216 {
+        if std.os.macos() {
+            fail ClientProblem { message: "Не вдалося захистити резервну копію. Перевірте доступ до сховища macOS і розмір файлу." }
+        }
         fail ClientProblem { message: "Windows не вдалося захистити резервну копію. Перевірте профіль Windows і розмір файлу." }
     }
+    let header = client_vault_header()
     let body = std.enc.base64_str(sealed.view_of(), .Standard)
-    ClientFile { exists: true, text: "$CLIENT_VAULT_HEADER$body" }
+    ClientFile { exists: true, text: "$header$body" }
 }
 
 priv fn client_unseal(text: str) -> ClientJournal needs { Platform } fails { ClientProblem, std.json.Bad } {
     // V3 used a different filename. Never treat a previous development
     // build's plain JSON as trusted input, even if its checksum matches.
-    if !text.starts_with(CLIENT_VAULT_HEADER) {
+    let header = client_vault_header()
+    if !text.starts_with(header) {
         if text.trim().starts_with("{") {
             fail ClientProblem { message: "Незашифрована копія ранньої збірки. Автоматичне відновлення вимкнено. Файли не змінено." }
         }
         fail ClientProblem { message: "Невідомий формат резервної копії. Файли не змінено." }
     }
-    let body = text[CLIENT_VAULT_HEADER.len()..text.len()]
+    let body = text[header.len()..text.len()]
     let sealed = std.enc.base64_decode_vec_with(body, .Standard, .Strict) ?? Vec.new<u8>()
     if sealed.is_empty() || sealed.len() > 16777216 || std.enc.base64_str(sealed.view_of(), .Standard) != body {
         fail ClientProblem { message: "Резервну копію пошкоджено. Файли не змінено." }
     }
     let plain = platform_vault(sealed.view_of(), false)
     if plain.is_empty() {
+        if std.os.macos() {
+            fail ClientProblem { message: "Перевірте копію й доступ до сховища macOS у профілі, в якому її створено. Файли не змінено." }
+        }
         fail ClientProblem { message: "Перевірте копію й увійдіть у профіль Windows, у якому її створено. Файли не змінено." }
     }
     defer plain.zeroize()
@@ -89,12 +101,13 @@ priv fn client_load(path: str, id: str) -> ClientSession
     }
     let backup = "$path.cartelink.v2.bak"
     let saved = client_read(backup, CLIENT_MAX_BACKUP)?
-    let journal = ClientJournal { path: path.clone(), id: id.clone(), original: file.clone(), original_extra: extra.clone() }
+    let journal = ClientJournal { version: client_vault_version(), path: path.clone(), id: id.clone(),
+        original: file.clone(), original_extra: extra.clone() }
     if saved.exists {
         journal = client_unseal(saved.text)?
         let expected = journal.checksum.clone()
         journal.checksum = ""
-        if journal.version != CLIENT_VAULT_VERSION || journal.path != path || journal.id != id
+        if journal.version != client_vault_version() || journal.path != path || journal.id != id
             || expected.is_empty() || client_hash(std.json.encode(journal)) != expected {
             fail ClientProblem { message: "Резервну копію змінено. Щоб не втратити ваші дані, ми залишили обидва файли без змін." }
         }
@@ -191,7 +204,10 @@ priv fn client_scoped_for(id: str, ctx: ClientContext, base: str, p: Profile) ->
         path = client_path_for(id, ctx)?
         let session = client_load(path, id)?
         let current = client_binding(session, base, p)
-        if client_shadowed_for(id, path, ctx)? {
+        if current.connected && !client_session_private(session)? {
+            current.connected = false
+            current.error = client_permissions_error().message
+        } else if client_shadowed_for(id, path, ctx)? {
             current.connected = false
             current.error = client_shadow_warning()
         } else if id == "opencode" && current.connected {
@@ -236,7 +252,9 @@ priv fn client_description(id: str, s: ClientSession, base: str) -> str {
     let verb = if s.file.exists { "Оновимо" } else { "Створимо" }
     let path = s.path
     let backup = s.backup
-    "$verb $path\n\n$changes\n\nРезервна копія під захистом Windows\n$backup\n\nПісля підключення перезапустіть програму. Щоб повернути попередні налаштування, виберіть «Скасувати зміни»."
+    let protection = if std.os.macos() { "Зашифрована копія macOS • файли з правами 0600" }
+        else { "Резервна копія під захистом Windows" }
+    "$verb $path\n\n$changes\n\n$protection\n$backup\n\nПісля підключення перезапустіть програму. Щоб повернути попередні налаштування, виберіть «Скасувати зміни»."
 }
 
 priv fn client_unstage(journal: ClientJournal) -> ClientFile needs { Platform } fails { ClientProblem } {
@@ -281,6 +299,7 @@ priv fn client_commit(s: ClientSession, expected: str) -> ClientResult
     if expected.is_empty() || expected != s.journal.receipt || !client_has_pending(s) {
         fail client_changed()
     }
+    if !client_session_private(s)? { fail client_permissions_error() }
     let journal = s.journal.clone()
     journal.last = journal.pending.clone()
     journal.last_extra = journal.pending_extra.clone()

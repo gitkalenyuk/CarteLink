@@ -6,12 +6,7 @@ priv fn vertex_path_ok(path: str) -> bool { client_import_path(path, true) }
 
 priv fn vertex_read_json(path: str) -> str needs { std.sys.Fs } {
     if !vertex_path_ok(path) { return "" }
-    let stat = std.sys.Fs.lstat(path) ?? return ""
-    if !(stat.kind is .File) || stat.nlink > 1 || stat.len == 0 || stat.len > 65536 { return "" }
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536) ?? return ""
-    let raw = bytes.to_str() ?? return ""
-    if raw.len() != stat.len { return "" }
-    raw
+    client_import_read(path, 65536)
 }
 
 priv fn vertex_email_ok(value: str) -> bool {

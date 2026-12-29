@@ -3,11 +3,53 @@ namespace cartelink
 priv fn client_absolute(path: str) -> bool {
     let flavor = std.path.host_flavor()
     if flavor is .Windows { return client_windows_path(path) }
-    std.path.is_abs_in(flavor, path) && app_plain(path, true, false)
+    client_posix_path(path)
 }
 
 priv fn client_location_error() -> ClientProblem {
     ClientProblem { message: "Вкажіть повний локальний шлях до налаштувань без посилань, службових імен і переходів через «..»." }
+}
+
+priv fn client_permissions_error() -> ClientProblem {
+    ClientProblem { message: "Доступ до налаштувань змінився. Підключіть програму ще раз, щоб повернути права 0600. Якщо ключ міг бачити хтось інший, замініть його." }
+}
+
+priv fn client_file_private(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.os.macos() { return true }
+    let info = std.sys.Fs.lstat(path)?
+    // A real POSIX st_mode includes type bits. Zero is reserved for MemFs.
+    info.kind is .File && info.nlink <= 1 && (info.mode == 0 || (info.mode & 4095u16) == 384u16)
+}
+
+priv fn client_session_private(s: ClientSession) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.os.macos() { return true }
+    (!s.file.exists || client_file_private(s.path)?) &&
+        (!s.extra.exists || client_file_private(s.extra_path)?) &&
+        (!s.saved.exists || client_file_private(s.backup)?)
+}
+
+// Create only absent directories. Never chmod a user's existing home,
+// .config or CLI directories. Recheck each ancestor before descending.
+priv fn client_create_parent(parent: str) needs { std.sys.Fs } fails { std.sys.IoError, ClientProblem } {
+    if !std.os.macos() {
+        std.sys.Fs.make_dir_all(parent)?
+        return
+    }
+    let chain = Vec.new<str>()
+    let folder = parent.clone()
+    while !std.path.is_root_in(.Posix, folder) {
+        chain.push(folder.clone())
+        let next = std.path.parent_in(.Posix, folder) ?? fail client_location_error()
+        if next.len() >= folder.len() { fail client_location_error() }
+        folder = move next
+    }
+    let i = chain.len()
+    while i > 0 {
+        i -= 1
+        let dir = chain[i]
+        if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 448u32)? }
+        if !(std.sys.Fs.lstat(dir)?.kind is .Dir) { fail client_location_error() }
+    }
 }
 
 // Check each existing directory from the drive down, before looking up its
@@ -50,6 +92,12 @@ priv fn client_review_file(path: str, file: ClientFile) -> str needs { std.sys.F
     let dev = info.dev
     let lo = info.inode
     let hi = info.inode_hi
+    // Include permissions in a Mac preview. A chmod between review and
+    // confirmation must not cause a stale approval to authorize a rewrite.
+    if std.os.macos() {
+        let mode = info.mode
+        return "$dev.$hi.$lo.$mode"
+    }
     "$dev.$hi.$lo"
 }
 
