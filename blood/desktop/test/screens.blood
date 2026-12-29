@@ -105,6 +105,8 @@ priv fn public_series(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys
     if !public_frame(mut win, mut history, .Activity, "activity") { return 91 }
     if !public_usage_details(mut s) { return 10 }
     if !public_frame(mut win, mut s, .Usage, "usage") { return 11 }
+    history.check = doctor_check(history.state, true)
+    if !public_frame(mut win, mut history, .Doctor, "doctor") { return 107 }
     0
 }
 

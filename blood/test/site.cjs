@@ -75,7 +75,7 @@ async function evaluate(bundle, browser, base, mode, width, height){
   assert.equal((await page.locator('.send').textContent()).trim(),'Спробувати ще раз')
   await next()
   assert.equal(await page.locator('#counter').textContent(),'Надіслано 0')
-  for(const screen of ['first','login','preview','home','accounts','policy','activity','usage','first']) {
+  for(const screen of ['first','login','preview','home','accounts','policy','activity','usage','doctor','first']) {
     await page.locator(`[data-screen=${screen}]`).click()
     await page.locator('#screen').evaluate(img=>img.decode())
     assert.ok((await page.locator('#screen').getAttribute('src')).endsWith(`${mode}-${screen}.png`))
@@ -85,9 +85,9 @@ async function evaluate(bundle, browser, base, mode, width, height){
   await openViewer.click()
   assert.equal(await viewer.isVisible(),true)
   await page.keyboard.press('ArrowLeft')
-  assert.equal(await viewer.locator('strong').textContent(),'Використання')
+  assert.equal(await viewer.locator('strong').textContent(),'Діагностика')
   await page.locator('#enlarged').evaluate(img=>img.decode())
-  assert.ok((await page.locator('#enlarged').getAttribute('src')).endsWith(`${mode}-usage.png`))
+  assert.ok((await page.locator('#enlarged').getAttribute('src')).endsWith(`${mode}-doctor.png`))
   const zoomed=async()=>await viewer.getAttribute('data-zoom')==='true'
   assert.equal(await zoomed(),width<740)
   if (width>=740) await viewer.locator('.zoom').click()
@@ -108,7 +108,7 @@ async function evaluate(bundle, browser, base, mode, width, height){
     if(report.length)issues.push([filename+'-viewer',report])
   }
   await viewer.locator('.prev').click()
-  assert.equal(await viewer.locator('strong').textContent(),'Черга')
+  assert.equal(await viewer.locator('strong').textContent(),'Використання')
   await viewer.locator('.next').click()
   await page.keyboard.press('ArrowRight')
   assert.equal(await viewer.locator('strong').textContent(),'Програма')
@@ -124,6 +124,9 @@ async function evaluate(bundle, browser, base, mode, width, height){
     await page.keyboard.press('Escape')
     assert.equal(await page.locator('#nav').isVisible(),false)
   }
+  await page.locator('#diagnostics summary').click()
+  assert.equal(await page.locator('#diagnostics p').isVisible(),true)
+  await page.locator('#diagnostics summary').click()
   await page.locator('details.build summary').click()
   assert.equal(await page.locator('details.build .command').isVisible(),true)
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'open build overflow')

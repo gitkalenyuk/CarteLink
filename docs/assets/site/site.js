@@ -59,7 +59,8 @@ function installShowcase() {
     accounts: 'Додавайте акаунти, змінюйте їхню чергу й вимикайте ті, які зараз не потрібні.',
     policy: 'Виберіть, коли переходити на інший акаунт. Для окремої програми можна закріпити один акаунт.',
     activity: 'Дізнайтеся, який акаунт буде наступним. За бажанням увімкніть локальний журнал останніх 30 спроб.',
-    usage: 'Задайте власний денний ліміт спроб і подивіться, скільки токенів нарахував провайдер.'
+    usage: 'Задайте власний денний ліміт спроб і подивіться, скільки токенів нарахував провайдер.',
+    doctor: 'Відкрийте «Допомога → Діагностика», щоб перевірити підключення без платного запиту до моделі.'
   }
   const screen = get('#screen')
   const viewer = get('#viewer')
@@ -97,7 +98,7 @@ function installShowcase() {
   })
   function alignImage() {
     // At 100% start beside the sidebar on settings screens.
-    const inset = ['usage','accounts','policy','activity'].includes(current) ? 294 : 32
+    const inset = ['usage','accounts','policy','activity','doctor'].includes(current) ? 294 : 32
     pan.scrollTo(viewer.dataset.zoom === 'true' ? inset : 0,0)
   }
   const showScreen = () => {
