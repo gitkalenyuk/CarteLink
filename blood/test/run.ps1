@@ -7,6 +7,7 @@ param(
     [switch]$Clients,
     [switch]$AllClients,
     [switch]$PinnedClients,
+    [switch]$Sdk,
     [switch]$Screens,
     [switch]$Site,
     [switch]$LocalModel,
@@ -61,6 +62,11 @@ try {
     Invoke-CarteNode 'Vertex AI service account' @('blood/test/vertex.mjs')
     Invoke-CarteNode 'import from v3' @('blood/clients/test/import-v3.mjs')
     Invoke-CarteNode 'gateway' @('blood/engine/test/wire-matrix.mjs')
+    if ($Sdk) {
+        $sdkArgs = @('blood/engine/test/sdk/run.mjs', '--cli', (Join-Path $root 'target/blood/Release/CarteLink-CLI.exe'))
+        if ($Offline) { $sdkArgs += '--offline' }
+        Invoke-CarteNode 'official OpenAI, Anthropic and Google SDKs' $sdkArgs
+    }
     Invoke-CarteNode 'provider failures and interrupted streams' @('blood/engine/test/errors.mjs')
     Invoke-CarteNode 'stateful and cross-format requests' @('blood/engine/test/context.mjs')
     Invoke-CarteNode 'provider usage across JSON and SSE' @('blood/engine/test/usage.mjs')

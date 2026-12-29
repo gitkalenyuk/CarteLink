@@ -121,7 +121,7 @@ export function sendProviderReply(wire, stream, res, marker = '') {
       delta({ tool_calls: [{ index: 0, function: { arguments: args.slice(5) } }] })
     }
     delta({}, marker ? 'stop' : 'tool_calls')
-    send('', { choices: [], usage: stats })
+    send('', { id, model: 'fixture', object: 'chat.completion.chunk', choices: [], usage: stats })
     return res.end('data: [DONE]\n\n')
   }
   if (wire === 'responses') {
