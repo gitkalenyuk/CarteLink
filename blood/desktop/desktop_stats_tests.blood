@@ -1,0 +1,253 @@
+namespace cartelink
+
+// Only synthetic snapshots and headless events. Jobs are inspected before a
+// worker could touch a profile. No logging or real statistics collection.
+priv fn desk_stats_fixture(enabled: bool, account: bool) -> Desk {
+    let s = Desk { page: .Activity, state: desk_test_connected() }
+    s.state.stats_today = 20816
+    if enabled {
+        s.state.stats_revision = "active"
+        s.state.stats_since = 20700 * 86_400
+        s.state.accounts[0].days.push(UiDay {
+            day: 20816, attempts: 13, successes: 10, failures: 3, limited: 1, measured: 8,
+            input_tokens: 321, output_tokens: 98
+        })
+        s.state.accounts[1].days.push(UiDay {
+            day: 20816, attempts: 3, successes: 3, measured: 3, input_tokens: 123, output_tokens: 45
+        })
+        s.state.accounts[1].days.push(UiDay { day: 20814, attempts: 4, successes: 4 })
+        s.state.accounts[1].days.push(UiDay { day: 20794, attempts: 9, successes: 8, failures: 1 })
+    }
+    if account {
+        s.page = .Accounts
+        desk_update(mut s, .Account("two"))
+        desk_update(mut s, .Go(.Usage))
+        desk_update(mut s, .DailyLimit("350"))
+    }
+    move s
+}
+
+test "desktop stats UTC dates use day ordinals and unknown token counts remain unknown" {
+    assert desk_stats_date(20816) == "29.12" && desk_stats_date(0) == "01.01"
+    assert desk_stats_date(106752) == "—"
+    assert desk_stats_tokens(UiDay { successes: 1 }, false) == "—"
+    assert desk_stats_tokens(UiDay { successes: 1, measured: 1 }, true) == "0"
+    assert desk_stats_tokens(UiDay { successes: 1, measured: 1, output_tokens: 1234567 }, true) == "1 234 567"
+}
+
+test "desktop stats opt in is global and separate from the log and daily limits" {
+    let s = desk_stats_fixture(false, true)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    s.state.stats_revision = "off-after-reset"
+    s.state.recording = true
+    let usage = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, usage.child("top").child("stats"))
+    assert s.page == .Stats && !s.stats.all && s.stats.owner == "two" && s.job.cmd.is_empty()
+    let stats = desk_scroller(s)
+    assert v.rect_of(stats.child("chart")) is .None
+    desk_update(mut s, .Run("stats"))
+    desk_update(mut s, .StatsApply(desk_stats_target(s, "on")))
+    desk_update(mut s, .StatsReview(desk_stats_target(s, "clear")))
+    assert s.page == .Stats && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, stats.child("on"))
+    assert s.page == .StatsConfirm && s.job.cmd.is_empty()
+    let confirm = desk_scroller(s)
+    assert v.rect_of(confirm.child("scope")) is .Some(_)
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.page == .Stats && s.job.cmd.is_empty() && s.stats.pending.action.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, stats.child("on"))
+    assert desk_key_enter(mut v, mut s, mut win, confirm.child("actions").child("confirm"))
+    assert s.job.cmd == "stats" && s.job.args.len() == 2
+    assert s.job.args[0] == "on" && s.job.args[1] == "off-after-reset"
+    let changed = s.state.clone()
+    changed.stats_since = 20816 * 86400 + 45_300
+    changed.stats_revision = "started-now"
+    assert desk_accept(mut s, "stats", UiReply { ok: true, snapshot: move changed })
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.page == .Stats && s.state.recording && s.stats.owner == "two"
+    let days = desk_stats_days(s)
+    assert days.len() == 1 && desk_stats_range(s, days) == "Облік із 29.12 о 12:35 UTC"
+    assert v.rect_of(stats.child("empty")) is .Some(_) && v.rect_of(stats.child("chart")) is .None
+    desk_update(mut s, .Back)
+    assert s.page == .Usage && s.usage.value == "350" && s.account == "two" && s.job.cmd.is_empty()
+}
+
+test "desktop stats compact keyboard compares selected days and switches periods without provider calls" {
+    let s = desk_stats_fixture(true, false)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    s.state.dark = true
+    let activity = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, activity.child("heading").child("stats"))
+    assert s.page == .Stats && s.stats.owner.is_empty() && s.stats.all && s.stats.period == 7
+    let stats = desk_scroller(s)
+    let chart = stats.child("chart").child("days")
+    assert v.rect_of(stats.child("summary").child("partial")) is .Some(_)
+    let total = stats_sum(desk_stats_days(s))
+    assert total.attempts == 20 && total.successes == 17 && total.failures == 3 && total.limited == 1
+    assert total.input_tokens == 444 && total.output_tokens == 143
+    assert desk_key_enter(mut v, mut s, mut win, chart.child("day-20814"))
+    assert (s.stats.selected ?? 0) == 20814
+    v.input_with(mut s, .Key { key: .Right }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert (s.stats.selected ?? 0) == 20815
+    v.input_with(mut s, .Key { key: .Right }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.stats.selected is .None
+    v.input_with(mut s, .Key { key: .Left }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert (s.stats.selected ?? 0) == 20815
+    assert desk_key_enter(mut v, mut s, mut win, stats.child("heading").child("period-30"))
+    assert s.stats.period == 30 && desk_stats_days(s).len() == 30 && stats_sum(desk_stats_days(s)).attempts == 29
+    assert s.job.cmd.is_empty() && !s.state.recording
+    let .Some(first) = v.rect_of(chart.child("day-20787")) else { assert false; return }
+    let .Some(last) = v.rect_of(chart.child("day-20816")) else { assert false; return }
+    assert first.w >= 11.0 && last.w >= 11.0 && first.x > 0.0 && last.x + last.w <= 738.0
+    assert desk_test_click(mut v, mut s, chart.child("day-20794"))
+    assert (s.stats.selected ?? 0) == 20794 && s.job.cmd.is_empty()
+    desk_update(mut s, .StatsPeriod(7))
+    assert s.stats.selected is .None
+}
+
+test "desktop stats account filter survives refresh and cannot silently fall back after removal" {
+    let s = desk_stats_fixture(true, true)
+    desk_update(mut s, .Go(.Stats))
+    assert s.stats.owner == "two" && !s.stats.all && stats_sum(desk_stats_days(s)).attempts == 7
+    desk_update(mut s, .StatsDay(20814))
+    desk_update(mut s, .StatsToggle)
+    assert s.stats.all && stats_sum(desk_stats_days(s)).attempts == 20
+    desk_update(mut s, .StatsToggle)
+    assert !s.stats.all && s.account == "two" && desk_active_id(s.state) == "one"
+    let fresh = s.state.clone()
+    fresh.stats_today = 20817
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: fresh.clone() })
+    assert (s.stats.selected ?? 0) == 20814
+    fresh.stats_today = 20821
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: fresh.clone() })
+    assert s.stats.selected is .None
+    let _ = fresh.accounts.pop() ?? UiAccount {}
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move fresh })
+    desk_update(mut s, .StatsToggle)
+    assert !desk_stats_available(s) && !s.stats.all && desk_stats_days(s).is_empty()
+    desk_update(mut s, .StatsReview(desk_stats_target(s, "off")))
+    assert s.page == .Stats && s.job.cmd.is_empty()
+}
+
+test "desktop stats clear and disable need distinct global confirmations" {
+    for mode in ["clear", "off"] {
+        let s = desk_stats_fixture(true, true)
+        let v = desk_key_scene()
+        let win = ui.Window.headless(.Light)
+        desk_update(mut s, .Go(.Stats))
+        let actions = desk_scroller(s).child("actions")
+        assert desk_key_enter(mut v, mut s, mut win, actions.child(mode))
+        assert s.page == .StatsConfirm && s.stats.pending.action == mode && s.job.cmd.is_empty()
+        let review = desk_scroller(s).child("actions")
+        let wrong = if mode == "clear" { "off" } else { "clear" }
+        desk_update(mut s, .StatsApply(desk_stats_target(s, wrong)))
+        assert s.job.cmd.is_empty()
+        assert desk_key_enter(mut v, mut s, mut win, review.child("cancel"))
+        assert s.page == .Stats && s.job.cmd.is_empty() && s.state.stats_revision == "active"
+        assert desk_key_enter(mut v, mut s, mut win, actions.child(mode))
+        assert desk_key_enter(mut v, mut s, mut win, review.child("confirm"))
+        assert s.job.cmd == "stats" && s.job.args.len() == 2 && s.job.args[0] == mode && s.job.args[1] == "active"
+        let next = s.state.clone()
+        next.accounts[0].days.clear()
+        next.accounts[1].days.clear()
+        next.stats_revision = "after-change"
+        next.stats_since = if mode == "off" { 0 } else { 20816 * 86400 + 200 }
+        assert desk_accept(mut s, "stats", UiReply { ok: true, snapshot: move next })
+        assert s.page == .Stats && s.stats.pending.action.is_empty() && s.job.cmd.is_empty()
+        assert s.usage.value == "350" && !s.state.recording
+        if mode == "off" { assert desk_stats_days(s).is_empty() }
+        else { assert desk_stats_days(s).len() == 1 && stats_sum(desk_stats_days(s)).attempts == 0 }
+    }
+}
+
+test "desktop stats traffic may advance during review but stale permission is always rejected" {
+    let s = desk_stats_fixture(true, false)
+    desk_update(mut s, .Go(.Stats))
+    desk_update(mut s, .StatsReview(desk_stats_target(s, "on")))
+    desk_update(mut s, .StatsReview(desk_stats_target(s, "unknown")))
+    assert s.page == .Stats && s.job.cmd.is_empty()
+    desk_update(mut s, .StatsReview(desk_stats_target(s, "clear")))
+    let old = s.stats.pending.clone()
+    let changed = s.state.clone()
+    changed.accounts[0].days.push(UiDay { day: 20815, attempts: 1, successes: 1 })
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: changed.clone() })
+    assert s.page == .StatsConfirm && s.stats.pending == old && desk_stats_current(s, old)
+    changed.stats_revision = "changed"
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .Stats && s.stats.pending.action.is_empty() && s.problem
+    desk_update(mut s, .StatsReview(old.clone()))
+    assert s.page == .Stats
+    desk_update(mut s, .StatsReview(desk_stats_target(s, "clear")))
+    desk_update(mut s, .StatsApply(old.clone()))
+    assert s.job.cmd.is_empty()
+    let now = s.stats.pending.clone()
+    s.state.stats_since += 1
+    desk_update(mut s, .StatsApply(move now))
+    assert s.job.cmd.is_empty()
+    desk_reply(mut s, "state", UiReply { ok: false, message: "Недоступно." })
+    assert s.page == .Stats && s.sync_failed && s.stats.pending.action.is_empty()
+    desk_update(mut s, .StatsApply(move old))
+    assert s.job.cmd.is_empty()
+}
+
+test "desktop stats rejects invalid ranges and never draws days before a fresh opt in" {
+    let s = desk_stats_fixture(true, false)
+    s.state.stats_since = 20815 * 86400 + 1
+    desk_update(mut s, .Go(.Stats))
+    desk_update(mut s, .StatsPeriod(30))
+    let series = desk_stats_days(s)
+    assert series.len() == 2 && series[0].day == 20815 && series[1].day == 20816
+    desk_update(mut s, .StatsPeriod(8))
+    desk_update(mut s, .StatsDay(20814))
+    desk_update(mut s, .StatsDay(20817))
+    assert s.stats.period == 30 && s.stats.selected is .None
+    desk_update(mut s, .StatsDay(20815))
+    assert (s.stats.selected ?? 0) == 20815
+    desk_update(mut s, .Home)
+    assert s.stats.owner.is_empty() && s.stats.selected is .None && s.job.cmd.is_empty()
+    desk_update(mut s, .Go(.Stats))
+    assert s.page != .Stats
+}
+
+test "desktop stats separates attempts without a result from service errors" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let s = desk_stats_fixture(true, true)
+    desk_update(mut s, .Go(.Stats))
+    desk_key_frame(mut v, mut s, mut win)
+    let summary = desk_scroller(s).child("summary")
+    assert v.rect_of(summary.child("unknown")) is .None
+    s.state.accounts[1].days.push(UiDay { day: 20815, attempts: 5, successes: 2, failures: 1 })
+    desk_key_frame(mut v, mut s, mut win)
+    assert desk_stats_unknown(stats_sum(desk_stats_days(s))) == 2
+    assert v.rect_of(summary.child("unknown")) is .Some(_)
+    assert v.rect_of(summary.child("unfinished")) is .Some(_)
+    assert desk_stats_unknown(UiDay { attempts: 4, successes: 3, failures: 2 }) == 0
+}
+
+test "desktop stats empty and failed refresh states never display cached usage or change scope" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let s = desk_stats_fixture(true, true)
+    s.state.accounts[1].days.clear()
+    desk_update(mut s, .Go(.Stats))
+    desk_key_frame(mut v, mut s, mut win)
+    let view = desk_scroller(s)
+    assert v.rect_of(view.child("empty")) is .Some(_)
+    v.input_with(mut s, .Key { key: .Left }, desk_draw, desk_on)
+    assert s.stats.selected is .None
+    assert desk_key_enter(mut v, mut s, mut win, view.child("heading").child("toggle"))
+    assert s.stats.all && v.rect_of(view.child("chart")) is .Some(_)
+    assert desk_key_enter(mut v, mut s, mut win, view.child("heading").child("toggle"))
+    assert !s.stats.all && s.job.cmd.is_empty()
+    desk_reply(mut s, "state", UiReply { ok: false, message: "Помилка читання" })
+    desk_key_frame(mut v, mut s, mut win)
+    assert !desk_stats_available(s) && v.rect_of(view.child("chart")) is .None
+    assert v.rect_of(view.child("actions")) is .None && s.job.cmd.is_empty()
+}

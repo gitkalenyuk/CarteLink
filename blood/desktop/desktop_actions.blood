@@ -187,7 +187,7 @@ fn desk_save_key(mut s: Desk) {
 
 fn desk_run(mut s: Desk, cmd: str) {
     // Only explicit, revision-bound controls can submit these operations.
-    if cmd == "weight" || cmd == "balance" || cmd == "scope" || cmd == "default-scope" ||
+    if cmd == "stats" || cmd == "weight" || cmd == "balance" || cmd == "scope" || cmd == "default-scope" ||
        cmd == "billing-fallback" || cmd == "billing-resume" { return }
     if desk_doctor_command(mut s, cmd) { return }
     if cmd == "gitlab" { desk_gitlab_save(mut s); return }
@@ -435,6 +435,11 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .BillingAction(target, action) => desk_billing_apply(mut s, target, action)
         .WeightChoice(revision, value) => desk_weight_choose(mut s, revision, value)
         .WeightSave(target) => desk_weight_apply(mut s, target)
+        .StatsPeriod(value) => desk_stats_period(mut s, value)
+        .StatsDay(day) => desk_stats_select(mut s, day)
+        .StatsToggle => desk_stats_toggle(mut s)
+        .StatsReview(target) => desk_stats_review(mut s, target)
+        .StatsApply(target) => desk_stats_apply(mut s, target)
         .DailyLimit(value) => {
             if s.page == .Usage && s.usage.owner == s.account {
                 if desk_bad_paste(mut s, value) { s.usage.value = ""; return }
@@ -589,7 +594,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     // Busy and unreadable profiles do not contain a complete snapshot.
     // Keep progress while suppressing any previously healthy status.
     if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() {
-        if s.page == .VertexReview { desk_back(mut s) }
+        if s.page == .VertexReview || s.page == .StatsConfirm { desk_back(mut s) }
         s.sync_failed = true
         s.state.error = reply.message.clone()
         desk_balance_clear(mut s)
@@ -601,10 +606,14 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     s.added = desk_added_account(s, cmd, reply.snapshot)
     s.state = move reply.snapshot
     desk_balance_sync(mut s)
+    if s.page == .Stats || s.page == .StatsConfirm { desk_stats_normalize(mut s) }
     if !s.state.recording { s.logging_choice = "" }
     if cmd == "state" {
         if !reply.ok {
             desk_alert(mut s, reply.message, true)
+        } else if s.page == .StatsConfirm && !desk_stats_current(s, s.stats.pending) {
+            desk_back(mut s)
+            desk_alert(mut s, "Налаштування статистики змінилися. Перегляньте їх ще раз.", true)
         } else if (s.page == .Billing && !desk_billing_current(s)) ||
                   (s.page == .Weight && !desk_weight_current(s)) {
             desk_back(mut s)
@@ -646,6 +655,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         return
     }
     if !reply.ok {
+        if cmd == "stats" && s.page == .StatsConfirm { desk_back(mut s) }
         desk_alert(mut s, reply.message, true)
         if cmd == "import-preview" && !reply.detail.is_empty() {
             s.import_detail = move reply.detail
@@ -741,6 +751,9 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         desk_back(mut s)
     } else if cmd == "port" {
         s.port = "${s.state.port}"
+    } else if cmd == "stats" && s.page == .StatsConfirm {
+        desk_back(mut s)
+        s.stats.selected = .None
     } else if cmd == "weight" && s.page == .Weight {
         desk_back(mut s)
     } else if (cmd == "billing-fallback" || cmd == "billing-resume") && s.page == .Billing {

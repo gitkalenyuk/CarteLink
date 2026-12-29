@@ -527,7 +527,8 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 }
 
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
-    let gap = if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .Billing || s.page == .Weight || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
+    let gap = if s.page == .Stats { if v.height() >= 588.0 { 8.0 } else { 5.0 } }
+              else if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .Billing || s.page == .Weight || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
     v.scroll("settings-${s.page}", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
         match s.page {
             .Accounts => desk_accounts(s, mut v, p, width)
@@ -535,6 +536,8 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .Usage => desk_usage(s, mut v, p, width)
             .Billing => desk_billing_review(s, mut v, p, width)
             .Weight => desk_weight_view(s, mut v, p, width)
+            .Stats => desk_stats_view(s, mut v, p, width)
+            .StatsConfirm => desk_stats_confirm(s, mut v, p, width)
             .CodexProfiles => desk_codex_profiles(s, mut v, p, width)
             .CodexProfile => desk_codex_profile(s, mut v, p, width)
             .CodexModels => desk_codex_models(s, mut v, p, width)

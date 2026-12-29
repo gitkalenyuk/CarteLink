@@ -28,6 +28,7 @@ priv fn console_usage() -> str {
     text.push("  vertex-preview <absolute-json> [id] | vertex-add <absolute-json> <revision> [id]\n")
     text.push("  choose <id> | toggle <id> | move <id> <up|down> | delete <id>\n")
     text.push("  rename <id> <name> | policy <drain|round-robin|manual>\n")
+    text.push("  stats <on|off|clear> [stats_revision]   Daily totals by account, up to 30 UTC days. Off by default. Off clears all days.\n")
     text.push("  activity <on|off|clear>   Keep the last 30 API outcomes locally. Disabled by default. Off clears them.\n")
     text.push("  weight <id> <1..10> [weight_revision]  Relative share of round-robin attempts across queues.\n")
     text.push("  billing-fallback <id> <on|off> [revision]  Opt in per account to automatic fallback after HTTP 402.\n")

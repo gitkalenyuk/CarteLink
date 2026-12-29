@@ -84,19 +84,31 @@ async function payments({run, original, key, trace, ask, fail}, ids) {
   const {revision:poolID} = await run(['pool-new','Team','round-robin',c,d])
   const group = await connect('opencode',poolID)
   await control(c,'on')
+  const firstStats = await get('stats','on')
   const stale = fail(2,402,true)
   const pending = ask(group,[[2,402]],undefined,[402])
   try {
     await Promise.race([stale.entered,pending.then(()=>assert.fail('Expected pending queue response'))])
-    const pool = (await state()).pools.find(p=>p.id===poolID)
+    const mid = await state()
+    const pool = mid.pools.find(p=>p.id===poolID)
+    assert.equal(row(mid,c).days[0].attempts,1)
+    assert.equal(row(mid,c).days[0].failures,0)
+    const reset = await get('stats','clear',firstStats.stats_revision)
+    assert(reset.accounts.every(a=>a.days.length===0))
+    await reject('stats','off',firstStats.stats_revision)
     await get('pool-edit',pool.id,pool.revision,'Team','drain',c,d)
   } finally { stale.release() }
   await pending
-  assert(!row(await state(),c).billing_pause)
+  const untouched = await state()
+  assert(!row(untouched,c).billing_pause)
+  assert(untouched.stats_since>0 && untouched.accounts.every(a=>a.days.length===0))
   fail(2,402,false,'provider-wait')
   await ask(group,[[2,402],3])
   const after = await state()
   assert(row(after,a).active && row(after,c).billing_pause > 480 && after.pools[0].selected === d)
+  assert.equal(row(after,c).days[0].failures,1)
+  assert.equal(row(after,c).days[0].limited,0)
+  assert.equal(row(after,d).days[0].successes,1)
   const local = row(await get('billing-resume',c,row(after,c).billing_revision),c)
   assert(local.cooldown > 400 && local.cooldown <= 480 && local.billing_enabled && !local.billing_pause)
   await ask(group,[3])
@@ -107,6 +119,6 @@ async function payments({run, original, key, trace, ask, fail}, ids) {
   await original('codex')
   await original('opencode')
   return {ok:true, fixtureResponses:trace.length, cancelledApproval:true, shared:true, named:true,
-    pinnedPreserved:true, manualPreserved:true, providerWaitPreserved:true}
+    clearedWhilePending:true, pinnedPreserved:true, manualPreserved:true, providerWaitPreserved:true}
 }
 console.log(JSON.stringify(await inSandbox(values.cli,payments)))

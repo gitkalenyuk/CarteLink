@@ -339,7 +339,13 @@ try {
     return payload
   }
 
-  check('fresh accounts')
+  const fresh = check('fresh accounts')
+  assert.equal(fresh.stats_since, 0)
+  assert.equal(fresh.stats_revision, 'off')
+  assert(fresh.accounts.every(a => a.days.length === 0))
+  const enabled = cli(['stats', 'on', fresh.stats_revision]).snapshot
+  assert(enabled.stats_since > 0 && enabled.stats_revision !== fresh.stats_revision)
+  assert.equal(enabled.recent.length, 0)
   let cases = 0
   for (const [index, wire] of wires.entries()) {
     for (const client of [wire, wire === 'responses' ? 'anthropic' : 'responses']) {
@@ -419,13 +425,48 @@ try {
   cli(['stop'])
   started = false
   const persisted = check('persisted counters')
+  assert.equal(persisted.stats_revision, enabled.stats_revision)
+  const dayFields = ['day', 'attempts', 'successes', 'failures', 'limited', 'measured', 'input_tokens', 'output_tokens'].sort()
+  let attempts = 0, throttled = 0
+  for (const account of persisted.accounts) {
+    const days = account.days
+    assert(days.length > 0)
+    for (const day of days) {
+      assert.deepEqual(Object.keys(day).sort(), dayFields)
+      assert(Object.values(day).every(n => Number.isSafeInteger(n) && n >= 0))
+      assert(day.day >= Math.floor(enabled.stats_since / 86400) && day.day <= persisted.stats_today)
+      assert(day.successes + day.failures <= day.attempts)
+      assert(day.limited <= day.failures && day.measured <= day.successes)
+    }
+    const sum = field => days.reduce((total, entry) => total + entry[field], 0)
+    assert.equal(sum('attempts'), account.requests)
+    assert.equal(sum('failures'), account.failures)
+    // The single interrupted chat request consumed its reservation, but
+    // receiving no result is neither a success nor a provider failure.
+    assert.equal(sum('attempts') - sum('successes') - sum('failures'), account.id === accounts[1] ? 1 : 0)
+    for (const field of fields.slice(0, 3)) assert.equal(sum(field), account[field])
+    attempts += sum('attempts')
+    throttled += sum('limited')
+  }
+  assert.equal(attempts, seen.length)
+  assert.equal(throttled, 2)
+  const counters = view => view.accounts.map(row => [row.requests, row.failures, row.daily_limit, ...fields.map(f => row[f])])
+  const cleared = cli(['stats', 'clear', enabled.stats_revision]).snapshot
+  assert(cleared.stats_since >= enabled.stats_since && cleared.stats_revision !== enabled.stats_revision)
+  assert(cleared.accounts.every(a => a.days.length === 0))
+  assert.deepEqual(counters(cleared), counters(persisted))
+  const disabled = cli(['stats', 'off', cleared.stats_revision]).snapshot
+  assert.equal(disabled.stats_since, 0)
+  assert.notEqual(disabled.stats_revision, cleared.stats_revision)
+  assert(disabled.accounts.every(a => a.days.length === 0))
+  assert.deepEqual(counters(check('statistics disabled')), counters(persisted))
   verifyRate(persisted, 0, [['requests',60,0,false]])
   verifyRate(persisted, 1, limitsByProvider[1])
   verifyRate(cli(['model-for', accounts[1], 'new-model']).snapshot, 1, [])
   verifyRate(cli(['model-for', accounts[1], 'meter-chat']).snapshot, 1, [])
   cli(['undo', 'codex'])
   connected = false
-  console.log(JSON.stringify({ cases, concurrent, cancelled, providerAttempts: seen.length, fields, totals, serviceRates: true, liveModelChanges: 2, ok: true }))
+  console.log(JSON.stringify({ cases, concurrent, cancelled, providerAttempts: seen.length, fields, totals, serviceRates: true, liveModelChanges: 2, dailyStatistics: { attempts, throttled }, ok: true }))
 } finally {
   try {
     if (started) cli(['stop'])

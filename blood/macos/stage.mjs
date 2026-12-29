@@ -37,7 +37,7 @@ for (const part of ['core', 'clients', 'shared', 'identity', 'desktop', 'engine'
     if (!entry.isFile() || !file.endsWith('.blood') || file === 'package.blood') continue
     if (windows.has(part + '/' + file) || (part !== 'clients' && file.startsWith('windows_'))) continue
     if (file.endsWith('_tests.blood') && !part.startsWith('macos/') &&
-        !['entra_tests.blood', 'macos_paths_tests.blood', 'client_tests.blood', 'usage_tests.blood', 'weight_tests.blood',
+        !['entra_tests.blood', 'macos_paths_tests.blood', 'client_tests.blood', 'usage_tests.blood', 'weight_tests.blood', 'stats_tests.blood',
           'gitlab_tests.blood', 'desktop_fixtures_tests.blood', 'desktop_gitlab_tests.blood',
           'desktop_hosted_tests.blood', 'hosted_catalog_tests.blood', 'doctor_tests.blood',
           'desktop_doctor_tests.blood', 'private_fields_tests.blood', 'desktop_private_tests.blood',
@@ -45,7 +45,7 @@ for (const part of ['core', 'clients', 'shared', 'identity', 'desktop', 'engine'
           'balance_tests.blood', 'desktop_balance_tests.blood', 'service_rate_tests.blood', 'desktop_rate_tests.blood',
           'billing_tests.blood', 'desktop_billing_tests.blood', 'account_scope_tests.blood', 'desktop_scope_tests.blood',
           'queue_routing_tests.blood', 'pool_tests.blood', 'desktop_pool_tests.blood', 'desktop_keyboard_tests.blood',
-          'desktop_find_tests.blood', 'desktop_weight_tests.blood',
+          'desktop_find_tests.blood', 'desktop_weight_tests.blood', 'desktop_stats_tests.blood',
           'copilot_tests.blood', 'kimi_tests.blood', 'overrides_tests.blood'].includes(file)) continue
     include(folder, file)
   }

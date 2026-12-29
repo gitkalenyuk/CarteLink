@@ -31,6 +31,7 @@ priv struct Identity {
     enabled: bool = true
     cooldown_until: u64 = 0
     usage: UsageLedger = UsageLedger {}
+    days: Vec<UiDay> = Vec.new<UiDay>()
     rate: ServiceRate = ServiceRate {}
     billing: BillingRule = BillingRule {}
     rate_reservation: u64 = 0
@@ -76,6 +77,8 @@ priv struct Profile {
     selected: str = ""
     cursor: str = ""
     cursor_turn: u64 = 0
+    stats_since: u64 = 0
+    stats_id: str = ""
     activity_id: str = ""
     recent: Vec<UiAttempt> = Vec.new<UiAttempt>()
     accounts: Vec<Identity> = Vec.new<Identity>()

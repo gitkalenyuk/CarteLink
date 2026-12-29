@@ -1,0 +1,112 @@
+namespace cartelink
+
+// The account is pinned to the original Usage screen. Choosing "all" changes
+// the visible series only. Consent always covers the entire local API profile.
+@derive(Eq)
+struct DeskStatsConsent {
+    action: str = ""
+    owner: str = ""
+    revision: str = ""
+    since: u64 = 0
+}
+
+struct DeskStats {
+    owner: str = ""
+    all: bool = false
+    period: u64 = 7
+    selected: Option<u64> = .None
+    pending: DeskStatsConsent = DeskStatsConsent {}
+}
+
+priv fn desk_stats_owner(s: Desk, id: str) -> bool {
+    if id.is_empty() || s.account != id || s.usage.owner != id { return false }
+    let .Some(i) = desk_account_id(s.state, id) else { return false }
+    s.state.accounts[i].kind != "codex"
+}
+
+priv fn desk_stats_available(s: Desk) -> bool {
+    !s.sync_failed && (s.stats.owner.is_empty() || desk_stats_owner(s, s.stats.owner))
+}
+
+priv fn desk_stats_start(mut s: Desk) -> bool {
+    if s.sync_failed { return false }
+    if s.page == .Activity && s.logging_choice.is_empty() {
+        s.stats = DeskStats { all: true }
+    } else if s.page == .Usage && desk_stats_owner(s, s.account) {
+        s.stats = DeskStats { owner: s.account.clone() }
+    } else { return false }
+    true
+}
+
+priv fn desk_stats_days(s: Desk) -> Vec<UiDay> {
+    if !desk_stats_available(s) { return Vec.new<UiDay>() }
+    let id = if s.stats.all { "" } else { s.stats.owner.clone() }
+    stats_series(s.state, id, s.stats.period)
+}
+
+priv fn desk_stats_in_range(s: Desk, day: u64) -> bool {
+    s.state.stats_since > 0 && day >= s.state.stats_since / 86_400 && day <= s.state.stats_today &&
+        s.state.stats_today - day < s.stats.period
+}
+
+priv fn desk_stats_normalize(mut s: Desk) {
+    // The automatic selection follows midnight. Explicit selections remain
+    // fixed to a UTC date, never a shifting position in the chart.
+    if s.stats.selected is .Some(day) && !desk_stats_in_range(s, day) { s.stats.selected = .None }
+}
+
+priv fn desk_stats_period(mut s: Desk, period: u64) {
+    if s.page != .Stats || s.state.stats_since == 0 || !desk_stats_available(s) ||
+       (period != 7 && period != 30) { return }
+    s.stats.period = period
+    desk_stats_normalize(mut s)
+}
+
+priv fn desk_stats_select(mut s: Desk, day: u64) {
+    if s.page != .Stats || !desk_stats_available(s) || !desk_stats_in_range(s, day) { return }
+    if day == s.state.stats_today { s.stats.selected = .None }
+    else { s.stats.selected = .Some(day) }
+}
+
+priv fn desk_stats_toggle(mut s: Desk) {
+    if s.page != .Stats || s.state.stats_since == 0 || s.stats.owner.is_empty() || !desk_stats_available(s) { return }
+    s.stats.all = !s.stats.all
+}
+
+priv fn desk_stats_target(s: Desk, action: str) -> DeskStatsConsent {
+    DeskStatsConsent {
+        action: action.clone(), owner: s.stats.owner.clone(),
+        revision: s.state.stats_revision.clone(), since: s.state.stats_since
+    }
+}
+
+priv fn desk_stats_current(s: Desk, review: DeskStatsConsent) -> bool {
+    if !desk_stats_available(s) || review.owner != s.stats.owner || review.revision.is_empty() ||
+       review.revision != s.state.stats_revision || review.since != s.state.stats_since { return false }
+    if review.since == 0 { review.action == "on" }
+    else { review.action == "off" || review.action == "clear" }
+}
+
+priv fn desk_stats_review(mut s: Desk, review: DeskStatsConsent) {
+    if s.page != .Stats || !desk_stats_current(s, review) { return }
+    s.stats.pending = review.clone()
+    desk_go(mut s, .StatsConfirm)
+}
+
+priv fn desk_stats_apply(mut s: Desk, review: DeskStatsConsent) {
+    if s.page != .StatsConfirm || review != s.stats.pending || !desk_stats_current(s, review) { return }
+    desk_queue(mut s, "stats")
+    s.job.args.push(review.action.clone())
+    s.job.args.push(review.revision.clone())
+}
+
+priv fn desk_stats_keys(s: Desk, mut v: ui.View<DeskMsg>) {
+    if !desk_stats_available(s) || s.state.stats_since == 0 { return }
+    let day = s.stats.selected ?? s.state.stats_today
+    if day > 0 && desk_stats_in_range(s, day - 1) {
+        v.key(.Left, ui.Mods {}, .StatsDay(day - 1))
+    }
+    if day < s.state.stats_today && desk_stats_in_range(s, day + 1) {
+        v.key(.Right, ui.Mods {}, .StatsDay(day + 1))
+    }
+}

@@ -126,16 +126,24 @@ async function evaluate(bundle, browser, base, mode, width, height){
   assert.equal((await page.locator('.send').textContent()).trim(),'Спробувати ще раз')
   await next()
   assert.equal(await page.locator('#counter').textContent(),'Надіслано 0')
-  for(const screen of ['first','login','preview','home','accounts','policy','pool','activity','usage','doctor','first']) {
+  for(const screen of ['first','login','preview','home','accounts','policy','pool','activity','usage','stats','doctor','first']) {
     await page.locator(`[data-screen=${screen}]`).click()
     await page.locator('#screen').evaluate(img=>img.decode())
     assert.ok((await page.locator('#screen').getAttribute('src')).endsWith(`${mode}-${screen}.png`))
   }
-  assert.equal(await page.locator('#step-index').textContent(),'01 / 10')
+  assert.equal(await page.locator('#step-index').textContent(),'01 / 11')
+  const rows = await page.locator('.screen-options button').evaluateAll(buttons => {
+    const groups = new Map()
+    for (const button of buttons) groups.set(button.offsetTop,(groups.get(button.offsetTop)||0)+1)
+    return [...groups.values()]
+  })
+  assert.equal(rows.reduce((a,b)=>a+b,0),11)
+  assert.ok(Math.min(...rows)>1,'Single screen option stranded on a line at width '+width)
   for (const [id, content] of [
     ['client-queues', /До ліміту.+По колу/],
     ['account-weights', /Частка запитів.+×2.+×1.+дві з трьох/],
     ['account-access', /Доступ нових акаунтів.+Окремі черги.+Лише окремий ключ/],
+    ['daily-totals', /Статистика.+всіх API-акаунтів.+7 або 30 днів.+вимкнено/],
     ['provider-balance', /DeepSeek.+Kimi API.+OpenRouter.+бюджет/]
   ]) {
     const faq=page.locator('#'+id)
@@ -173,7 +181,11 @@ async function evaluate(bundle, browser, base, mode, width, height){
     if(report.length)issues.push([filename+'-viewer',report])
   }
   await viewer.locator('.prev').click()
+  assert.equal(await viewer.locator('strong').textContent(),'Статистика')
+  await page.keyboard.press('ArrowLeft')
   assert.equal(await viewer.locator('strong').textContent(),'Використання')
+  await viewer.locator('.next').click()
+  assert.equal(await viewer.locator('strong').textContent(),'Статистика')
   await viewer.locator('.next').click()
   await page.keyboard.press('ArrowRight')
   assert.equal(await viewer.locator('strong').textContent(),'Програма')

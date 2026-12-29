@@ -232,7 +232,9 @@ fn desk_usage(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let a = s.state.accounts[i]
     v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_title(mut v, p, "Використання", 29.0)
-        desk_line(mut v, "account", a.name, p.muted, 15.0, ui.FACE_SEMIBOLD, width - 246.0)
+        let stats = !s.sync_failed && desk_stats_owner(s, a.id)
+        desk_line(mut v, "account", a.name, p.muted, 15.0, ui.FACE_SEMIBOLD, width - if stats { 382.0 } else { 246.0 })
+        if stats { desk_button(mut v, p, "stats", "Статистика  →", .Link, .Go(.Stats)) }
     }
     desk_balance_view(s, mut v, p, a, width)
     desk_daily_summary(mut v, p, a, width)

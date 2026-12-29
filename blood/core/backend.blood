@@ -9,6 +9,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
         "billing-fallback" | "billing-resume" => billing_change(mut p, cmd, args, now),
         "weight" => account_weight(mut p, args),
         "daily-limit" => app_daily_limit(mut p, args, now),
+        "stats" => stats_change(mut p, args, now),
         "activity" => app_activity_change(mut p, args),
         "login" => login_begin(mut p, args, now),
         "codex-rename" | "codex-model" => codex_profile_action(mut p, cmd, args),

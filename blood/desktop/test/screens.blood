@@ -80,6 +80,32 @@ priv fn public_frame(mut surface: ui.Window, mut s: Desk, page: DeskPage, label:
     surface.screenshot("${theme}-${label}.png")
 }
 
+// Deliberately incomplete token measurements exercise the same disclosure
+// as real providers. The values in this aggregate chart are all synthetic.
+priv fn public_stats(mut s: Desk) {
+    s.state.stats_today = 20816
+    s.state.stats_since = (s.state.stats_today - 14) * 86_400
+    s.state.stats_revision = "demo-stats"
+    let traffic = [82u64, 124u64, 96u64, 172u64, 56u64, 130u64, 148u64]
+    for i in 0..7 {
+        let day = s.state.stats_today - 6 + i
+        let first = traffic[i] / 3
+        let second = traffic[i] - first
+        let errors = i % 3 + 1
+        s.state.accounts[0].days.push(UiDay {
+            day, attempts: first, successes: first, measured: first,
+            input_tokens: first * 1260, output_tokens: first * 254
+        })
+        s.state.accounts[1].days.push(UiDay {
+            day, attempts: second, successes: second - errors, failures: errors,
+            limited: errors - 1, measured: second - errors - 1,
+            input_tokens: (second - errors - 1) * 2160, output_tokens: (second - errors - 1) * 388
+        })
+    }
+    s.page = .Activity
+    desk_update(mut s, .Go(.Stats))
+}
+
 priv fn public_series(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let win = ui.Window.open(1120.0, 700.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !win.is_open() { return 2 }
@@ -110,6 +136,9 @@ priv fn public_series(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys
     public_queue(mut history)
     public_history(mut history)
     if !public_frame(mut win, mut history, .Activity, "activity") { return 91 }
+    let stats = history.clone()
+    public_stats(mut stats)
+    if stats.page != .Stats || !public_frame(mut win, mut stats, .Stats, "stats") { return 176 }
     if !public_usage_details(mut s) { return 10 }
     if !public_frame(mut win, mut s, .Usage, "usage") { return 11 }
     history.check = doctor_check(history.state, true)

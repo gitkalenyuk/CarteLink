@@ -592,6 +592,28 @@ try {
     assert.deepEqual(await readFile(profile),unweighted)
     console.log('PASS profile schema 4 → 5 • previous executable leaves queue shares untouched')
   }
+  const olderStats=!Object.hasOwn(previousView,'stats_since')
+  const activeStats=(await run(['stats','on','off'])).snapshot
+  assert(activeStats.stats_since>0 && activeStats.stats_revision!=='off')
+  assert(activeStats.accounts.every(a=>a.days.length===0))
+  assert.equal((await run(['state'])).snapshot.stats_revision,activeStats.stats_revision)
+  if (olderStats) {
+    const marked=await readFile(profile)
+    await run(['state'],{program:previous,ok:false})
+    await run(['theme','light'],{program:previous,ok:false})
+    assert.deepEqual(await readFile(profile),marked,'older build reset daily totals')
+  }
+  await run(['stats','off','off'],{ok:false})
+  const disabledStats=(await run(['stats','off',activeStats.stats_revision])).snapshot
+  assert.equal(disabledStats.stats_since,0)
+  assert.notEqual(disabledStats.stats_revision,activeStats.stats_revision)
+  await run(['stats','clear',disabledStats.stats_revision],{ok:false})
+  if (olderStats) {
+    const disabled=await readFile(profile)
+    await run(['state'],{program:previous,ok:false})
+    assert.deepEqual(await readFile(profile),disabled)
+    console.log('PASS profile schema 5 → 6 • previous executable leaves statistics preference untouched')
+  }
   await writeFile(profile,'intentionally corrupt')
   await run(['state'],{ok:false})
   assert.equal(await readFile(profile,'utf8'),'intentionally corrupt')

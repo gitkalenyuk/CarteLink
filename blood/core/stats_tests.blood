@@ -1,0 +1,167 @@
+namespace cartelink
+
+priv fn stats_try(mut p: Profile, i: u64, now: u64) -> EngineRoute {
+    let choice = reserve_route(mut p, i, now)
+    assert !choice.id.is_empty()
+    stats_begin(mut p, i, mut choice, now)
+    move choice
+}
+
+priv fn stats_test_values() -> EngineUsage {
+    EngineUsage { reported: true, input: 23, output: 7, cached: 3, reasoning: 1 }
+}
+
+test "statistics are disabled until explicit approval and independent of the activity log" {
+    provide { std.sys.Host } {
+        let p = route_fixture("drain")
+        let unrecorded = stats_try(mut p, 0, 100)
+        assert unrecorded.stats_id.is_empty() && p.accounts[0].days.is_empty()
+        for bad in ["clear", "unknown", "on|changed", "off|off|again"] {
+            assert !stats_change(mut p, bad.split("|"), 100).ok
+        }
+        assert stats_change(mut p, "off".split("|"), 100).ok && p.schema == 1
+        assert stats_change(mut p, "on|off".split("|"), 101).ok && p.schema == 6
+        let live = stats_revision(p)
+        assert p.stats_since == 101 && live != "off" && live != p.stats_id && p.activity_id.is_empty()
+        let attempt = stats_try(mut p, 0, 102)
+        stats_result(mut p, 0, unrecorded, 200, stats_test_values(), 103)
+        assert p.accounts[0].days[0].successes == 0
+        assert stats_change(mut p, "on".split("|"), 104).ok && stats_revision(p) == live
+        assert !stats_change(mut p, "off|off".split("|"), 104).ok
+        stats_result(mut p, 0, attempt, 200, stats_test_values(), 105)
+        assert app_activity_change(mut p, "on".split("|")).ok
+        assert p.accounts[0].days[0].measured == 1 && p.accounts[0].days[0].input_tokens == 23
+        let other = stats_try(mut p, 1, 106)
+        other.activity_id = p.activity_id.clone()
+        app_activity_result(mut p, other, 429, false, 107, 12)
+        stats_result(mut p, 1, other, 429, stats_test_values(), 107)
+        assert p.accounts[1].days[0].limited == 1 && p.accounts[1].days[0].measured == 0
+        assert stats_change(mut p, "off|$live".split("|"), 108).ok
+        assert p.accounts[0].days.is_empty() && p.accounts[1].days.is_empty()
+        assert p.accounts[0].usage.attempts == 2 && p.accounts[1].requests == 1
+        assert p.recent.len() == 1 && !p.activity_id.is_empty()
+        assert p.stats_since == 0 && pool_profile_valid(p)
+        assert !stats_change(mut p, "on|off".split("|"), 109).ok
+    }
+}
+
+test "statistics keep UTC start days and independent completions across midnight" {
+    provide { std.sys.Host } {
+        let p = route_fixture("round-robin")
+        assert stats_change(mut p, "on".split("|"), 86_390).ok
+        let late = stats_try(mut p, 0, 86_399)
+        let short = stats_try(mut p, 0, 86_400)
+        let retry = stats_try(mut p, 0, 86_401)
+        let other = stats_try(mut p, 0, 86_402)
+        stats_result(mut p, 0, short, 200, EngineUsage {}, 86_403)
+        stats_result(mut p, 0, late, 201, stats_test_values(), 86_404)
+        stats_result(mut p, 0, retry, 429, stats_test_values(), 86_405)
+        stats_result(mut p, 0, other, 402, EngineUsage {}, 86_406)
+        let first = p.accounts[0].days[0]
+        let second = p.accounts[0].days[1]
+        assert first.day == 0 && first.attempts == 1 && first.successes == 1 && first.measured == 1
+        assert first.input_tokens == 23 && first.output_tokens == 7
+        assert second.day == 1 && second.attempts == 3 && second.failures == 2 && second.successes == 1
+        assert second.limited == 1 && second.measured == 0 && second.input_tokens == 0 && second.output_tokens == 0
+        assert pool_profile_valid(p)
+    }
+}
+
+test "statistics older than the last 30 UTC days never return after gaps or late completions" {
+    provide { std.sys.Host } {
+        let p = route_fixture("manual")
+        assert stats_change(mut p, "on".split("|"), 1).ok
+        let old = stats_try(mut p, 1, 1)
+        for day in 1..36 {
+            let time = day * 86_400
+            let current = stats_try(mut p, 0, time)
+            stats_result(mut p, 0, current, 200, stats_test_values(), time + 1)
+            assert pool_profile_valid(p)
+        }
+        assert p.accounts[1].days.is_empty()
+        assert p.accounts[0].days.len() == 30 && p.accounts[0].days[0].day == 6 && p.accounts[0].days[29].day == 35
+        stats_result(mut p, 1, old, 200, stats_test_values(), 36 * 86_400)
+        assert p.accounts[1].days.is_empty()
+        let rewind = stats_try(mut p, 0, 33 * 86_400)
+        assert rewind.stats_id.is_empty() && p.accounts[0].days.len() == 30
+        assert stats_visible(p.accounts[0], 33 * 86_400).len() == 28
+        assert stats_visible(p.accounts[0], 65 * 86_400).is_empty()
+        assert stats_prune(mut p, 65 * 86_400) && !stats_prune(mut p, 65 * 86_400)
+        assert p.accounts[0].days.is_empty() && pool_profile_valid(p)
+    }
+}
+
+test "statistics cannot be repopulated after a clear, repeated consent or account removal" {
+    provide { std.sys.Host } {
+        let p = route_fixture("drain")
+        assert stats_change(mut p, "on".split("|"), 1).ok
+        let stamp = stats_revision(p)
+        let old = stats_try(mut p, 0, 11)
+        assert stats_change(mut p, "clear|$stamp".split("|"), 12).ok
+        let pending = stats_try(mut p, 0, 13)
+        assert p.stats_since == 12 && stamp != stats_revision(p)
+        stats_result(mut p, 0, old, 429, stats_test_values(), 14)
+        assert !stats_change(mut p, "off|$stamp".split("|"), 15).ok
+        assert p.accounts[0].days[0].failures == 0
+        assert stats_change(mut p, "off".split("|"), 16).ok && stats_change(mut p, "on".split("|"), 17).ok
+        let after = stats_try(mut p, 0, 18)
+        stats_result(mut p, 0, pending, 200, stats_test_values(), 19)
+        assert p.accounts[0].days[0].successes == 0
+        assert app_account_action(mut p, "delete", "a".split("|"), 20).ok
+        let current = stats_try(mut p, 0, 21)
+        stats_result(mut p, 0, after, 200, stats_test_values(), 22)
+        assert p.accounts[0].days[0].successes == 0 && p.accounts[0].days[0].measured == 0
+        stats_result(mut p, 0, current, 503, EngineUsage {}, 23)
+        assert p.accounts[0].days[0].failures == 1 && pool_profile_valid(p)
+    }
+}
+
+test "statistics display a continuous series since consent and combine only visible numeric reports" {
+    let view = UiState { stats_since: 10 * 86_400 + 800, stats_today: 21 }
+    let a = UiAccount { id: "a" }
+    a.days.push(UiDay { day: 11, attempts: 4, successes: 2, failures: 2, limited: 1 })
+    a.days.push(UiDay { day: 17, attempts: 1, successes: 1, measured: 1, input_tokens: 42, output_tokens: 7 })
+    a.days.push(UiDay { day: 21, attempts: 2, successes: 1, failures: 1 })
+    let b = UiAccount { id: "b" }
+    b.days.push(UiDay { day: 17, attempts: 3, successes: 3, measured: 2, input_tokens: 38, output_tokens: 8 })
+    view.accounts.push(move a)
+    view.accounts.push(move b)
+    assert stats_series(view, "missing", 30).is_empty() && stats_series(view, "a", 9).is_empty()
+    let week = stats_series(view, "", 7)
+    assert week.len() == 7 && week[0].day == 15 && week[6].day == 21 && week[1].attempts == 0
+    assert week[2].attempts == 4 && week[2].measured == 3 && week[2].input_tokens == 80
+    let total = stats_sum(week)
+    assert total.attempts == 6 && total.failures == 1 && total.input_tokens == 80 && total.output_tokens == 15
+    let month = stats_series(view, "a", 30)
+    assert month.len() == 12 && month[0].day == 10 && month[11].day == 21
+    let individual = stats_sum(month)
+    assert individual.attempts == 7 && individual.limited == 1 && individual.measured == 1
+    assert stats_plus(7_000_000_000_000_000, 7_000_000_000_000_000) == 9_007_199_254_740_991
+    view.stats_since = 0
+    assert stats_series(view, "", 7).is_empty()
+}
+
+test "statistics refuse impossible day records and older schemas" {
+    provide { std.sys.Host } {
+        let p = route_fixture("manual")
+        assert stats_change(mut p, "on".split("|"), 86_400).ok
+        let sample = stats_try(mut p, 0, 86_400)
+        stats_result(mut p, 0, sample, 200, stats_test_values(), 86_401)
+        assert pool_profile_valid(p)
+        p.schema = 5
+        assert !pool_profile_valid(p)
+        p.schema = 6
+        p.accounts[0].days.push(UiDay { day: 1, attempts: 1 })
+        assert !pool_profile_valid(p)
+        p.accounts[0].days[1].day = 2
+        assert pool_profile_valid(p)
+        p.accounts[0].days[1].measured = 1
+        assert !stats_valid(p)
+        p.accounts[0].days[1].successes = 1
+        p.accounts[0].days[1].failures = 1
+        assert !stats_valid(p)
+        p.accounts[0].days[1].failures = 0
+        p.stats_since = 0
+        assert !stats_valid(p)
+    }
+}

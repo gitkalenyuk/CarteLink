@@ -59,6 +59,8 @@ pub struct EngineRoute {
     pub pool_id: str = ""
     pub pool_grant: str = ""
     pub reservation: u64 = 0
+    pub stats_id: str = ""
+    pub stats_day: u64 = 0
     pub billing_version: u64 = 0
     pub rejected: bool = false
     pub revision: u64 = 0
@@ -98,8 +100,23 @@ pub struct ClientResult {
     pub revision: str = ""
 }
 
+// UTC day ordinal, counted from the Unix epoch. This optional history never
+// contains request content, keys, URLs, account names or exact request times.
+@derive(Copy, std.Json)
+pub struct UiDay {
+    pub day: u64 = 0
+    pub attempts: u64 = 0
+    pub successes: u64 = 0
+    pub failures: u64 = 0
+    pub limited: u64 = 0
+    pub measured: u64 = 0
+    pub input_tokens: u64 = 0
+    pub output_tokens: u64 = 0
+}
+
 @derive(std.Json)
 pub struct UiAccount {
+    pub days: Vec<UiDay> = Vec.new<UiDay>()
     pub rate: ServiceRate = ServiceRate {}
     pub billing_supported: bool = false
     pub billing_enabled: bool = false
@@ -193,6 +210,9 @@ pub struct UiState {
     pub upcoming: Vec<str> = Vec.new<str>()
     pub fallback: str = ""
     pub queue_wait: u64 = 0
+    pub stats_since: u64 = 0
+    pub stats_today: u64 = 0
+    pub stats_revision: str = "off"
     pub recording: bool = false
     pub recent: Vec<UiAttempt> = Vec.new<UiAttempt>()
     pub model: str = ""

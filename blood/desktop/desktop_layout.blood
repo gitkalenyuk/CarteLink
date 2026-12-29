@@ -3,7 +3,7 @@ namespace cartelink
 fn desk_settings_page(page: DeskPage) -> bool {
     match page {
         .CodexProfiles | .CodexProfile | .CodexModels | .Pools | .Pool | .PoolEdit | .PoolApps => true
-        .Accounts | .Account | .Usage | .Billing | .Weight | .Grant | .Access | .DefaultAccess | .Clients | .Client | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
+        .Accounts | .Account | .Usage | .Billing | .Weight | .Stats | .StatsConfirm | .Grant | .Access | .DefaultAccess | .Clients | .Client | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
         _ => false
     }
 }
@@ -67,6 +67,7 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "balance" { "Отримую дані від сервісу…" }
     else if cmd == "daily-limit" { "Зберігаю денний ліміт…" }
     else if cmd == "weight" { "Зберігаю частку запитів…" }
+    else if cmd == "stats" { "Оновлюю налаштування статистики…" }
     else if cmd == "billing-fallback" { "Зберігаю дозвіл на перемикання…" }
     else if cmd == "billing-resume" { "Знімаю локальну паузу…" }
     else if cmd == "rotate-key" { "Замінюю спільний ключ…" }
@@ -204,8 +205,11 @@ fn desk_sidebar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, w: f32) {
             desk_label(mut v, "heading", "Налаштування", p.muted, 14.0, ui.FACE_SEMIBOLD)
             v.spacer("gap", .Fixed(1.0), .Fixed(4.0))
         }
-        desk_nav_item(mut v, p, s.page, "accounts", .Key, "Акаунти", .Accounts)
-        desk_nav_item(mut v, p, s.page, "strategy", .Loop, "Перемикання", .Policy)
+        let current = if s.page == .Stats || s.page == .StatsConfirm {
+            if s.stats.owner.is_empty() { DeskPage.Activity } else { DeskPage.Usage }
+        } else { s.page }
+        desk_nav_item(mut v, p, current, "accounts", .Key, "Акаунти", .Accounts)
+        desk_nav_item(mut v, p, current, "strategy", .Loop, "Перемикання", .Policy)
         desk_nav_item(mut v, p, s.page, "profiles", .Account, "Профілі Codex", .CodexProfiles)
         desk_nav_item(mut v, p, s.page, "programs", .Terminal, "Програми", .Clients)
         desk_nav_item(mut v, p, s.page, "server", .Server, "Сервер", .Server)

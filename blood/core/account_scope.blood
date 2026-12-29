@@ -14,7 +14,7 @@ priv fn account_scope_valid(scope: str) -> bool {
 // account for a shared one. Never downgrade after deleting a pool or changing
 // the default back. Old readers must stop before considering credentials.
 priv fn account_scopes_valid(p: Profile) -> bool {
-    if p.schema < 1 || p.schema > 5 || !account_scope_valid(p.new_scope) { return false }
+    if p.schema < 1 || p.schema > 6 || !account_scope_valid(p.new_scope) || !stats_valid(p) { return false }
     if p.schema < 3 && p.new_scope != "shared" { return false }
     if !weight_cursor_valid(p, p.cursor, p.cursor_turn, p.policy) { return false }
     for a in p.accounts {

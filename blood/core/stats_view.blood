@@ -1,0 +1,45 @@
+namespace cartelink
+
+// Keep every integer exact for consumers that represent JSON numbers as f64.
+// usage_plus is bounded per request. A full day can exceed that request cap.
+priv fn stats_plus(a: u64, b: u64) -> u64 {
+    let ceiling = 9_007_199_254_740_991u64
+    std.num.min(ceiling, std.num.min(a, ceiling) + std.num.min(b, ceiling))
+}
+
+priv fn stats_merge(a: UiDay, b: UiDay) -> UiDay {
+    UiDay { day: a.day, attempts: stats_plus(a.attempts, b.attempts),
+        successes: stats_plus(a.successes, b.successes), failures: stats_plus(a.failures, b.failures),
+        limited: stats_plus(a.limited, b.limited), measured: stats_plus(a.measured, b.measured),
+        input_tokens: stats_plus(a.input_tokens, b.input_tokens), output_tokens: stats_plus(a.output_tokens, b.output_tokens) }
+}
+
+priv fn stats_sum(days: Vec<UiDay>) -> UiDay {
+    let total = UiDay {}
+    for entry in days { total = stats_merge(total, entry) }
+    total
+}
+
+// Oldest first. Zeroes only cover days since opt-in, never earlier dates.
+// The empty account ID is the whole local API profile.
+priv fn stats_series(view: UiState, id: str, period: u64) -> Vec<UiDay> {
+    let result = Vec.new<UiDay>()
+    let earliest = view.stats_since / 86_400
+    if view.stats_since == 0 || earliest > view.stats_today || (period != 7 && period != 30) { return result }
+    let count = std.num.min(period, view.stats_today - earliest + 1)
+    let first = view.stats_today - (count - 1)
+    for n in 0..count { result.push(UiDay { day: first + n }) }
+    let found = id.is_empty()
+    for a in view.accounts {
+        if !id.is_empty() && id != a.id { continue }
+        found = true
+        for entry in a.days {
+            if entry.day < first || entry.day > view.stats_today { continue }
+            let slot = entry.day - first
+            let combined = stats_merge(result[slot], entry)
+            result[slot] = combined
+        }
+    }
+    if !found { result.clear() }
+    move result
+}

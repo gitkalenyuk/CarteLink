@@ -1,0 +1,248 @@
+namespace cartelink
+
+priv fn desk_stats_date(day: u64) -> str {
+    if day > 106_751 { return "—" }
+    let text = desk_history_time(day * 86_400)
+    if text.len() < 10 { return "—" }
+    let dd = text[8..10].clone()
+    let mm = text[5..7].clone()
+    "$dd.$mm"
+}
+
+priv fn desk_stats_range(s: Desk, days: Vec<UiDay>) -> str {
+    if days.is_empty() { return "UTC" }
+    let first = days[0].day
+    let from = desk_stats_date(first)
+    let stamp = desk_history_time(s.state.stats_since)
+    if first == s.state.stats_since / 86_400 && stamp.len() >= 17 {
+        let hm = stamp[12..17].clone()
+        return "Облік із $from о $hm UTC"
+    }
+    let end = desk_stats_date(s.state.stats_today)
+    "$from – $end · UTC"
+}
+
+priv fn desk_stats_unavailable(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    desk_title(mut v, p, "Статистика недоступна", 27.0)
+    let retry = s.sync_failed || s.state.stats_revision.is_empty()
+    let note = if retry { "Оновіть дані, щоб перевірити налаштування статистики." }
+               else if s.page == .StatsConfirm { "Дані змінилися. Перегляньте налаштування перед підтвердженням." }
+               else { "Акаунт недоступний. Поверніться до списку акаунтів." }
+    desk_paragraph(mut v, "note", note, p.muted, 15.0, width - 18.0)
+    if retry { desk_button(mut v, p, "state", "Оновити дані", .Normal, .Run("state")) }
+    else if s.page == .Stats { desk_button(mut v, p, "accounts", "До акаунтів", .Normal, .Tab(.Accounts)) }
+    else { desk_back_button(mut v, p) }
+}
+
+priv fn desk_stats_off(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Статистика", 29.0)
+        desk_badge(mut v, "off", "Вимкнено", p.muted, p.soft)
+    }
+    desk_paragraph(mut v, "intro",
+        "Порівнюйте кількість спроб, помилок і токенів за 7 або 30 днів для одного акаунта чи всіх разом.",
+        p.ink, 16.0, width - 18.0)
+    let style = desk_card(mut v, p, false, false)
+    v.col("privacy", ui.Box { style, gap: 8.0, pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
+        desk_label(mut v, "title", "Лише на цьому комп’ютері", p.ink, 16.0, ui.FACE_SEMIBOLD)
+        desk_paragraph(mut v, "note",
+            "CarteLink може зберігати денні підсумки всіх акаунтів API до 30 днів. У статистиці немає текстів, ключів, адрес і точного часу запитів.",
+            p.muted, 14.5, width - 48.0)
+    }
+    desk_button(mut v, p, "on", "Увімкнути статистику", .Primary, .StatsReview(desk_stats_target(s, "on")))
+    desk_paragraph(mut v, "other", "Журнал спроб працює окремо. Перегляд статистики не надсилає запитів до сервісів.",
+        p.muted, 14.0, width - 18.0)
+}
+
+priv fn desk_stats_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let target = s.stats.pending
+    if !desk_stats_current(s, target) { desk_stats_unavailable(s, mut v, p, width); return }
+    let on = target.action == "on"
+    let off = target.action == "off"
+    let title = if on { "Увімкнути статистику?" } else if off { "Вимкнути статистику?" } else { "Очистити статистику?" }
+    desk_title(mut v, p, title, 28.0)
+    desk_label(mut v, "scope", "Для всіх акаунтів API", p.link, 17.0, ui.FACE_SEMIBOLD)
+    let text = if on {
+        "Відтепер CarteLink зберігатиме на цьому комп’ютері денні підсумки спроб, помилок і токенів за останні 30 днів. Враховуються й повтори. День визначається за початком спроби в UTC."
+    } else if off {
+        "CarteLink видалить денні підсумки всіх акаунтів API й припинить збір статистики. Відновити ці підсумки буде неможливо."
+    } else {
+        "CarteLink видалить денні підсумки всіх акаунтів API й одразу почне збір заново. Відновити старі підсумки буде неможливо."
+    }
+    desk_paragraph(mut v, "effect", text, p.ink, 15.5, width - 18.0)
+    desk_paragraph(mut v, "unchanged", "Журнал спроб, лічильники за весь час і денні ліміти не зміняться.",
+        p.muted, 14.5, width - 18.0)
+    v.row("actions", ui.Box.row(8.0)) { mut v =>
+        desk_button(mut v, p, "cancel", "Скасувати", .Normal, .Back)
+        let label = if on { "Увімкнути для всіх" } else if off { "Вимкнути й очистити" } else { "Очистити й продовжити" }
+        desk_button(mut v, p, "confirm", label, if on { .Primary } else { .Danger }, .StatsApply(target.clone()))
+    }
+}
+
+priv fn desk_stats_chart(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, days: Vec<UiDay>, selected: u64) {
+    let compact = v.height() < 588.0
+    let count = days.len()
+    let dense = count > 7
+    let gap = if dense { 1.0 } else { 5.0 }
+    let cell = (width - 38.0 - gap * (count - 1).to_f32()) / count.to_f32()
+    let bar = desk_max(4.0, desk_min(56.0, cell * if dense { 0.74 } else { 0.62 }))
+    let peak = 1u64
+    for d in days { if d.attempts > peak { peak = d.attempts } }
+    let value_size = if compact { 12.5 } else { 14.0 }
+    let figures = !dense && v.measure_text(desk_count(peak), ui.Font { size_pt: value_size, face: ui.FACE_SEMIBOLD }) < cell - 3.0
+    let height = if compact { 42.0 } else { 90.0 }
+    let head = if figures { height } else { height + 18.0 }
+    let style = desk_card(mut v, p, false, false)
+    let normal = v.style(ui.Style { bg: .Some(desk_color(p.dark, 0xffb878, 0xc36d37)), radius: if dense { 4.0 } else { 8.0 } })
+    let bright = v.style(ui.Style { bg: .Some(p.action), radius: if dense { 4.0 } else { 8.0 } })
+    let zero = v.style(ui.Style { bg: .Some(p.rule), radius: 1.0 })
+    v.col("chart", ui.Box { style, gap: if compact { 3.0 } else { 8.0 }, pad: ui.Insets.xy(14.0, if compact { 6.0 } else { 10.0 }) }) { mut v =>
+        v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "title", "Спроби за днями", p.ink, 16.0, ui.FACE_SEMIBOLD)
+            desk_label(mut v, "tip", "Виберіть день  ·  ←  →", p.muted, 13.0, ui.FACE_REGULAR)
+        }
+        v.row("days", ui.Box.row(gap)) { mut v =>
+            for i in 0..count {
+                let d = days[i]
+                let day = d.day
+                let current = day == selected
+                let date = desk_stats_date(day)
+                let value = desk_count(d.attempts)
+                let slot = v.style(ui.Style {
+                    bg: .Some(if current { p.tint } else { p.card }), hover_bg: .Some(if current { p.tint } else { p.soft }),
+                    radius: if dense { 4.0 } else { 10.0 }
+                })
+                v.col("day-$day", ui.Box {
+                    w: .Fill, style: slot, align: .Center, gap: 3.0, pad: ui.Insets.xy(0.0, 3.0)
+                }) { mut v =>
+                    v.col("height", ui.Box { h: .Fixed(height + 22.0), align: .Center, justify: .End, gap: 3.0 }) { mut v =>
+                        if figures {
+                            desk_label(mut v, "value", value, if current { p.link } else { p.ink }, value_size, ui.FACE_SEMIBOLD)
+                        }
+                        let size = desk_max(3.0, head * d.attempts.to_f32() / peak.to_f32())
+                        v.rect("bar", ui.Box {
+                            w: .Fixed(bar), h: .Fixed(if d.attempts == 0 { 2.0 } else { size }),
+                            style: if d.attempts == 0 { zero } else if current { bright } else { normal }
+                        })
+                    }
+                    if !dense || i + 1 == count || (i % 5 == 0 && count - i > 3) {
+                        let stamp = if dense && date.len() == 5 { date[0..2].clone() } else { date.clone() }
+                        desk_label(mut v, "date", stamp, if current { p.link } else { p.muted },
+                            if dense { 11.0 } else { 13.0 }, if current { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                    } else { v.spacer("date", .Fixed(1.0), .Fixed(14.0)) }
+                }
+                v.on_click(.StatsDay(day))
+                v.describe_label("$date UTC. Спроб — $value. Успішних — ${d.successes}. Помилок — ${d.failures}.")
+                v.describe_radio(current)
+            }
+        }
+    }
+}
+
+priv fn desk_stats_cell(mut v: ui.View<DeskMsg>, key: str, text: str, ink: ui.Color, width: f32, size: f32) {
+    let actual = if v.measure_text(text, ui.Font { size_pt: size, face: ui.FACE_SEMIBOLD }) > width { 11.5 } else { size }
+    v.row(key, ui.Box { w: .Fill, justify: .End }) { mut v =>
+        desk_line(mut v, "value", text, ink, actual, ui.FACE_SEMIBOLD, width)
+    }
+}
+
+priv fn desk_stats_pair(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, label: str, total: str,
+                        part: str, width: f32) {
+    let compact = v.height() < 588.0
+    let heading = key == "heading"
+    let title = if width < 555.0 { 150.0 } else { 208.0 }
+    let available = (width - title - 54.0) * 0.5
+    let size = if compact || heading { 13.5 } else { 14.5 }
+    v.row(key, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        v.col("title", ui.Box { w: .Fixed(title) }) { mut v =>
+            desk_label(mut v, "label", label, if heading { p.muted } else { p.ink }, size,
+                if heading || key == "attempts" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+        }
+        desk_stats_cell(mut v, "period", total, if heading { p.muted } else { p.ink }, available, size)
+        desk_stats_cell(mut v, "day", part, if heading || key == "attempts" { p.link } else { p.ink }, available, size)
+    }
+}
+
+priv fn desk_stats_unknown(d: UiDay) -> u64 {
+    let completed = stats_plus(d.successes, d.failures)
+    if d.attempts <= completed { return 0 }
+    d.attempts - completed
+}
+
+priv fn desk_stats_tokens(d: UiDay, output: bool) -> str {
+    if d.measured == 0 { return "—" }
+    desk_count(if output { d.output_tokens } else { d.input_tokens })
+}
+
+priv fn desk_stats_summary(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, total: UiDay,
+                           part: UiDay, today: u64) {
+    let compact = v.height() < 588.0
+    let style = desk_card(mut v, p, false, false)
+    let rule = v.style(ui.Style { bg: .Some(p.rule) })
+    let date = if part.day == today { "Сьогодні" } else { desk_stats_date(part.day) }
+    v.col("summary", ui.Box { style, gap: if compact { 1.0 } else { 5.0 }, pad: ui.Insets.xy(14.0, if compact { 4.0 } else { 10.0 }) }) { mut v =>
+        desk_stats_pair(mut v, p, "heading", "Показник", "За період", date, width)
+        v.rect("divider", ui.Box { h: .Fixed(1.0), style: rule })
+        desk_stats_pair(mut v, p, "attempts", "Спроби", desk_count(total.attempts), desk_count(part.attempts), width)
+        desk_stats_pair(mut v, p, "ok", "Успішні", desk_count(total.successes), desk_count(part.successes), width)
+        desk_stats_pair(mut v, p, "failed", "Помилки", desk_count(total.failures), desk_count(part.failures), width)
+        desk_stats_pair(mut v, p, "limited", "З них ліміт (429)", desk_count(total.limited), desk_count(part.limited), width)
+        if desk_stats_unknown(total) > 0 {
+            desk_stats_pair(mut v, p, "unknown", "Без результату", desk_count(desk_stats_unknown(total)), desk_count(desk_stats_unknown(part)), width)
+            desk_paragraph(mut v, "unfinished", "Так позначено спроби, які ще тривають або перервалися.", p.muted, 13.0, width - 44.0)
+        }
+        v.rect("tokens", ui.Box { h: .Fixed(1.0), style: rule })
+        if total.measured < total.successes {
+            let coverage = if total.measured == 0 { "Немає даних про токени для успішних відповідей за цей період." }
+                           else { "Дані про токени є лише для ${desk_count(total.measured)} із ${desk_count(total.successes)} успішних відповідей." }
+            desk_paragraph(mut v, "partial", coverage, p.link, 13.0, width - 44.0)
+        }
+        desk_stats_pair(mut v, p, "input", "Вхідні токени", desk_stats_tokens(total, false), desk_stats_tokens(part, false), width)
+        desk_stats_pair(mut v, p, "output", "Вихідні токени", desk_stats_tokens(total, true), desk_stats_tokens(part, true), width)
+    }
+}
+
+priv fn desk_stats_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_stats_available(s) || s.state.stats_revision.is_empty() {
+        desk_stats_unavailable(s, mut v, p, width)
+        return
+    }
+    if s.state.stats_since == 0 { desk_stats_off(s, mut v, p, width); return }
+    let days = desk_stats_days(s)
+    let total = stats_sum(days)
+    v.row("heading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        desk_title(mut v, p, "Статистика", if width < 470.0 { 25.0 } else { 29.0 })
+        v.space()
+        if !s.stats.owner.is_empty() {
+            desk_button(mut v, p, "toggle", if s.stats.all { "Один акаунт" } else { "Усі акаунти" }, .Link, .StatsToggle)
+        }
+        for n in [7u64, 30u64] {
+            desk_button(mut v, p, "period-$n", "$n днів", if n == s.stats.period { .Selected } else { .Normal }, .StatsPeriod(n))
+            v.describe_radio(n == s.stats.period)
+        }
+    }
+    v.row("scope", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
+        let account = if s.stats.all { "Усі акаунти API" } else { desk_event_name(s.state, s.stats.owner) }
+        let max_width = width - 219.0
+        desk_line(mut v, "account", account, p.ink, 15.0, ui.FACE_SEMIBOLD, max_width)
+        desk_label(mut v, "dates", "·  ${desk_stats_range(s, days)}", p.muted, 13.5, ui.FACE_REGULAR)
+    }
+    if days.is_empty() || total.attempts == 0 {
+        let text = if days.is_empty() { "Дані за поточну дату недоступні. Перевірте системний час або оновіть дані." }
+                   else { "За цей період ще не було спроб. Графік з’явиться після перших запитів." }
+        desk_paragraph(mut v, "empty", text, p.ink, 16.0, width - 18.0)
+    } else {
+        let chosen = s.stats.selected ?? s.state.stats_today
+        let part = days[days.len() - 1]
+        for d in days { if d.day == chosen { part = d; break } }
+        desk_stats_keys(s, mut v)
+        desk_stats_chart(mut v, p, width, days, part.day)
+        desk_stats_summary(mut v, p, width, total, part, s.state.stats_today)
+    }
+    v.row("actions", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+        desk_label(mut v, "all", "Для всіх акаунтів API", p.muted, 13.5, ui.FACE_REGULAR)
+        v.space()
+        desk_button(mut v, p, "clear", "Очистити", .Link, .StatsReview(desk_stats_target(s, "clear")))
+        desk_button(mut v, p, "off", "Вимкнути", .Quiet, .StatsReview(desk_stats_target(s, "off")))
+    }
+}

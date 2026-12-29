@@ -124,7 +124,11 @@ priv fn desk_event_row(state: UiState, item: UiAttempt, i: u64, mut v: ui.View<D
 fn desk_activity(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_title(mut v, p, "Черга та журнал", 29.0)
-        desk_button(mut v, p, "change", desk_policy_name(s.state.policy), .Link, .Tab(.Policy))
+        desk_button(mut v, p, "change", desk_policy_name(s.state.policy), .Quiet, .Tab(.Policy))
+        v.space()
+        if !s.sync_failed && s.logging_choice.is_empty() {
+            desk_button(mut v, p, "stats", "Статистика  →", .Link, .Go(.Stats))
+        }
     }
     desk_paragraph(mut v, "about", "Прогноз для спільної черги за поточних лімітів. Окремі ключі мають власний маршрут.",
         p.muted, 14.0, width - 12.0)

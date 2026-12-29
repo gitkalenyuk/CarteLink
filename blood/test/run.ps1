@@ -122,7 +122,7 @@ try {
         Invoke-CarteScript 'native connection, success and error motion' (@('blood/desktop/test/render.ps1','-Motion') + $extra)
         $screenFiles = Get-ChildItem -LiteralPath 'docs/assets/screens' -Filter '*.png' -File
         foreach ($tone in @('light','dark')) {
-            foreach ($screen in @('first','login','preview','home','accounts','policy','pool','activity','usage','doctor')) {
+            foreach ($screen in @('first','login','preview','home','accounts','policy','pool','activity','usage','stats','doctor')) {
                 if ($screenFiles.Name -notcontains "$tone-$screen.png") { throw "Missing $tone-$screen.png" }
             }
         }

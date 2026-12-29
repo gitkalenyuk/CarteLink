@@ -132,6 +132,7 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
         return AppReservation { refresh: account.id.clone(), gitlab: account.oauth_kind == GITLAB_AUTH }
     }
     let route = reserve_grant(mut read.config, i, now, grant)
+    stats_begin(mut read.config, i, mut route, now)
     if !read.config.activity_id.is_empty() {
         route.activity_id = read.config.activity_id.clone()
         route.started_ms = platform_ticks()
@@ -257,6 +258,7 @@ pub fn engine_measured_result(route: EngineRoute, status: u64, retry_after: u64,
     // change before completion. Neither old limits nor retries carry over.
     let pooled = !route.pool_id.is_empty() || !route.pool_grant.is_empty()
     app_activity_result(mut read.config, route, status, pinned && !pooled, now, platform_ticks())
+    stats_result(mut read.config, i, route, status, usage, now)
     let total = usage_result(read.config.accounts[i].usage, status, usage)
     read.config.accounts[i].usage = total
     if read.config.accounts[i].revision != revision {

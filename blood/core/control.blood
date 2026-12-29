@@ -6,6 +6,9 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     let live = engine_live(p.generation)
     let running = p.active && live
     let view = UiState {
+        stats_since: p.stats_since,
+        stats_today: now / 86_400,
+        stats_revision: stats_revision(p),
         port: p.port,
         running,
         starting: p.active && !running && p.starting + 8 > now,
@@ -37,6 +40,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     for a in p.accounts {
         let active = a.id == p.selected && account_shared(a)
         let card = identity_snapshot(a, active, now)
+        if p.stats_since != 0 { card.days = stats_visible(a, now) }
         card.scope_revision = account_scope_revision(p, a, membership.contains(a.id))
         if !a.private_only { card.weight_revision = weight_revision(a, card.scope_revision) }
         if card.billing_supported { card.billing_revision = billing_revision(a, card.scope_revision) }
@@ -66,7 +70,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
 }
 
 priv fn app_state_expired(mut p: Profile, now: u64) -> bool needs { Platform } {
-    let changed = false
+    let changed = stats_prune(mut p, now)
     if !p.login.id.is_empty() && p.login.started + 330 < now {
         p.login = PendingLogin { note: "Час входу сплив. Спробуйте ще раз." }
         changed = true
