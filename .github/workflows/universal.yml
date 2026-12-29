@@ -1,6 +1,11 @@
 name: Check CarteLink on Apple Silicon and Intel
 
 on:
+  workflow_call:
+    inputs:
+      system:
+        type: string
+        default: macos-15
   workflow_dispatch:
     inputs:
       system:

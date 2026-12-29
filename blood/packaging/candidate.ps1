@@ -5,6 +5,7 @@
 param(
     [string]$WindowsDirectory,
     [string]$MacDirectory,
+    [ValidateSet('arm64','universal')][string]$MacTarget = 'arm64',
     [switch]$WindowsOnly,
     [switch]$CheckOnly
 )
@@ -12,10 +13,15 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 if (!$WindowsDirectory) { $WindowsDirectory = Join-Path $root 'target/blood/Release' }
-if (!$MacDirectory) { $MacDirectory = Join-Path $root 'target/macos/Release' }
+. (Join-Path $PSScriptRoot 'apple-image.ps1')
+$MacTarget = $MacTarget.ToLowerInvariant()
+$universal = $MacTarget -ceq 'universal'
+if (!$MacDirectory) {
+    $MacDirectory = if ($universal) { Join-Path $root 'target/macos/Universal' } else { Join-Path $root 'target/macos/Release' }
+}
 $utf8 = [Text.UTF8Encoding]::new($false,$true)
 $windowsZip = 'CarteLink-Windows-x64.zip'
-$macZip = 'CarteLink-macOS-arm64.zip'
+$macZip = "CarteLink-macOS-$MacTarget.zip"
 $windowsBins = @('CarteLink.exe','CarteLink-CLI.exe')
 $licenses = @('Blood.txt','CarteLink.txt','THIRD-PARTY-NOTICES.md','UNICODE-LICENSE.txt')
 
@@ -102,11 +108,8 @@ function Test-CarteArchive([byte[]]$Bytes, [string[]]$Files, [hashtable]$Bound, 
                     throw "Archive does not match the selected build for $name."
                 }
                 if ($name -ceq 'CarteLink.app/Contents/MacOS/CarteLink') {
-                    if ($bytesRead.Length -lt 32 -or [BitConverter]::ToUInt32($bytesRead,0) -ne 4277009103L -or
-                        [BitConverter]::ToUInt32($bytesRead,4) -ne 0x0100000c -or
-                        [BitConverter]::ToUInt32($bytesRead,12) -ne 2 -or ($mode -band 0x40) -eq 0) {
-                        throw 'Expected an executable Apple Silicon Mach-O, not an object file.'
-                    }
+                    if (($mode -band 0x40) -eq 0) { throw 'Expected an executable Apple Silicon or Intel Mach-O.' }
+                    Test-CarteAppleProgram $bytesRead $MacTarget
                 }
                 if ($metadata.Contains($name) -and ($bytesRead.Length -lt 26 -or
                     [BitConverter]::ToUInt32($bytesRead,0) -ne 0x07160500)) { throw 'Invalid AppleDouble sidecar.' }
@@ -146,11 +149,16 @@ $bindings = @{
 }
 foreach ($image in 'portal','account','backup','ready') { $bindings["Resources/assets/$image.png"] = "preview/assets/$image.png" }
 foreach ($path in $bindings.Keys) {
-    $macHashes[$contents + $path] = Get-CarteDigest (Get-CartePackageBytes $root $bindings[$path])
+    $asset = Get-CartePackageBytes $root $bindings[$path]
+    if ($universal -and $path -ceq 'Resources/START-HERE.txt') {
+        # The universal package's first line is updated by build.sh before signing.
+        $asset = $utf8.GetBytes($utf8.GetString($asset).Replace('для Mac з Apple Silicon','для Mac з Apple Silicon або Intel'))
+    }
+    $macHashes[$contents + $path] = Get-CarteDigest $asset
     $macFiles += $path
 }
 Test-CarteArchive $mac @($macFiles | ForEach-Object { $contents + $_ }) $macHashes $true
-Write-Host "PASS macOS $version, Apple Silicon executable and $($macFiles.Count) required bundle files."
+Write-Host "PASS macOS $version, $MacTarget executable and $($macFiles.Count) required bundle files."
 if ($CheckOnly) { return }
 
 $commit = git -C $root rev-parse --verify HEAD
@@ -168,6 +176,7 @@ $manifest = [ordered]@{
     version = $version
     source = $commit
     published = $false
+    macTarget = $MacTarget
     files = @(
         [ordered]@{ name = $windowsZip; bytes = $win.Length; sha256 = $winHashes[$windowsZip]; signing = 'unsigned' },
         [ordered]@{ name = $macZip; bytes = $mac.Length; sha256 = $macHashes[$macZip]; signing = 'ad-hoc'; notarized = $false }

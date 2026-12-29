@@ -36,11 +36,12 @@ if (-not (Test-Path -LiteralPath $blood -PathType Leaf)) {
     Get-ChildItem -LiteralPath $binary.Directory.Parent.FullName -Force | Copy-Item -Destination $sdk -Recurse -Force
 }
 $llvm = Join-Path $lab 'llvm'
-if (-not (Test-Path -LiteralPath (Join-Path $llvm 'bin\clang.exe')) -or -not (Test-Path -LiteralPath (Join-Path $llvm 'bin\llvm-rc.exe'))) {
+if (-not (Test-Path -LiteralPath (Join-Path $llvm 'bin\clang.exe')) -or -not (Test-Path -LiteralPath (Join-Path $llvm 'bin\llvm-rc.exe')) -or
+    -not (Test-Path -LiteralPath (Join-Path $llvm 'bin\llvm-lipo.exe'))) {
     $llvmBase = 'clang+llvm-22.1.8-x86_64-pc-windows-msvc'
     $archive = Get-CarteArchive 'https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/clang%2Bllvm-22.1.8-x86_64-pc-windows-msvc.tar.xz' "$llvmBase.tar.xz" 'd96c2cc1736f4eb7fa43cb9bbdf56d93551a9ae0a9aadb9c99c3c3b2b712a234'
     $null = New-Item -ItemType Directory -Force -Path $llvm
-    $members = @('lib/clang','include/llvm/Config','bin/clang.exe','bin/lld.exe','bin/lld-link.exe','bin/llvm-rc.exe','bin/llvm-lib.exe','bin/llvm-ar.exe','bin/*.dll') |
+    $members = @('lib/clang','include/llvm/Config','bin/clang.exe','bin/lld.exe','bin/lld-link.exe','bin/llvm-rc.exe','bin/llvm-lib.exe','bin/llvm-ar.exe','bin/llvm-lipo.exe','bin/*.dll') |
         ForEach-Object { "$llvmBase/$_" }
     & tar.exe -xf $archive --strip-components 1 -C $llvm @members
     if ($LASTEXITCODE -ne 0) { throw 'Could not extract LLVM. Use the Windows tar.exe with xz support.' }

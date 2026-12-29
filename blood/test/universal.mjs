@@ -69,7 +69,11 @@ try {
   assert.deepEqual(await verifiedIntelJourney(tests, expected), header)
   await deny(undefined)
   await deny('0'.repeat(64))
-  for (const [offset, value] of [[0, 0xcafebabe], [4, 0x0100000c], [8, 8], [12, 1]]) {
+  const lib64 = Buffer.from(header)
+  lib64.writeUInt32LE(0x80000003, 8)
+  await writeFile(file, lib64)
+  assert.deepEqual(await verifiedIntelJourney(tests, digest(lib64)), lib64)
+  for (const [offset, value] of [[0, 0xcafebabe], [4, 0x0100000c], [8, 8], [8, 0x01000003], [12, 1]]) {
     const changed = Buffer.from(header)
     changed.writeUInt32LE(value, offset)
     await writeFile(file, changed)

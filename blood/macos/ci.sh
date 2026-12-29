@@ -86,7 +86,7 @@ cli="$app/Contents/MacOS/CarteLink"
 [[ -x $cli && ! -L $cli ]]
 codesign --verify --all-architectures --deep --strict "$app"
 if [[ $mode != arm64 ]]; then
-    lipo -verify_arch arm64 x86_64 "$cli"
+    lipo "$cli" -verify_arch arm64 x86_64
     cmp blood/macos/Info.plist "$app/Contents/Info.plist"
     "$cli" --cli version | tee "$dir/version"
     if [[ $mode == --intel-check ]]; then

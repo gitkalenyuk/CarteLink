@@ -40,7 +40,7 @@ export async function verifiedIntelJourney(folder, expected) {
   assert.equal(createHash('sha256').update(bytes).digest('hex'), expected, 'Unexpected QA executable')
   assert.equal(bytes.readUInt32LE(0), 0xfeedfacf, 'Expected one Mach-O 64 slice')
   assert.equal(bytes.readUInt32LE(4), 0x01000007, 'Expected x86_64')
-  assert.equal(bytes.readUInt32LE(8) & 0x00ffffff, 3, 'Expected generic x86_64')
+  assert.equal(bytes.readUInt32LE(8) & 0x7fffffff, 3, 'Expected generic x86_64 with optional LIB64 flag')
   assert.equal(bytes.readUInt32LE(12), 2, 'Expected MH_EXECUTE')
   return bytes
 }

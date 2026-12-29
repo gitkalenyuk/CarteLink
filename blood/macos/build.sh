@@ -123,7 +123,7 @@ if (( universal )); then
     )
     [[ $(lipo -archs "$binary") == arm64 && $(lipo -archs "$work/CarteLink-x64") == x86_64 ]]
     lipo -create "$binary" "$work/CarteLink-x64" -output "$work/combined"
-    lipo -verify_arch arm64 x86_64 "$work/combined"
+    lipo "$work/combined" -verify_arch arm64 x86_64
     mv "$work/combined" "$binary"
 fi
 chmod 755 "$binary"
@@ -154,7 +154,7 @@ for side in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$resources/CarteLink.icns"
 test -s "$resources/CarteLink.icns"
-lipo -verify_arch arm64 "$binary"
+lipo "$binary" -verify_arch arm64
 otool -arch all -L "$binary" | tee "$work/linked.txt"
 if grep -E '[[:space:]](/opt/|/Users/|/private/|/usr/local/|@rpath/)' "$work/linked.txt"; then
     echo 'Unexpected non-system dependency' >&2

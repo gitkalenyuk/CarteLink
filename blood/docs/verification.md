@@ -35,18 +35,25 @@ pwsh -NoProfile -File .\blood\test\reproduce.ps1
 
 У GitHub Actions виберіть **Check both CarteLink packages → Run workflow** і вкажіть довірену гілку або тег. [Ручна перевірка](../../.github/workflows/candidate.yml) [повторно використовує](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows) обидва процеси збірки з того самого коміту. Потрібні машини Windows Server 2025 та macOS 15 на Apple Silicon. Для реальної Qwen3 на CPU виберіть `local_model`. Публікації, створення тегів або виклику Pages немає.
 
+Для обох архітектур Mac увімкніть `universal`. Тоді замість пакета лише для Apple Silicon буде передано [універсальну збірку](../macos/README.md#одна-програма-для-apple-silicon-та-intel). Перевірку завершує окрема машина з Intel. Пакет із двох ZIP формується лише за умови успіху Windows і всіх вибраних перевірок Mac. Якщо машина Intel недоступна, програма не підміняє універсальний архів файлом ARM64.
+
 Якщо обидві системи закінчили тести успішно, [перевірка архівів](../packaging/candidate.ps1) отримує файли лише з цього запуску. Вона перевіряє SHA-256, версії EXE, склад обох ZIP, дозволи й заголовок виконуваного файлу Mach-O, а також звіряє Info.plist, інструкції та ілюстрації Mac із джерелами. Оригінальні ZIP передаються без перепакування. Збірку з об’єктів Windows замість підписаного застосунку Mac перевірка не прийме.
+
+[Структурна перевірка](../packaging/apple-image.ps1) читає [таблицю архітектур](https://github.com/apple-oss-distributions/xnu/blob/main/EXTERNAL_HEADERS/mach-o/fat.h), звіряє типи процесорів, межі й вирівнювання обох ділянок. Для кожної [програми Mach-O](https://github.com/apple-oss-distributions/xnu/blob/main/EXTERNAL_HEADERS/mach-o/loader.h) перевіряються мінімальна версія macOS, точка входу й межі підпису. Враховано [ознаку LIB64](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/machine.h) для Intel. Сам підпис та запуск перевіряються у відповідному завданні macOS.
 
 Артефакт `CarteLink-review-<commit>` зберігається сім днів. У ньому є обидва архіви, спільний `SHA256SUMS.txt` та `candidate.json` з версією, комітом і статусом підпису. Перед зовнішнім поширенням потрібні окреме тестування на обох системах, перевірка реальних сервісів і рішення щодо підпису. Поточна Windows-збірка не має підпису видавця, а Mac використовує лише ad-hoc підпис.
 
 Локально у PowerShell 7.2 або новішому можна перевірити поточний пакет Windows.
+pwsh -File blood/test/apple-layout.ps1
 
 ```powershell
 pwsh -File blood/packaging/candidate.ps1 -WindowsOnly
+
+[Третій сценарій](../test/apple-layout.ps1) потребує LLVM із `blood/toolchain.ps1`. Clang та LLD створюють крихітні тестові файли ARM64 та Intel. `llvm-lipo` комбінує їх та [звіряє обидві архітектури](https://github.com/apple-oss-distributions/cctools/blob/main/man/lipo.1#L101-L109). Ці файли перевіряють читання заголовків. Сценарій видаляє їх без запуску та пакування.
 pwsh -File blood/test/candidate.ps1
 ```
 
-Другий сценарій використовує справжній Windows ZIP і синтетичний макет структури Mac. Він перевіряє відмову при 13 невідповідностях. Макет не запускається, не створює готового пакета й видаляється після перевірки. Коли є два реальні архіви, параметри `-WindowsDirectory` і `-MacDirectory` приймають теки відповідних артефактів разом із контрольними сумами. `-CheckOnly` виконує перевірку без об’єднання.
+Другий сценарій використовує справжній Windows ZIP і синтетичні макети обох форматів Mac. Він перевіряє відмову при 41 невідповідності. Макети не запускаються, не створюють готового пакета й видаляються після перевірки. Коли є два реальні архіви, параметри `-WindowsDirectory` і `-MacDirectory` приймають теки відповідних артефактів разом із контрольними сумами. Виберіть `-MacTarget universal` для двох архітектур або `-MacTarget arm64` для Apple Silicon. `-CheckOnly` виконує перевірку без об’єднання.
 
 ## Один сценарій для інтеграційних тестів
 

@@ -55,11 +55,14 @@ jobs:
       - name: Rebuild from a clean Git export and compare all files
         shell: pwsh
         run: ./blood/test/reproduce.ps1
-      - name: Verify the Apple Silicon objects without linking
+      - name: Check test image layouts and cross-compile Apple Silicon and Intel objects
         shell: pwsh
         run: |
+          ./blood/test/apple-layout.ps1
           ./blood/macos/cross.ps1
           ./blood/macos/cross.ps1 -Journey -Offline
+          ./blood/macos/cross.ps1 -Intel -Offline
+          ./blood/macos/cross.ps1 -Intel -Journey -Offline
       - name: Store binaries, portable ZIP and checksums from this run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

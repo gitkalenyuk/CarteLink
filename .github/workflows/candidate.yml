@@ -3,6 +3,10 @@ name: Check both CarteLink packages
 on:
   workflow_dispatch:
     inputs:
+      universal:
+        description: Include Intel and require a second Mac to verify it
+        type: boolean
+        default: false
       local_model:
         description: Include the Qwen3 CPU test on Windows
         type: boolean
@@ -20,12 +24,24 @@ jobs:
       runner: windows-2025
       local_model: ${{ inputs.local_model }}
   mac:
+    if: ${{ !inputs.universal }}
     uses: ./.github/workflows/macos.yml
     with:
       runner: macos-15
+  universal:
+    if: inputs.universal
+    uses: ./.github/workflows/universal.yml
+    with:
+      system: macos-15
   pair:
     name: Verify the two ZIPs and combine checksums
-    needs: [windows, mac]
+    needs: [windows, mac, universal]
+    if: >-
+      ${{ !cancelled() && needs.windows.result == 'success' &&
+      ((inputs.universal && needs.universal.result == 'success' && needs.mac.result == 'skipped') ||
+      (!inputs.universal && needs.mac.result == 'success' && needs.universal.result == 'skipped')) }}
+    env:
+      CARTE_MAC_TARGET: ${{ inputs.universal && 'universal' || 'arm64' }}
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
@@ -42,7 +58,7 @@ jobs:
       - name: Download this run's Mac build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: CarteLink-macos-15-arm64-${{ github.sha }}
+          name: CarteLink-macos-15-${{ env.CARTE_MAC_TARGET }}-${{ github.sha }}
           path: target/review-macos
           digest-mismatch: error
       - name: Check archive contents, versions and hashes without running the binaries
@@ -51,13 +67,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & ./blood/test/windows-compat.ps1 -Directory target/review-windows
-          $result = & ./blood/packaging/candidate.ps1 -WindowsDirectory target/review-windows -MacDirectory target/review-macos
+          $result = & ./blood/packaging/candidate.ps1 -WindowsDirectory target/review-windows -MacDirectory target/review-macos -MacTarget $env:CARTE_MAC_TARGET
           if ($result.Commit -cne $env:GITHUB_SHA -or $result.Path -cnotmatch '^target/candidate/review-[a-f0-9]{32}$') {
             throw 'Unexpected candidate source or output directory'
           }
           "path=$($result.Path)" >> $env:GITHUB_OUTPUT
           "## CarteLink $($result.Version) for local review" >> $env:GITHUB_STEP_SUMMARY
-          "Revision $($result.Commit)" >> $env:GITHUB_STEP_SUMMARY
+          "Revision $($result.Commit), macOS $env:CARTE_MAC_TARGET" >> $env:GITHUB_STEP_SUMMARY
           'Windows is unsigned. macOS uses only an ad-hoc signature and is not notarized. Nothing was published.' >> $env:GITHUB_STEP_SUMMARY
           'No app signing secrets are required by this workflow.' >> $env:GITHUB_STEP_SUMMARY
       - name: Keep the two original archives, manifest and checksums for review
