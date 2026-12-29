@@ -1,0 +1,42 @@
+// Build-time assembly only. The distributed app contains Blood, the pinned
+// Blood libraries and the macOS framework imports in package.blood.
+import { copyFileSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
+import { join, resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const mac = dirname(fileURLToPath(import.meta.url))
+const blood = dirname(mac)
+const [out, ...rest] = process.argv.slice(2)
+if (!out || rest.length) throw Error('Usage: node blood/macos/stage.mjs <new-source-directory>')
+const dst = resolve(out)
+mkdirSync(dst, { mode: 0o700 })
+const root = realpathSync(dst)
+const names = new Set()
+function include(folder, file) {
+  const key = file.toLowerCase()
+  if (names.has(key)) throw Error('Duplicate Blood source ' + file)
+  names.add(key)
+  copyFileSync(join(folder, file), join(root, file))
+}
+for (const name of ['package.blood', 'package.lock']) include(mac, name)
+
+const windows = new Set([
+  'core/main.blood', 'core/platform.blood', 'core/process.blood',
+  'core/codex_rpc.blood', 'core/codex_folder.blood', 'core/service_key.blood',
+  'desktop/desktop_picker.blood', 'desktop/desktop_tray.blood', 'desktop/desktop_tray_win.blood',
+  'engine/win.blood'
+])
+
+for (const part of ['core', 'clients', 'shared', 'identity', 'desktop', 'engine',
+    'macos/platform', 'macos/desktop', 'macos/engine']) {
+  const folder = join(blood, part)
+  for (const entry of readdirSync(folder, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name, 'en'))) {
+    const file = entry.name
+    if (!entry.isFile() || !file.endsWith('.blood') || file === 'package.blood') continue
+    if (windows.has(part + '/' + file) || (part !== 'clients' && file.startsWith('windows_'))) continue
+    if (file.endsWith('_tests.blood') && !part.startsWith('macos/') &&
+        !['entra_tests.blood', 'macos_paths_tests.blood', 'client_tests.blood', 'usage_tests.blood'].includes(file)) continue
+    include(folder, file)
+  }
+}
+console.log('Staged ' + (names.size - 2) + ' Blood files for macOS')

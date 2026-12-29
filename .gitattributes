@@ -1,5 +1,9 @@
 *.blood text eol=lf
 *.ps1 text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.plist text eol=lf
+blood/macos/*.txt text eol=lf
 *.manifest text eol=lf
 *.rc text eol=lf
 *.md text eol=lf

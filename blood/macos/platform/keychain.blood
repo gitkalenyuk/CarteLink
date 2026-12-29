@@ -1,0 +1,119 @@
+namespace cartelink
+
+// Security.framework performs key generation, authenticated encryption and
+// signing. Only the private key is in the user's login keychain. Data files
+// can be several MiB and remain independently, atomically replaceable.
+priv fn apple_key_options(rsa: bool, create: bool) -> u64 needs { Platform } {
+    let kind = apple_constant(c"kSecAttrKeyType")
+    let algorithm = if rsa { apple_constant(c"kSecAttrKeyTypeRSA") } else { apple_constant(c"kSecAttrKeyTypeECSECPrimeRandom") }
+    let parameter = if create { apple_constant(c"kSecAttrKeySizeInBits") } else { apple_constant(c"kSecAttrKeyClass") }
+    let bits = 256i32
+    let choice = if create { Platform.number(0, 3, mut bits) } else { apple_constant(c"kSecAttrKeyClassPrivate") }
+    defer { if create { apple_release(choice) } }
+    let key_callbacks = apple_symbol(c"kCFTypeDictionaryKeyCallBacks")
+    let value_callbacks = apple_symbol(c"kCFTypeDictionaryValueCallBacks")
+    if kind == 0 || algorithm == 0 || parameter == 0 || choice == 0 || key_callbacks == 0 || value_callbacks == 0 { return 0 }
+    let keys = [kind, parameter]
+    let values = [algorithm, choice]
+    Platform.dictionary(0, keys, values, 2, key_callbacks, value_callbacks)
+}
+
+priv fn apple_load_key(encoded: [u8], rsa: bool) -> u64 needs { Platform } {
+    if encoded.is_empty() || encoded.len() > 12288 { return 0 }
+    let options = apple_key_options(rsa, false)
+    if options == 0 { return 0 }
+    defer apple_release(options)
+    let data = Platform.data(0, encoded, encoded.len().to_i64())
+    if data == 0 { return 0 }
+    defer apple_release(data)
+    Platform.key_load(data, options, 0)
+}
+
+priv fn apple_generate() -> u64 needs { Platform } {
+    let options = apple_key_options(false, true)
+    if options == 0 { return 0 }
+    defer apple_release(options)
+    Platform.key_new(options, 0)
+}
+
+priv fn apple_store_key(service: str, account: str) -> u64 needs { Platform } {
+    let key = apple_generate()
+    if key == 0 { return 0 }
+    let data = Platform.key_external(key, 0)
+    defer apple_release(data)
+    let bytes = apple_bytes(data, 97)
+    defer bytes.zeroize()
+    if bytes.len() == 97 && Platform.cred_set(service, account, bytes.view_of()) == 0 { return key }
+    apple_release(key)
+    0
+}
+
+priv fn apple_vault_key(create: bool) -> u64 needs { Platform } {
+    let root = app_home()
+    if root.is_empty() { return 0 }
+    let service = "ua.cartelink.blood.v1"
+    let account = client_hash(root)
+    let lock = platform_lock("keychain", 8000)
+    if lock == 0 { return 0 }
+    defer platform_unlock(lock)
+    let bytes = Vec.zeroed_u8(97)
+    defer bytes.zeroize()
+    let count = 0u64
+    let status = Platform.cred_get(service, account, mut bytes.view_of_mut(), mut count)
+    // Only errSecItemNotFound authorizes creation. A denied or locked
+    // Keychain must never cause an existing key to be replaced.
+    if status == -1 && create { return apple_store_key(service, account) }
+    if status != 0 || count != 97 { return 0 }
+    apple_load_key(bytes.view_of(), false)
+}
+
+priv fn apple_crypt(key: u64, bytes: [u8], seal: bool) -> Vec<u8> needs { Platform } {
+    if key == 0 || bytes.is_empty() || bytes.len() > 16777216 { return Vec.new<u8>() }
+    let algorithm = apple_constant(c"kSecKeyAlgorithmECIESEncryptionStandardX963SHA256AESGCM")
+    if algorithm == 0 { return Vec.new<u8>() }
+    let data = Platform.data(0, bytes, bytes.len().to_i64())
+    if data == 0 { return Vec.new<u8>() }
+    defer apple_release(data)
+    let result = if seal {
+        let public_key = Platform.key_public(key)
+        if public_key == 0 { return Vec.new<u8>() }
+        defer apple_release(public_key)
+        Platform.encrypt(public_key, algorithm, data, 0)
+    } else {
+        Platform.decrypt(key, algorithm, data, 0)
+    }
+    defer apple_release(result)
+    apple_bytes(result, 16777344)
+}
+
+priv fn platform_vault(data: [u8], seal: bool) -> Vec<u8> needs { Platform } {
+    if data.is_empty() || data.len() > 16777216 { return Vec.new<u8>() }
+    let key = apple_vault_key(seal)
+    if key == 0 { return Vec.new<u8>() }
+    defer apple_release(key)
+    apple_crypt(key, data, seal)
+}
+
+test "macOS Security framework seals a large profile and opens it after restoring the same key" {
+    provide { Platform } {
+        let key = apple_generate()
+        assert key != 0
+        defer apple_release(key)
+        let data = Platform.key_external(key, 0)
+        defer apple_release(data)
+        let secret = apple_bytes(data, 97)
+        defer secret.zeroize()
+        assert secret.len() == 97
+        let restored = apple_load_key(secret.view_of(), false)
+        assert restored != 0
+        defer apple_release(restored)
+        let input = Vec.filled<u8>(1048576, 105)
+        let sealed = apple_crypt(key, input.view_of(), true)
+        assert sealed.len() > input.len()
+        let plain = apple_crypt(restored, sealed.view_of(), false)
+        assert plain == input
+        let last = sealed.len() - 1
+        sealed[last] = sealed[last] ^ 1
+        assert apple_crypt(restored, sealed.view_of(), false).is_empty()
+    }
+}

@@ -120,10 +120,9 @@ priv fn identity_failure(ticket: str, problem: str) -> u8 needs { Platform, std.
 
 priv fn identity_attempt(login: PendingLogin, verifier: str, state: str, mut port: u16) -> IdentityCallback
     needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random } {
-    let wsa = [0u64; 64]
-    if GatewayWin.startup(0x0202, mut wsa) != 0 { return IdentityCallback {} }
+    if !gate_net_start() { return IdentityCallback {} }
     defer gate_clean_wsa()
-    let socket = GatewayWin.socket(2, 1, 6)
+    let socket = gate_socket_open()
     if socket == std.u64.MAX { return IdentityCallback {} }
     defer gate_drop_socket(socket)
     port = identity_open_port(socket)

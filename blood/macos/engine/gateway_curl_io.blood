@@ -1,0 +1,128 @@
+namespace cartelink
+
+// libcurl invokes these callbacks synchronously on the thread driving the
+// multi handle. An opaque Blood handle owns only this transfer's inbox.
+// Never retain a borrowed curl buffer or expose a Blood object address.
+struct GateCurlHeader {
+    name: str
+    value: str
+}
+
+struct GateCurlInbox {
+    status: u64 = 0
+    header_bytes: u64 = 0
+    fields: Vec<GateCurlHeader> = Vec.new<GateCurlHeader>()
+    sse: bool = false
+    complete_head: bool = false
+    paused: bool = false
+    activity: bool = false
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+struct GateCurlBatch {
+    status: u64
+    sse: bool
+    paused: bool
+    activity: bool
+    data: std.bytes.Bytes
+}
+
+priv fn gate_curl_header_line(mut inbox: GateCurlInbox, line: str) -> bool {
+    if line.starts_with("HTTP/") {
+        let pair = line.split_once(" ") ?? return false
+        let first = pair.after.trim()
+        // HTTP/2 and HTTP/3 status lines need not have a reason phrase.
+        let code = ""
+        for field in first.split(" ") { code = field.clone(); break }
+        if code.len() != 3 { return false }
+        inbox.status = std.num.parse_u64(code) ?? return false
+        inbox.sse = false
+        inbox.complete_head = false
+        inbox.fields.clear()
+        return inbox.status >= 100 && inbox.status < 600
+    }
+    if line == "\r\n" || line == "\n" {
+        inbox.complete_head = inbox.status >= 200
+        return true
+    }
+    if inbox.complete_head { return true } // ignore trailers
+    let field = line.split_once(":") ?? return true
+    let name = field.before.ascii_lower_str()
+    if name == "content-type" {
+        inbox.sse = field.after.trim().ascii_lower_str().starts_with("text/event-stream")
+    } else if name == "retry-after" || name == "retry-after-ms" || name == "date" ||
+              name.starts_with("x-ratelimit-") || name.starts_with("anthropic-ratelimit-") {
+        let value = field.after.trim()
+        if name.len() <= 96 && value.len() <= 255 && gate_ascii(value, true) {
+            inbox.fields.push(GateCurlHeader { name, value })
+        }
+    }
+    true
+}
+
+@c_fn("cartelink_curl_header")
+pub fn gate_curl_header(source: u64, size: u64, count: u64, context: u64) -> u64 {
+    if source == 0 || size != 1 || count == 0 || count > GATE_MAX_HEAD || context == 0 { return 0 }
+    let inbox = std.hot.box_take<GateCurlInbox>(context)
+    let accepted = false
+    inbox.header_bytes += count
+    if inbox.header_bytes <= GATE_MAX_HEAD {
+        let line = std.bytes.Bytes.zeroed(count)
+        provide { GatewayWin } {
+            let _copied = GatewayWin.copy(mut line.slice_mut(0, count), source, count)
+        }
+        // Unrelated opaque header values (e.g. cookies) need not be UTF-8.
+        let text = line.into_str() ?? ""
+        accepted = text.is_empty() || gate_curl_header_line(mut inbox, text)
+        inbox.activity = true
+    }
+    std.hot.box_put<GateCurlInbox>(context, move inbox)
+    if accepted { count } else { 0u64 }
+}
+
+@c_fn("cartelink_curl_write")
+pub fn gate_curl_write(source: u64, size: u64, count: u64, context: u64) -> u64 {
+    if source == 0 || size != 1 || count == 0 || count > 65_536 || context == 0 { return 0 }
+    let inbox = std.hot.box_take<GateCurlInbox>(context)
+    let offset = inbox.data.len()
+    let consumed = count
+    if !inbox.complete_head {
+        consumed = 0
+    } else if offset + count > 65_536 {
+        // CURL_WRITEFUNC_PAUSE. The unconsumed chunk is delivered again only
+        // after the worker drains the bounded inbox and resumes this handle.
+        inbox.paused = true
+        consumed = 0x1000_0001
+    } else {
+        inbox.data.resize(offset + count, 0)
+        provide { GatewayWin } {
+            let _copied = GatewayWin.copy(mut inbox.data.slice_mut(offset, offset + count), source, count)
+        }
+        inbox.activity = true
+    }
+    std.hot.box_put<GateCurlInbox>(context, move inbox)
+    consumed
+}
+
+priv fn gate_curl_drain(context: u64) -> GateCurlBatch {
+    let inbox = std.hot.box_take<GateCurlInbox>(context)
+    let batch = GateCurlBatch {
+        status: inbox.status, sse: inbox.sse, paused: inbox.paused,
+        activity: inbox.activity, data: move inbox.data
+    }
+    inbox.data = std.bytes.Bytes.new()
+    inbox.paused = false
+    inbox.activity = false
+    std.hot.box_put<GateCurlInbox>(context, move inbox)
+    batch
+}
+
+priv fn gate_short_header(req: u64, name: str) -> str needs { GatewayWin } {
+    let inbox = std.hot.box_take<GateCurlInbox>(req)
+    let value = ""
+    for field in inbox.fields {
+        if field.name == name { value = field.value.clone(); break }
+    }
+    std.hot.box_put<GateCurlInbox>(req, move inbox)
+    value
+}

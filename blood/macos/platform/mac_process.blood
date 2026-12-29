@@ -1,0 +1,125 @@
+namespace cartelink
+
+priv fn app_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+priv fn app_codex_binary() -> str needs { Platform, std.sys.Fs } {
+    let explicit = platform_env("CARTELINK_CODEX_EXE")
+    if !explicit.is_empty() {
+        return if client_macos_command(explicit) { explicit } else { "" }
+    }
+    client_macos_codex_with(app_client_home(), platform_env("PATH"), platform_env("CODEX_INSTALL_DIR"))
+}
+
+priv fn apple_worker_name(cmd: str) -> bool {
+    cmd == "--engine" || cmd == "--identity" || cmd == "--sign-in" || cmd == "--test-model" ||
+        cmd == "--discover" || cmd == "--limits" || cmd == "--codex-models"
+}
+
+// A short-lived intermediate process owns the launch. The worker's parent
+// exits immediately, so launchd can reap it while CarteLink stays open.
+priv fn app_worker(command: str, ticket: str) -> bool needs { Platform, std.sys.Process } {
+    if !apple_worker_name(command) || !codex_id_ok(ticket) { return false }
+    let exe = std.sys.Process.self_path() ?? return false
+    let cmd = std.sys.command(exe)
+    std.sys.arg(mut cmd, "--launch-worker")
+    std.sys.arg(mut cmd, command)
+    std.sys.arg(mut cmd, ticket)
+    std.sys.timeout(mut cmd, 15000000000)
+    let result = std.sys.Process.run_status(cmd) ?? return false
+    !result.timed_out && result.status is .Code { code: 0 }
+}
+
+priv fn apple_spawn_worker(command: str, ticket: str) -> u8 needs { std.sys.Process } {
+    if !apple_worker_name(command) || !codex_id_ok(ticket) { return 1 }
+    let exe = std.sys.Process.self_path() ?? return 1
+    let cmd = std.sys.command(exe)
+    std.sys.in_dir(mut cmd, "/")
+    std.sys.arg(mut cmd, command)
+    std.sys.arg(mut cmd, ticket)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true
+    }) ?? return 1
+    match std.sys.IoChild.detach(move child) {
+        .Ok { value } => if value > 0 { 0 } else { 1 }
+        .Err { error: std.sys.IoDetachError { child: owned, error: _ } } => { std.sys.IoChild.abort(move owned); 1 }
+    }
+}
+
+// Launch the official Codex only. A dedicated CODEX_HOME plus an explicit
+// environment prevents inherited provider settings or API keys overriding
+// a ChatGPT profile selected in the application.
+priv fn apple_codex_environment(home: str) -> Vec<str> needs { Platform } {
+    let env = Vec.new<str>()
+    for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "TERM_PROGRAM", "SHELL", "SSH_AUTH_SOCK"] {
+        let value = platform_env(key)
+        if !value.is_empty() { env.push("$key=$value") }
+    }
+    let parent = platform_env("PATH")
+    let paths = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    if parent.is_empty() { env.push("PATH=$paths") } else { env.push("PATH=$parent:$paths") }
+    env.push("CODEX_HOME=$home")
+    env
+}
+
+priv fn apple_codex_command(exe: str, home: str, action: str) -> std.sys.Command needs { Platform } {
+    let cmd = std.sys.command(exe)
+    cmd.args = codex_args(action, "")
+    cmd.env = .Some(apple_codex_environment(home))
+    std.sys.in_dir(mut cmd, app_home())
+    cmd
+}
+
+priv fn codex_auth_command(exe: str, home: str, action: str, ticket: str) -> bool
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Process } {
+    let cmd = apple_codex_command(exe, home, action)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true
+    }) ?? return false
+    let end = platform_ticks() + if action == "login" { 300000 } else { 20000 }
+    while platform_ticks() < end {
+        let exited = child.wait_within(350000000) ?? { std.sys.IoChild.abort(move child); return false }
+        if exited is .Some(_) {
+            let code = std.sys.IoChild.wait(move child) ?? return false
+            return code is .Code { code: 0 }
+        }
+        if !ticket.is_empty() && !login_is_current(ticket) { break }
+    }
+    std.sys.IoChild.abort(move child)
+    false
+}
+
+priv struct AppPipes { child: std.sys.IoChild }
+
+priv fn rpc_open(exe: str, home: str) -> Option<AppPipes> needs { Platform, std.sys.Process } {
+    let cmd = apple_codex_command(exe, home, "app-server")
+    std.sys.timeout(mut cmd, 90000000000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
+    }) ?? return .None
+    .Some(AppPipes { child: move child })
+}
+
+priv fn rpc_send(mut channel: AppPipes, message: [u8]) -> bool {
+    try { channel.child.write_all(message)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn rpc_read(mut channel: AppPipes) -> RpcRead {
+    let bytes = std.bytes.Bytes.new()
+    let count = try {
+        channel.child.read_stdout_within(mut bytes, 50000000)?
+    } catch {
+        std.sys.IoError { kind, .. } => return RpcRead { open: kind == .TimedOut }
+    }
+    RpcRead { open: count != 0, bytes: bytes.into_vec() }
+}
+
+priv fn rpc_close(move channel: AppPipes) needs { std.sys.Process } {
+    let child = move channel.child
+    child.close_stdin()
+    let done = child.wait_within(800000000) ?? .None
+    if done is .Some(_) {
+        let _ = std.sys.IoChild.wait(move child) ?? .Unknown
+    } else { std.sys.IoChild.abort(move child) }
+}

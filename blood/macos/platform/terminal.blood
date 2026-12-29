@@ -1,0 +1,169 @@
+namespace cartelink
+
+priv fn apple_grant_live(grant: TerminalGrant, now: u64) -> bool {
+    codex_id_ok(grant.ticket) && grant.created > 0 && grant.created <= now && now - grant.created < 90
+}
+
+priv fn codex_running(space: CodexSpace) -> bool needs { Platform } {
+    let now = Platform.unix_time(0)
+    if now > 0 && apple_grant_live(space.terminal, now.to_u64()) { return true }
+    let id = space.id
+    if !codex_id_ok(id) { return false }
+    let probe = platform_lock("codex-terminal.$id", 0)
+    if probe == 0 { return true }
+    platform_unlock(probe)
+    false
+}
+
+priv fn apple_binding(binary: str, folder: str) -> str needs { std.sys.Fs } {
+    if !codex_path_ok(folder) || !client_macos_command(binary) { return "" }
+    let bin = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(binary)) ?? return ""
+    let dir = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(folder)) ?? return ""
+    if bin.kind != .File || dir.kind != .Dir || dir.inode == 0 || bin.inode == 0 { return "" }
+    let app = "${bin.dev}:${bin.inode}:${bin.len}:${bin.modified.ns}"
+    let work = "${dir.dev}:${dir.inode}"
+    client_hash("$app $work")
+}
+
+priv fn apple_terminal_path(ticket: str) -> str needs { Platform } {
+    let root = app_home()
+    if root.is_empty() || !codex_id_ok(ticket) { return "" }
+    app_join(root, "CarteLink-$ticket.command")
+}
+
+priv fn apple_quote(value: str) -> str {
+    let escaped = value.replace("'", "'\\''")
+    "'$escaped'"
+}
+
+// The system Terminal opens a .command document. It contains only the
+// application path, the profile root and a random one-use reference. Neither
+// an account, API key, executable supplied by a client nor the project path
+// is interpreted by a shell. The native process rechecks all four below.
+priv fn apple_terminal_document(exe: str, root: str, ticket: str) -> str {
+    if !apple_absolute(exe) || !apple_absolute(root) || !codex_id_ok(ticket) { return "" }
+    let home = apple_quote("CARTELINK_HOME=$root")
+    let app = apple_quote(exe)
+    "#!/bin/sh\nexec /usr/bin/env $home $app --codex-terminal $ticket\n"
+}
+
+priv fn apple_write_command(path: str, body: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() || body.is_empty() || (std.sys.Fs.exists(path) ?? true) { return false }
+    let file = std.sys.AtomicFile.create(path, 448u32) ?? return false
+    try { file.write_all(body)? } catch {
+        std.sys.IoError { .. } => { std.sys.AtomicFile.abort(move file); return false }
+    }
+    try { std.sys.AtomicFile.commit(move file)? } catch { std.sys.IoError { .. } => return false }
+    let meta = std.sys.Fs.lstat(path) ?? return false
+    meta.kind == .File && meta.nlink == 1 && (meta.mode & 4095u16) == 448u16
+}
+
+priv fn apple_remove_command(ticket: str) needs { std.sys.Fs, Platform } {
+    let path = apple_terminal_path(ticket)
+    if !path.is_empty() {
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+priv fn apple_open_terminal(path: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/open")
+    for arg in ["-b", "com.apple.Terminal", path.clone()] { std.sys.arg(mut cmd, arg) }
+    std.sys.timeout(mut cmd, 5000000000)
+    let reply = std.sys.Process.run_status(cmd) ?? return false
+    !reply.timed_out && reply.status is .Code { code: 0 }
+}
+
+priv fn codex_launch(mut p: Profile, i: u64, exe: str, cwd: str, home: str, console: bool) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
+    if !console || i >= p.codex_profiles.len() || home != codex_home(p.codex_profiles[i].id, false) {
+        return app_bad_args()
+    }
+    let binding = apple_binding(exe, cwd)
+    let ticket = app_nonce(16)
+    if binding.is_empty() || !codex_id_ok(ticket) { return app_error("Перевірте папку проєкту й шлях до Codex CLI.") }
+    let self_path = std.sys.Process.self_path() ?? return app_bad_args()
+    let path = apple_terminal_path(ticket)
+    let document = apple_terminal_document(self_path, app_home(), ticket)
+    if !apple_write_command(path, document) { return app_error("Не вдалося створити команду для Terminal.") }
+    if !apple_open_terminal(path) {
+        apple_remove_command(ticket)
+        return app_error("Не вдалося відкрити Terminal.")
+    }
+    apple_remove_command(p.codex_profiles[i].terminal.ticket)
+    p.codex_profiles[i].terminal = TerminalGrant {
+        ticket, created: app_now(), project: cwd.clone(), program: exe.clone(), binding,
+        name: p.codex_profiles[i].name.clone(), model: p.codex_profiles[i].model.clone()
+    }
+    app_ok("Завершіть відкриття Codex у Terminal протягом 90 секунд.")
+}
+
+priv struct AppleSession {
+    space: CodexSpace = CodexSpace {}
+    approved: TerminalGrant = TerminalGrant {}
+    lock: u64 = 0
+}
+
+priv fn apple_claim_terminal(ticket: str) -> AppleSession needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !codex_id_ok(ticket) { return AppleSession {} }
+    let guard = platform_lock("profile", 8000)
+    if guard == 0 { return AppleSession {} }
+    defer platform_unlock(guard)
+    let read = read_profile(false)
+    if !read.error.is_empty() { return AppleSession {} }
+    for i in 0..read.config.codex_profiles.len() {
+        let space = read.config.codex_profiles[i].clone()
+        let grant = space.terminal.clone()
+        if grant.ticket != ticket { continue }
+        apple_remove_command(ticket)
+        read.config.codex_profiles[i].terminal = TerminalGrant {}
+        if !save_profile(read.config) || !apple_grant_live(grant, app_now()) || !codex_id_ok(space.id) ||
+            !space.signed_in || space.name != grant.name || space.model != grant.model || grant.binding.is_empty() ||
+            (!space.model.is_empty() && !codex_model_ok(space.model)) { return AppleSession {} }
+        let id = space.id
+        let lock = platform_lock("codex-terminal.$id", 0)
+        if lock == 0 { return AppleSession {} }
+        return AppleSession { space, approved: grant.clone(), lock }
+    }
+    AppleSession {}
+}
+
+priv fn apple_terminal(ticket: str) -> u8
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return 1 }
+    let session = apple_claim_terminal(ticket)
+    if session.lock == 0 {
+        std.sys.Stdio.write_out("Підтвердження втратило чинність. Відкрийте профіль через CarteLink ще раз.\n") ?? return 1
+        return 1
+    }
+    defer platform_unlock(session.lock)
+    let space = session.space
+    let grant = session.approved
+    let home = codex_home(space.id, false)
+    if home.is_empty() || grant.binding != apple_binding(grant.program, grant.project) ||
+       !codex_matches(space.match_id, codex_identify(grant.program, home)) ||
+       grant.binding != apple_binding(grant.program, grant.project) {
+        std.sys.Stdio.write_out("Профіль, клієнт або тека змінилися. Перевірте вибір у CarteLink.\n") ?? return 1
+        return 1
+    }
+    let cmd = apple_codex_command(grant.program, home, "open")
+    cmd.args = codex_args("open", space.model)
+    std.sys.in_dir(mut cmd, grant.project)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true
+    }) ?? return 1
+    let result = child.wait() ?? return 1
+    if result is .Code { code } { return code }
+    1
+}
+
+test "macOS Terminal accepts one short-lived grant and quotes its two paths" {
+    let ticket = "1234567890abcdef1234567890abcdef"
+    let grant = TerminalGrant { ticket: ticket.clone(), created: 100 }
+    assert apple_grant_live(grant, 100) && apple_grant_live(grant, 189)
+    assert !apple_grant_live(grant, 99) && !apple_grant_live(grant, 190)
+    let doc = apple_terminal_document("/Applications/Carte Link", "/Users/O'Neil/Data", ticket)
+    assert doc.contains("'/Applications/Carte Link'") && doc.contains("O'\\''Neil")
+    assert doc.ends_with("--codex-terminal $ticket\n")
+    assert apple_terminal_document("relative", "/Users/Data", ticket).is_empty()
+    assert apple_terminal_document("/usr/bin/example", "/Users/Data", "no").is_empty()
+}

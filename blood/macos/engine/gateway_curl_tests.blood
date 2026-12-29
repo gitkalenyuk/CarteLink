@@ -1,0 +1,60 @@
+namespace cartelink
+
+test "gateway macOS reserves a private loopback port for OAuth without sharing listeners" {
+    provide { GatewayWin } {
+        assert gate_net_start()
+        defer gate_clean_wsa()
+        let listener = gate_socket_open()
+        assert listener != std.u64.MAX
+        defer gate_drop_socket(listener)
+        let port = gate_bind_local(listener, 0, 4)
+        assert port != 0
+        assert gate_socket_ready(listener, GATE_IN, 0) == 0
+        let conflict = gate_socket_open()
+        assert conflict != std.u64.MAX
+        defer gate_drop_socket(conflict)
+        assert gate_bind_local(conflict, port, 4) == 0
+    }
+}
+
+test "gateway macOS resets informational headers and ignores untrusted trailers" {
+    let inbox = GateCurlInbox {}
+    assert gate_curl_header_line(mut inbox, "HTTP/1.1 103 Early Hints\r\n")
+    assert gate_curl_header_line(mut inbox, "Retry-After: 900\r\n")
+    assert gate_curl_header_line(mut inbox, "\r\n")
+    assert !inbox.complete_head
+    assert gate_curl_header_line(mut inbox, "HTTP/2 200\r\n")
+    assert gate_curl_header_line(mut inbox, "Content-Type: Text/Event-Stream; charset=utf-8\r\n")
+    assert gate_curl_header_line(mut inbox, "Set-Cookie: discard\r\n")
+    assert gate_curl_header_line(mut inbox, "Retry-After: 17\r\n")
+    assert gate_curl_header_line(mut inbox, "\r\n")
+    assert gate_curl_header_line(mut inbox, "Retry-After: 31\r\n")
+    assert gate_curl_header_line(mut inbox, "Content-Type: application/json\r\n")
+    assert inbox.complete_head && inbox.sse && inbox.status == 200
+    assert inbox.fields.len() == 1 && inbox.fields[0].value == "17"
+    assert !gate_curl_header_line(mut inbox, "HTTP/1.1 0200 Unrecognized\r\n")
+}
+
+test "gateway macOS pauses at the transfer inbox limit and resumes with no duplicated data" {
+    let handle = std.hot.box_new_shared(GateCurlInbox {
+        complete_head: true, status: 200, sse: true, data: std.bytes.Bytes.zeroed(65_536)
+    })
+    defer std.hot.box_drop<GateCurlInbox>(handle)
+    assert gate_curl_write(c"end".as_ptr(), 1, 3, handle) == 0x1000_0001
+    let first = gate_curl_drain(handle)
+    assert first.paused && first.data.len() == 65_536
+    assert gate_curl_write(c"end".as_ptr(), 1, 3, handle) == 3
+    let last = gate_curl_drain(handle)
+    assert !last.paused && last.activity && last.sse && last.status == 200
+    assert last.data.len() == 3 && last.data.byte(0) == 'e' && last.data.byte(2) == 'd'
+    assert gate_curl_drain(handle).data.is_empty()
+}
+
+test "gateway macOS rejects oversized headers and data before the response header" {
+    let handle = std.hot.box_new_shared(GateCurlInbox { header_bytes: GATE_MAX_HEAD - 1 })
+    defer std.hot.box_drop<GateCurlInbox>(handle)
+    assert gate_curl_header(c"\r\n".as_ptr(), 1, 2, handle) == 0
+    assert gate_curl_write(c"a".as_ptr(), 1, 1, handle) == 0
+    let drained = gate_curl_drain(handle)
+    assert !drained.activity && drained.data.is_empty()
+}

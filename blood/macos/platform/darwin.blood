@@ -1,0 +1,90 @@
+namespace cartelink
+
+// macOS 15+ on Apple Silicon. Keep file descriptors and CF handles in this
+// module. Darwin's variadic tail (e.g. open's mode) must use the stack ABI.
+pub shareable extern service Platform {
+    fn unix_time(unused: u64) -> i64 = "time"
+    fn preference(key: u64, domain: u64) -> u64 = "CFPreferencesCopyAppValue"
+    fn preference_flag(key: u64, domain: u64, mut valid: u8) -> u8 = "CFPreferencesGetAppBooleanValue"
+    fn equals(first: u64, second: u64) -> u8 = "CFEqual"
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush"
+    fn pool_pop(token: u64) = "objc_autoreleasePoolPop"
+    @objc_class("NSPasteboard") fn pasteboard_class() -> AppleRef
+    @objc("generalPasteboard") fn pasteboard(cls: AppleRef) -> Option<AppleRef>
+    @objc("clearContents") fn pasteboard_clear(board: AppleRef) -> i64
+    @objc("setString:forType:") fn pasteboard_set(board: AppleRef, value: u64, kind: u64) -> u8
+    fn env(name: std.ffi.CStr) -> u64 = "getenv"
+    fn text_len(bytes: u64, limit: u64) -> u64 = "strnlen"
+    fn create_directory(path: std.ffi.CStr, mode: u16) -> i32 = "mkdir"
+    fn bundle() -> u64 = "CFBundleGetMainBundle"
+    fn resources(bundle: u64) -> u64 = "CFBundleCopyResourcesDirectoryURL"
+    fn url_path(url: u64, resolve: u8, @ptr mut bytes: [u8], capacity: i64) -> u8 = "CFURLGetFileSystemRepresentation"
+    // Narrow public C interfaces from the pinned ui.desktop dependency.
+    fn open_files(title: [u8], prompt: [u8], dir: [u8], exts_nl: [u8], flags: u32, mut out_token: u64, mut out_len: u64) -> i32 = "blood_ui_desktop_open_files"
+    fn result_copy(token: u64, mut out: [u8]) -> u64 = "blood_ui_desktop_result_copy"
+    fn result_free(token: u64) = "blood_ui_desktop_result_free"
+    fn set_dock_badge(has_label: u32, label: [u8]) -> i32 = "blood_ui_desktop_set_dock_badge"
+    fn open_url(url: [u8]) -> i32 = "blood_ui_desktop_open_url"
+    fn cred_get(svc: [u8], acct: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_ui_desktop_cred_get"
+    fn cred_set(svc: [u8], acct: [u8], secret: [u8]) -> i32 = "blood_ui_desktop_cred_set"
+    fn cred_delete(svc: [u8], acct: [u8]) -> i32 = "blood_ui_desktop_cred_delete"
+    fn open(path: std.ffi.CStr, flags: i32, ...mode: i32) -> i32 = "open"
+    fn close(fd: i32) -> i32 = "close"
+    fn lock(fd: i32, flags: i32) -> i32 = "flock"
+    fn mask(mask: u16) -> u16 = "umask"
+    fn process() -> i32 = "getpid"
+    fn usleep(delay: u32) -> i32 = "usleep"
+    fn clock(clock_id: u32) -> u64 = "clock_gettime_nsec_np"
+    fn symbol(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn pointer(mut value: u64, source: u64, size: u64) -> u64 = "memcpy"
+    fn copy(@ptr mut out: [u8], source: u64, size: u64) -> u64 = "memcpy"
+    fn release(item: u64) = "CFRelease"
+    fn string(allocator: u64, @ptr data: [u8], length: i64, encoding: u32, external: u8) -> u64 = "CFStringCreateWithBytes"
+    fn data(allocator: u64, @ptr bytes: [u8], length: i64) -> u64 = "CFDataCreate"
+    fn data_size(data: u64) -> i64 = "CFDataGetLength"
+    fn data_pointer(data: u64) -> u64 = "CFDataGetBytePtr"
+    fn number(allocator: u64, kind: i64, mut value: i32) -> u64 = "CFNumberCreate"
+    fn dictionary(allocator: u64, @ptr keys: [u64], @ptr values: [u64], count: i64, key_callbacks: u64, value_callbacks: u64) -> u64 = "CFDictionaryCreate"
+    fn key_new(options: u64, error: u64) -> u64 = "SecKeyCreateRandomKey"
+    fn key_external(key: u64, error: u64) -> u64 = "SecKeyCopyExternalRepresentation"
+    fn key_load(data: u64, options: u64, error: u64) -> u64 = "SecKeyCreateWithData"
+    fn key_public(key: u64) -> u64 = "SecKeyCopyPublicKey"
+    fn key_size(key: u64) -> u64 = "SecKeyGetBlockSize"
+    fn encrypt(key: u64, algorithm: u64, data: u64, error: u64) -> u64 = "SecKeyCreateEncryptedData"
+    fn decrypt(key: u64, algorithm: u64, data: u64, error: u64) -> u64 = "SecKeyCreateDecryptedData"
+    fn sign(key: u64, algorithm: u64, data: u64, error: u64) -> u64 = "SecKeyCreateSignature"
+}
+
+// RTLD_DEFAULT. Only fixed public constants exported by Apple frameworks
+// linked into this process are looked up. CFStringRef globals are pointers,
+// kCFTypeDictionary*CallBacks are structures passed by address.
+priv fn apple_symbol(name: std.ffi.CStr) -> u64 needs { Platform } {
+    Platform.symbol(std.u64.MAX - 1, name)
+}
+
+priv fn apple_constant(name: std.ffi.CStr) -> u64 needs { Platform } {
+    let source = apple_symbol(name)
+    if source == 0 { return 0 }
+    let pointer = 0u64
+    let _ = Platform.pointer(mut pointer, source, 8)
+    pointer
+}
+
+priv fn apple_release(item: u64) needs { Platform } {
+    if item != 0 { Platform.release(item) }
+}
+
+priv fn apple_bytes(item: u64, limit: u64) -> Vec<u8> needs { Platform } {
+    if item == 0 { return Vec.new<u8>() }
+    let n = Platform.data_size(item)
+    if n <= 0 || n.to_u64() > limit { return Vec.new<u8>() }
+    let source = Platform.data_pointer(item)
+    if source == 0 { return Vec.new<u8>() }
+    let bytes = Vec.zeroed_u8(n.to_u64())
+    let _ = Platform.copy(mut bytes.view_of_mut(), source, n.to_u64())
+    bytes
+}
+
+priv fn apple_string(text: str) -> u64 needs { Platform } {
+    Platform.string(0, text, text.len().to_i64(), 0x08000100, 0)
+}

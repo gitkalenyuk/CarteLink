@@ -1,0 +1,189 @@
+namespace cartelink
+
+// Each worker has a separate connection pool for one account revision and
+// endpoint. Easy handles, headers, callbacks and request bodies are per call.
+priv fn gate_open_session(_secure: bool, _probe: bool, _timeout: u64) -> GateSession needs { GatewayWin } {
+    if GatewayWin.global_init(3) != 0 { return GateSession {} }
+    let pool = GatewayWin.multi_init()
+    if pool == 0 {
+        GatewayWin.global_cleanup()
+        return GateSession {}
+    }
+    GateSession { handle: pool, private_pool: true }
+}
+
+priv fn gate_web_release(pool: u64) needs { GatewayWin } {
+    let _closed = GatewayWin.multi_cleanup(pool)
+    GatewayWin.global_cleanup()
+}
+
+priv fn gate_curl_detach(pool: u64, handle: u64) needs { GatewayWin } {
+    let _removed = GatewayWin.detach(pool, handle)
+}
+
+priv fn gate_curl_line(head: u64, value: str) -> u64 needs { GatewayWin } {
+    provide { std.mem.Arena } {
+        let line = std.ffi.CStr.from_str(value) ?? return 0
+        GatewayWin.append(head, line)
+    }
+}
+
+priv fn gate_curl_headers(extra: str) -> u64 needs { GatewayWin } {
+    let head = GatewayWin.append(0, c"Expect:")
+    if head == 0 { return 0 }
+    for line in extra.split("\r\n") {
+        if line.is_empty() { continue }
+        let next = gate_curl_line(head, line)
+        if next == 0 {
+            GatewayWin.release_headers(head)
+            return 0
+        }
+        head = next
+    }
+    head
+}
+
+// Only use this for libcurl options that copy the string before returning.
+// For request data use COPYPOSTFIELDS, never a pointer into an expired arena.
+priv fn gate_curl_string(handle: u64, option: i32, value: str) -> bool needs { GatewayWin } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(value) ?? return false
+        GatewayWin.set(handle, option, text.as_ptr()) == 0
+    }
+}
+
+priv fn gate_curl_config(handle: u64, head: u64, context: u64, call: GateCall, ep: GateEndpoint,
+    probe: bool, local: bool) -> bool needs { GatewayWin } {
+    let scheme = if ep.secure { "https" } else { "http" }
+    if !ep.secure && ep.host != "127.0.0.1" { return false }
+    let host = if ep.host.contains(":") && !ep.host.starts_with("[") { "[${ep.host}]" } else { ep.host.clone() }
+    // Build the address from the parsed endpoint. Never pass an unvalidated
+    // URL through a second parser or allow an environment proxy to see keys.
+    let url = "${scheme}://${host}:${ep.port}${ep.path}"
+    let maximum = if probe { 700u64 } else if local { 30_000u64 } else { 3_600_000u64 }
+    if !gate_curl_string(handle, 10002, url) ||                      // URL
+       !gate_curl_string(handle, 10318, scheme) ||                    // PROTOCOLS_STR
+       GatewayWin.set(handle, 278, 1) != 0 ||                         // DISALLOW_USERNAME_IN_URL
+       GatewayWin.set(handle, 10004, c"".as_ptr()) != 0 ||           // PROXY (off)
+       GatewayWin.set(handle, 52, 0) != 0 ||                          // FOLLOWLOCATION (off)
+       GatewayWin.set(handle, 64, 1) != 0 ||                          // SSL_VERIFYPEER
+       GatewayWin.set(handle, 81, 2) != 0 ||                          // SSL_VERIFYHOST
+       GatewayWin.set(handle, 32, 6) != 0 ||                          // SSLVERSION: TLS 1.2 minimum
+       GatewayWin.set(handle, 99, 1) != 0 ||                          // NOSIGNAL
+       GatewayWin.set(handle, 155, maximum) != 0 ||                   // TIMEOUT_MS
+       GatewayWin.set(handle, 156, if probe { 400u64 } else { 12_000u64 }) != 0 ||
+       GatewayWin.set(handle, 10018, c"CarteLink/1 macOS".as_ptr()) != 0 ||
+       GatewayWin.set(handle, 10023, head) != 0 ||                    // HTTPHEADER
+       GatewayWin.set(handle, 20079, GatewayWin.header_cb().raw()) != 0 ||
+       GatewayWin.set(handle, 10029, context) != 0 ||                 // HEADERDATA
+       GatewayWin.set(handle, 20011, GatewayWin.write_cb().raw()) != 0 ||
+       GatewayWin.set(handle, 10001, context) != 0 { return false }   // WRITEDATA
+    if call.method == "POST" {
+        return GatewayWin.set(handle, 60, call.body.len()) == 0 && gate_curl_string(handle, 10165, call.body)
+    }
+    call.method == "GET"
+}
+
+priv fn gate_curl_completed(pool: u64, handle: u64) -> bool needs { GatewayWin } {
+    // CURLMsg in the 64-bit C ABI: tag at 0, easy handle at 8, result at 16.
+    // Its storage belongs to the pool and expires on removal of the handle.
+    let remaining = 0i32
+    let message = GatewayWin.info(pool, mut remaining)
+    if message == 0 { return false }
+    let raw = [0u8; 20]
+    let _copied = GatewayWin.copy(mut raw, message, 20)
+    std.bytes.load_i32_le(raw, 0) == 1 && std.bytes.load_u64_le(raw, 8) == handle &&
+        std.bytes.load_i32_le(raw, 16) == 0
+}
+
+priv fn gate_curl_failure(context: u64, epoch: u64, status: u64, error: str) -> HttpReply needs { GatewayWin } {
+    if status >= 300 {
+        return HttpReply { status, error: error.clone(), retry_after: gate_retry_headers(context, epoch, status) }
+    }
+    HttpReply { error: error.clone() }
+}
+
+priv fn gate_curl_transfer(pool: u64, handle: u64, context: u64, epoch: u64,
+    limit: u64, timeout: u64, probe: bool, client: u64, halt: std.sync.Atomic<bool>,
+    mut relay: GateRelay) -> HttpReply needs { GatewayWin } {
+    let received = std.bytes.Bytes.new()
+    let started = std.perf.now_ns()
+    let recent = started
+    let status = 0u64
+    let stream = false
+    loop {
+        if gate_cancelled(client, halt) { return HttpReply { error: "cancelled" } }
+        let running = 0i32
+        if GatewayWin.perform(pool, mut running) != 0 {
+            return gate_curl_failure(context, epoch, status, "connection_failed")
+        }
+        let batch = gate_curl_drain(context)
+        status = batch.status
+        stream = batch.sse && status >= 200 && status < 300 && client != 0
+        let now = std.perf.now_ns()
+        if batch.activity { recent = now }
+        let total = if probe { 700_000_000u64 } else if stream { 3_600_000_000_000u64 } else { timeout * 1_000_000_000 }
+        if now - started > total || now - recent > timeout * 1_000_000_000 {
+            return gate_curl_failure(context, epoch, status, "read_timeout")
+        }
+        if !batch.data.is_empty() {
+            if stream {
+                if !gate_stream_chunk(client, halt, mut relay, batch.data) {
+                    return HttpReply { error: "invalid_stream", retry_after: gate_retry_headers(context, epoch, relay.status) }
+                }
+            } else {
+                if received.len() + batch.data.len() > limit {
+                    return gate_curl_failure(context, epoch, status, "response_too_large")
+                }
+                received.push_bytes(batch.data)
+            }
+        }
+        if relay.completed { break }
+        if running == 0 {
+            if !gate_curl_completed(pool, handle) || status < 200 || status > 599 {
+                return gate_curl_failure(context, epoch, status, "read_failed")
+            }
+            break
+        }
+        if batch.paused {
+            if GatewayWin.unpause(handle, 0) != 0 { return gate_curl_failure(context, epoch, status, "read_failed") }
+            continue
+        }
+        // Even while DNS or a silent server is pending, check cancellation
+        // and shutdown at least once per poll. No background curl process.
+        let ready = 0i32
+        if GatewayWin.wait(pool, 0, 0, 100, mut ready) != 0 {
+            return gate_curl_failure(context, epoch, status, "connection_failed")
+        }
+    }
+    if stream && !relay.completed {
+        let end = gate_http_end(context, epoch, client, halt, mut relay)
+        if !end.error.is_empty() { return end }
+    }
+    let body = received.into_str() ?? return gate_curl_failure(context, epoch, status, "invalid_utf8")
+    let retry_after = gate_http_hints(context, epoch, status, client, stream, mut relay)
+    HttpReply { status, body, retry_after }
+}
+
+priv fn gate_exchange(call: GateCall, ep: GateEndpoint, extra: str, limit: u64, timeout: u64, probe: bool,
+    client: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay) -> HttpReply needs { GatewayWin } {
+    let owned = call.session.handle == 0
+    let session = if owned { gate_open_session(ep.secure, probe, timeout) } else { call.session }
+    let pool = session.handle
+    if pool == 0 { return HttpReply { error: "http_unavailable" } }
+    defer gate_release_session(pool, owned)
+    let context = std.hot.box_new_shared(GateCurlInbox {})
+    defer std.hot.box_drop<GateCurlInbox>(context)
+    let head = gate_curl_headers(extra)
+    if head == 0 { return HttpReply { error: "invalid_headers" } }
+    defer GatewayWin.release_headers(head)
+    let handle = GatewayWin.easy_init()
+    if handle == 0 { return HttpReply { error: "http_unavailable" } }
+    defer GatewayWin.easy_cleanup(handle)
+    if !gate_curl_config(handle, head, context, call, ep, probe, client == 0) {
+        return HttpReply { error: "http_options" }
+    }
+    if GatewayWin.attach(pool, handle) != 0 { return HttpReply { error: "connection_failed" } }
+    defer gate_curl_detach(pool, handle)
+    gate_curl_transfer(pool, handle, context, call.local_epoch, limit, timeout, probe, client, halt, mut relay)
+}

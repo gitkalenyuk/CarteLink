@@ -93,60 +93,36 @@ priv fn gate_headers(extra: str) -> str {
     out
 }
 
-priv fn gate_option(request: u64, option: u32, value: u32) -> bool needs { GatewayWin } {
-    let encoded = std.bytes.Bytes.new()
-    encoded.push_u32_le(value)
-    GatewayWin.set_option(request, option, encoded, 4) != 0
+// HTTP 200 can still hold a quota error. Capture JSON hints before the
+// transport closes. For SSE, parse them only if a stream event fails.
+priv fn gate_http_hints(headers: u64, epoch: u64, status: u64, client: u64, stream: bool,
+    mut relay: GateRelay) -> u64 needs { GatewayWin } {
+    if status < 300 && (client == 0 || stream) { return 0 }
+    let retry_after = gate_retry_headers(headers, epoch, status)
+    if status < 300 && retry_after == 0 && relay.wire != "gemini" {
+        relay.quota_reset = gate_exhausted_delay(headers, epoch)
+    }
+    retry_after
 }
 
-priv fn gate_http_header(request: u64, which: u32) -> str needs { GatewayWin } {
-    let buf = [0u16; 256]
-    let length = 512u32
-    if GatewayWin.header(request, which, 0, mut buf, mut length, 0) == 0 || length > 512 {
-        return ""
+// Flush the last event even if the server omitted the final blank line.
+// Some Chat and Gemini streams end at the stop event with no separate
+// terminal marker. Never infer completion from an arbitrary disconnect.
+priv fn gate_http_end(headers: u64, epoch: u64, client: u64, halt: std.sync.Atomic<bool>,
+    mut relay: GateRelay) -> HttpReply needs { GatewayWin } {
+    if !gate_stream_chunk(client, halt, mut relay, "\n\n") {
+        return HttpReply { error: "invalid_stream", retry_after: gate_retry_headers(headers, epoch, relay.status) }
     }
-    std.utf16.utf16_to_utf8_lossy(buf[..(length.to_u64() / 2)])
-}
-
-const GATE_CLOSED: u64 = 0x0000_0800
-const GATE_HEADERS: u64 = 0x0002_0000
-const GATE_AVAILABLE: u64 = 0x0004_0000
-const GATE_READ_COMPLETE: u64 = 0x0008_0000
-const GATE_SENT: u64 = 0x0040_0000
-
-// WinHTTP may still reference the request and a read buffer after cancellation.
-// Release them only after the final HANDLE_CLOSING callback. Requests own
-// separate completion ports, so no callback can wake the wrong worker.
-priv fn gate_http_close(request: u64, queue: u64) needs { GatewayWin } {
-    if GatewayWin.close(request) == 0 { return }
-    let size = 0u32
-    let key = 0u64
-    let pointer = 0u64
-    while key != GATE_CLOSED {
-        if GatewayWin.take(queue, mut size, mut key, mut pointer, std.u32.MAX) == 0 { return }
+    if !relay.completed && relay.bridge.stopped && (relay.wire == "chat" || relay.wire == "gemini") {
+        if relay.want == relay.wire && relay.stream { relay.completed = true }
+        else if !gate_bridge_end(client, halt, mut relay) { return HttpReply { error: "stream_cancelled" } }
     }
-}
-
-priv fn gate_wait(queue: u64, expected: u64, client: u64, halt: std.sync.Atomic<bool>, seconds: u64, deadline: u64) -> i64 needs { GatewayWin } {
-    let size = 0u32
-    let key = 0u64
-    let pointer = 0u64
-    let started = std.perf.now_ns()
-    let until = std.num.min(started + seconds * 1_000_000_000, deadline)
-    while std.perf.now_ns() < until {
-        if gate_cancelled(client, halt) { return -1 }
-        if GatewayWin.take(queue, mut size, mut key, mut pointer, 150) != 0 {
-            if key == expected { return size.to_i64() }
-            return -1
-        }
-        if GatewayWin.last_error() != 258 { return -1 } // WAIT_TIMEOUT
-    }
-    -1
+    HttpReply {}
 }
 
 // The same transport serves buffered OAuth requests and streaming API calls.
-// It never follows redirects, reuses another profile's cookies or enables
-// Windows integrated authentication. TLS uses the system trust store.
+// It never follows redirects, uses cookies or implicitly selects credentials.
+// TLS uses the operating system's trust store.
 priv fn gate_http(call: GateCall, client: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay) -> HttpReply needs { GatewayWin } {
     if (call.method != "GET" && call.method != "POST") || call.body.len() > GATE_MAX_BODY {
         return HttpReply { error: "invalid_request" }
@@ -159,119 +135,7 @@ priv fn gate_http(call: GateCall, client: u64, halt: std.sync.Atomic<bool>, mut 
     let timeout = if client == 0 { 30u64 } else { 180u64 }
     let probe = client == 0 && call.method == "GET" && ep.host == "127.0.0.1" &&
         (ep.path == "/healthz" || ep.path == "/v1/models")
-    let deadline = if probe { std.perf.now_ns() + 700_000_000 } else { std.u64.MAX }
-    let host = std.sys.utf8_to_utf16_nul(ep.host)
-    let method = std.sys.utf8_to_utf16_nul(call.method)
-    let path = std.sys.utf8_to_utf16_nul(ep.path)
-    let headers = std.sys.utf8_to_utf16_nul(extra)
-    let buffer = std.bytes.Bytes.zeroed(GATE_READ)
-    defer gate_keep(call)
-    defer gate_keep(headers)
-    defer gate_keep(buffer)
-
-    let owned = call.session.handle == 0
-    let session = if owned { gate_open_session(ep.secure, probe, timeout) } else { call.session }
-    if session.handle == 0 { return HttpReply { error: "http_unavailable" } }
-    defer gate_release_session(session.handle, owned)
-    let connection = GatewayWin.connect(session.handle, host, ep.port, 0)
-    if connection == 0 { return HttpReply { error: "connection_failed" } }
-    defer gate_web_release(connection)
-    let queue = GatewayWin.new_queue(std.u64.MAX, 0, 0, 1)
-    if queue == 0 { return HttpReply { error: "queue_failed" } }
-    defer gate_queue_release(queue)
-    let flags = if ep.secure { 0x0080_0000u32 } else { 0u32 }
-    let req = GatewayWin.request(connection, method, path, 0, 0, 0, flags)
-    if req == 0 { return HttpReply { error: "http_unavailable" } }
-    let context = std.bytes.Bytes.new()
-    context.push_u64_le(queue)
-    let disable = if session.private_pool { 7u32 } else { 15u32 }
-    if !gate_option(req, 63, disable) || !gate_option(req, 91, GATE_MAX_HEAD.to_u32()) ||
-       GatewayWin.set_option(req, 45, context, 8) == 0 ||
-       GatewayWin.set_callback(req, GatewayWin.callback().raw(), 0x006e_0800, 0) == std.u64.MAX {
-        gate_web_release(req)
-        return HttpReply { error: "http_options" }
-    }
-    defer gate_http_close(req, queue)
-    let n = call.body.len().to_u32()
-    if GatewayWin.transmit(req, headers, (headers.len() - 1).to_u32(), call.body, n, n, queue) == 0 ||
-       gate_wait(queue, GATE_SENT, client, halt, 45, deadline) < 0 ||
-       GatewayWin.receive(req, 0) == 0 ||
-       gate_wait(queue, GATE_HEADERS, client, halt, timeout, deadline) < 0 {
-        return HttpReply { error: "connection_failed" }
-    }
-
-    let status = std.num.parse_u64(gate_http_header(req, 19)) ?? 0
-    if status < 200 || status > 599 { return HttpReply { error: "invalid_response" } }
-    let sse = gate_http_header(req, 1).ascii_lower_str().starts_with("text/event-stream")
-    let stream = sse && status < 300 && client != 0
-    // A provider can report a rate limit inside an HTTP 200 envelope.
-    // JSON is inspected after WinHTTP closes. SSE can read headers lazily.
-    let retry_after = if status >= 300 || (client != 0 && !stream) {
-        gate_retry_headers(req, call.local_epoch, status)
-    } else { 0u64 }
-    // Keep an exhausted bucket separate from an explicit Retry-After.
-    // Only a rate limit discovered in a JSON body may consume this hint.
-    if status < 300 && client != 0 && !stream && retry_after == 0 && relay.wire != "gemini" {
-        relay.quota_reset = gate_exhausted_delay(req, call.local_epoch)
-    }
-    // Keep an observed provider rejection even when its optional error
-    // document is missing, malformed or too large to buffer.
-    let rejection = if status >= 300 { status } else { 0u64 }
-    let read_error = HttpReply { status: rejection, retry_after, error: "read_failed" }
-    let received = std.bytes.Bytes.new()
-    let started = std.perf.now_ns()
-    loop {
-        if std.perf.now_ns() - started > (if stream { 3_600_000_000_000u64 } else { timeout * 1_000_000_000 }) {
-            return HttpReply { status: rejection, retry_after, error: "read_timeout" }
-        }
-        // A large read on a live chunked response can wait until the entire
-        // buffer fills. Request only currently available bytes for SSE.
-        let take = GATE_READ
-        if stream {
-            if GatewayWin.available(req, 0) == 0 { return read_error }
-            let available = gate_wait(queue, GATE_AVAILABLE, client, halt, timeout, deadline)
-            if available < 0 { return read_error }
-            if available == 0 { break }
-            take = std.num.min(available.to_u64(), GATE_READ)
-        }
-        if GatewayWin.read(req, mut buffer.slice_mut(0, GATE_READ), take.to_u32(), 0) == 0 {
-            return read_error
-        }
-        let count = gate_wait(queue, GATE_READ_COMPLETE, client, halt, timeout, deadline)
-        if count < 0 || count > GATE_READ.to_i64() { return read_error }
-        if count == 0 { break }
-        let chunk = buffer.view_range(0, count.to_u64())
-        if stream {
-            if !gate_stream_chunk(client, halt, mut relay, chunk) {
-                return HttpReply { error: "invalid_stream", retry_after: gate_retry_headers(req, call.local_epoch, relay.status) }
-            }
-            if relay.completed { break }
-        } else {
-            if received.len() + count.to_u64() > limit {
-                return HttpReply { status: rejection, retry_after, error: "response_too_large" }
-            }
-            received.push_bytes(chunk)
-        }
-    }
-    if stream && !relay.completed {
-        if !gate_stream_chunk(client, halt, mut relay, "\n\n") {
-            return HttpReply { error: "invalid_stream", retry_after: gate_retry_headers(req, call.local_epoch, relay.status) }
-        }
-        if !relay.completed && relay.bridge.stopped && (relay.wire == "chat" || relay.wire == "gemini") {
-            if relay.want == relay.wire && relay.stream { relay.completed = true }
-            else if !gate_bridge_end(client, halt, mut relay) { return HttpReply { error: "stream_cancelled" } }
-        }
-    }
-    let body = received.into_str() ?? return HttpReply { status: rejection, retry_after, error: "invalid_utf8" }
-    HttpReply { status, body, retry_after }
-}
-
-priv fn gate_web_release(handle: u64) needs { GatewayWin } {
-    let _closed = GatewayWin.close(handle)
-}
-
-priv fn gate_queue_release(queue: u64) needs { GatewayWin } {
-    let _closed = GatewayWin.close_queue(queue)
+    gate_exchange(call, ep, extra, limit, timeout, probe, client, halt, mut relay)
 }
 
 // Trusted headers are CRLF-separated. Only http://127.0.0.1 permits plain HTTP.

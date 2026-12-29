@@ -1,0 +1,138 @@
+#!/bin/bash
+# Native Apple Silicon build. The program itself requires neither Node nor a shell runtime.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd -P)
+root=$(cd "$here/../.." && pwd -P)
+cd "$root"
+
+if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
+    echo "Use a Mac with Apple Silicon, macOS 15+ and Xcode command line tools." >&2
+    exit 2
+fi
+offline=0
+tests=0
+for flag in "$@"; do
+    case "$flag" in
+        --offline) offline=1 ;;
+        --test) tests=1 ;;
+        *) echo "Use bash blood/macos/build.sh [--offline] [--test]" >&2; exit 2 ;;
+    esac
+done
+
+version=0.0.26
+digest=d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+base="$root/target/macos"
+out="$base/Release"
+mkdir -p "$base" "$out"
+work=$(mktemp -d "$base/work.XXXXXXXX")
+src="$work/src"
+sdk="$work/sdk"
+archive="$base/blood-$version-macos-arm64.tar.gz"
+check_digest() {
+    [[ -f "$archive" && $(shasum -a 256 "$archive" | awk '{print $1}') == "$digest" ]]
+}
+if ! check_digest; then
+    if (( offline )); then echo 'Verified Blood archive is missing.' >&2; exit 1; fi
+    curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' \
+        "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-macos-arm64.tar.gz" \
+        -o "$work/archive.tar.gz"
+    [[ $(shasum -a 256 "$work/archive.tar.gz" | awk '{print $1}') == "$digest" ]] || { echo 'SDK hash mismatch' >&2; exit 1; }
+    mv "$work/archive.tar.gz" "$archive"
+fi
+mkdir "$sdk"
+tar -xzf "$archive" -C "$sdk"
+compiler="$sdk/blood"
+[[ -x "$compiler" && -d "$sdk/std-store" && -f "$sdk/UNICODE-LICENSE.txt" ]]
+codesign --verify "$compiler"
+export BLOOD_CPU=generic
+export MACOSX_DEPLOYMENT_TARGET=15.0
+BLOOD_CC=$(xcrun --find clang)
+export BLOOD_CC
+export BLOOD_HOME="${BLOOD_HOME:-$HOME/Library/Caches/CarteLink/build-home}"
+export BLOOD_CACHE="${BLOOD_CACHE:-$HOME/Library/Caches/CarteLink/blood-$version}"
+export BLOOD_CACHE_DIR="$BLOOD_CACHE"
+export BLOOD_PKG_CACHE="$BLOOD_CACHE/packages"
+export BLOOD_JOBS="${BLOOD_JOBS:-2}"
+export GIT_TERMINAL_PROMPT=0
+mkdir -p "$BLOOD_HOME" "$BLOOD_PKG_CACHE"
+
+"$compiler" --version | tee "$work/compiler.txt"
+grep -Eq '^blood 0\.0\.26([^0-9]|$)' "$work/compiler.txt"
+node "$here/stage.mjs" "$src"
+app="$work/CarteLink.app"
+mac="$app/Contents/MacOS"
+resources="$app/Contents/Resources"
+assets="$resources/assets"
+licenses="$resources/licenses"
+binary="$mac/CarteLink"
+mkdir -p "$mac" "$assets" "$licenses"
+(
+    cd "$src"
+    if (( ! offline )); then
+        "$compiler" pkg fetch
+        cmp "$src/package.lock" "$here/package.lock"
+    fi
+    "$compiler" check --offline --frozen
+    if (( tests )); then
+        trap 'rm -f -- "$work/fixture.pem" "$work/signature.txt"' EXIT
+        node "$here/test-key.mjs" "$work" > "$work/signature.txt"
+        export CARTELINK_FIXTURE_PEM="$work/fixture.pem"
+        CARTELINK_FIXTURE_SIGNATURE=$(cat "$work/signature.txt")
+        export CARTELINK_FIXTURE_SIGNATURE
+        "$compiler" test --offline --frozen --engine native -k macOS
+        "$compiler" test --offline --frozen --engine native -k Entra
+    fi
+    "$compiler" build --release --frozen --offline --target macos-arm64 -o "$binary"
+)
+chmod 755 "$binary"
+cp "$here/Info.plist" "$app/Contents/Info.plist"
+plutil -lint "$app/Contents/Info.plist"
+for file in portal account backup ready; do cp "$root/preview/assets/$file.png" "$assets/"; done
+cp "$root/LICENSE" "$licenses/CarteLink.txt"
+cp "$sdk/LICENSE" "$licenses/Blood.txt"
+cp "$sdk/THIRD-PARTY-NOTICES.md" "$sdk/UNICODE-LICENSE.txt" "$licenses/"
+cp "$here/START-HERE.txt" "$resources/"
+cp "$here/clients/README.md" "$resources/clients.md"
+
+icons="$work/CarteLink.iconset"
+mkdir "$icons"
+for side in 16 32 128 256 512; do
+    for scale in 1 2; do
+        size=$((side * scale))
+        suffix=''
+        if [[ $scale == 2 ]]; then suffix='@2x'; fi
+        sips -s format png -z "$size" "$size" "$here/icon.png" \
+            --out "$icons/icon_${side}x${side}$suffix.png" >/dev/null
+    done
+done
+iconutil -c icns "$icons" -o "$resources/CarteLink.icns"
+test -s "$resources/CarteLink.icns"
+lipo -verify_arch arm64 "$binary"
+otool -L "$binary" | tee "$work/linked.txt"
+if grep -E '[[:space:]](/opt/|/Users/|/private/|/usr/local/|@rpath/)' "$work/linked.txt"; then
+    echo 'Unexpected non-system dependency' >&2
+    exit 1
+fi
+codesign --force --sign - --timestamp=none --identifier ua.cartelink.blood "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+"$binary" --cli version
+"$binary" --cli help > "$work/commands.txt"
+grep -q 'CarteLink' "$work/commands.txt"
+
+zipname=CarteLink-macOS-arm64.zip
+ditto -c -k --sequesterRsrc --keepParent "$app" "$work/$zipname"
+mkdir "$work/expanded"
+ditto -x -k "$work/$zipname" "$work/expanded"
+codesign --verify --deep --strict "$work/expanded/CarteLink.app"
+cmp "$binary" "$work/expanded/CarteLink.app/Contents/MacOS/CarteLink"
+# Publish only the validated archive in target. Leave earlier builds untouched.
+cp "$work/$zipname" "$out/$zipname.tmp"
+mv "$out/$zipname.tmp" "$out/$zipname"
+(
+    cd "$out"
+    shasum -a 256 "$zipname" > SHA256SUMS.txt
+    shasum -a 256 -c SHA256SUMS.txt
+)
+printf '%s\n' "$work/expanded/CarteLink.app" > "$base/app-path.txt"
+printf 'Local Mac archive %s\n' "$out/$zipname"

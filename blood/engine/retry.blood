@@ -92,14 +92,6 @@ priv fn gate_reset_time(value: str, now: u64) -> u64 {
     std.num.min(end - now, GATE_MAX_DELAY)
 }
 
-priv fn gate_short_header(req: u64, name: str) -> str needs { GatewayWin } {
-    let key = std.sys.utf8_to_utf16_nul(name)
-    let buf = [0u16; 128]
-    let length = 256u32
-    if GatewayWin.header_named(req, 65535, key, mut buf, mut length, 0) == 0 || length > 256 { return "" }
-    std.utf16.utf16_to_utf8_lossy(buf[..(length.to_u64() / 2)]).trim()
-}
-
 // Only infer a wait from an exhausted bucket. Values for non-empty buckets
 // describe full replenishment and can greatly overstate the required delay.
 priv fn gate_exhausted_delay(req: u64, local_epoch: u64) -> u64 needs { GatewayWin } {
@@ -109,7 +101,7 @@ priv fn gate_exhausted_delay(req: u64, local_epoch: u64) -> u64 needs { GatewayW
         let raw = gate_short_header(req, "x-ratelimit-reset-$bucket")
         wait = std.num.max(wait, gate_reset_duration(raw))
     }
-    let now = gate_http_epoch(gate_http_header(req, 9))
+    let now = gate_http_epoch(gate_short_header(req, "date"))
     if now == 0 { now = local_epoch }
     for bucket in ["requests", "tokens", "input-tokens", "output-tokens"] {
         if gate_short_header(req, "anthropic-ratelimit-$bucket-remaining") != "0" { continue }
@@ -120,12 +112,12 @@ priv fn gate_exhausted_delay(req: u64, local_epoch: u64) -> u64 needs { GatewayW
 }
 
 priv fn gate_retry_headers(req: u64, local_epoch: u64, status: u64) -> u64 needs { GatewayWin } {
-    let standard = gate_http_header(req, 36)
+    let standard = gate_short_header(req, "retry-after")
     let delay = gate_delay(standard, false)
     if delay == 0 && standard.ends_with(" GMT") {
-        delay = gate_date_delay(standard, gate_http_header(req, 9), local_epoch)
+        delay = gate_date_delay(standard, gate_short_header(req, "date"), local_epoch)
     }
-    // WINHTTP_QUERY_CUSTOM. Azure can return retry-after-ms with no standard
+    // Azure can return retry-after-ms with no standard
     // Retry-After header. If both are present respect the longer delay.
     delay = std.num.max(delay, gate_delay(gate_short_header(req, "retry-after-ms"), true))
     if delay == 0 && status == 429 { delay = gate_exhausted_delay(req, local_epoch) }

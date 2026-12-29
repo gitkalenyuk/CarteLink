@@ -1,16 +1,18 @@
 namespace cartelink
 
-priv fn gate_clean_wsa() needs { GatewayWin } {
-    let _done = GatewayWin.cleanup()
-}
-
-priv fn gate_drop_socket(fd: u64) needs { GatewayWin } {
-    let _closed = GatewayWin.close_socket(fd)
-}
-
-priv fn gate_nonblocking(fd: u64) -> bool needs { GatewayWin } {
-    let on = 1u32
-    GatewayWin.ioctl(fd, 0x8004_667eu32.to_i32(), mut on) == 0
+priv fn gate_cancelled(fd: u64, halt: std.sync.Atomic<bool>) -> bool needs { GatewayWin } {
+    if halt.load(.Acquire) { return true }
+    if fd == 0 { return false }
+    // This gateway serves one request per TCP connection. No more request
+    // bytes are expected, but a peer can cancel while an upstream is idle.
+    let ready = gate_socket_ready(fd, GATE_IN, 0)
+    if ready < 0 { return true }
+    if ready > 0 {
+        let one = [0u8; 1]
+        let count = gate_socket_receive(fd, mut one, 2)
+        return count == 0 || count == -1
+    }
+    false
 }
 
 struct GatePeer {
@@ -23,7 +25,7 @@ struct GatePeer {
 }
 
 priv fn gate_finish_socket(fd: u64) needs { GatewayWin } {
-    let _shutdown = GatewayWin.shutdown(fd, 1)
+    gate_shutdown_write(fd)
     gate_drop_socket(fd)
 }
 
@@ -33,14 +35,13 @@ priv fn gate_busy(fd: u64, halt: std.sync.Atomic<bool>) needs { GatewayWin } {
 }
 
 priv fn gate_accept(listener: u64, halt: std.sync.Atomic<bool>, mut peers: Vec<GatePeer>) needs { GatewayWin } {
-    let fd = GatewayWin.accept(listener, 0, 0)
-    if fd == std.u64.MAX { return }
+    let fd = gate_accept_socket(listener)
+    if fd == 0 || fd == std.u64.MAX { return }
     if !gate_nonblocking(fd) {
         gate_drop_socket(fd)
         return
     }
-    let one = 1i32
-    let _nodelay = GatewayWin.option(fd, 6, 1, mut one, 4)
+    gate_nodelay(fd)
     if peers.len() >= 48 {
         gate_busy(fd, halt)
         return
@@ -57,12 +58,13 @@ priv fn gate_front(mut peer: GatePeer, halt: std.sync.Atomic<bool>, mut access: 
         gate_failure(fd, halt, 408, gate_status_text(408), 0)
         return -1
     }
-    let waiting = gate_socket_ready(fd, 0x0100, 0)
+    let waiting = gate_socket_ready(fd, GATE_IN, 0)
     if waiting <= 0 { return waiting }
     let before = peer.bytes.len()
     let n = std.num.min(GATE_READ, GATE_MAX_HEAD - before)
     peer.bytes.resize(before + n, 0)
-    let count = GatewayWin.recv(fd, mut peer.bytes.slice_mut(before, before + n), n.to_i32(), 0)
+    let count = gate_socket_receive(fd, mut peer.bytes.slice_mut(before, before + n), 0)
+    if count == -2 { peer.bytes.truncate(before); return 0 }
     if count <= 0 { return -1 }
     peer.bytes.truncate(before + count.to_u64())
     let from = if before < 3 { 0u64 } else { before - 3 }
@@ -163,7 +165,7 @@ priv fn gate_serve(listener: u64, jobs: std.sync.Channel<GatePeer>, slots: std.s
             access.snapshot = move current
             checked = std.perf.now_ns()
         }
-        let ready = gate_socket_ready(listener, 0x0100, if peers.len() == 0 { 100 } else { 8 })
+        let ready = gate_socket_ready(listener, GATE_IN, if peers.len() == 0 { 100 } else { 8 })
         if ready < 0 {
             result = 71
             break
@@ -200,22 +202,12 @@ pub fn engine_main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Pl
     let settings = engine_settings()
     if !settings.active { return 0 }
     if settings.port == 0 || settings.key.is_empty() || settings.generation.is_empty() { return 78 }
-    let wsa = [0u64; 64]
-    if GatewayWin.startup(0x0202, mut wsa) != 0 { return 71 }
+    if !gate_net_start() { return 71 }
     defer gate_clean_wsa()
-    let listener = GatewayWin.socket(2, 1, 6)
+    let listener = gate_socket_open()
     if listener == std.u64.MAX { return 71 }
     defer gate_drop_socket(listener)
-    let exclusive = 1i32
-    let addr = GateSockAddr {
-        family: 2,
-        port: (settings.port >> 8) | (settings.port << 8),
-        ip: 0x0100_007f,
-        padding: 0
-    }
-    if GatewayWin.option(listener, 65535, -5, mut exclusive, 4) != 0 ||
-       !gate_nonblocking(listener) || GatewayWin.bind(listener, addr, 16) != 0 ||
-       GatewayWin.listen(listener, 32) != 0 { return 73 }
+    if gate_bind_local(listener, settings.port, 32) != settings.port { return 73 }
     let live = platform_lock("alive.${settings.generation}", 0)
     if live == 0 { return 73 }
     defer platform_unlock(live)
@@ -235,7 +227,7 @@ pub fn engine_main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Pl
             }
         }
         // Clock.sleep lends the runtime slot until a worker is actually
-        // live, including when BLOOD_THREADS=1. WSAPoll alone cannot do so.
+        // live, including when BLOOD_THREADS=1. A socket poll alone cannot do so.
         let started = std.perf.now_ns()
         while !ready.load(.Acquire) && std.perf.now_ns() - started < 2_000_000_000 {
             std.sys.Clock.sleep(std.time.millis(1))

@@ -87,16 +87,66 @@ priv fn gate_socket_ready(fd: u64, requested: i16, millis: i32) -> i32 needs { G
     0
 }
 
-priv fn gate_cancelled(fd: u64, halt: std.sync.Atomic<bool>) -> bool needs { GatewayWin } {
-    if halt.load(.Acquire) { return true }
-    if fd == 0 { return false }
-    // This gateway serves one request per TCP connection. No more request
-    // bytes are expected, but a peer can cancel while an upstream is idle.
-    let ready = gate_socket_ready(fd, 0x0100, 0)
-    if ready < 0 { return true }
-    if ready > 0 {
-        let one = [0u8; 1]
-        return GatewayWin.recv(fd, mut one, 1, 2) <= 0
-    }
-    false
+priv fn gate_clean_wsa() needs { GatewayWin } {
+    let _done = GatewayWin.cleanup()
+}
+
+priv fn gate_drop_socket(fd: u64) needs { GatewayWin } {
+    let _closed = GatewayWin.close_socket(fd)
+}
+
+priv fn gate_nonblocking(fd: u64) -> bool needs { GatewayWin } {
+    let on = 1u32
+    GatewayWin.ioctl(fd, 0x8004_667eu32.to_i32(), mut on) == 0
+}
+
+const GATE_IN: i16 = 0x0100
+const GATE_OUT: i16 = 0x0010
+
+priv fn gate_net_start() -> bool needs { GatewayWin } {
+    let wsa = [0u64; 64]
+    GatewayWin.startup(0x0202, mut wsa) == 0
+}
+
+priv fn gate_socket_open() -> u64 needs { GatewayWin } {
+    GatewayWin.socket(2, 1, 6)
+}
+
+priv fn gate_accept_socket(listener: u64) -> u64 needs { GatewayWin } {
+    let fd = GatewayWin.accept(listener, 0, 0)
+    if fd == std.u64.MAX && GatewayWin.sock_error() == 10035 { return 0 }
+    fd
+}
+
+priv fn gate_nodelay(fd: u64) needs { GatewayWin } {
+    let one = 1i32
+    let _nodelay = GatewayWin.option(fd, 6, 1, mut one, 4)
+}
+
+priv fn gate_shutdown_write(fd: u64) needs { GatewayWin } {
+    let _shutdown = GatewayWin.shutdown(fd, 1)
+}
+
+priv fn gate_socket_receive(fd: u64, mut data: [u8], flags: i32) -> i32 needs { GatewayWin } {
+    let size = data.len().to_i32()
+    let count = GatewayWin.recv(fd, mut data, size, flags)
+    if count == -1 && GatewayWin.sock_error() == 10035 { return -2 }
+    count
+}
+
+priv fn gate_socket_send(fd: u64, data: [u8]) -> i32 needs { GatewayWin } {
+    let count = GatewayWin.send(fd, data, data.len().to_i32(), 0)
+    if count == -1 && GatewayWin.sock_error() == 10035 { return -2 }
+    count
+}
+
+priv fn gate_bind_local(listener: u64, port: u16, backlog: i32) -> u16 needs { GatewayWin } {
+    let addr = GateSockAddr { family: 2, port: (port >> 8) | (port << 8), ip: 0x0100_007f, padding: 0 }
+    let one = 1i32
+    let size = 16i32
+    if GatewayWin.option(listener, 65535, -5, mut one, 4) != 0 ||
+       !gate_nonblocking(listener) || GatewayWin.bind(listener, addr, 16) != 0 ||
+       GatewayWin.local_address(listener, mut addr, mut size) != 0 || size != 16 ||
+       addr.family != 2 || addr.ip != 0x0100_007f || GatewayWin.listen(listener, backlog) != 0 { return 0 }
+    (addr.port >> 8) | (addr.port << 8)
 }

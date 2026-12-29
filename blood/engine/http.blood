@@ -23,14 +23,14 @@ priv fn gate_take(fd: u64, halt: std.sync.Atomic<bool>, started: u64, mut data: 
     let n = std.num.min(max, GATE_READ)
     let offset = data.len()
     while !halt.load(.Acquire) && std.perf.now_ns() - started < 20_000_000_000 {
-        let ready = gate_socket_ready(fd, 0x0100, 150)
+        let ready = gate_socket_ready(fd, GATE_IN, 150)
         if ready < 0 { return false }
         if ready == 0 { continue }
         data.resize(offset + n, 0)
-        let count = GatewayWin.recv(fd, mut data.slice_mut(offset, offset + n), n.to_i32(), 0)
+        let count = gate_socket_receive(fd, mut data.slice_mut(offset, offset + n), 0)
         if count <= 0 {
             data.truncate(offset)
-            if count == -1 && GatewayWin.sock_error() == 10035 { continue }
+            if count == -2 { continue }
             return false
         }
         data.truncate(offset + count.to_u64())
@@ -44,12 +44,12 @@ priv fn gate_send(fd: u64, halt: std.sync.Atomic<bool>, data: [u8]) -> bool need
     let started = std.perf.now_ns()
     while at < data.len() && !halt.load(.Acquire) {
         if std.perf.now_ns() - started > 20_000_000_000 { return false }
-        let count = GatewayWin.send(fd, data[at..], (data.len() - at).to_i32(), 0)
+        let count = gate_socket_send(fd, data[at..])
         if count > 0 {
             at += count.to_u64()
             continue
         }
-        if count == -1 && GatewayWin.sock_error() == 10035 && gate_socket_ready(fd, 0x0010, 150) >= 0 { continue }
+        if count == -2 && gate_socket_ready(fd, GATE_OUT, 150) >= 0 { continue }
         return false
     }
     at == data.len()

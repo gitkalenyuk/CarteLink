@@ -20,24 +20,6 @@ struct GateSessions {
     next: u64 = 0
 }
 
-priv fn gate_open_session(secure: bool, probe: bool, timeout: u64) -> GateSession needs { GatewayWin } {
-    let agent = std.sys.utf8_to_utf16_nul("CarteLink/1 Windows")
-    // WINHTTP_FLAG_SECURE_DEFAULTS enables asynchronous I/O and TLS 1.2+.
-    let options = if secure { 0x3000_0000u32 } else { 0x1000_0000u32 }
-    let handle = GatewayWin.session(agent, 1, 0, 0, options)
-    if handle == 0 { return GateSession {} }
-    // WINHTTP_OPTION_DISABLE_GLOBAL_POOLING. On Windows versions without
-    // this option, requests disable keep-alive as a conservative fallback.
-    let private_pool = gate_option(handle, 195, 1)
-    let configured = if probe { GatewayWin.timeouts(handle, 250, 400, 400, 650) }
-        else { GatewayWin.timeouts(handle, 10000, 12000, 30000, timeout.to_i32() * 1000) }
-    if configured == 0 {
-        gate_web_release(handle)
-        return GateSession {}
-    }
-    GateSession { handle, private_pool }
-}
-
 priv fn gate_release_session(handle: u64, owned: bool) needs { GatewayWin } {
     if owned && handle != 0 { gate_web_release(handle) }
 }

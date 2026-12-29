@@ -1,0 +1,35 @@
+Package {
+    name: "cartelink"
+    version: "4.0.0-alpha.1"
+    entry: "cartelink.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "toml", source: .Blood },
+        Dep { name: "yaml", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "CFBundleCopyResourcesDirectoryURL", "CFBundleGetMainBundle", "CFDataCreate",
+            "CFDataGetBytePtr", "CFDataGetLength", "CFDictionaryCreate", "CFEqual", "CFNumberCreate",
+            "CFPreferencesCopyAppValue", "CFPreferencesGetAppBooleanValue", "CFRelease",
+            "CFStringCreateWithBytes", "CFURLGetFileSystemRepresentation", "NSPasteboard",
+            "SecKeyCopyExternalRepresentation", "SecKeyCopyPublicKey", "SecKeyCreateDecryptedData",
+            "SecKeyCreateEncryptedData", "SecKeyCreateRandomKey", "SecKeyCreateSignature",
+            "SecKeyCreateWithData", "SecKeyGetBlockSize", "accept", "bind", "blood_ui_desktop_cred_delete",
+            "blood_ui_desktop_cred_get", "blood_ui_desktop_cred_set", "blood_ui_desktop_open_files",
+            "blood_ui_desktop_open_url", "blood_ui_desktop_result_copy", "blood_ui_desktop_result_free",
+            "blood_ui_desktop_set_dock_badge", "cartelink_curl_header", "cartelink_curl_write",
+            "clearContents", "clock_gettime_nsec_np", "close", "curl_easy_cleanup", "curl_easy_init",
+            "curl_easy_pause", "curl_easy_setopt", "curl_global_cleanup", "curl_global_init",
+            "curl_multi_add_handle", "curl_multi_cleanup", "curl_multi_info_read", "curl_multi_init",
+            "curl_multi_perform", "curl_multi_poll", "curl_multi_remove_handle", "curl_slist_append",
+            "curl_slist_free_all", "dlsym", "fcntl", "flock", "generalPasteboard", "getenv", "getpid",
+            "getsockname", "listen", "memcpy", "mkdir", "objc_autoreleasePoolPop",
+            "objc_autoreleasePoolPush", "open", "poll", "recv", "send", "setString:forType:", "setsockopt",
+            "shutdown", "socket", "strnlen", "time", "umask", "usleep"
+        ]
+        macos: Link { frameworks: ["CoreFoundation", "Foundation", "Security", "AppKit"], libs: ["curl"] }
+    }
+}

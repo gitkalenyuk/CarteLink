@@ -1,0 +1,47 @@
+name: Build CarteLink for Apple Silicon
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Apple Silicon test system
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: macOS ARM64 · build, test and package
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Node for packaging and isolated tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build the app, run Blood tests and verify the extracted ZIP
+        shell: bash
+        run: bash blood/macos/build.sh --test
+      - name: Test clients and streaming with an isolated Keychain
+        shell: bash
+        run: bash blood/macos/ci.sh
+      - name: Save tested app and checksums as a build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CarteLink-${{ inputs.runner }}-arm64-${{ github.sha }}
+          path: |
+            target/macos/Release/CarteLink-macOS-arm64.zip
+            target/macos/Release/SHA256SUMS.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

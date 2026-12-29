@@ -1,0 +1,68 @@
+namespace cartelink
+
+// Google service account JSON carries a PKCS#8 PrivateKeyInfo. Security
+// framework imports the PKCS#1 byte string inside it. Accept the definite
+// DER envelope emitted for rsaEncryption, with no trailing attributes.
+// Key interpretation and all signing stay inside Security.framework.
+priv fn apple_rsa_offset(der: [u8]) -> u64 {
+    if der.len() < 1000 || der.len() > 9216 || der[0] != 0x30 || der[1] != 0x82 { return 0 }
+    if std.bytes.load_u16_be(der, 2).to_u64() + 4 != der.len() { return 0 }
+    let envelope = [0x02u8, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48,
+        0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00, 0x04, 0x82]
+    for i in 0..20 { if der[i + 4] != envelope[i] { return 0 } }
+    if std.bytes.load_u16_be(der, 24).to_u64() + 26 != der.len() { return 0 }
+    if der[26] != 0x30 || der[27] != 0x82 || std.bytes.load_u16_be(der, 28).to_u64() + 30 != der.len() { return 0 }
+    26
+}
+
+priv fn apple_service_key(pem: str) -> u64 needs { Platform } {
+    if pem.len() < 1000 || pem.len() > 12288 { return 0 }
+    let body = pem.trim().strip_prefix("-----BEGIN PRIVATE KEY-----") ?? return 0
+    let encoded = body.strip_suffix("-----END PRIVATE KEY-----") ?? return 0
+    let der = std.enc.base64_decode_vec(encoded.trim().replace("\r", "").replace("\n", ""), .Standard) ?? return 0
+    defer der.zeroize()
+    let offset = apple_rsa_offset(der.view_of())
+    if offset == 0 { return 0 }
+    let key = apple_load_key(der.view_of()[offset..der.len()], true)
+    if key == 0 { return 0 }
+    let size = Platform.key_size(key)
+    if size < 256 || size > 512 { apple_release(key); return 0 }
+    key
+}
+
+priv fn service_key_valid(pem: str) -> bool needs { Platform } {
+    let key = apple_service_key(pem)
+    defer apple_release(key)
+    key != 0
+}
+
+priv fn service_signature(pem: str, message: str) -> str needs { Platform } {
+    let key = apple_service_key(pem)
+    if key == 0 { return "" }
+    defer apple_release(key)
+    let algorithm = apple_constant(c"kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256")
+    if algorithm == 0 { return "" }
+    let data = Platform.data(0, message, message.len().to_i64())
+    if data == 0 { return "" }
+    defer apple_release(data)
+    let result = Platform.sign(key, algorithm, data, 0)
+    defer apple_release(result)
+    let signature = apple_bytes(result, 512)
+    if signature.len() != Platform.key_size(key) { return "" }
+    std.enc.base64_str(signature.view_of(), .UrlNoPad)
+}
+
+test "macOS signs a short Google assertion using the test runner's temporary PKCS8 key" {
+    provide { std.sys.Host, Platform } {
+        assert !service_key_valid("bad key")
+        assert service_signature("not a PEM", "message").is_empty()
+        let path = platform_env("CARTELINK_FIXTURE_PEM")
+        if !path.is_empty() {
+            let pem = std.sys.Fs.read_text(path)?
+            assert service_key_valid(pem)
+            let signature = service_signature(pem, "CarteLink service verification")
+            assert signature.len() == 342
+            assert signature == platform_env("CARTELINK_FIXTURE_SIGNATURE")
+        }
+    }
+}

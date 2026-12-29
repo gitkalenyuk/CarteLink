@@ -1,0 +1,148 @@
+namespace cartelink
+
+// macOS 15+ on Apple Silicon uses LP64. The first two bytes of sockaddr_in
+// are length and family, unlike the single 16-bit Winsock family field.
+@repr(C)
+@derive(Copy)
+struct GateSockAddr {
+    length: u8
+    family: u8
+    port: u16
+    ip: u32
+    padding: u64
+}
+
+@repr(C)
+@derive(Copy)
+struct GatePoll {
+    fd: i32
+    events: i16
+    revents: i16
+}
+
+pub shareable extern service GatewayWin {
+    fn socket(family: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn option(fd: i32, level: i32, name: i32, mut value: i32, size: u32) -> i32 = "setsockopt"
+    fn flag(fd: i32, command: i32, ...value: i32) -> i32 = "fcntl"
+    fn bind(fd: i32, addr: GateSockAddr, len: u32) -> i32 = "bind"
+    fn local_address(fd: i32, mut addr: GateSockAddr, mut len: u32) -> i32 = "getsockname"
+    fn listen(fd: i32, backlog: i32) -> i32 = "listen"
+    fn accept(fd: i32, addr: u64, len: u64) -> i32 fails { std.os.Errno } = "accept"
+    fn recv(fd: i32, @ptr mut buf: [u8], size: u64, flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    fn send(fd: i32, @ptr buf: [u8], size: u64, flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn poll(mut fd: GatePoll, count: u32, timeout: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn shutdown(fd: i32, how: i32) -> i32 = "shutdown"
+    fn close_socket(fd: i32) -> i32 = "close"
+
+    // A real variadic tail matters on Darwin arm64. libcurl accepts a long,
+    // a curl_off_t, or a pointer here. Each of these is one 64-bit slot.
+    fn global_init(flags: i64) -> i32 = "curl_global_init"
+    fn global_cleanup() = "curl_global_cleanup"
+    fn easy_init() -> u64 = "curl_easy_init"
+    fn easy_cleanup(handle: u64) = "curl_easy_cleanup"
+    fn set(handle: u64, option: i32, ...value: u64) -> i32 = "curl_easy_setopt"
+    fn unpause(handle: u64, flags: i32) -> i32 = "curl_easy_pause"
+    fn append(list: u64, value: std.ffi.CStr) -> u64 = "curl_slist_append"
+    fn release_headers(list: u64) = "curl_slist_free_all"
+    fn multi_init() -> u64 = "curl_multi_init"
+    fn multi_cleanup(pool: u64) -> i32 = "curl_multi_cleanup"
+    fn attach(pool: u64, handle: u64) -> i32 = "curl_multi_add_handle"
+    fn detach(pool: u64, handle: u64) -> i32 = "curl_multi_remove_handle"
+    fn perform(pool: u64, mut running: i32) -> i32 = "curl_multi_perform"
+    fn wait(pool: u64, extra: u64, count: u32, millis: i32, mut ready: i32) -> i32 = "curl_multi_poll"
+    fn info(pool: u64, mut remaining: i32) -> u64 = "curl_multi_info_read"
+    fn copy(@ptr mut out: [u8], source: u64, size: u64) -> u64 = "memcpy"
+
+    @c_symbol("cartelink_curl_write")
+    fn write_cb() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> u64>
+    @c_symbol("cartelink_curl_header")
+    fn header_cb() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> u64>
+}
+
+const GATE_IN: i16 = 1
+const GATE_OUT: i16 = 4
+
+// Shared request code reserves zero for calls without a client socket.
+// A valid POSIX descriptor can be zero, so encode it as fd + 1.
+priv fn gate_descriptor(socket: u64) -> i32 {
+    if socket == 0 || socket > 2_147_483_648 { return -1 }
+    (socket - 1).to_i32()
+}
+
+priv fn gate_net_start() -> bool needs { GatewayWin } { true }
+priv fn gate_clean_wsa() needs { GatewayWin } {}
+
+priv fn gate_socket_open() -> u64 needs { GatewayWin } {
+    let fd = GatewayWin.socket(2, 1, 6)
+    if fd < 0 { return std.u64.MAX }
+    fd.to_u64() + 1
+}
+
+priv fn gate_drop_socket(fd: u64) needs { GatewayWin } {
+    let _closed = GatewayWin.close_socket(gate_descriptor(fd))
+}
+
+priv fn gate_shutdown_write(fd: u64) needs { GatewayWin } {
+    let _closed = GatewayWin.shutdown(gate_descriptor(fd), 1)
+}
+
+priv fn gate_nonblocking(fd: u64) -> bool needs { GatewayWin } {
+    let raw = gate_descriptor(fd)
+    let one = 1i32
+    let flags = GatewayWin.flag(raw, 3, 0)
+    // F_GETFL / F_SETFL O_NONBLOCK, FD_CLOEXEC, SO_NOSIGPIPE. The latter is
+    // per socket so a disconnect cannot terminate the process on a write.
+    flags >= 0 && GatewayWin.flag(raw, 4, flags | 4) == 0 &&
+        GatewayWin.flag(raw, 2, 1) == 0 && GatewayWin.option(raw, 65535, 0x1022, mut one, 4) == 0
+}
+
+priv fn gate_bind_local(listener: u64, port: u16, backlog: i32) -> u16 needs { GatewayWin } {
+    let raw = gate_descriptor(listener)
+    let addr = GateSockAddr { length: 16, family: 2, port: (port >> 8) | (port << 8), ip: 0x0100_007f, padding: 0 }
+    let one = 1i32
+    let size = 16u32
+    // SO_REUSEADDR permits a restart after TIME_WAIT. Never use SO_REUSEPORT.
+    if !gate_nonblocking(listener) || GatewayWin.option(raw, 65535, 4, mut one, 4) != 0 ||
+       GatewayWin.bind(raw, addr, 16) != 0 || GatewayWin.local_address(raw, mut addr, mut size) != 0 ||
+       size != 16 || addr.length != 16 || addr.family != 2 || addr.ip != 0x0100_007f ||
+       GatewayWin.listen(raw, backlog) != 0 { return 0 }
+    (addr.port >> 8) | (addr.port << 8)
+}
+
+priv fn gate_accept_socket(listener: u64) -> u64 needs { GatewayWin } {
+    let fd = GatewayWin.accept(gate_descriptor(listener), 0, 0) catch {
+        std.os.Errno { code } => return if code == std.os.EAGAIN || code == std.os.EINTR { 0u64 } else { std.u64.MAX }
+    }
+    fd.to_u64() + 1
+}
+
+priv fn gate_nodelay(fd: u64) needs { GatewayWin } {
+    let one = 1i32
+    let _ok = GatewayWin.option(gate_descriptor(fd), 6, 1, mut one, 4)
+}
+
+priv fn gate_socket_ready(fd: u64, requested: i16, millis: i32) -> i32 needs { GatewayWin } {
+    let events = GatePoll { fd: gate_descriptor(fd), events: requested, revents: 0 }
+    let n = GatewayWin.poll(mut events, 1, millis) catch {
+        std.os.Errno { code } => return if code == std.os.EINTR { 0 } else { -1 }
+    }
+    if n == 0 { return 0 }
+    if (events.revents & requested) != 0 { return 1 }
+    if (events.revents & 0x0038) != 0 { return -1 }
+    0
+}
+
+priv fn gate_socket_receive(fd: u64, mut data: [u8], flags: i32) -> i32 needs { GatewayWin } {
+    let size = data.len()
+    let n = GatewayWin.recv(gate_descriptor(fd), mut data, size, flags) catch {
+        std.os.Errno { code } => return if code == std.os.EAGAIN || code == std.os.EINTR { -2 } else { -1 }
+    }
+    n.to_i32()
+}
+
+priv fn gate_socket_send(fd: u64, data: [u8]) -> i32 needs { GatewayWin } {
+    let n = GatewayWin.send(gate_descriptor(fd), data, data.len(), 0) catch {
+        std.os.Errno { code } => return if code == std.os.EAGAIN || code == std.os.EINTR { -2 } else { -1 }
+    }
+    n.to_i32()
+}

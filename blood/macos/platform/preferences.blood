@@ -1,0 +1,59 @@
+namespace cartelink
+
+@repr(transparent)
+@derive(Copy)
+priv struct AppleRef { priv raw: u64 }
+
+priv fn platform_dark() -> bool needs { Platform } {
+    let domain = apple_constant(c"kCFPreferencesAnyApplication")
+    let key = apple_string("AppleInterfaceStyle")
+    if domain == 0 || key == 0 { apple_release(key); return false }
+    defer apple_release(key)
+    let current = Platform.preference(key, domain)
+    if current == 0 { return false }
+    defer apple_release(current)
+    let dark = apple_string("Dark")
+    if dark == 0 { return false }
+    defer apple_release(dark)
+    Platform.equals(dark, current) != 0
+}
+
+priv fn platform_reduce_motion() -> bool needs { Platform } {
+    let key = apple_string("reduceMotion")
+    let domain = apple_string("com.apple.universalaccess")
+    defer apple_release(key)
+    defer apple_release(domain)
+    if key == 0 || domain == 0 { return false }
+    let valid = 0u8
+    let value = Platform.preference_flag(key, domain, mut valid)
+    valid != 0 && value != 0
+}
+
+priv fn apple_pasteboard_write(board: AppleRef, value: u64, type_name: str) -> bool needs { Platform } {
+    let kind = apple_string(type_name)
+    if value == 0 || kind == 0 { apple_release(kind); return false }
+    defer apple_release(kind)
+    Platform.pasteboard_set(board, value, kind) != 0
+}
+
+// Clipboard managers may honor these markers. They do not prevent another
+// process from reading the pasteboard. Never write an upstream credential.
+priv fn platform_clipboard(text: str) -> bool needs { Platform } {
+    if text.is_empty() || text.len() > 1024 || text.contains("\0") { return false }
+    let pool = Platform.pool_push()
+    defer Platform.pool_pop(pool)
+    let board = Platform.pasteboard(Platform.pasteboard_class()) ?? return false
+    let secret = apple_string(text)
+    let empty = apple_string("")
+    defer apple_release(secret)
+    defer apple_release(empty)
+    if secret == 0 || empty == 0 { return false }
+    let _ = Platform.pasteboard_clear(board)
+    if !apple_pasteboard_write(board, empty, "org.nspasteboard.ConcealedType") ||
+       !apple_pasteboard_write(board, empty, "org.nspasteboard.TransientType") ||
+       !apple_pasteboard_write(board, secret, "public.utf8-plain-text") {
+        let _ = Platform.pasteboard_clear(board)
+        return false
+    }
+    true
+}

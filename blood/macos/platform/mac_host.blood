@@ -1,0 +1,154 @@
+namespace cartelink
+
+priv fn platform_env(name: str) -> str needs { Platform } {
+    provide { std.mem.Arena } {
+        let ckey = std.ffi.CStr.from_str(name) ?? return ""
+        let source = Platform.env(ckey)
+        if source == 0 { return "" }
+        let length = Platform.text_len(source, 131072)
+        if length == 0 || length == 131072 { return "" }
+        let bytes = Vec.zeroed_u8(length)
+        let _ = Platform.copy(mut bytes.view_of_mut(), source, length)
+        bytes.to_str() ?? ""
+    }
+}
+
+priv fn platform_ticks() -> u64 needs { Platform } {
+    // CLOCK_MONOTONIC_RAW on Darwin. Values are used only for elapsed time.
+    Platform.clock(4) / 1000000
+}
+
+priv fn apple_absolute(path: str) -> bool {
+    path.starts_with("/") && path.len() > 1 && path.len() <= 4096 &&
+        !path.starts_with("//") && !path.contains("/../") && !path.ends_with("/..") && !path.contains("\0")
+}
+
+priv fn app_home() -> str needs { Platform } {
+    let custom = platform_env("CARTELINK_HOME")
+    if !custom.is_empty() { return if apple_absolute(custom) { custom } else { "" } }
+    let base = platform_env("HOME")
+    if !apple_absolute(base) { return "" }
+    app_join(base, "Library/Application Support/CarteLink/Blood")
+}
+
+priv fn app_client_home() -> str needs { Platform } {
+    let override = platform_env("CARTELINK_CLIENT_HOME")
+    let path = if override.is_empty() { platform_env("HOME") } else { override.clone() }
+    if apple_absolute(path) { path } else { "" }
+}
+
+priv fn apple_locks_dir() -> str needs { Platform } {
+    let root = app_home()
+    if root.is_empty() { return "" }
+    let dir = app_join(root, "Locks")
+    let exists = provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(dir) ?? return ""
+        let fd = Platform.open(path, 0x01100100, 0)
+        if fd >= 0 { let _ = Platform.close(fd) }
+        fd >= 0
+    }
+    if exists { return dir }
+    // Never open a link as the lock directory, including on first use.
+    // The full path is rooted at the chosen application data directory.
+    let prefix = ""
+    for part in dir.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { return "" }
+        prefix.push("/")
+        prefix.push(part)
+        let ok = provide { std.mem.Arena } {
+            let path = std.ffi.CStr.from_str(prefix) ?? return ""
+            let _ = Platform.create_directory(path, 448)
+            // O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW. /tmp and /var can be
+            // system symlinks, so enforce this on the profile and lock roots.
+            if prefix == root || prefix == dir {
+                let fd = Platform.open(path, 0x01100100, 0)
+                if fd < 0 { return "" }
+                let _ = Platform.close(fd)
+            }
+            true
+        }
+        if !ok { return "" }
+    }
+    dir
+}
+
+priv fn apple_lock_path(name: str) -> str needs { Platform } {
+    if name.is_empty() || name.len() > 256 { return "" }
+    let dir = apple_locks_dir()
+    if dir.is_empty() { return "" }
+    app_join(dir, client_hash(name))
+}
+
+priv fn apple_lock_open(path: str, create: bool) -> i32 needs { Platform } {
+    if !apple_absolute(path) { return -1 }
+    provide { std.mem.Arena } {
+        let cpath = std.ffi.CStr.from_str(path) ?? return -1
+        // O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_RDWR, O_CREAT, mode 0600.
+        let flags = if create { 0x01000306 } else { 0x01000106 }
+        Platform.open(cpath, flags, 384)
+    }
+}
+
+priv fn platform_lock(name: str, timeout: u32) -> u64 needs { Platform } {
+    let fd = apple_lock_open(apple_lock_path(name), true)
+    if fd < 0 { return 0 }
+    let until = platform_ticks() + timeout.to_u64()
+    loop {
+        if Platform.lock(fd, 6) == 0 { return fd.to_u64() + 1 }
+        if platform_ticks() >= until { break }
+        let _ = Platform.usleep(10000)
+    }
+    let _ = Platform.close(fd)
+    0
+}
+
+priv fn platform_unlock(h: u64) needs { Platform } {
+    if h == 0 || h > 2147483648 { return }
+    let fd = (h - 1).to_i32()
+    let _ = Platform.lock(fd, 8)
+    let _ = Platform.close(fd)
+}
+
+priv fn engine_live(generation: str) -> bool needs { Platform } {
+    if generation.is_empty() { return false }
+    let fd = apple_lock_open(apple_lock_path("alive.$generation"), false)
+    if fd < 0 { return false }
+    defer { let _ = Platform.close(fd) }
+    // Probe with LOCK_SH, so simultaneous probes cannot observe each other
+    // as an engine. The running engine owns LOCK_EX until shutdown.
+    if Platform.lock(fd, 5) != 0 { return true }
+    let _ = Platform.lock(fd, 8)
+    false
+}
+
+priv fn platform_can_browse() -> bool needs { Platform } {
+    apple_constant(c"NSApp") != 0
+}
+
+priv fn platform_browser(url: str) -> bool needs { Platform } {
+    Platform.open_url(url) == 0
+}
+
+priv fn platform_art(file: str) -> Vec<u8> needs { Platform, std.sys.Fs } {
+    if file != "portal.png" && file != "account.png" && file != "backup.png" && file != "ready.png" { return Vec.new<u8>() }
+    let bundle = Platform.bundle()
+    if bundle == 0 { return Vec.new<u8>() }
+    let resources = Platform.resources(bundle)
+    if resources == 0 { return Vec.new<u8>() }
+    defer apple_release(resources)
+    let bytes = Vec.zeroed_u8(4096)
+    if Platform.url_path(resources, 1, mut bytes.view_of_mut(), 4096) == 0 { return Vec.new<u8>() }
+    let s = bytes.to_str() ?? return Vec.new<u8>()
+    let pair = s.split_once("\0") ?? return Vec.new<u8>()
+    if !apple_absolute(pair.before) { return Vec.new<u8>() }
+    let path = app_join(app_join(pair.before, "assets"), file)
+    let file_data = std.sys.Fs.read_regular_bounded_nofollow(path, 8388608) ?? return Vec.new<u8>()
+    file_data.into_vec()
+}
+
+priv fn codex_real_dir(path: str) -> bool needs { Platform, std.sys.Fs } {
+    if !apple_absolute(path) { return false }
+    let info = std.sys.Fs.lstat(path) ?? return false
+    info.kind == .Dir
+}
