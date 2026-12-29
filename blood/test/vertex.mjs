@@ -97,7 +97,12 @@ try {
   assert.notDeepEqual(before, await vault())
   check(await vault())
   assert.deepEqual(await readdir(profile), ['profile.dat'])
-  assert.deepEqual(run(['state']).snapshot.accounts, updated)
+  // The countdown to the next UTC day is recomputed for every snapshot.
+  const stored = rows => rows.map(({ daily_reset, ...rest }) => {
+    assert(Number.isInteger(daily_reset) && daily_reset >= 1 && daily_reset <= 86400)
+    return rest
+  })
+  assert.deepEqual(stored(run(['state']).snapshot.accounts), stored(updated))
   run(['vertex-add', file, change.revision, account.id], false)
   run(['grant-revoke', account.id])
   run(['delete', account.id])
