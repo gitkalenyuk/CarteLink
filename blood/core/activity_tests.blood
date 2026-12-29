@@ -1,0 +1,110 @@
+namespace cartelink
+
+test "four-request forecast uses the live selector without spending any daily allowance" {
+    let p = route_fixture("round-robin")
+    p.accounts[0].usage.limit = 1
+    let before = std.json.encode(p)
+    let view = UiState {}
+    app_queue_snapshot(p, mut view, 150)
+    assert std.text.join(view.upcoming, "|") == "a|b|c|b" && view.fallback == "b"
+    assert std.json.encode(p) == before && !view.recording && view.recent.is_empty()
+    p.policy = "drain"
+    view = UiState {}
+    app_queue_snapshot(p, mut view, 150)
+    assert std.text.join(view.upcoming, "|") == "a|b|b|b" && view.fallback == "b"
+    p.policy = "manual"
+    view = UiState {}
+    app_queue_snapshot(p, mut view, 150)
+    assert std.text.join(view.upcoming, "|") == "a" && view.fallback.is_empty()
+}
+
+test "forecast skips blocked shared accounts and never shows an unshared credential" {
+    let p = route_fixture("round-robin")
+    p.cursor = "b"
+    p.accounts[1].private_only = true
+    let view = UiState {}
+    app_queue_snapshot(p, mut view, 150)
+    assert std.text.join(view.upcoming, "|") == "c|a|c|a" && view.fallback == "a"
+    p.accounts[2].cooldown_until = 210
+    p.accounts[0].enabled = false
+    view = UiState {}
+    app_queue_snapshot(p, mut view, 150)
+    assert view.upcoming.is_empty() && view.fallback.is_empty() && view.queue_wait == 60
+    p.policy = "manual"
+    p.selected = ""
+    view = UiState {}
+    app_queue_snapshot(p, mut view, 150)
+    assert view.upcoming.is_empty() && view.queue_wait == 0
+}
+
+test "local attempt history is opt-in, bounded and cannot be restored by a late response" {
+    provide { std.sys.Host } {
+        let p = route_fixture("drain")
+        let route = EngineRoute { id: "a", token: "hidden", base: "https://private.invalid", started_ms: 4000 }
+        app_activity_result(mut p, route, 200, false, 1, 4050)
+        assert p.recent.is_empty()
+        assert !app_activity_change(mut p, "unknown".split("|")).ok
+        assert app_activity_change(mut p, "on".split("|")).ok
+        route.activity_id = p.activity_id.clone()
+        for i in 0..35 { app_activity_result(mut p, route, 200, true, i, 4050) }
+        assert p.recent.len() == 30 && p.recent[0].completed == 5 && p.recent[29].completed == 34
+        assert p.recent[0].pinned && p.recent[0].elapsed_ms == 50
+        let view = UiState {}
+        app_queue_snapshot(p, mut view, 100)
+        let json = std.json.encode(view)
+        assert !json.contains("hidden") && !json.contains("private.invalid") && !json.contains(p.activity_id)
+        assert app_activity_change(mut p, "clear".split("|")).ok
+        app_activity_result(mut p, route, 429, false, 101, 4310)
+        assert p.recent.is_empty() && !p.activity_id.is_empty()
+        route.activity_id = p.activity_id.clone()
+        app_activity_result(mut p, route, 429, false, 102, 4310)
+        route.id = "b"
+        app_activity_result(mut p, route, 0, true, 103, 4400)
+        assert app_account_action(mut p, "delete", "a".split("|"), 110).ok
+        assert p.recent.len() == 1 && p.recent[0].account == "b"
+        assert app_activity_change(mut p, "off".split("|")).ok
+        assert p.recent.is_empty() && p.activity_id.is_empty()
+    }
+}
+
+test "retries can skip a provider that cannot represent the request without spending a slot" {
+    let p = route_fixture("drain")
+    p.accounts[1].kind = "gemini"
+    p.selected = "b"
+    let before = std.json.encode(p)
+    let allow = RouteRules { only_kind: "image-url" }
+    assert app_route_candidate(p, "", Vec.new<str>(), 1, "", allow) == 1
+    assert app_route_candidate(p, "", "a".split("|"), 1, "", allow) == 2
+    assert std.json.encode(p) == before
+    p.accounts[2].private_only = true
+    let choice = app_route_candidate(p, "", "a".split("|"), 1, "", allow)
+    assert !app_route_issue(p, choice, "", allow).is_empty()
+}
+
+test "format and conversation guards prevent service calls and shared-account handoff" {
+    let p = route_fixture("drain")
+    let before = std.json.encode(p)
+    let rules = RouteRules { only_kind: "api", stateful: true, reject: "unsupported" }
+    assert !app_route_issue(p, 0, "", rules).is_empty()
+    assert app_route_issue(p, 0, "private", rules).is_empty()
+    assert std.json.encode(p) == before
+    p.policy = "manual"
+    assert app_route_issue(p, 0, "", rules).is_empty()
+    p.policy = "round-robin"
+    p.accounts[1].enabled = false
+    p.accounts[2].private_only = true
+    assert app_route_issue(p, 0, "", rules).is_empty()
+    rules.expected = "b"
+    assert !app_route_issue(p, 0, "", rules).is_empty()
+    rules.expected = ""
+    p.accounts[0].kind = "compat"
+    assert app_route_issue(p, 0, "", rules) == "unsupported"
+    rules.only_kind = "chat"
+    assert app_route_issue(p, 0, "", rules).is_empty()
+    p.accounts[0].kind = "anthropic"
+    assert app_route_issue(p, 0, "", rules) == "unsupported"
+    rules.only_kind = "image-url"
+    assert app_route_issue(p, 0, "", rules).is_empty()
+    p.accounts[0].kind = "gemini"
+    assert app_route_issue(p, 0, "", rules) == "unsupported"
+}

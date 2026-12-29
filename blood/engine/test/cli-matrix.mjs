@@ -16,7 +16,8 @@ import { sendProviderReply } from './wire-fixtures.mjs'
 
 const supported = ['codex', 'opencode', 'claude', 'gemini', 'qwen']
 const { values } = parseArgs({ options: {
-  exe: { type: 'string' }, clients: { type: 'string', default: supported.join(',') }
+  exe: { type: 'string' }, clients: { type: 'string', default: supported.join(',') },
+  'command-code': { type: 'boolean', default: false }
 } })
 const clients = values.clients.split(',')
 assert(clients.every(c => supported.includes(c)) && new Set(clients).size === clients.length, 'Invalid client selection')
@@ -30,7 +31,12 @@ const app = path.join(root, 'CarteLink-CLI.exe')
 const env = await sandboxEnvironment(home)
 env.CARTELINK_HOME = path.join(root, 'profile')
 const key = 'fixture-' + randomBytes(24).toString('hex')
-const protocols = [
+const command = values['command-code']
+const protocols = command ? [
+  ['responses', 'commandcode', '/v1'],
+  ['chat', 'commandcode-chat', '/v1'],
+  ['anthropic', 'commandcode-messages', '/v1']
+] : [
   ['responses', 'custom', '/v1'],
   ['chat', 'custom-compat', '/v1'],
   ['anthropic', 'anthropic-native', '/v1'],
@@ -68,7 +74,15 @@ const fixture = createServer(async (req, res) => {
         : endpoint.pathname === '/v1/messages' ? 'anthropic'
           : /^\/v1beta\/models\/fixture:(streamGenerateContent|generateContent)$/.test(endpoint.pathname) ? 'gemini' : ''
     assert.equal(wire, expected)
-    const header = wire === 'gemini' ? 'x-goog-api-key' : wire === 'anthropic' ? 'x-api-key' : 'authorization'
+    const header = command ? 'authorization' : wire === 'gemini' ? 'x-goog-api-key' : wire === 'anthropic' ? 'x-api-key' : 'authorization'
+    const session = req.headers['commandcode-session-id']
+    if (command) {
+      assert.match(session, /^[a-f0-9]{64}$/, 'Missing per-conversation tag')
+      assert.equal(req.headers['x-api-key'], undefined)
+    } else assert.equal(session, undefined)
+    for (const raw of ['session-id', 'session_id', 'x-session-id', 'x-claude-code-session-id']) {
+      assert.equal(req.headers[raw], undefined, 'Original client session header was forwarded')
+    }
     assert(req.headers[header] === (header === 'authorization' ? 'Bearer ' + key : key), 'Upstream authentication mismatch')
     assert(!JSON.stringify(req.headers).includes('cl-') && !req.url.includes('cl-'), 'Unexpected local token')
     req.setEncoding('utf8')
@@ -126,7 +140,7 @@ try {
       assert(requests > before, 'No provider request from ' + client)
       cases++
     }
-    console.log(JSON.stringify({ wire, clients, requests: requests - total }))
+    console.log(JSON.stringify({ wire, clients, requests: requests - total, command }))
   }
   for (const id of clients) cli(['undo', id])
   console.log(JSON.stringify({ cases, requests, restored: true, ok: true }))

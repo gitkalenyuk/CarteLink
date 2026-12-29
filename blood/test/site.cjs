@@ -75,7 +75,7 @@ async function evaluate(bundle, browser, base, mode, width, height){
   assert.equal((await page.locator('.send').textContent()).trim(),'Спробувати ще раз')
   await next()
   assert.equal(await page.locator('#counter').textContent(),'Надіслано 0')
-  for(const screen of ['first','login','preview','home','accounts','policy','usage','first']) {
+  for(const screen of ['first','login','preview','home','accounts','policy','activity','usage','first']) {
     await page.locator(`[data-screen=${screen}]`).click()
     await page.locator('#screen').evaluate(img=>img.decode())
     assert.ok((await page.locator('#screen').getAttribute('src')).endsWith(`${mode}-${screen}.png`))
@@ -108,7 +108,7 @@ async function evaluate(bundle, browser, base, mode, width, height){
     if(report.length)issues.push([filename+'-viewer',report])
   }
   await viewer.locator('.prev').click()
-  assert.equal(await viewer.locator('strong').textContent(),'Перемикання')
+  assert.equal(await viewer.locator('strong').textContent(),'Черга')
   await viewer.locator('.next').click()
   await page.keyboard.press('ArrowRight')
   assert.equal(await viewer.locator('strong').textContent(),'Програма')

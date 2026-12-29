@@ -121,6 +121,7 @@ priv fn reserve_for(mut p: Profile, index: u64, now: u64, pinned: bool) -> Engin
         revision: a.revision,
         id,
         kind: a.kind.clone(),
+        preset: a.preset.clone(),
         base: a.base.clone(),
         model: a.model.clone(),
         token: a.token.clone(),

@@ -1,0 +1,207 @@
+namespace cartelink
+
+// Only examine protocol fields. Function arguments, schemas, arbitrary JSON
+// results and user text are opaque, even when they mention provider keywords.
+struct GateContext {
+    stateful: bool = false
+    history: bool = false
+    media: bool = false
+    image_url: bool = false
+}
+
+priv fn gate_supplied(node: std.json.DocNode, key: str) -> bool {
+    let .Some(value) = node.get(key) else { return false }
+    !value.is_null()
+}
+
+priv fn gate_image_mime(value: str) -> bool {
+    value == "image/png" || value == "image/jpeg" || value == "image/webp" || value == "image/gif"
+}
+
+priv fn gate_context_image(mut found: GateContext, url: str) {
+    if url.starts_with("https://") || url.starts_with("http://") {
+        found.image_url = true
+        return
+    }
+    if url.starts_with("data:image/png;base64,") || url.starts_with("data:image/jpeg;base64,") ||
+       url.starts_with("data:image/webp;base64,") || url.starts_with("data:image/gif;base64,") { return }
+    found.media = true
+}
+
+priv fn gate_context_block(mut found: GateContext, block: std.json.DocNode, text_only: bool) {
+    if block.is_str() || block.is_null() { return }
+    let kind = gate_text(block, "type")
+    if gate_supplied(block, "file_id") || gate_supplied(block, "fileData") || gate_supplied(block, "file_data") {
+        found.stateful = true
+        return
+    }
+    if block.get("file") is .Some(file) && gate_supplied(file, "file_id") { found.stateful = true }
+    if block.get("source") is .Some(source) && gate_supplied(source, "file_id") { found.stateful = true }
+    if block.get("functionResponse") is .Some(result) {
+        if text_only { found.media = true }
+        if result.get("parts") is .Some(parts) && !parts.is_null() {
+            found.media = true
+            gate_context_content(mut found, parts, true)
+        }
+        return
+    }
+    if gate_proto_field(block, "inlineData", "inline_data") is .Some(data) {
+        if text_only || !gate_image_mime(gate_inline_mime(data)) || gate_supplied(block, "text") ||
+           gate_supplied(block, "videoMetadata") || gate_supplied(block, "video_metadata") {
+            found.media = true
+        }
+        return
+    }
+    if gate_supplied(block, "input_audio") || gate_supplied(block, "audio") ||
+       gate_supplied(block, "file") || gate_supplied(block, "video_url") || gate_supplied(block, "videoMetadata") {
+        found.media = true
+        return
+    }
+    if block.get("image_url") is .Some(image) {
+        if text_only || gate_supplied(block, "text") { found.media = true }
+        gate_context_image(mut found, image.as_str() ?? gate_text(image, "url"))
+        return
+    }
+    if kind == "image" {
+        if text_only { found.media = true }
+        let .Some(source) = block.get("source") else { found.media = true; return }
+        if gate_text(source, "type") == "url" {
+            gate_context_image(mut found, gate_text(source, "url"))
+        } else if gate_text(source, "type") != "base64" || !gate_image_mime(gate_text(source, "media_type")) {
+            found.media = true
+        }
+        return
+    }
+    if kind == "text" || kind == "input_text" || kind == "output_text" ||
+       (kind.is_empty() && gate_supplied(block, "text")) { return }
+    if !text_only {
+        if kind == "refusal" || kind == "tool_use" || gate_supplied(block, "functionCall") ||
+           kind == "thinking" || kind == "redacted_thinking" || kind == "reasoning" { return }
+        if kind == "tool_result" {
+            if block.get("content") is .Some(content) { gate_context_content(mut found, content, true) }
+            return
+        }
+    }
+    // A nested tool result or instruction that includes a document or image
+    // must not be reduced to the adjacent text by gate_text_parts.
+    found.media = true
+}
+
+priv fn gate_context_content(mut found: GateContext, content: std.json.DocNode, text_only: bool) {
+    if !content.is_array() {
+        gate_context_block(mut found, content, text_only)
+        return
+    }
+    let blocks = content.elems()
+    while blocks.next(content) is .Some(block) { gate_context_block(mut found, block, text_only) }
+}
+
+priv fn gate_context_turn(mut found: GateContext, message: std.json.DocNode) {
+    let kind = gate_text(message, "type")
+    let role = gate_text(message, "role")
+    if kind == "item_reference" || kind == "compaction" || gate_supplied(message, "encrypted_content") {
+        found.stateful = true
+    } else if kind == "function_call_output" || kind == "custom_tool_call_output" {
+        if message.get("output") is .Some(output) { gate_context_content(mut found, output, true) }
+    } else if !kind.is_empty() && kind != "message" && kind != "reasoning" &&
+              kind != "function_call" && kind != "custom_tool_call" {
+        // Includes provider-side search, computer actions and tool results.
+        found.history = true
+    }
+    if gate_supplied(message, "audio") { found.stateful = true }
+    if gate_supplied(message, "function_call") || role == "function" { found.history = true }
+    if gate_supplied(message, "content") && gate_supplied(message, "parts") { found.history = true }
+    if message.get("content") is .Some(content) {
+        gate_context_content(mut found, content, role == "tool" || role == "developer" || role == "system")
+    }
+    if message.get("parts") is .Some(parts) { gate_context_content(mut found, parts, false) }
+}
+
+priv fn gate_context_tools(root: std.json.DocNode) -> bool {
+    if gate_supplied(root, "web_search_options") || gate_supplied(root, "function_call") ||
+       gate_supplied(root, "functions") || gate_supplied(root, "mcp_servers") || gate_supplied(root, "tool_config") { return false }
+    if !gate_supplied(root, "tool_choice") && !gate_supplied(root, "toolConfig") { return true }
+    if root.get("tool_choice") is .Some(choice) {
+        let kind = choice.as_str() ?? gate_text(choice, "type")
+        if kind == "none" || kind == "auto" { return true }
+        if kind != "tool" && kind != "function" && kind != "custom" && kind != "required" && kind != "any" {
+            return false
+        }
+    }
+    if root.get("toolConfig") is .Some(config) && config.get("functionCallingConfig") is .Some(calls) {
+        let mode = gate_text(calls, "mode").ascii_lower_str()
+        if gate_supplied(calls, "allowed_function_names") { return false }
+        if calls.get("allowedFunctionNames") is .Some(names) && !names.is_null() {
+            if mode != "any" || !names.is_array() || names.len() != 1 { return false }
+        } else if mode == "auto" || mode == "none" || mode.is_empty() { return true }
+        if mode != "any" { return false }
+    }
+    let prompt = GatePrompt {}
+    gate_prompt_tools(mut prompt, root)
+    if prompt.choice == "required" && prompt.choice_name.is_empty() {
+        return !prompt.skipped_tools && prompt.tools.len() > 0
+    }
+    for tool in prompt.tools {
+        if tool.name == prompt.choice_name { return true }
+    }
+    false
+}
+
+priv fn gate_uses_media(node: std.json.DocNode, key: str) -> bool {
+    let .Some(modes) = node.get(key) else { return false }
+    if modes.is_null() { return false }
+    if !modes.is_array() { return true }
+    let entries = modes.elems()
+    while entries.next(modes) is .Some(entry) {
+        if (entry.as_str() ?? "").ascii_lower_str() != "text" { return true }
+    }
+    false
+}
+
+// A restriction describes where the original JSON can be passed intact. The
+// account selector checks it under the profile lock before any reservation.
+priv fn gate_request_rules(root: std.json.DocNode, target: GateTarget) -> RouteRules {
+    let wire = target.wire
+    let native = if wire == "responses" { "api" } else if wire == "embeddings" { "chat" } else { wire.clone() }
+    if wire == "embeddings" {
+        return RouteRules { only_kind: native, reject: "Embeddings require an OpenAI-compatible provider." }
+    }
+    let found = GateContext {}
+    found.stateful = gate_supplied(root, "previous_response_id") || gate_supplied(root, "conversation") ||
+        gate_supplied(root, "prompt") || gate_supplied(root, "container") ||
+        gate_supplied(root, "cachedContent") || gate_supplied(root, "cached_content")
+    found.history = gate_bool(root, "background") || gate_bool(root, "store") || gate_supplied(root, "generation_config") ||
+        (wire == "responses" && gate_supplied(root, "context_management"))
+    found.media = gate_supplied(root, "audio") || gate_uses_media(root, "modalities")
+    if root.get("generationConfig") is .Some(config) {
+        if gate_uses_media(config, "responseModalities") || gate_uses_media(config, "response_modalities") ||
+           gate_supplied(config, "speechConfig") || gate_supplied(config, "speech_config") ||
+           gate_supplied(config, "imageConfig") || gate_supplied(config, "image_config") { found.media = true }
+    }
+    if root.get("system") is .Some(system) { gate_context_content(mut found, system, true) }
+    if gate_proto_field(root, "systemInstruction", "system_instruction") is .Some(system) && system.get("parts") is .Some(parts) {
+        gate_context_content(mut found, parts, true)
+    }
+    let key = if wire == "responses" { "input" } else if wire == "gemini" { "contents" } else { "messages" }
+    if root.get(key) is .Some(input) && input.is_array() {
+        let messages = input.elems()
+        while messages.next(input) is .Some(message) { gate_context_turn(mut found, message) }
+    }
+    if found.stateful {
+        return RouteRules { only_kind: native, stateful: true,
+            reject: "This conversation, file or saved context requires its original API and account. Use that account or supply the complete history." }
+    }
+    if target.compact || target.count || found.history {
+        return RouteRules { only_kind: native, reject: "This operation or history requires the original API. Choose a provider with the same request format." }
+    }
+    if found.media {
+        return RouteRules { only_kind: native, reject: "This media, document or content block cannot be converted. Use the original API or send text and supported images." }
+    }
+    if !gate_context_tools(root) {
+        return RouteRules { only_kind: native, reject: "The selected tool or tool restriction requires the original API. Choose a declared client function or use automatic tool selection." }
+    }
+    if found.image_url {
+        return RouteRules { only_kind: "image-url", reject: "Gemini needs an inline image. Send a supported base64 image instead of a remote URL." }
+    }
+    RouteRules {}
+}

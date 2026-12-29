@@ -1,0 +1,144 @@
+namespace cartelink
+
+priv fn desk_more_key_fixture() -> Desk {
+    let s = Desk { page: .Accounts, state: desk_test_connected() }
+    s.state.presets.push(UiPreset { id: "custom", name: "API", kind: "api" })
+    s.state.accounts[0].preset = "custom"
+    s.state.accounts[0].name = "API"
+    s.state.accounts[0].model = "chosen-by-user"
+    s.state.accounts[0].grant = true
+    s.state.accounts[0].daily_limit = 350
+    s.state.accounts[1].name = "api 2"
+    desk_update(mut s, .Account("one"))
+    move s
+}
+
+test "desktop second key uses a fresh name and credential for model lookup and a standalone add" {
+    let s = desk_more_key_fixture()
+    let before = std.json.encode(s.state)
+    s.renew = true
+    s.setup = true
+    s.client = "codex"
+    s.key = "old-form-value"
+    s.oauth_client = "old-client"
+    s.oauth_project = "old-project"
+    s.key_models.push("old-suggestion")
+    desk_update(mut s, .Name("unsaved-alias"))
+    desk_update(mut s, .MoreKey)
+    assert s.page == .Key && !s.setup && !s.renew && s.account.is_empty() && s.job.cmd.is_empty()
+    assert s.name == "API 3" && s.model == "chosen-by-user" && s.preset == "custom"
+    assert s.key.is_empty() && s.key_models.is_empty() && s.oauth_client.is_empty() && s.oauth_project.is_empty()
+    assert s.base == "https://example.invalid/v1" && !desk_optional_key(s)
+    desk_update(mut s, .DraftModels)
+    assert s.job.cmd.is_empty() && s.problem
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd.is_empty() && s.problem
+    desk_update(mut s, .SecretText("fresh-fixture"))
+    desk_update(mut s, .DraftModels)
+    assert s.job.cmd == "draft-models" && s.job.args.len() == 3 && s.job.args[2] == "fresh-fixture"
+    s.job = DeskJob {}
+    let state = s.state.clone()
+    desk_reply(mut s, "draft-models", UiReply { ok: true, snapshot: move state, model_options: "one|two".split("|") })
+    assert s.page == .KeyModels && std.json.encode(s.state) == before
+    desk_update(mut s, .PickModel("two"))
+    assert s.page == .Key && s.key == "fresh-fixture" && s.more_key.id == "one"
+    desk_update(mut s, .SaveKey)
+    assert s.key.is_empty() && s.job.cmd == "add-key" && s.job.args.len() == 5
+    assert std.text.join(s.job.args, "|") == "API 3|https://example.invalid/v1|two|fresh-fixture|custom"
+    assert std.json.encode(s.state) == before
+    let updated = s.state.clone()
+    updated.accounts.push(UiAccount { id: "three", name: "API 3", kind: "api" })
+    s.job = DeskJob {}
+    desk_reply(mut s, "add-key", UiReply { ok: true, snapshot: move updated })
+    assert s.page == .Accounts && s.more_key.id.is_empty() && s.job.cmd.is_empty()
+    assert desk_active_id(s.state) == "one" && s.state.accounts.len() == 3
+    desk_update(mut s, .Account("one"))
+    desk_update(mut s, .MoreKey)
+    assert s.page == .Key && s.name == "API 4" && s.key.is_empty() && s.model == "chosen-by-user"
+}
+
+test "desktop provider key suggestions use the catalog and require a new key even on local servers" {
+    let s = desk_more_key_fixture()
+    s.state.presets = app_catalog()
+    for id in ["openai", "openrouter", "anthropic-native", "gemini-native", "ollama"] {
+        let provider = app_preset(id)
+        s.state.accounts[0].name = provider.name.clone()
+        s.state.accounts[0].kind = provider.kind.clone()
+        s.state.accounts[0].preset = provider.id.clone()
+        s.state.accounts[0].base = app_endpoint(provider.base)
+        desk_update(mut s, .MoreKey)
+        assert s.page == .Key && s.name == "${provider.name} 2" && s.preset == id
+        assert s.model == "chosen-by-user" && !desk_optional_key(s)
+        desk_update(mut s, .SaveKey)
+        assert s.problem && s.job.cmd.is_empty()
+        desk_update(mut s, .Back)
+        assert s.page == .Account && s.account == "one" && s.name == provider.name
+    }
+}
+
+test "desktop second key skips private disabled OAuth and ambiguous endpoints" {
+    for reason in ["disabled", "private", "oauth", "codex", "changed", "unknown", "protocol", "bad-model",
+                   "url-secret", "query", "scheme", "recursive", "blank"] {
+        let s = desk_more_key_fixture()
+        match reason {
+            "disabled" => s.state.accounts[0].enabled = false
+            "private" => s.state.accounts[0].private_only = true
+            "oauth" => s.state.accounts[0].oauth_kind = "openrouter"
+            "codex" => s.state.accounts[0].kind = "codex"
+            "changed" => s.state.presets[2].base = "https://other.invalid"
+            "unknown" => s.state.accounts[0].preset = "unavailable"
+            "protocol" => s.state.accounts[0].kind = "compat"
+            "bad-model" => s.state.accounts[0].model = ""
+            "url-secret" => s.state.accounts[0].base = "https://name:fixture@example.invalid/v1"
+            "query" => s.state.accounts[0].base = "https://example.invalid/v1?token=fixture"
+            "scheme" => s.state.accounts[0].base = "http://example.invalid/v1"
+            "recursive" => s.state.accounts[0].base = "http://127.0.0.1:8317/v1"
+            _ => s.state.accounts[0].base = ""
+        }
+        assert !desk_more_key_allowed(s.state, s.state.accounts[0])
+        desk_update(mut s, .MoreKey)
+        assert s.page == .Account && s.account == "one" && s.job.cmd == ""
+    }
+}
+
+test "desktop changing account scope blocks both model lookup and saving a pending second key" {
+    let s = desk_more_key_fixture()
+    desk_update(mut s, .MoreKey)
+    desk_update(mut s, .SecretText("transient"))
+    s.state.accounts[0].private_only = true
+    desk_update(mut s, .DraftModels)
+    assert s.key == "" && s.job.cmd == "" && s.problem
+    desk_update(mut s, .SecretText("transient"))
+    desk_update(mut s, .SaveKey)
+    assert s.key == "" && s.job.cmd == "" && s.problem
+    desk_update(mut s, .Back)
+    assert s.page == .Account && s.account == "one" && s.name == "API" && s.more_key.id.is_empty()
+    desk_update(mut s, .Renew)
+    assert s.page == .Key && s.renew && desk_optional_key(s)
+}
+
+test "desktop compact keyboard adds a provider key without replacing or retaining the old record" {
+    let s = desk_more_key_fixture()
+    s.state.presets[2].base = "https://example.invalid/v1"
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let path = desk_scroller(s)
+    let action = path.child("stats").child("summary").child("more-key")
+    let .Some(box) = scene.rect_of(action) else { assert false; return }
+    assert box.x + box.w <= 717.0 && box.y + box.h < 438.0
+    assert desk_test_tab_enter(mut scene, mut s, action)
+    assert s.page == .Key && !s.renew && s.key.is_empty() && s.name == "API 3"
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let save = desk_test_body(.Key).child("actions").child("save")
+    let .Some(button) = scene.rect_of(save) else { assert false; return }
+    assert button.y + button.h < 438.0
+    desk_update(mut s, .SecretText("ephemeral"))
+    desk_update(mut s, .Back)
+    assert s.page == .Account && s.name == "API" && s.key.is_empty() && s.account == "one" && s.job.cmd == ""
+    s.state.accounts[0].private_only = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(action) is .None
+}

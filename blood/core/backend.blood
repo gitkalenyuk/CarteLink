@@ -6,6 +6,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
         "state" => app_ok(""),
         "add-key" | "edit-key" => app_key_change(mut p, args, cmd == "edit-key"),
         "daily-limit" => app_daily_limit(mut p, args, now),
+        "activity" => app_activity_change(mut p, args),
         "login" => login_begin(mut p, args, now),
         "codex-rename" | "codex-model" => codex_profile_action(mut p, cmd, args),
         "codex-models" => app_codex_models_begin(mut p, args, now),

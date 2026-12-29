@@ -26,13 +26,16 @@ fn desk_policy(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     desk_option(mut v, p, "drain", "До ліміту",
         "Після вичерпання ліміту перейти на наступний акаунт.",
         width, s.state.policy == "drain", .Policy("drain"))
-    desk_option(mut v, p, "round-robin", "По черзі",
-        "Кожен новий запит надсилати через інший акаунт по колу.",
+    desk_option(mut v, p, "round-robin", "По колу",
+        "Кожен запит надсилати через наступний доступний акаунт.",
         width, s.state.policy == "round-robin", .Policy("round-robin"))
     desk_option(mut v, p, "manual", "Вручну",
         "Використовувати лише вибраний акаунт.",
         width, s.state.policy == "manual", .Policy("manual"))
-    desk_button(mut v, p, "order", "Змінити порядок акаунтів  →", .Link, .Tab(.Accounts))
+    v.row("more", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_button(mut v, p, "history", "Черга та журнал  →", .Normal, .Go(.Activity))
+        desk_button(mut v, p, "order", "Порядок акаунтів  →", .Link, .Tab(.Accounts))
+    }
 }
 
 fn desk_theme(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
@@ -170,7 +173,9 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     }
     let stats = "Запитів — ${a.requests}     Помилок — ${a.failures}"
     let model = if a.model == "" { "Модель не вибрано" } else { a.model.clone() }
-    v.col("stats", ui.Box { gap: 5.0 }) { mut v =>
+    let more = !s.sync_failed && desk_more_key_allowed(s.state, a)
+    let gap = if more && v.height() < 588.0 { 2.0 } else { 5.0 }
+    v.col("stats", ui.Box { gap }) { mut v =>
         desk_line(mut v, "model", model, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 12.0)
         if a.oauth_kind == "vertex" || a.oauth_kind == "vertex-service" {
             let endpoint = std.text.replace(a.base, "/projects/", "/projects/\n")
@@ -179,7 +184,12 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         } else if a.base != "" {
             desk_line(mut v, "base", a.base, p.muted, 13.5, ui.FACE_REGULAR, width - 12.0)
         }
-        desk_label(mut v, "stats", stats, p.muted, 14.0, ui.FACE_REGULAR)
+        if more {
+            v.row("summary", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                desk_line(mut v, "stats", stats, p.muted, 14.0, ui.FACE_REGULAR, width - 196.0)
+                desk_button(mut v, p, "more-key", "Додати ще один ключ", .Link, .MoreKey)
+            }
+        } else { desk_label(mut v, "stats", stats, p.muted, 14.0, ui.FACE_REGULAR) }
         if a.daily_blocked {
             let hint = if a.private_only || !a.enabled { "Денний ліміт вичерпано. Нова доба о 00:00 UTC." }
                        else { "Лічильник спроб обнулиться о 00:00 UTC." }
@@ -458,6 +468,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .CodexModels => desk_codex_models(s, mut v, p, width)
             .Grant => desk_grant(s, mut v, p, width)
             .Policy => desk_policy(s, mut v, p, width)
+            .Activity => desk_activity(s, mut v, p, width)
             .Clients => desk_clients(s, mut v, p, width)
             .Client => desk_client(s, mut v, p, width)
             .Manual => desk_manual(s, mut v, p, width)

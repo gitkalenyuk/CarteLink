@@ -80,6 +80,7 @@ fn desk_identity(mut s: Desk) {
 }
 
 fn desk_optional_key(s: Desk) -> bool {
+    if !s.more_key.id.is_empty() { return false }
     if s.renew {
         let .Some(i) = desk_account_id(s.state, s.account) else { return false }
         return std.text.trim(s.base) == s.state.accounts[i].base
@@ -98,6 +99,7 @@ fn desk_optional_key(s: Desk) -> bool {
 
 fn desk_draft_models(mut s: Desk) {
     if s.page != .Key || !s.job.cmd.is_empty() { return }
+    if !desk_more_key_check(mut s) { return }
     if s.base.trim().is_empty() { desk_alert(mut s, "Вкажіть адресу API.", true); return }
     if s.key.is_empty() && !desk_optional_key(s) {
         desk_alert(mut s, "Введіть ключ API, щоб запитати список моделей.", true)
@@ -116,6 +118,7 @@ fn desk_draft_models(mut s: Desk) {
 
 fn desk_save_key(mut s: Desk) {
     if s.page != .Key { return }
+    if !desk_more_key_check(mut s) { return }
     if std.text.trim(s.name) == "" || std.text.trim(s.base) == "" || std.text.trim(s.model) == "" {
         desk_alert(mut s, "Вкажіть назву, адресу API та модель.", true)
         return
@@ -243,9 +246,11 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .AddForSetup => {
             if (s.page == .PickAccount || s.page == .Routes) && s.setup { desk_add(mut s, true) }
         }
+        .MoreKey => desk_more_key_begin(mut s)
         .Renew => {
             if desk_account_id(s.state, s.account) is .Some(i) {
                 s.setup = false
+                s.more_key = DeskMoreKey {}
                 s.renew = true
                 s.key = ""
                 s.name = s.state.accounts[i].name.clone()
@@ -362,6 +367,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             s.job.args.push(move direction)
         }
         .Policy(id) => { desk_queue(mut s, "policy"); s.job.args.push(move id) }
+        .History(value) => desk_history_change(mut s, value)
         .Theme(id) => { desk_queue(mut s, "theme"); s.job.args.push(move id) }
         .Run(cmd) => desk_run(mut s, cmd)
     }
@@ -374,6 +380,7 @@ fn desk_on(mut s: Desk, move msg: DeskMsg, move cmds: ui.Cmds<DeskMsg>) -> ui.Cm
 
 fn desk_after_add(mut s: Desk) {
     s.key = ""
+    s.more_key = DeskMoreKey {}
     s.back.clear()
     if s.setup && s.client != "" {
         s.page = .Programs
@@ -434,6 +441,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     }
     if s.sync_failed { s.notice = ""; s.problem = false; s.sync_failed = false }
     s.state = move reply.snapshot
+    if !s.state.recording { s.logging_choice = "" }
     if cmd == "state" {
         if !reply.ok {
             desk_alert(mut s, reply.message, true)

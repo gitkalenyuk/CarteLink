@@ -1,0 +1,55 @@
+namespace cartelink
+
+priv fn gate_fixture_rules(wire: str, raw: str) -> RouteRules fails { std.json.Bad } {
+    let doc = gate_document(raw)?
+    gate_request_rules(doc.root(), GateTarget { wire: wire.clone() })
+}
+
+test "gateway binds provider state to the original API and account" {
+    let prior = gate_fixture_rules("responses", r#"{"previous_response_id":"r","input":"next"}"#)?
+    assert prior.stateful && prior.only_kind == "api"
+    let thread = gate_fixture_rules("responses", r#"{"conversation":{"id":"a"},"input":"next"}"#)?
+    assert thread.stateful && thread.only_kind == "api"
+    let refs = gate_fixture_rules("responses", r#"{"input":[{"type":"item_reference","id":"a"}]}"#)?
+    assert refs.stateful && refs.only_kind == "api"
+    let cache = gate_fixture_rules("gemini", r#"{"cachedContent":"cachedContents/1"}"#)?
+    assert cache.stateful && cache.only_kind == "gemini"
+    let no_refs = gate_fixture_rules("responses", r#"{"conversation":null,"previous_response_id":null,"input":"previous_response_id"}"#)?
+    assert !no_refs.stateful && no_refs.only_kind.is_empty()
+}
+
+test "gateway blocks partial conversion of nontext attachments in instructions and tool replies" {
+    let result = gate_fixture_rules("responses", r#"{"input":[{"type":"function_call_output","output":[{"type":"input_text","text":"ok"},{"type":"input_file","file_id":"f"}]}]}"#)?
+    assert result.only_kind == "api" && result.stateful
+    let doc = gate_fixture_rules("anthropic", r#"{"messages":[{"role":"user","content":[{"type":"tool_result","content":[{"type":"text","text":"ok"},{"type":"document","source":{"type":"url","url":"https://example.invalid"}}]}]}]}"#)?
+    assert doc.only_kind == "anthropic"
+    let audio = gate_fixture_rules("chat", r#"{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}"#)?
+    assert audio.only_kind == "chat"
+    let video = gate_fixture_rules("gemini", r#"{"contents":[{"parts":[{"inlineData":{"mimeType":"video/mp4","data":"AA=="}}]}]}"#)?
+    assert video.only_kind == "gemini"
+    let instruction = gate_fixture_rules("gemini", r#"{"systemInstruction":{"parts":[{"text":"ok"},{"inlineData":{"mimeType":"image/webp","data":"AA=="}}]}}"#)?
+    assert instruction.only_kind == "gemini"
+    let safe = gate_fixture_rules("gemini", r#"{"contents":[{"parts":[{"inlineData":{"mimeType":"image/webp","data":"AA=="}},{"functionResponse":{"response":{"file_id":"opaque","type":"input_audio"}}}]}]}"#)?
+    assert safe.only_kind.is_empty()
+}
+
+test "gateway preserves forced client tools but never fabricates a server tool" {
+    let web = gate_fixture_rules("responses", r#"{"tools":[{"type":"web_search"}],"tool_choice":{"type":"web_search"}}"#)?
+    assert web.only_kind == "api"
+    let forced = gate_fixture_rules("responses", r#"{"tools":[{"type":"web_search"}],"tool_choice":"required"}"#)?
+    assert forced.only_kind == "api"
+    let allow = gate_fixture_rules("responses", r#"{"tools":[{"type":"web_search"}],"tool_choice":{"type":"allowed_tools","tools":[]}}"#)?
+    assert allow.only_kind == "api"
+    let auto = gate_fixture_rules("responses", r#"{"tools":[{"type":"web_search"}],"tool_choice":"auto"}"#)?
+    assert auto.only_kind.is_empty()
+    let named = gate_fixture_rules("responses", r#"{"tools":[{"type":"web_search"},{"type":"function","name":"read"}],"tool_choice":{"type":"function","name":"read"}}"#)?
+    assert named.only_kind.is_empty()
+    let server = gate_fixture_rules("anthropic", r#"{"tools":[{"type":"web_search_20250305","name":"web_search"}],"tool_choice":{"type":"tool","name":"web_search"}}"#)?
+    assert server.only_kind == "anthropic"
+    let doc = gate_document(r#"{"tools":[{"type":"web_search_20250305","name":"web_search"},{"name":"lookup","input_schema":{"type":"object"}}]}"#)?
+    let prompt = GatePrompt {}
+    gate_prompt_tools(mut prompt, doc.root())
+    assert prompt.skipped_tools && prompt.tools.len() == 1 && prompt.tools[0].name == "lookup"
+    let subset = gate_fixture_rules("gemini", r#"{"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["a","b"]}}}"#)?
+    assert subset.only_kind == "gemini"
+}

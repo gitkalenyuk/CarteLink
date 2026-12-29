@@ -48,6 +48,7 @@ try {
     Invoke-CarteNode 'Vertex AI service account' @('blood/test/vertex.mjs')
     Invoke-CarteNode 'import from v3' @('blood/clients/test/import-v3.mjs')
     Invoke-CarteNode 'gateway' @('blood/engine/test/wire-matrix.mjs')
+    Invoke-CarteNode 'stateful and cross-format requests' @('blood/engine/test/context.mjs')
     Invoke-CarteNode 'provider usage across JSON and SSE' @('blood/engine/test/usage.mjs')
     Invoke-CarteNode 'gateway on one worker' @('blood/engine/test/wire-matrix.mjs','--threads','1')
     if ($checkClients) {
@@ -55,6 +56,7 @@ try {
         Invoke-CarteNode 'installed clients and fallback' @('blood/clients/test/round-trip.mjs','--clients',$clientList,'--from-v3','--rotation','--backup')
         Invoke-CarteNode 'pinned clients, disabled and revoked access' @('blood/clients/test/scoped-clients.mjs','--clients',$clientList)
         Invoke-CarteNode 'installed clients across wire formats' @('blood/engine/test/cli-matrix.mjs','--clients',$clientList)
+        Invoke-CarteNode 'Command Code headers and formats' @('blood/engine/test/cli-matrix.mjs','--clients','codex,opencode','--command-code')
         Invoke-CarteNode 'tool calls across providers' @('blood/engine/test/tool-loop.mjs','--clients','codex,opencode')
     }
     if ($Screens) {
@@ -64,7 +66,7 @@ try {
         Invoke-CarteScript 'native connection, success and error motion' (@('blood/desktop/test/render.ps1','-Motion') + $extra)
         $screenFiles = Get-ChildItem -LiteralPath 'docs/assets/screens' -Filter '*.png' -File
         foreach ($tone in @('light','dark')) {
-            foreach ($screen in @('first','login','preview','home','accounts','policy','usage')) {
+            foreach ($screen in @('first','login','preview','home','accounts','policy','activity','usage')) {
                 if ($screenFiles.Name -notcontains "$tone-$screen.png") { throw "Missing $tone-$screen.png" }
             }
         }

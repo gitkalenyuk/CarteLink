@@ -27,8 +27,22 @@ pub struct EngineUsage {
     pub reasoning: u64 = 0
 }
 
+// Validate the selected provider before reserving a request or refreshing
+// credentials. "chat" accepts both native OpenAI and compatible Chat APIs.
+pub struct RouteRules {
+    pub only_kind: str = ""
+    pub command_issue: str = ""
+    pub expected: str = ""
+    pub stateful: bool = false
+    pub reject: str = ""
+}
+
 pub struct EngineRoute {
+    pub rejected: bool = false
     pub revision: u64 = 0
+    pub activity_id: str = ""
+    pub preset: str = ""
+    pub started_ms: u64 = 0
     pub id: str = ""
     pub kind: str = ""
     pub base: str = ""
@@ -106,6 +120,16 @@ pub struct UiPreset {
     pub model: str = ""
 }
 
+// Optional per-attempt metadata. No model input, upstream URL or key.
+@derive(std.Json)
+pub struct UiAttempt {
+    pub account: str = ""
+    pub completed: u64 = 0
+    pub status: u64 = 0
+    pub elapsed_ms: u64 = 0
+    pub pinned: bool = false
+}
+
 @derive(std.Json)
 pub struct UiState {
     pub port: u16 = 8317
@@ -113,6 +137,11 @@ pub struct UiState {
     pub starting: bool = false
     pub stopping: bool = false
     pub policy: str = "drain"
+    pub upcoming: Vec<str> = Vec.new<str>()
+    pub fallback: str = ""
+    pub queue_wait: u64 = 0
+    pub recording: bool = false
+    pub recent: Vec<UiAttempt> = Vec.new<UiAttempt>()
     pub model: str = ""
     pub models: Vec<str> = Vec.new<str>()
     pub accounts: Vec<UiAccount> = Vec.new<UiAccount>()

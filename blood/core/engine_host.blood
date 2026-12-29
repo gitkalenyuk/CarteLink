@@ -38,7 +38,49 @@ priv fn same_refresh_input(old: Identity, live: Identity) -> bool {
         old.oauth_refresh == live.oauth_refresh
 }
 
-priv fn try_reserve(want: str, excluded: Vec<str>, grant: str) -> AppReservation needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+// Session handles on a provider are private to that account. A request
+// containing one cannot be re-routed automatically to any other provider.
+priv fn app_route_issue(p: Profile, i: u64, grant: str, allow: RouteRules) -> str {
+    if i >= p.accounts.len() { return "No available account." }
+    if !allow.expected.is_empty() && allow.expected != p.accounts[i].id {
+        return "The selected account changed during sign-in. Please check the account and try again."
+    }
+    if !allow.command_issue.is_empty() && gate_command_service(p.accounts[i].base, p.accounts[i].preset) {
+        return allow.command_issue.clone()
+    }
+    let kind = p.accounts[i].kind
+    let chat = allow.only_kind == "chat" && (kind == "api" || kind == "compat")
+    let remote_image = allow.only_kind == "image-url" && (kind == "api" || kind == "compat" || kind == "anthropic")
+    if !allow.only_kind.is_empty() && allow.only_kind != kind && !chat && !remote_image {
+        if !allow.reject.is_empty() { return allow.reject.clone() }
+        return "The selected provider does not support this request format."
+    }
+    if allow.stateful && grant.is_empty() && p.policy != "manual" {
+        for a in p.accounts {
+            if a.enabled && !a.private_only && a.id != p.accounts[i].id {
+                return "This request refers to a provider conversation. Pin this client to one account or select it in manual mode."
+            }
+        }
+    }
+    ""
+}
+
+// Respect the first selection. After an eligible provider has actually
+// failed, skip incompatible fallback routes without reserving any of them.
+priv fn app_route_candidate(p: Profile, want: str, excluded: Vec<str>, now: u64, grant: str, allow: RouteRules) -> u64 {
+    let first = account_for_grant(p, want, excluded, now, grant)
+    if first >= p.accounts.len() || excluded.is_empty() || (allow.only_kind.is_empty() && allow.command_issue.is_empty()) ||
+       !grant.is_empty() || p.policy == "manual" || allow.stateful { return first }
+    if app_route_issue(p, first, grant, allow).is_empty() { return first }
+    let skip = excluded.clone()
+    for i in 0..p.accounts.len() {
+        if !app_route_issue(p, i, grant, allow).is_empty() { skip.push(p.accounts[i].id.clone()) }
+    }
+    let next = next_route(p, want, skip, now)
+    if next < p.accounts.len() { next } else { first }
+}
+
+priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules) -> AppReservation needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return AppReservation { route: EngineRoute { error: "Profile busy." } } }
     defer platform_unlock(lock)
@@ -47,15 +89,21 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str) -> AppReservation
         return AppReservation { route: EngineRoute { error: "Gateway inactive." } }
     }
     let now = app_now()
-    let i = account_for_grant(read.config, want, excluded, now, grant)
+    let i = app_route_candidate(read.config, want, excluded, now, grant, allow)
     if i == read.config.accounts.len() {
         return AppReservation { route: unavailable_route(read.config, want, now, grant) }
     }
+    let issue = app_route_issue(read.config, i, grant, allow)
+    if !issue.is_empty() { return AppReservation { route: EngineRoute { rejected: true, error: issue } } }
     let account = read.config.accounts[i]
     if refresh_due(account, now) {
         return AppReservation { refresh: account.id.clone() }
     }
     let route = reserve_for(mut read.config, i, now, !grant.is_empty())
+    if !read.config.activity_id.is_empty() {
+        route.activity_id = read.config.activity_id.clone()
+        route.started_ms = Platform.ticks()
+    }
     if !save_profile(read.config) {
         return AppReservation { route: EngineRoute { error: "Cannot save account state." } }
     }
@@ -115,16 +163,28 @@ pub fn engine_route(want: str, exclude: Vec<str>) -> EngineRoute needs { Platfor
 }
 
 pub fn engine_route_for(want: str, exclude: Vec<str>, grant: str) -> EngineRoute needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    engine_route_checked(want, exclude, grant, RouteRules {})
+}
+
+pub fn engine_route_checked(want: str, exclude: Vec<str>, grant: str, allow: RouteRules) -> EngineRoute
+    needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let skipped = exclude.clone()
+    let rules = allow.clone()
     for _pass in 0..128 {
-        let chosen = try_reserve(want, skipped, grant)
+        let chosen = try_reserve(want, skipped, grant, rules)
         if chosen.refresh.is_empty() { return chosen.route }
-        if !app_refresh_once(chosen.refresh, true, grant) { skipped.push(chosen.refresh.clone()) }
+        if rules.stateful { rules.expected = chosen.refresh.clone() }
+        if !app_refresh_once(chosen.refresh, true, grant) {
+            if allow.stateful { return EngineRoute { error: "Sign in again in CarteLink." } }
+            skipped.push(chosen.refresh.clone())
+        }
     }
     EngineRoute { error: "Sign in again in CarteLink." }
 }
 
-pub fn engine_measured_result(id: str, status: u64, retry_after: u64, revision: u64, pinned: bool, usage: EngineUsage) -> bool needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+pub fn engine_measured_result(route: EngineRoute, status: u64, retry_after: u64, pinned: bool, usage: EngineUsage) -> bool needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let id = route.id
+    let revision = route.revision
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return false }
     defer platform_unlock(lock)
@@ -141,6 +201,7 @@ pub fn engine_measured_result(id: str, status: u64, retry_after: u64, revision: 
         read.config.accounts[i].expires = now
         if delay == 0 { delay = 15 }
     }
+    app_activity_result(mut read.config, route, status, pinned, now, Platform.ticks())
     let total = usage_result(read.config.accounts[i].usage, status, usage)
     read.config.accounts[i].usage = total
     let should_retry = record_attempt(mut read.config, id, status, delay, now, pinned)

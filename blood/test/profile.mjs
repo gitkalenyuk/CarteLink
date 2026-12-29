@@ -39,6 +39,9 @@ Object.assign(env,{
 const keys = Array.from({length:5},()=>`fake-${randomUUID()}`)
 const clientBytes = Buffer.from('model = "original"\r\n# Цей коментар треба зберегти.\r\n')
 const seen = [], leaks = [], discovered = []
+let onSlow, releaseSlow
+const signalSlow=new Promise(resolve=>{ onSlow=resolve })
+const resumeSlow=new Promise(resolve=>{ releaseSlow=resolve })
 const server = createServer(async(req,res)=>{
   let data=''
   for await (const chunk of req) data+=chunk
@@ -59,6 +62,7 @@ const server = createServer(async(req,res)=>{
     res.writeHead(429,{'Retry-After':'60','Content-Type':'application/json'}).end('{"error":{"message":"limit"}}')
     return
   }
+  if(body.input==='clear-while-in-flight') { onSlow(); await resumeSlow }
   if(body.input==='refuse') {
     res.writeHead(400,{'Content-Type':'application/json'})
     res.end(JSON.stringify({error:{message:'do-not-leak-'+keys[i]}}))
@@ -210,6 +214,12 @@ try {
     assert.ok(!keys.some(k=>text.includes(k)),'credential present in gateway response')
     return resp.status
   }
+  assert.equal(checked.recording,false)
+  assert.deepEqual(checked.recent,[])
+  const recording=(await run(['activity','on'])).snapshot
+  assert.ok(recording.recording && recording.recent.length===0)
+  assert.deepEqual(recording.upcoming,[alice.id,alice.id,alice.id,alice.id])
+  assert.equal(recording.fallback,'')
   assert.equal(await request('refuse'),400)
   assert.equal(seen.length,2,'400 should not be replayed')
   await run(['edit-key',alice.id,'New key',base,'alpha','custom'],{input:keys[4]})
@@ -217,6 +227,14 @@ try {
   assert.equal(discovered.length,1,'model discovery must be user initiated')
   assert.equal(await request('next'),200)
   assert.equal(seen.at(-1).i,4,'current key was not picked up without restart')
+  const history=await waitFor(s=>s.recent.length===2)
+  assert.deepEqual(history.recent.map(r=>r.status),[400,200])
+  for (const row of history.recent){
+    assert.deepEqual(Object.keys(row).sort(),['account','completed','elapsed_ms','pinned','status'])
+    assert.equal(row.account,alice.id)
+    assert.equal(row.pinned,false)
+    assert(row.completed>0 && row.elapsed_ms>=0)
+  }
 
   // Model tests, failed upstream calls and a key change all belong to the
   // same account. Enabling a guard late must not buy another day's allowance.
@@ -228,11 +246,15 @@ try {
   assert.equal(before.failures,1)
   await run(['daily-limit',alice.id,'-2'],{ok:false})
   await run(['daily-limit',alice.id,'1000001'],{ok:false})
-  await run(['daily-limit',alice.id,'6'])
+  const capped=(await run(['daily-limit',alice.id,'6'])).snapshot
+  assert.deepEqual(capped.upcoming,[alice.id,alice.id,alice.id])
   const startCount=seen.length
   const responses=await Promise.all(Array.from({length:8},(_,i)=>request(`parallel-${i}`)))
   assert.deepEqual(responses.sort(),[200,200,200,429,429,429,429,429])
   assert.equal(seen.length,startCount+3,'daily cap must be checked inside the reservation lock')
+  const events=await waitFor(s=>s.recent.length===5)
+  assert.deepEqual(events.upcoming,[])
+  assert(events.queue_wait>0 && events.queue_wait<=86400)
   const spent=await currentUser()
   assert.equal(spent.daily_used,6)
   assert.equal(spent.daily_blocked,true)
@@ -365,6 +387,8 @@ try {
   assert.ok(await request('limit',scoped)>=400)
   assert.equal(seen.length,n+2,'scoped client cannot switch accounts after 429')
   assert.equal(seen.at(-1).i,seen.at(-2).i)
+  const paused=await waitFor(s=>s.recent.at(-1)?.status===429)
+  assert.ok(paused.recent.at(-1).pinned && paused.recent.at(-1).account===b.id)
   await run(['policy','manual'])
   await run(['add-key','Invalid',base,'alpha','custom'],{input:scoped,ok:false})
   const revoked=(await run(['grant-revoke',b.id])).snapshot
@@ -384,6 +408,20 @@ try {
   assert.equal(await readFile(useFile,'utf8'),config)
   assert.equal(await request('control'),200)
   assert.equal(seen.at(-1).i,4,'shared key should remain usable')
+  const late=request('clear-while-in-flight')
+  try {
+    assert.equal(await Promise.race([signalSlow.then(()=>true),delay(3000).then(()=>false)]),true)
+    const cleared=(await run(['activity','clear'])).snapshot
+    assert(cleared.recording && cleared.recent.length===0)
+  } finally { releaseSlow() }
+  assert.equal(await late,200)
+  await delay(110)
+  assert.deepEqual((await run(['state'])).snapshot.recent,[],'late request repopulated cleared history')
+  assert.equal(await request('fresh-event'),200)
+  const firstEvent=await waitFor(s=>s.recent.length===1)
+  assert.equal(firstEvent.recent[0].account,alice.id)
+  const logOff=(await run(['activity','off'])).snapshot
+  assert(!logOff.recording && logOff.recent.length===0)
   await run(['rotate-key','confirm'],{ok:false})
   const outdated=await run(['preview','codex'])
   await run(['stop'])

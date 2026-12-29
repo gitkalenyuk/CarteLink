@@ -62,6 +62,8 @@ priv struct Profile {
     policy: str = "drain"
     selected: str = ""
     cursor: str = ""
+    activity_id: str = ""
+    recent: Vec<UiAttempt> = Vec.new<UiAttempt>()
     accounts: Vec<Identity> = Vec.new<Identity>()
     codex_profiles: Vec<CodexSpace> = Vec.new<CodexSpace>()
     active: bool = false

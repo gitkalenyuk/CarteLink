@@ -16,6 +16,19 @@ priv fn public_wizard(dark: bool, art: DeskArt) -> Desk {
     move s
 }
 
+priv fn public_queue(mut s: Desk) {
+    s.state.policy = "round-robin"
+    s.state.upcoming = "personal|work|spare|personal".split("|")
+    s.state.fallback = "work"
+}
+
+priv fn public_history(mut s: Desk) {
+    s.state.recording = true
+    s.state.recent.push(UiAttempt { account: "spare", completed: 1798560110, status: 200, elapsed_ms: 702 })
+    s.state.recent.push(UiAttempt { account: "personal", completed: 1798560217, status: 200, elapsed_ms: 525 })
+    s.state.recent.push(UiAttempt { account: "work", completed: 1798560222, status: 200, elapsed_ms: 2180, pinned: true })
+}
+
 priv fn public_accounts(mut s: Desk) {
     s.state.model = "gpt-6.2-sol"
     s.state.accounts.push(UiAccount {
@@ -86,6 +99,10 @@ priv fn public_series(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys
     if !public_frame(mut win, mut s, .Home, "home") { return 7 }
     if !public_frame(mut win, mut s, .Accounts, "accounts") { return 8 }
     if !public_frame(mut win, mut s, .Policy, "policy") { return 9 }
+    let history = s.clone()
+    public_queue(mut history)
+    public_history(mut history)
+    if !public_frame(mut win, mut history, .Activity, "activity") { return 91 }
     if !public_usage_details(mut s) { return 10 }
     if !public_frame(mut win, mut s, .Usage, "usage") { return 11 }
     0
@@ -198,6 +215,17 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     s.state.accounts[1].active = true
     s.state.accounts[2].enabled = false
     if !public_frame(mut win, mut s, .Accounts, "compact-accounts") { return 20 }
+    let history = s.clone()
+    if !public_frame(mut win, mut history, .Policy, "compact-policy") { return 91 }
+    public_queue(mut history)
+    if !public_frame(mut win, mut history, .Activity, "compact-activity-empty") { return 92 }
+    public_history(mut history)
+    history.state.recent.push(UiAttempt { account: "personal", completed: 1798560229, status: 429, elapsed_ms: 40 })
+    history.state.upcoming = "work|spare|work|spare".split("|")
+    history.state.fallback = "spare"
+    if !public_frame(mut win, mut history, .Activity, "compact-activity") { return 93 }
+    history.logging_choice = "off"
+    if !public_frame(mut win, mut history, .Activity, "compact-activity-stop") { return 94 }
     s.state.models = app_models("openai")
     desk_model_reset(mut s)
     if !public_frame(mut win, mut s, .Models, "compact-models") { return 21 }

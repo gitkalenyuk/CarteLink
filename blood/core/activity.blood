@@ -1,0 +1,66 @@
+namespace cartelink
+
+// Forecast the next four ordinary requests without credentials, network I/O,
+// a real reservation, or a duplicate implementation of queue selection.
+priv fn app_queue_snapshot(p: Profile, mut view: UiState, now: u64) {
+    view.recording = !p.activity_id.is_empty()
+    if view.recording { view.recent = p.recent.clone() }
+    let trial = Profile { policy: p.policy.clone(), cursor: p.cursor.clone(), selected: p.selected.clone() }
+    for a in p.accounts {
+        trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: a.enabled,
+            private_only: a.private_only, cooldown_until: a.cooldown_until,
+            usage: a.usage, status: a.status })
+    }
+    let none = Vec.new<str>()
+    for n in 0..4 {
+        let i = next_route(trial, "", none, now)
+        if i >= trial.accounts.len() {
+            if n == 0 { view.queue_wait = unavailable_route(trial, "", now, "").retry_after }
+            break
+        }
+        let pick = reserve_route(mut trial, i, now)
+        if !pick.error.is_empty() || pick.id.is_empty() { break }
+        view.upcoming.push(pick.id.clone())
+        if n == 0 && p.policy != "manual" {
+            let omit = Vec.new<str>()
+            omit.push(pick.id.clone())
+            let fallback = next_route(trial, "", omit, now)
+            if fallback < trial.accounts.len() { view.fallback = trial.accounts[fallback].id.clone() }
+        }
+    }
+}
+
+// Stopping, clearing, or re-enabling starts a fresh epoch. A response
+// that arrives later can never restore records from a previous epoch.
+priv fn app_activity_change(mut p: Profile, args: Vec<str>) -> UiReply needs { std.sys.Random } {
+    if args.len() != 1 { return app_bad_args() }
+    let action = args[0]
+    if action == "off" {
+        p.activity_id = ""
+        p.recent.clear()
+        return app_ok("Журнал вимкнено. Попередні записи видалено.")
+    }
+    if action != "on" && action != "clear" { return app_bad_args() }
+    if action == "on" && !p.activity_id.is_empty() { return app_ok("Журнал уже ввімкнено.") }
+    if action == "clear" && p.activity_id.is_empty() { return app_error("Журнал вимкнено.") }
+    let epoch = app_nonce(16)
+    if epoch.is_empty() { return app_error("Не вдалося змінити журнал. Повторіть спробу.") }
+    p.activity_id = epoch
+    p.recent.clear()
+    if action == "clear" { app_ok("Журнал очищено.") } else { app_ok("Журнал увімкнено.") }
+}
+
+priv fn app_activity_forget(mut p: Profile, id: str) {
+    let n = p.recent.len()
+    while n > 0 {
+        n -= 1
+        if p.recent[n].account == id { let _ = p.recent.remove(n) ?? continue }
+    }
+}
+
+priv fn app_activity_result(mut p: Profile, route: EngineRoute, code: u64, pinned: bool, now: u64, ticks: u64) {
+    if route.activity_id.is_empty() || route.activity_id != p.activity_id { return }
+    let elapsed = if ticks >= route.started_ms { ticks - route.started_ms } else { 0 }
+    while p.recent.len() >= 30 { let _ = p.recent.remove(0) ?? return }
+    p.recent.push(UiAttempt { account: route.id.clone(), completed: now, status: code, pinned, elapsed_ms: elapsed })
+}

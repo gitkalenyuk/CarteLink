@@ -1,0 +1,56 @@
+namespace cartelink
+
+test "Command Code tags are stable for one client conversation and never copied to unrelated services" {
+    let head = "POST /v1/responses HTTP/1.1\r\nHost: localhost:8317\r\nContent-Length: 2\r\nAuthorization: Bearer test-key"
+    let settings = EngineSettings { port: 8317, key: "test-key" }
+    let target = GateTarget { wire: "responses" }
+    let route = EngineRoute { id: "sample", base: "https://api.commandcode.ai/provider/v1", kind: "api", token: "provider-key" }
+    let missing = gate_parse_head(head, settings)
+    assert !gate_command_rules(missing, target).is_empty()
+    assert gate_upstream_headers(missing, target, route).is_empty()
+    let same = ""
+    for field in ["CommandCode-Session-Id", "session-id", "session_id", "x-session-id",
+                  "X-Claude-Code-Session-Id", "agent-session-id", "x-session-affinity"] {
+        let request = gate_parse_head("$head\r\n$field: test-conversation", settings)
+        assert request.status == 200 && gate_command_rules(request, target).is_empty()
+        let out = gate_upstream_headers(request, target, route)
+        assert out.contains("CommandCode-Session-Id: ") && out.contains("Authorization: Bearer provider-key")
+        assert !out.contains("test-conversation") && !out.contains("test-key")
+        if same.is_empty() { same = out.clone() }
+        assert out == same
+    }
+    let other = gate_parse_head("$head\r\nx-session-id: test-conversation\r\nCommandCode-Session-Id: new-id", settings)
+    assert gate_upstream_headers(other, target, route) != same
+    route.kind = "anthropic"
+    let anthropic = gate_upstream_headers(other, target, route)
+    assert anthropic.contains("Authorization: Bearer provider-key") && !anthropic.contains("x-api-key")
+    assert !gate_upstream_headers(missing, GateTarget {}, route).contains("CommandCode-Session-Id")
+    route.base = "https://api.commandcode.ai.invalid/provider/v1"
+    assert !gate_upstream_headers(other, target, route).contains("CommandCode-Session-Id")
+    let reflected = gate_parse_head("$head\r\nx-session-id: test-key", settings)
+    assert reflected.session_digest.is_empty()
+}
+
+test "Command Code models are filtered by supported endpoints and keep decision models out of the list" {
+    let body = r#"{"data":[{"id":"one","supported_endpoints":["/messages"]},{"id":"two","supported_endpoints":["/responses","/chat/completions"]},{"id":"three","supported_endpoints":["/chat/completions"]},{"id":"decision","supported_endpoints":["/systemone"]}]}"#
+    let account = Identity { base: "https://api.commandcode.ai/provider/v1" }
+    for kind in ["api", "anthropic", "compat"] {
+        account.kind = kind.clone()
+        let ids = Vec.new<str>()
+        assert gate_model_page(mut ids, body, account).ok
+        let expected = if kind == "api" { "two" } else if kind == "anthropic" { "one" } else { "two|three" }
+        assert std.text.join(ids, "|") == expected
+    }
+    account.base = "https://example.invalid/v1"
+    let ids = Vec.new<str>()
+    assert gate_model_page(mut ids, body, account).ok && ids.len() == 4
+}
+
+test "Meta Messages uses bearer auth while Anthropic uses the native key header" {
+    let route = EngineRoute { kind: "anthropic", base: app_preset("meta-messages").base, token: "sample" }
+    let hdr = gate_upstream_headers(GateRequest {}, GateTarget { wire: "anthropic" }, route)
+    assert hdr.contains("Authorization: Bearer sample") && !hdr.contains("x-api-key")
+    route.base = app_preset("anthropic-native").base
+    let native = gate_upstream_headers(GateRequest {}, GateTarget { wire: "anthropic" }, route)
+    assert native.contains("x-api-key: sample") && !native.contains("Authorization:")
+}

@@ -58,6 +58,7 @@ function installShowcase() {
     home: 'Перевірте стан локального зв’язку. Кнопка «Змінити» відкриває вибір моделі.',
     accounts: 'Додавайте акаунти, змінюйте їхню чергу й вимикайте ті, які зараз не потрібні.',
     policy: 'Виберіть, коли переходити на інший акаунт. Для окремої програми можна закріпити один акаунт.',
+    activity: 'Дізнайтеся, який акаунт буде наступним. За бажанням увімкніть локальний журнал останніх 30 спроб.',
     usage: 'Задайте власний денний ліміт спроб і подивіться, скільки токенів нарахував провайдер.'
   }
   const screen = get('#screen')
@@ -95,8 +96,8 @@ function installShowcase() {
     draw()
   })
   function alignImage() {
-    // At 100% start beside the sidebar on the three settings screens.
-    const inset = ['usage','accounts','policy'].includes(current) ? 294 : 32
+    // At 100% start beside the sidebar on settings screens.
+    const inset = ['usage','accounts','policy','activity'].includes(current) ? 294 : 32
     pan.scrollTo(viewer.dataset.zoom === 'true' ? inset : 0,0)
   }
   const showScreen = () => {

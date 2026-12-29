@@ -77,10 +77,12 @@ priv fn gate_generative(item: std.json.DocNode) -> bool {
 priv fn gate_collect_models(mut out: Vec<str>, list: std.json.DocNode, account: Identity) -> bool {
     if !list.is_array() { return false }
     let entries = list.elems()
+    let command = gate_command_service(account.base, account.preset)
     let scanned = 0u64
     while entries.next(list) is .Some(item) {
         if out.len() >= 512 || scanned >= 10_000 { break }
         scanned += 1
+        if command && !gate_command_model(item, account.kind) { continue }
         let name = item.as_str() ?? gate_text(item, "id")
         if account.kind == "gemini" {
             if !gate_generative(item) { continue }
@@ -147,7 +149,7 @@ pub fn gateway_models(account: Identity) -> GatewayModels needs { GatewayWin } {
         return GatewayModels { error: "Перевірте адресу сервісу. Для зовнішнього сервісу потрібен HTTPS." }
     }
     let route = EngineRoute {
-        kind: kind.clone(), base: account.base.clone(), token: account.token.clone(),
+        kind: kind.clone(), preset: account.preset.clone(), base: account.base.clone(), token: account.token.clone(),
         oauth_project: if account.oauth_kind == "gemini-native" { account.oauth_project.clone() } else { "" }
     }
     let headers = gate_upstream_headers(GateRequest {}, GateTarget {}, route)

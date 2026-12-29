@@ -25,6 +25,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
         error: p.engine_error.clone(),
         presets: app_catalog()
     }
+    app_queue_snapshot(p, mut view, now)
     for a in p.codex_profiles { view.codex_profiles.push(codex_record(p, a, now)) }
     for a in p.accounts {
         let active = a.id == p.selected
@@ -178,7 +179,8 @@ priv fn app_test_worker(ticket: str) -> u8 needs { Platform, std.sys.Fs, std.sys
     if engine_verify_key(p, key).ok {
         let url = app_base(p.port)
         let question = r#"{"model":"cartelink-main","input":"Reply only with OK.","store":false,"stream":false}"#
-        let response = http_json("POST", "$url/v1/responses", "Authorization: Bearer $key\r\nContent-Type: application/json\r\n", question)
+        let headers = "Authorization: Bearer $key\r\nContent-Type: application/json\r\nSession-Id: test-$ticket\r\n"
+        let response = http_json("POST", "$url/v1/responses", headers, question)
         if response.status >= 200 && response.status < 300 {
             let data = std.json.Value.parse(response.body) ?? std.json.Value.Null
             ok = app_field(data, "status") == "completed" || (data.is_object() && response.body.contains("\"output_text\""))

@@ -6,6 +6,7 @@ struct GatePrompt {
     system: str = ""
     turns: Vec<GateTurn> = Vec.new<GateTurn>()
     tools: Vec<GateTool> = Vec.new<GateTool>()
+    skipped_tools: bool = false
     choice: str = ""
     choice_name: str = ""
     limit: u64 = 0
@@ -125,6 +126,18 @@ priv fn gate_add_image(mut turn: GateTurn, url: str, mime: str) -> bool {
     true
 }
 
+// ProtoJSON permits both the emitted JSON name and the original proto name.
+// Preflight and conversion must examine the very same value.
+priv fn gate_proto_field(node: std.json.DocNode, key: str, alias: str) -> Option<std.json.DocNode> {
+    if node.get(key) is .Some(value) { return .Some(value) }
+    node.get(alias)
+}
+
+priv fn gate_inline_mime(data: std.json.DocNode) -> str {
+    let .Some(value) = gate_proto_field(data, "mimeType", "mime_type") else { return "" }
+    value.as_str() ?? ""
+}
+
 priv fn gate_add_block(mut turn: GateTurn, block: std.json.DocNode) -> bool {
     if block.is_str() {
         turn.parts.push(GatePart { text: block.as_str() ?? "" })
@@ -165,8 +178,10 @@ priv fn gate_add_block(mut turn: GateTurn, block: std.json.DocNode) -> bool {
         if gate_text(source, "type") == "url" { return gate_add_image(mut turn, gate_text(source, "url"), "") }
         return gate_add_image(mut turn, gate_text(source, "data"), gate_text(source, "media_type"))
     }
-    if block.get("inlineData") is .Some(data) {
-        return gate_add_image(mut turn, gate_text(data, "data"), gate_text(data, "mimeType"))
+    if gate_proto_field(block, "inlineData", "inline_data") is .Some(data) {
+        let mime = gate_inline_mime(data)
+        if !gate_image_mime(mime) { return false }
+        return gate_add_image(mut turn, gate_text(data, "data"), mime)
     }
     if kind == "refusal" {
         turn.parts.push(GatePart { text: gate_text(block, "refusal") })
@@ -251,14 +266,25 @@ priv fn gate_prompt_turn(mut prompt: GatePrompt, msg: std.json.DocNode) -> bool 
 }
 
 priv fn gate_declaration(mut prompt: GatePrompt, tool: std.json.DocNode, group: str) {
+    // A named server tool (e.g. Anthropic web_search) is never a function
+    // the local client can execute. Optional declarations may be omitted.
+    let kind = gate_text(tool, "type")
+    if !kind.is_empty() && kind != "function" && kind != "custom" {
+        prompt.skipped_tools = true
+        return
+    }
     let name = gate_flat_tool(group, gate_text(tool, "name"))
-    if name.is_empty() || name.len() > 256 { return }
+    if name.is_empty() || name.len() > 256 {
+        prompt.skipped_tools = true
+        return
+    }
     let description = gate_text(tool, "description")
     let schema = gate_value(tool, "parameters")
     if schema.is_empty() { schema = gate_value(tool, "input_schema") }
     if schema.is_empty() { schema = gate_value(tool, "parametersJsonSchema") }
+    if schema.is_empty() { schema = gate_value(tool, "parameters_json_schema") }
     if schema.is_empty() { schema = "{\"type\":\"object\",\"properties\":{}}" }
-    if gate_text(tool, "type") == "custom" {
+    if kind == "custom" && tool.get("input_schema") is .None {
         schema = "{\"type\":\"object\",\"properties\":{\"input\":{\"type\":\"string\"}},\"required\":[\"input\"],\"additionalProperties\":false}"
     }
     prompt.tools.push(GateTool { name, description, schema })
@@ -270,14 +296,18 @@ priv fn gate_prompt_tools(mut prompt: GatePrompt, root: std.json.DocNode) {
         while entries.next(tools) is .Some(tool) {
             if gate_text(tool, "type") == "namespace" && tool.get("tools") is .Some(children) {
                 let group = gate_text(tool, "name")
-                if group.is_empty() || group.len() > 256 { continue }
+                if group.is_empty() || group.len() > 256 {
+                    prompt.skipped_tools = true
+                    continue
+                }
                 let nested = children.elems()
                 while nested.next(children) is .Some(child) {
                     gate_declaration(mut prompt, child, group)
                 }
             } else if tool.get("function") is .Some(func) {
                 gate_declaration(mut prompt, func, "")
-            } else if tool.get("functionDeclarations") is .Some(funcs) {
+            } else if gate_proto_field(tool, "functionDeclarations", "function_declarations") is .Some(funcs) {
+                if tool.len() != 1 { prompt.skipped_tools = true }
                 let inner = funcs.elems()
                 while inner.next(funcs) is .Some(func) { gate_declaration(mut prompt, func, "") }
             } else {
@@ -303,7 +333,7 @@ priv fn gate_prompt_tools(mut prompt: GatePrompt, root: std.json.DocNode) {
 
 priv fn gate_prompt_read(mut prompt: GatePrompt, root: std.json.DocNode, wire: str) -> bool {
     if root.get("system") is .Some(system) { gate_paragraph(mut prompt.system, gate_text_parts(system)) }
-    if root.get("systemInstruction") is .Some(system) {
+    if gate_proto_field(root, "systemInstruction", "system_instruction") is .Some(system) {
         if system.get("parts") is .Some(parts) { gate_paragraph(mut prompt.system, gate_text_parts(parts)) }
     }
     gate_paragraph(mut prompt.system, gate_text(root, "instructions"))

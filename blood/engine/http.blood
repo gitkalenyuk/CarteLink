@@ -12,6 +12,8 @@ struct GateRequest {
     body: str = ""
     version: str = ""
     beta: str = ""
+    session_rank: u8 = 0
+    session_digest: str = ""
 }
 
 // Use the same hard deadline across partial reads. A connection is allowed
@@ -137,6 +139,7 @@ priv fn gate_parse_head(head: str, settings: EngineSettings) -> GateRequest {
         if !gate_header_name(pair.before) || !gate_ascii(pair.after, true) { return GateRequest {} }
         let name = pair.before.ascii_lower_str()
         let value = pair.after.trim()
+        gate_session_header(mut request, name, value, settings)
         // Node's fetch sends Sec-Fetch-Mode even for a native CLI. A browser
         // also adds Origin or Sec-Fetch-Site on a cross-site request.
         if name == "origin" || name == "sec-fetch-site" || name == "upgrade" || name == "proxy-authorization" {

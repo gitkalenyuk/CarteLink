@@ -1,0 +1,50 @@
+namespace cartelink
+
+test "activity UI requires explicit enable and a second action before deleting the local history" {
+    let s = Desk { page: .Policy, state: desk_test_connected() }
+    desk_update(mut s, .History("on"))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Go(.Activity))
+    assert desk_settings_page(s.page) && s.page == .Activity && s.job.cmd.is_empty()
+    desk_update(mut s, .History("confirm"))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .History("on"))
+    assert s.job.cmd == "activity" && s.job.args[0] == "on"
+    s.job = DeskJob {}
+    let state = desk_test_connected()
+    state.recording = true
+    desk_reply(mut s, "activity", UiReply { ok: true, snapshot: state.clone() })
+    for action in ["clear", "off"] {
+        desk_update(mut s, .History(action.clone()))
+        assert s.job.cmd.is_empty() && s.logging_choice == action
+        desk_update(mut s, .Back)
+        assert s.page == .Activity && s.logging_choice.is_empty()
+        desk_update(mut s, .History(action.clone()))
+        desk_update(mut s, .History("confirm"))
+        assert s.job.cmd == "activity" && s.job.args[0] == action && s.logging_choice.is_empty()
+        s.job = DeskJob {}
+    }
+    desk_update(mut s, .History("off"))
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: desk_test_connected() })
+    desk_update(mut s, .History("confirm"))
+    assert s.job.cmd.is_empty() && s.logging_choice.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .Policy
+}
+
+test "activity shows UTC and distinguishes local limits and an unavailable next account" {
+    assert desk_history_time(0) == "1970-01-01  00:00:00"
+    assert desk_history_time(9_223_372_037) == "—"
+    assert desk_event_status(429).contains("Ліміт") && desk_event_status(200) == "Відповідь"
+    let state = UiState { policy: "manual" }
+    assert desk_forecast_note(state).contains("Виберіть")
+    state.queue_wait = 61
+    assert desk_forecast_note(state).contains("паузі")
+    state.upcoming.push("a")
+    assert desk_forecast_note(state).contains("вибір")
+    state.policy = "drain"
+    assert desk_forecast_note(state).contains("Запасного")
+    state.fallback = "b"
+    state.accounts.push(UiAccount { id: "b", name: "Офіс" })
+    assert desk_forecast_note(state).contains("Офіс")
+}

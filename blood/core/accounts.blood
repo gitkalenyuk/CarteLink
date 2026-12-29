@@ -91,6 +91,9 @@ priv fn app_key_target(p: Profile, mut draft: Identity, index: u64) -> str {
     let provider = app_preset(draft.preset)
     if provider.id.is_empty() { return "Оберіть тип API." }
     draft.kind = provider.kind.clone()
+    if gate_command_preset(draft.preset) && !gate_command_service(draft.base, draft.preset) {
+        return "Перевірте адресу Command Code. Для іншого сервісу виберіть «Свій API»."
+    }
     if draft.name.is_empty() { draft.name = provider.name.clone() }
     if draft.token.is_empty() && edit {
         if draft.base != p.accounts[index].base {
@@ -171,6 +174,7 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
             if p.discover_account == args[0] { p.discover_id = ""; p.discover_account = "" }
             if p.limits_account == args[0] { p.limits_id = ""; p.limits_account = "" }
             let _ = p.accounts.remove(i) ?? return app_bad_id()
+            app_activity_forget(mut p, args[0])
             if p.selected == args[0] { app_choose_remaining(mut p, now) }
             if p.cursor == args[0] { p.cursor = "" }
             app_ok("Акаунт видалено з CarteLink.")

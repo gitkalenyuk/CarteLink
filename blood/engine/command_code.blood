@@ -1,0 +1,73 @@
+namespace cartelink
+
+// Command Code documents per-conversation IDs for the Provider API. Never
+// forward the source session header, local client key or an arbitrary value.
+priv fn gate_command_preset(preset: str) -> bool {
+    preset == "commandcode" || preset == "commandcode-chat" || preset == "commandcode-messages"
+}
+
+priv fn gate_command_service(base: str, preset: str) -> bool {
+    if base.eq_ignore_ascii_case("https://api.commandcode.ai/provider/v1") { return true }
+    // A user-selected local mirror using this preset also gets the adapter.
+    if !gate_command_preset(preset) { return false }
+    let endpoint = gate_endpoint(base)
+    endpoint.port != 0 && endpoint.host == "127.0.0.1"
+}
+
+priv fn gate_session_header(mut request: GateRequest, name: str, value: str, settings: EngineSettings) {
+    let rank: u8 = match name {
+        "commandcode-session-id" => 3
+        "session-id" | "x-session-id" | "x-claude-code-session-id" => 2
+        "session_id" | "x-session-affinity" | "agent-session-id" | "x-deepseek-harness-session-id" => 1
+        _ => 0
+    }
+    if rank <= request.session_rank || value.is_empty() || value.len() > 256 || gate_contains_key(value, settings) { return }
+    request.session_rank = rank
+    request.session_digest = client_hash("cartelink-session-v1:$value")
+}
+
+priv fn gate_command_rules(req: GateRequest, target: GateTarget) -> str {
+    if target.count || target.compact || target.wire == "embeddings" {
+        return "Command Code supports Chat Completions, Responses and Messages for generation."
+    }
+    if req.session_digest.is_empty() {
+        return "Command Code needs a stable CommandCode-Session-Id for this conversation. Check the client settings."
+    }
+    ""
+}
+
+priv fn gate_command_headers(req: GateRequest, target: GateTarget, route: EngineRoute) -> str {
+    let headers = ""
+    if !target.wire.is_empty() {
+        if req.session_digest.len() != 64 || !gate_command_rules(req, target).is_empty() { return "" }
+        let account = route.id
+        let digest = req.session_digest
+        let stamp = client_hash("commandcode-v1:$account:$digest")
+        headers.push("CommandCode-Session-Id: $stamp\r\n")
+    }
+    if !route.token.is_empty() {
+        let token = route.token
+        headers.push("Authorization: Bearer $token\r\n")
+    }
+    if route.kind == "anthropic" { headers.push("anthropic-version: 2023-06-01\r\n") }
+    headers
+}
+
+// The live model catalog contains multiple APIs and non-chat decision
+// models. Only offer identifiers valid for this specific request format.
+priv fn gate_command_model(item: std.json.DocNode, kind: str) -> bool {
+    let .Some(endpoints) = item.get("supported_endpoints") else { return true }
+    if !endpoints.is_array() { return false }
+    let wanted = match kind {
+        "api" => "/responses"
+        "compat" => "/chat/completions"
+        "anthropic" => "/messages"
+        _ => return false
+    }
+    let iter = endpoints.elems()
+    while iter.next(endpoints) is .Some(entry) {
+        let path = entry.as_str() ?? continue
+        if path == wanted || path == "/v1$wanted" { return true }
+    }
+    false
+}

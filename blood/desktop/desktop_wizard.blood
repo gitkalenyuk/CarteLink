@@ -286,8 +286,10 @@ fn desk_can_open_keys(s: Desk) -> bool {
 }
 
 fn desk_key(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let another = !s.more_key.id.is_empty()
     v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-        desk_title(mut v, p, if s.renew { "Оновити ключ" } else { "Додати ключ API" }, 28.0)
+        let title = if s.renew { "Оновити ключ" } else if another { "Новий акаунт API" } else { "Додати ключ API" }
+        desk_title(mut v, p, title, if another && m.compact { 26.0 } else { 28.0 })
         if desk_can_open_keys(s) {
             desk_button(mut v, p, "portal", "Отримати ключ ↗", .Link, .Portal(s.preset.clone()))
         }
@@ -298,7 +300,7 @@ fn desk_key(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         v.field("name", "Наприклад, Робочий", s.name, field) { move value => .Name(move value) }
         desk_field_title(mut v, p, "endpoint", "Адреса API")
         v.field("base", "https://api.openai.com/v1", s.base, field) { move value => .Base(move value) }
-        desk_field_title(mut v, p, "key-label", "Ключ API")
+        desk_field_title(mut v, p, "key-label", if another { "Новий ключ API · попередній залишиться без змін" } else { "Ключ API" })
         desk_secret(s, mut v, p)
         desk_field_title(mut v, p, "model-label", "Модель")
         v.row("selection", ui.Box.row(8.0)) { mut v =>
@@ -312,7 +314,8 @@ fn desk_key(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         desk_paragraph(mut v, "privacy", hint, p.muted, 13.5, m.column - 14.0)
     }
     v.row("actions", ui.Box.row(10.0)) { mut v =>
-        desk_button(mut v, p, "save", if s.renew { "Зберегти зміни" } else { "Додати акаунт" }, .Primary, .SaveKey)
+        let label = if s.renew { "Зберегти зміни" } else if another { "Додати до черги" } else { "Додати акаунт" }
+        desk_button(mut v, p, "save", label, .Primary, .SaveKey)
         desk_back_button(mut v, p)
     }
 }

@@ -1,0 +1,155 @@
+namespace cartelink
+
+priv fn desk_history_change(mut s: Desk, value: str) {
+    if s.page != .Activity || s.sync_failed || !s.job.cmd.is_empty() { return }
+    if value == "cancel" { s.logging_choice = ""; return }
+    if value == "on" {
+        if s.state.recording { return }
+    } else if value == "clear" || value == "off" {
+        if !s.state.recording { return }
+        s.logging_choice = value.clone()
+        return
+    } else if value == "confirm" {
+        if !s.state.recording || (s.logging_choice != "clear" && s.logging_choice != "off") { return }
+    } else { return }
+    let choice = if value == "on" { "on" } else { s.logging_choice.clone() }
+    s.logging_choice = ""
+    desk_queue(mut s, "activity")
+    s.job.args.push(move choice)
+}
+
+priv fn desk_history_time(seconds: u64) -> str {
+    if seconds > 9_223_372_036 { return "—" }
+    let stamp = std.time.Timestamp { ns: seconds.to_i64() * 1_000_000_000 }
+    let text = std.time.format_rfc3339(stamp)
+    if text.len() < 19 { return "—" }
+    // RFC 3339 gives an ASCII UTC timestamp, including the calendar date.
+    let date = text[0..10].clone()
+    let time = text[11..19].clone()
+    "$date  $time"
+}
+
+priv fn desk_event_status(code: u64) -> str {
+    if code >= 200 && code < 300 { return "Відповідь" }
+    match code {
+        0 => "Немає зв’язку"
+        400 => "400 · Запит"
+        401 => "401 · Вхід"
+        403 => "403 · Доступ"
+        408 => "408 · Час минув"
+        429 => "429 · Ліміт"
+        499 => "Скасовано"
+        _ => "Код $code"
+    }
+}
+
+priv fn desk_event_name(state: UiState, id: str) -> str {
+    let .Some(i) = desk_account_id(state, id) else { return "Акаунт недоступний" }
+    state.accounts[i].name.clone()
+}
+
+priv fn desk_forecast_note(state: UiState) -> str {
+    if state.upcoming.is_empty() {
+        if state.queue_wait > 0 { return "Черга на паузі ще приблизно ${desk_until(state.queue_wait)}." }
+        if state.policy == "manual" { return "Виберіть доступний акаунт для ручного режиму." }
+        return "Немає доступних акаунтів у спільній черзі."
+    }
+    if state.policy == "manual" { return "За ліміту запити чекатимуть на ваш вибір." }
+    if !state.fallback.is_empty() {
+        let name = desk_event_name(state, state.fallback)
+        return "Коли ліміт закінчиться, підключиться акаунт «$name»."
+    }
+    "Запасного акаунта зараз немає."
+}
+
+priv fn desk_forecast(state: UiState, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !state.upcoming.is_empty() {
+        let slot = (width - 28.0) / 4.0
+        v.row("steps", ui.Box.row(8.0)) { mut v =>
+            for i in 0..4 {
+                let active = i < state.upcoming.len()
+                let label = if active { desk_event_name(state, state.upcoming[i]) } else { "Пауза" }
+                let style = desk_card(mut v, p, false, i == 0)
+                v.col("slot-$i", ui.Box { style, w: .Fixed(slot), gap: 5.0, pad: ui.Insets.xy(11.0, 9.0) }) { mut v =>
+                    let title = if i == 0 { "Наступний" } else { "Запит ${i + 1}" }
+                    desk_line(mut v, "title", title, if i == 0 { p.link } else { p.muted }, 13.0, ui.FACE_SEMIBOLD, slot - 22.0)
+                    desk_line(mut v, "name", label, if active { p.ink } else { p.muted }, 15.0, ui.FACE_SEMIBOLD, slot - 22.0)
+                }
+                v.describe_label("Запит ${i + 1}. $label")
+            }
+        }
+    }
+    desk_paragraph(mut v, "prediction", desk_forecast_note(state), p.muted, 14.0, width - 18.0)
+}
+
+priv fn desk_event_row(state: UiState, item: UiAttempt, i: u64, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let name = desk_event_name(state, item.account)
+    let time = desk_history_time(item.completed)
+    let status = desk_event_status(item.status)
+    let pinned = if item.pinned { "Окремий ключ" } else { "Спільна черга" }
+    let elapsed = if item.elapsed_ms < 1000 { "${item.elapsed_ms} мс" } else {
+        "${item.elapsed_ms / 1000},${(item.elapsed_ms % 1000) / 100} с"
+    }
+    let ok = item.status >= 200 && item.status < 300
+    let tint = if ok { p.good } else { p.danger }
+    let fill = if ok { p.good_bg } else { p.danger_bg }
+    let style = desk_card(mut v, p, false, false)
+    v.row("event-$i", ui.Box { h: .Fixed(62.0), align: .Center, gap: 11.0, pad: ui.Insets.xy(13.0, 0.0), style }) { mut v =>
+        desk_icon_tile(mut v, "state", if ok { .Check } else { .Warning }, tint, fill, 32.0)
+        v.col("text", ui.Box { gap: 3.0 }) { mut v =>
+            desk_line(mut v, "account", name, p.ink, 15.5, ui.FACE_SEMIBOLD, width - 252.0)
+            desk_line(mut v, "time", "$time  ·  $pinned", p.muted, 13.0, ui.FACE_REGULAR, width - 252.0)
+        }
+        desk_label(mut v, "latency", elapsed, p.muted, 13.0, ui.FACE_REGULAR)
+        desk_badge(mut v, "result", status, tint, fill)
+    }
+    v.describe_label("$name. $pinned. $time UTC. $elapsed. $status")
+}
+
+fn desk_activity(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Черга та журнал", 29.0)
+        desk_button(mut v, p, "change", desk_policy_name(s.state.policy), .Link, .Tab(.Policy))
+    }
+    desk_paragraph(mut v, "about", "Прогноз для спільної черги за поточних лімітів. Окремі ключі мають власний маршрут.",
+        p.muted, 14.0, width - 12.0)
+    desk_forecast(s.state, mut v, p, width)
+    v.row("heading-log", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+        desk_label(mut v, "label", "Журнал спроб", p.ink, 19.0, ui.FACE_SEMIBOLD)
+        v.space()
+        if s.state.recording && s.logging_choice.is_empty() {
+            if !s.state.recent.is_empty() {
+                desk_button(mut v, p, "clear", "Очистити", .Link, .History("clear"))
+            }
+            desk_button(mut v, p, "off", "Вимкнути", .Normal, .History("off"))
+        }
+    }
+    if !s.state.recording {
+        desk_paragraph(mut v, "privacy", "На цьому комп’ютері зберігатимуться останні 30 спроб. У журналі видно акаунт, час, тип ключа, тривалість і результат. Тексти запитів, відповіді й самі ключі не записуються.",
+            p.muted, 14.0, width - 18.0)
+        desk_button(mut v, p, "start", "Увімкнути журнал", .Normal, .History("on"))
+        return
+    }
+    if !s.logging_choice.is_empty() {
+        let off = s.logging_choice == "off"
+        let note = if off { "Вимкнути журнал і видалити всі записи?" }
+                   else { "Видалити поточні записи? Нові спроби з’являтимуться у журналі." }
+        desk_paragraph(mut v, "confirm", note, p.ink, 15.0, width - 14.0)
+        v.row("confirm-actions", ui.Box.row(8.0)) { mut v =>
+            desk_button(mut v, p, "yes", if off { "Вимкнути й видалити" } else { "Видалити записи" }, .Primary, .History("confirm"))
+            desk_button(mut v, p, "no", "Скасувати", .Normal, .History("cancel"))
+        }
+        return
+    }
+    if s.state.recent.is_empty() {
+        desk_paragraph(mut v, "empty", "Після наступного запиту тут з’явиться його результат. Кожна повторна спроба матиме свій рядок.",
+            p.muted, 14.0, width - 16.0)
+        return
+    }
+    desk_paragraph(mut v, "order", "До 30 спроб, новіші вгорі. Час завершення вказано в UTC.", p.muted, 13.0, width - 12.0)
+    let n = s.state.recent.len()
+    while n > 0 {
+        n -= 1
+        desk_event_row(s.state, s.state.recent[n], n, mut v, p, width)
+    }
+}

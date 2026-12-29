@@ -147,13 +147,23 @@ priv fn gate_upstream_headers(req: GateRequest, target: GateTarget, route: Engin
     if !gate_ascii(route.token, false) || !gate_ascii(route.oauth_project, false) { return "" }
     let stream = !target.compact && !target.count && target.stream
     let out = if stream { "Accept: text/event-stream\r\n" } else { "Accept: application/json\r\n" }
+    if gate_command_service(route.base, route.preset) {
+        let headers = gate_command_headers(req, target, route)
+        if headers.is_empty() { return "" }
+        out.push(headers)
+        return out
+    }
     if route.kind == "anthropic" {
         let version = if req.version.is_empty() { "2023-06-01" } else { req.version.clone() }
         out.push("anthropic-version: $version\r\n")
         if !req.beta.is_empty() && target.wire == "anthropic" {
             out.push("anthropic-beta: ${req.beta}\r\n")
         }
-        if !route.token.is_empty() { out.push("x-api-key: ${route.token}\r\n") }
+        if !route.token.is_empty() {
+            if route.base.eq_ignore_ascii_case("https://api.meta.ai/v1") {
+                out.push("Authorization: Bearer ${route.token}\r\n")
+            } else { out.push("x-api-key: ${route.token}\r\n") }
+        }
     } else if route.kind == "gemini" {
         if !route.oauth_project.is_empty() {
             out.push("Authorization: Bearer ${route.token}\r\nx-goog-user-project: ${route.oauth_project}\r\n")
@@ -286,12 +296,26 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         gate_failure(fd, halt, 400, "Specify a valid model.", 0)
         return
     }
+    // Validate provider-bound context before reserving a request or refreshing
+    // credentials. A local rejection never counts against an account's limit.
+    let rules = gate_request_rules(root, target)
+    rules.command_issue = gate_command_rules(req, target)
     let excluded = Vec.new<str>()
     let last = 503u64
     let retry_after = 0u64
     for _attempt in 0..128 {
         if gate_cancelled(fd, halt) { return }
-        let route = engine_route_for(target.model, excluded, req.grant_id)
+        let route = engine_route_checked(target.model, excluded, req.grant_id, rules)
+        if route.rejected {
+            // A compatible provider already attempted this request. Preserve
+            // its actual error and cooldown if a fallback is incompatible.
+            if excluded.len() != 0 { break }
+            let reason = if route.error.is_empty() || gate_contains_key(route.error, settings) {
+                "This request needs its original provider format."
+            } else { route.error.clone() }
+            gate_failure(fd, halt, 400, reason, 0)
+            return
+        }
         if (!route.id.is_empty() || !route.kind.is_empty()) && !gate_provider_kind(route.kind) {
             gate_failure(fd, halt, 503, "Choose a supported API provider in CarteLink.", 0)
             return
@@ -342,7 +366,7 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         let status = gate_inspect_reply(mut relay, target, reply)
         if status >= 200 && status < 300 { gate_cache_signatures(memo, route, relay) }
         let usage = gate_measurement(relay.bridge.meter, status)
-        let retry = engine_measured_result(route.id, status, relay.retry_after, route.revision, !req.grant_id.is_empty(), usage)
+        let retry = engine_measured_result(route, status, relay.retry_after, !req.grant_id.is_empty(), usage)
         if status >= 200 && status < 300 {
             if !relay.started {
                 if !relay.response.is_empty() {
@@ -362,7 +386,7 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         }
         last = if status >= 400 && status <= 599 { status } else { 502 }
         retry_after = relay.retry_after
-        if !retry { break }
+        if !retry || rules.stateful { break }
     }
     gate_failure(fd, halt, last, gate_message(last), retry_after)
 }
