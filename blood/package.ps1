@@ -81,11 +81,19 @@ try {
         $from = Join-Path $root "docs\assets\$dir"
         $to = Join-Path $site "assets\$dir"
         $null = New-Item $to -ItemType Directory -Force
-        Get-ChildItem -LiteralPath $from -File | Copy-Item -Destination $to -Force
+        foreach ($asset in Get-ChildItem -LiteralPath $from -File) {
+            if ($asset.Extension -in @('.html','.js','.css','.txt','.svg')) {
+                # git archive and Windows worktrees can use different newlines.
+                $text = [IO.File]::ReadAllText($asset.FullName).ReplaceLineEndings([string][char]10)
+                [IO.File]::WriteAllText((Join-Path $to $asset.Name),$text,[Text.UTF8Encoding]::new($false))
+            } else { Copy-Item -LiteralPath $asset.FullName -Destination $to -Force }
+        }
     }
     Copy-Item -LiteralPath (Join-Path $root 'docs\favicon.ico'),$zip,(Join-Path $Source 'SHA256SUMS.txt') -Destination $site -Force
     $html = Get-Content -LiteralPath (Join-Path $root 'docs\index.html') -Raw
-    $html.Replace('<html lang="uk">','<html lang="uk" data-bundle>') | Set-Content -LiteralPath (Join-Path $site 'index.html') -Encoding utf8NoBOM
+    $offline = $html.Replace('<html lang="uk">','<html lang="uk" data-bundle>').ReplaceLineEndings([string][char]10)
+    if (!$offline.Contains('<html lang="uk" data-bundle>')) { throw 'Missing local download marker.' }
+    [IO.File]::WriteAllText((Join-Path $site 'index.html'),$offline,[Text.UTF8Encoding]::new($false))
     Write-Host "Portable ZIP $zip"
     Write-Host "Offline site $site\index.html"
 } finally {
