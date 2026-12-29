@@ -141,6 +141,9 @@ test "OpenCode default global layers guard a preview and Undo only restores the 
         let before = "{ /* Залишити */ }\r\n"
         std.sys.Fs.write_atomic(path, before)?
         assert client_path_for("opencode", ctx)? == path
+        let hidden = client_action_for("preview", "opencode", ctx, base, key, "")
+        assert !hidden.ok && hidden.message.contains("config.json") && hidden.message.contains("enabled_providers")
+        std.sys.Fs.write_atomic(first, "{}")?
         let one = client_action_for("preview", "opencode", ctx, base, key, "")
         assert one.ok
         let changed = "$override\n"
@@ -153,12 +156,12 @@ test "OpenCode default global layers guard a preview and Undo only restores the 
         assert two.ok && applied.ok
         assert client_action_for("commit", "opencode", ctx, base, key, applied.revision).ok
         assert client_scoped_for("opencode", ctx, base, p).connected
-        std.sys.Fs.write_atomic(lower, "{}")?
+        std.sys.Fs.write_atomic(first, blocked)?
         let denied = client_scoped_for("opencode", ctx, base, p)
         assert !denied.connected && denied.error.contains("config.json") && denied.error.contains("enabled_providers")
         assert client_action_for("undo", "opencode", ctx, base, key, "").ok
         assert std.sys.Fs.read_text(path)? == before && std.sys.Fs.read_text(first)? == blocked
-        assert std.sys.Fs.read_text(lower)? == "{}" && !std.sys.Fs.exists("$path.cartelink.v2.bak")?
+        assert std.sys.Fs.read_text(lower)? == changed && !std.sys.Fs.exists("$path.cartelink.v2.bak")?
     }
 }
 

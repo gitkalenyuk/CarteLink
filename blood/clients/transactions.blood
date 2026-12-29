@@ -32,6 +32,7 @@ priv struct ClientJournal {
 
 priv struct ClientSession {
     path: str
+    parent_key: str
     extra_path: str
     backup: str
     file: ClientFile
@@ -76,6 +77,7 @@ priv fn client_unseal(text: str) -> ClientJournal needs { Platform } fails { Cli
 
 priv fn client_load(path: str, id: str) -> ClientSession
     needs { std.sys.Fs, Platform } fails { std.sys.IoError, std.Malformed, std.json.Bad, ClientProblem } {
+    let parent_key = client_parent_key(path)?
     let file = client_read(path, CLIENT_MAX_CONFIG)?
     let extra_path = ""
     let extra = ClientFile {}
@@ -97,7 +99,7 @@ priv fn client_load(path: str, id: str) -> ClientSession
             fail ClientProblem { message: "Резервну копію змінено. Щоб не втратити ваші дані, ми залишили обидва файли без змін." }
         }
     }
-    ClientSession { path: path.clone(), extra_path: move extra_path, backup: move backup,
+    ClientSession { path: path.clone(), parent_key: move parent_key, extra_path: move extra_path, backup: move backup,
         file: move file, extra: move extra, saved: move saved, journal: move journal }
 }
 
@@ -118,22 +120,27 @@ priv fn client_matches_last(s: ClientSession) -> bool {
 
 priv fn client_recheck(s: ClientSession) -> bool
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ClientProblem } {
+    if !client_parent_key(s.path)?.starts_with(s.parent_key) { return false }
     if !client_same(s.file, client_read(s.path, CLIENT_MAX_CONFIG)?) { return false }
     s.extra_path.is_empty() || client_same(s.extra, client_read(s.extra_path, CLIENT_MAX_CONFIG)?)
 }
 
 // Each target is replaced atomically. For Gemini, undo the first change if
 // the second one fails, including a concurrent edit detected at that boundary.
-priv fn client_write_pair(s: ClientSession, main: ClientFile, extra: ClientFile)
+priv fn client_write_pair(s: ClientSession, main: ClientFile, extra: ClientFile, expected_backup: ClientFile)
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ClientProblem } {
-    if !client_recheck(s)? { fail client_changed() }
-    client_replace(s.path, s.file, main, CLIENT_MAX_CONFIG)?
+    // The backup may have created the final directory. Pin its full chain
+    // and verify the actual journal here before placing any local key.
+    let bound = client_parent_key(s.path)?
+    if !bound.starts_with(s.parent_key) || !client_same(expected_backup, client_read(s.backup, CLIENT_MAX_BACKUP)?) ||
+        !client_recheck(s)? { fail client_changed() }
+    client_replace(s.path, s.file, main, CLIENT_MAX_CONFIG, bound)?
     if s.extra_path.is_empty() { return }
     try {
-        client_replace(s.extra_path, s.extra, extra, CLIENT_MAX_CONFIG)?
+        client_replace(s.extra_path, s.extra, extra, CLIENT_MAX_CONFIG, bound)?
     } catch {
         error => {
-            client_replace(s.path, main, s.file, CLIENT_MAX_CONFIG)?
+            client_replace(s.path, main, s.file, CLIENT_MAX_CONFIG, bound)?
             fail move error
         }
     }
@@ -264,9 +271,8 @@ priv fn client_restore(s: ClientSession, undo: bool, receipt: str) -> ClientResu
         fail client_edited_after_connect()
     }
     let remaining = if undo { ClientFile {} } else { client_unstage(journal)? }
-    if !client_same(s.saved, client_read(s.backup, CLIENT_MAX_BACKUP)?) { fail client_changed() }
-    client_write_pair(s, next, extra)?
-    client_replace(s.backup, s.saved, remaining, CLIENT_MAX_BACKUP)?
+    client_write_pair(s, next, extra, s.saved)?
+    client_replace(s.backup, s.saved, remaining, CLIENT_MAX_BACKUP, s.parent_key)?
     ClientResult { ok: true, message: "Попередні налаштування відновлено." }
 }
 
@@ -281,7 +287,7 @@ priv fn client_commit(s: ClientSession, expected: str) -> ClientResult
     journal.route = journal.next_route.clone()
     let committed = client_unstage(journal)?
     if !client_recheck(s)? { fail client_changed() }
-    client_replace(s.backup, s.saved, committed, CLIENT_MAX_BACKUP)?
+    client_replace(s.backup, s.saved, committed, CLIENT_MAX_BACKUP, s.parent_key)?
     ClientResult { ok: true, message: "Підключення збережено. Перезапустіть програму." }
 }
 
@@ -320,7 +326,11 @@ priv fn client_prepare(action: str, id: str, s: ClientSession, base: str, key: s
     let after_extra = client_stamp(extra)
     let saved = client_stamp(s.saved)
     let path = s.path
-    let revision = client_hash("$id\n$path\n$before\n$after\n$before_extra\n$after_extra\n$saved\n$route")
+    let location = s.parent_key
+    let target_id = client_review_file(s.path, s.file)?
+    let extra_id = client_review_file(s.extra_path, s.extra)?
+    let saved_id = client_review_file(s.backup, s.saved)?
+    let revision = client_hash("$id\n$path\n$location\n$target_id\n$extra_id\n$saved_id\n$before\n$after\n$before_extra\n$after_extra\n$saved\n$route")
     if !layers.is_empty() { revision = client_hash("$revision\n$layers") }
     if action == "preview" {
         return ClientResult { ok: true, message: "Перевірте майбутні зміни.", detail: client_description(id, s, base), revision: move revision }
@@ -336,16 +346,22 @@ priv fn client_prepare(action: str, id: str, s: ClientSession, base: str, key: s
     draft.previous_extra = s.extra.clone()
     draft.receipt = client_hash("apply\n$revision")
     let staged = client_backup_bytes(draft)?
-    client_replace(s.backup, s.saved, staged, CLIENT_MAX_BACKUP)?
+    client_replace(s.backup, s.saved, staged, CLIENT_MAX_BACKUP, s.parent_key)?
     // If writing the config fails, keep the journal when the file may have
     // changed. A subsequent Undo always checks its digest before restoring.
-    try { client_write_pair(s, next, extra)? }
+    try { client_write_pair(s, next, extra, staged)? }
         catch {
-            std.sys.IoError { .. } | ClientProblem { .. } => {
+            std.sys.IoError { .. } => {
                 if client_recheck(s)? {
-                    client_replace(s.backup, staged, s.saved, CLIENT_MAX_BACKUP)?
+                    client_replace(s.backup, staged, s.saved, CLIENT_MAX_BACKUP, s.parent_key)?
                 }
                 fail ClientProblem { message: "Немає доступу до файлу. Закрийте програму та повторіть спробу." }
+            },
+            ClientProblem { message } => {
+                if client_recheck(s)? && client_same(staged, client_read(s.backup, CLIENT_MAX_BACKUP)?) {
+                    client_replace(s.backup, staged, s.saved, CLIENT_MAX_BACKUP, s.parent_key)?
+                }
+                fail ClientProblem { message: message.clone() }
             },
             _ => ?
         }

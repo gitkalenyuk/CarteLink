@@ -29,12 +29,19 @@ CarteLink працює на вашому комп’ютері. Програма
 | Програма | Файл | Зміни |
 | --- | --- | --- |
 | [Codex CLI](https://developers.openai.com/codex/config-reference/) | `.codex\config.toml` | Модель `cartelink-main` і провайдер `cartelink`. У таблиці `model_providers.cartelink` з’являться назва, адреса з `/v1`, локальний токен `experimental_bearer_token`, `wire_api = "responses"`, `supports_websockets = false` та нульові `request_max_retries` і `stream_max_retries`. Повторними запитами керує CarteLink. |
-| [OpenCode 1.x](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/provider/provider.ts) | `.config\opencode\opencode.jsonc`, якщо він є. Інакше `opencode.json` у тій самій папці | Основна й мала моделі отримають назву `cartelink/cartelink-main`. У `provider.cartelink` буде адаптер `@ai-sdk/openai` з адресою `/v1` та локальним ключем. За відсутності `$schema` CarteLink додасть схему OpenCode. |
+| [OpenCode 1.x і 2.x](https://opencode.ai/docs/migrate-v1/) | `.config\opencode\opencode.jsonc`, якщо він є. Інакше `opencode.json` у тій самій папці | Для діалогу й назви чату використовується `cartelink/cartelink-main`. Новий файл має сумісний з обома версіями розділ `provider.cartelink`. У профілі з форматом V2 CarteLink підтримує `providers.cartelink`, `settings.baseURL` і `agents.title.model`. Обидва формати використовують адаптер OpenAI, адресу `/v1` та локальний ключ. За відсутності `$schema` CarteLink додасть схему OpenCode. |
 | [Claude Code](https://code.claude.com/docs/en/env-vars) | `.claude\settings.json` | У `env` з’являться `ANTHROPIC_BASE_URL` без `/v1`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL` та `ANTHROPIC_DEFAULT_HAIKU_MODEL`. Поле `model` стане `cartelink-main`. Щоб уникнути конфлікту авторизації, наявний `env.ANTHROPIC_API_KEY` у цьому файлі залишиться тільки в резервній копії. |
 | [Gemini CLI](https://geminicli.com/docs/get-started/authentication/) | `.gemini\.env` і `.gemini\settings.json` | У першому файлі CarteLink оновить `GOOGLE_GEMINI_BASE_URL` без `/v1`, `GEMINI_API_KEY` та `GEMINI_MODEL`. У другому вибере `security.auth.selectedType = gemini-api-key` і `model.name = cartelink-main`. Обидва файли мають спільну резервну копію. |
 | [Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/) | `.qwen\settings.json` | У `modelProviders.openai` з’явиться запис `cartelink-main` з `wireApi = responses`, адресою `/v1` і `envKey = CARTELINK_QWEN_TOKEN`. CarteLink додасть токен у `env`, вибере авторизацію `openai` та модель `cartelink-main`. Якщо немає `$version`, додасть версію формату 4. |
 
-CarteLink враховує `CODEX_HOME`, `OPENCODE_CONFIG`, `XDG_CONFIG_HOME` для OpenCode, `CLAUDE_CONFIG_DIR` та `GEMINI_CLI_HOME`. Відносні шляхи до файлів не приймаються. Якщо задано `CARTELINK_CLIENT_HOME`, CarteLink використовує стандартні підпапки лише в цьому каталозі й ігнорує окремі налаштування шляхів клієнтів. Це зручно для тестового профілю.
+CarteLink враховує `CODEX_HOME`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME` для OpenCode, `CLAUDE_CONFIG_DIR` та `GEMINI_CLI_HOME`. У Windows використовуйте повні локальні шляхи. Якщо задано `CARTELINK_CLIENT_HOME`, CarteLink використовує стандартні підпапки лише в цьому каталозі й ігнорує окремі налаштування шляхів клієнтів. Це зручно для тестового профілю.
+
+### Якщо програму щойно встановили
+
+CarteLink перевіряє наявність команд без їх запуску. Якщо список порожній, перезапустіть CarteLink, щоб програма отримала свіжий `PATH`. Папка з налаштуваннями сама по собі не означає, що клієнт встановлений.
+
+- [Інсталятор Codex CLI](https://learn.chatgpt.com/docs/config-file/environment-variables) зазвичай кладе команду в `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`. Змінна `CODEX_INSTALL_DIR` указує безпосередньо на папку команди, а `CODEX_HOME` визначає місце зберігання налаштувань.
+- Для [OpenCode](https://opencode.ai/docs/) і Codex CLI CarteLink також перевіряє папки глобальних команд [npm](https://docs.npmjs.com/cli/v11/configuring-npm/folders/), [Bun](https://bun.com/docs/pm/cli/add) та [pnpm](https://pnpm.io/13.x/global-packages). Якщо CLI доступний тільки в WSL, ці налаштування Windows на нього не поширюються.
 
 ### Що важливо знати
 
@@ -47,14 +54,18 @@ CarteLink враховує `CODEX_HOME`, `OPENCODE_CONFIG`, `XDG_CONFIG_HOME` д
 
 ### Якщо в Codex CLI або OpenCode вже є налаштування
 
-**Назва `cartelink` зайнята.** CarteLink може оновити свій стандартний локальний запис версії 3 або 4. Якщо `model_providers.cartelink` у Codex або `provider.cartelink` в OpenCode містить інший сервер, власні заголовки чи додаткові параметри, підключення зупиниться. Збережіть свій запис і всі посилання на нього під окремою назвою або підключіть програму вручну.
+**Назва `cartelink` зайнята.** CarteLink може оновити свій стандартний локальний запис версії 3 або 4. Якщо `model_providers.cartelink` у Codex або `provider.cartelink` чи `providers.cartelink` в OpenCode містить інший сервер, власні заголовки чи додаткові параметри, підключення зупиниться. Збережіть свій запис і всі посилання на нього під окремою назвою або підключіть програму вручну.
 
 **Codex повідомляє про `profile`.** Починаючи з версії 0.134, [профілі Codex CLI](https://learn.chatgpt.com/docs/config-file/config-advanced) зберігаються в окремих файлах на зразок `work.config.toml`. Перенесіть потрібні параметри за інструкцією Codex і приберіть застарілий параметр `profile` на початку `config.toml`. CarteLink зберігає інші таблиці, зокрема `[profiles.work]`. Для першої перевірки запустіть Codex без `--profile`.
 
-**OpenCode читає кілька файлів.** За стандартним [порядком завантаження OpenCode](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/config/config.ts) на результат впливають `config.json`, `opencode.json` і `opencode.jsonc` у папці `.config\opencode`, а також файл `OPENCODE_CONFIG`, якщо його задано. Без `XDG_CONFIG_HOME` працює стандартна папка профілю. CarteLink перевіряє ці файли, а зміни вносить тільки в показаний у перегляді. Якщо після підключення через `opencode.json` з’явиться `opencode.jsonc`, скасуйте попередні зміни й підключіть OpenCode ще раз.
+**OpenCode читає кілька файлів.** CarteLink вносить зміни лише у файл, показаний у перегляді. Прямий шлях `OPENCODE_CONFIG` визначає цей файл. Якщо шлях не вказано, CarteLink шукає `opencode.jsonc` або `opencode.json` у `OPENCODE_CONFIG_DIR`, далі за замовчуванням у `%XDG_CONFIG_HOME%\opencode` або `%USERPROFILE%\.config\opencode`. Задавати ці змінні для звичайного встановлення не потрібно.
 
-- У разі конфлікту перевірте назване в повідомленні поле `enabled_providers` або `disabled_providers`. CarteLink зберігає ваші [обмеження провайдерів](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/provider/provider.ts).
-- Перевірте [модель активного агента](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/agent/agent.ts) і `agent.title.model`. Вони можуть спрямовувати повідомлення або назви чатів до іншого провайдера. Щоб застосувати локальну модель, дайте агенту успадкувати загальну модель або явно виберіть `cartelink/cartelink-main`. Перевірка також враховує старий розділ `mode`. Вибір іншого агента вручну, налаштування в проєкті й окремі інструкції агента можуть змінити маршрут.
+- [OpenCode 1.x](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/config/config.ts) також може використовувати глобальний `config.json` і файли в `%USERPROFILE%\.opencode`. За одночасно заданих власних файла й папки різні версії можуть вибрати різні моделі. Якщо CarteLink виявить конфлікт, залиште один потрібний шлях, перезапустіть обидві програми та перегляньте зміни ще раз.
+- `OPENCODE_CONFIG_CONTENT` може змінювати маршрут поза файлом. За наявності цієї змінної автоматичне підключення зупиниться. Скористайтеся ручним налаштуванням або приберіть змінну у своєму сеансі й перезапустіть обидві програми. Попередні зміни можна скасувати.
+- Якщо після підключення через `opencode.json` з’явиться `opencode.jsonc`, скасуйте попередні зміни й підключіть OpenCode ще раз.
+
+- У разі конфлікту перевірте назване в повідомленні поле `enabled_providers`, `disabled_providers` або [правило `provider.use`](https://opencode.ai/docs/policies/). В OpenCode 2.x дозвіл в одному файлі може не скасувати заборону в іншому. CarteLink зберігає ці обмеження.
+- Перевірте [модель активного агента](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/agent/agent.ts) і `agent.title.model` або `agents.title.model`. Вони можуть спрямовувати повідомлення чи назви чатів до іншого провайдера. Щоб застосувати локальну модель, дайте агенту успадкувати загальну модель або явно виберіть `cartelink/cartelink-main`. Перевірка також враховує старий розділ `mode`. Вибір іншого агента вручну, файли проєкту, окремі інструкції агента й [політики адміністратора](https://opencode.ai/docs/config/) можуть змінити маршрут.
 - Сам OpenCode може дописати `$schema` у наявний файл під час запуску. Якщо файл змінився між переглядом і підтвердженням, відкрийте перегляд заново.
 
 ## Як скасувати зміни
@@ -65,14 +76,14 @@ CarteLink враховує `CODEX_HOME`, `OPENCODE_CONFIG`, `XDG_CONFIG_HOME` д
 
 **Копію шифрує Windows.** CarteLink використовує [DPAPI для поточного користувача](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Для відновлення зазвичай потрібні той самий обліковий запис Windows і той самий комп’ютер. Зміна локального ключа CarteLink не заважає відновленню. Програми, які працюють від вашого імені, можуть [розшифрувати копію](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptunprotectdata). Захист стосується резервної копії. Сам клієнт читає локальний ключ зі свого файла налаштувань у відкритому вигляді.
 
-- **До підтвердження** CarteLink тільки читає файли. Якщо ви відкрили попередній перегляд, а редактор змінив файл, перегляньте зміни ще раз.
+- **До підтвердження** CarteLink тільки читає файли. Якщо шлях змінився, редактор замінив файл або папку підмінили іншою з таким самим вмістом, відкрийте перегляд заново й перевірте шлях.
 - **Після підтвердження** CarteLink створює копію й атомарно замінює кожен файл окремо. Якщо другий запис Gemini не вдався, CarteLink намагається повернути перший файл. Якщо перевірка підключення не завершилась успішно, застосунок намагається відновити попередню версію.
 - **Після повторного підключення** команда скасування повертає стан перед першим підключенням. Після успішного скасування CarteLink прибирає службову копію.
 - **Якщо клієнт або редактор змінив файл після підключення**, автоматичне відновлення зупиниться, щоб не стерти нові дані. Збережіть окремо нинішній файл і резервну копію у приватній папці. Якщо знаєте, які саме зміни внесли, тимчасово поверніть файл до стану після підключення, скасуйте зміни через CarteLink і перенесіть власні правки.
 - **Якщо копія зникла**, команда скасування залишить налаштування клієнта без змін. Спершу поверніть свою копію за початковим шляхом. Повторне підключення без неї створить нову копію з поточних налаштувань.
 - **Якщо копію пошкоджено або Windows не може її відкрити**, перевірте профіль Windows і повний шлях. CarteLink не замінить таку копію. Відкритий JSON ранніх тестових збірок під іменем `*.cartelink.v2.bak` також відхиляється. Він може містити секрети. Старі файли `*.cartelink.bak` від CarteLink 3 залишаються окремо.
 
-Підтримуються звичайні файли налаштувань UTF-8 розміром до 2 МіБ. CarteLink відхиляє посилання й файли з кількома жорсткими посиланнями. За некоректного синтаксису, багаторядкових значень у `.env` або файлу лише для читання автоматична зміна може бути недоступна.
+Підтримуються звичайні файли налаштувань UTF-8 розміром до 2 МіБ. CarteLink відхиляє символьні посилання, з’єднання папок NTFS (`junction`) на шляху до файлу, файли з кількома жорсткими посиланнями й додаткові потоки NTFS. Для папки-посилання вкажіть прямий шлях до потрібної локальної папки. За некоректного синтаксису, багаторядкових значень у `.env` або файлу лише для читання автоматична зміна може бути недоступна.
 
 ### Як перевірити копію без відновлення
 
@@ -264,6 +275,12 @@ node .\blood\clients\test\round-trip.mjs --clients codex,opencode
 
 ```powershell
 node .\blood\clients\test\config-safety.mjs
+```
+
+Для перевірки виявлення програм і захисту шляхів потрібен локальний диск NTFS. Тест симулює встановлення CLI без оновлення `PATH`, підміну файлу та папки, з’єднання NTFS й окрему папку `OPENCODE_CONFIG_DIR`. Потім він запускає справжній OpenCode. Для [OpenCode 2.x](https://opencode.ai/docs/cli/) використовується `--standalone` з окремим сервером. Перевірено OpenCode 1.19.6 і 2.7.0. Для іншої версії вкажіть шлях до її виконуваного файлу у `CARTELINK_TEST_OPENCODE` й повторіть запуск.
+
+```powershell
+node .\blood\clients\test\windows-clients.mjs
 ```
 
 Для окремої перевірки імпорту запустіть сценарій нижче. Він генерує тимчасові файли CarteLink 3 з вигаданими ключами, перевіряє скасування застарілого підтвердження, відмову для пошкоджених файлів, відсутність повторних записів та незмінність джерел.

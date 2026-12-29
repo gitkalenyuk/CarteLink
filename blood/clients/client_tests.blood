@@ -134,7 +134,10 @@ test "Gemini preconditions, rollback and undo include settings.json and .env" {
         assert !client_action("apply", "gemini", home, base, "local", preview.revision).ok
         assert std.sys.Fs.read_text(path)? == before
         std.sys.Fs.write_atomic(settings, config)?
-        let applied = client_action("apply", "gemini", home, base, "local", preview.revision)
+        // Atomic replacement creates a different file even with the same bytes.
+        assert !client_action("apply", "gemini", home, base, "local", preview.revision).ok
+        let fresh = client_action("preview", "gemini", home, base, "local", "")
+        let applied = client_action("apply", "gemini", home, base, "local", fresh.revision)
         assert applied.ok
         let txt = std.sys.Fs.read_text(path)?
         assert txt.contains("OTHER=\"##\"\r\n")
@@ -145,7 +148,8 @@ test "Gemini preconditions, rollback and undo include settings.json and .env" {
         assert client_action("rollback", "gemini", home, base, "local", applied.revision).ok
         assert std.sys.Fs.read_text(settings)? == config
         assert std.sys.Fs.read_text(path)? == before
-        let again = client_action("apply", "gemini", home, base, "local", preview.revision)
+        let next = client_action("preview", "gemini", home, base, "local", "")
+        let again = client_action("apply", "gemini", home, base, "local", next.revision)
         assert client_action("commit", "gemini", home, base, "local", again.revision).ok
         let linked = std.sys.Fs.read_text(settings)?
         std.sys.Fs.write_atomic(settings, "{\"changed\":true}")?
@@ -262,7 +266,9 @@ test "OpenCode uses JSONC and rejects out of date previews and undo after extern
         assert std.sys.Fs.read_text(path)? == "{}\n"
         assert !std.sys.Fs.exists("$path.cartelink.v2.bak")?
         std.sys.Fs.write_atomic(path, before)?
-        let applied = client_action("apply", "opencode", home, base, key, preview.revision)
+        assert !client_action("apply", "opencode", home, base, key, preview.revision).ok
+        let fresh = client_action("preview", "opencode", home, base, key, "")
+        let applied = client_action("apply", "opencode", home, base, key, fresh.revision)
         assert applied.ok
         assert client_action("commit", "opencode", home, base, key, applied.revision).ok
         let connected = std.sys.Fs.read_text(path)?

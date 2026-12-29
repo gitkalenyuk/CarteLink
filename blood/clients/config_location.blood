@@ -1,0 +1,67 @@
+namespace cartelink
+
+priv fn client_absolute(path: str) -> bool {
+    let flavor = std.path.host_flavor()
+    if flavor is .Windows { return client_windows_path(path) }
+    std.path.is_abs_in(flavor, path) && app_plain(path, true, false)
+}
+
+priv fn client_location_error() -> ClientProblem {
+    ClientProblem { message: "Вкажіть повний локальний шлях до налаштувань без посилань, службових імен і переходів через «..»." }
+}
+
+// Check each existing directory from the drive down, before looking up its
+// children. A nofollow read of only the final file still follows a junction
+// in an ancestor. Directory identities also bind a review to a rename or a
+// same-name folder replacement, even if all file bytes are identical.
+priv fn client_parent_key(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, ClientProblem } {
+    if !client_absolute(path) { fail client_location_error() }
+    let flavor = std.path.host_flavor()
+    let folder = std.path.parent_in(flavor, path) ?? fail client_location_error()
+    let chain = Vec.new<str>()
+    while !std.path.is_root_in(flavor, folder) {
+        chain.push(folder.clone())
+        let next = std.path.parent_in(flavor, folder) ?? fail client_location_error()
+        if next.len() >= folder.len() { fail client_location_error() }
+        folder = move next
+    }
+    let state = ""
+    let i = chain.len()
+    while i > 0 {
+        i -= 1
+        let info = try { std.sys.Fs.lstat(chain[i])? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => { return state },
+            _ => ?
+        }
+        if !(info.kind is .Dir) { fail client_location_error() }
+        let dev = info.dev
+        let lo = info.inode
+        let hi = info.inode_hi
+        state.push("$dev.$hi.$lo/")
+    }
+    state
+}
+
+priv fn client_review_file(path: str, file: ClientFile) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, ClientProblem } {
+    if !file.exists { return "-" }
+    let info = std.sys.Fs.lstat(path)?
+    if !(info.kind is .File) || info.nlink > 1 { fail client_location_error() }
+    let dev = info.dev
+    let lo = info.inode
+    let hi = info.inode_hi
+    "$dev.$hi.$lo"
+}
+
+// OPENCODE_CONFIG accepts arbitrary JSON paths. Never treat another
+// program's known credential files as an OpenCode configuration.
+priv fn client_open_target(path: str) -> bool {
+    let lower = std.text.replace(path.ascii_lower_str(), "\\", "/")
+    if !lower.ends_with(".json") && !lower.ends_with(".jsonc") { return false }
+    for suffix in ["/auth.json", "/credentials.json", "/application_default_credentials.json",
+                   "/tokens.json", "/.vscode/settings.json", "/.claude/settings.json",
+                   "/.gemini/settings.json", "/.qwen/settings.json", "/package.json", "/package-lock.json"] {
+        if lower.ends_with(suffix) { return false }
+    }
+    true
+}

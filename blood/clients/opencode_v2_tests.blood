@@ -1,0 +1,129 @@
+namespace cartelink
+
+test "OpenCode 2 keeps native provider settings and title metadata through rotation and undo" {
+    provide { std.sys.MemFs, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, "Code 2")
+        let path = client_join(dir, "opencode.jsonc")
+        let ctx = ClientContext { home: home.clone(), opencode_dir: dir.clone() }
+        let other = r#""other":{"package":"aisdk:@ai-sdk/openai","settings":{"apiKey":"private-key"}}"#
+        let before = "// Команда 🌿\r\n{\"providers\": { $other, }, \"agents\":{\"title\":{\"description\":\"Тест\"},\"plan\":{\"model\":\"other/test\"}}, \"model\":\"other/test\"}\r\n"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, before)?
+        let base = "http://127.0.0.1:8317"
+        let one = client_action_for("preview", "opencode", ctx, base, "local-one", "")
+        assert one.ok && one.detail.contains(path) && !one.detail.contains("private-key")
+        let draft = client_action_for("apply", "opencode", ctx, base, "local-one", one.revision)
+        assert draft.ok && client_action_for("commit", "opencode", ctx, base, "local-one", draft.revision).ok
+        let text = std.sys.Fs.read_text(path)?
+        assert text.contains("// Команда 🌿") && text.contains(other) && text.contains("\"description\":\"Тест\"")
+        assert text.contains("other/test") && !text.contains("\"small_model\"") && !text.contains("\"provider\"")
+        let providers = client_json_get(text, "providers", "")?
+        let link = client_json_get(providers, "cartelink", "")?
+        assert client_open_owned(client_json_view(link)?, true)?
+        let title = client_json_get(client_json_get(text, "agents", "")?, "title", "")?
+        assert client_json_get(title, "model", "")? == "\"cartelink/cartelink-main\""
+        let next = "http://127.0.0.1:8355"
+        let two = client_action_for("preview", "opencode", ctx, next, "cl-api-two", "")
+        let change = client_action_for("apply", "opencode", ctx, next, "cl-api-two", two.revision)
+        assert two.ok && change.ok && client_action_for("commit", "opencode", ctx, next, "cl-api-two", change.revision).ok
+        let rotated = std.sys.Fs.read_text(path)?
+        assert rotated.contains("cl-api-two") && !rotated.contains("local-one") && rotated.contains(other)
+        assert rotated.contains("127.0.0.1:8355/v1") && !rotated.contains("127.0.0.1:8317")
+        assert client_action_for("undo", "opencode", ctx, next, "cl-api-two", "").ok
+        assert std.sys.Fs.read_text(path)? == before && !std.sys.Fs.exists("$path.cartelink.v2.bak")?
+    }
+}
+
+test "OpenCode 2 checks native agents and policies without revealing unknown settings" {
+    for pattern in ["*", "**", "cartelink", "carte?ink", "*?i*k", "c**k", "?????????"] {
+        assert client_open_rule_matches(pattern)
+    }
+    for pattern in ["", "cart", "other*", "c??k", "cartelink?", "carte???"] {
+        assert !client_open_rule_matches(pattern)
+    }
+    for source in [
+        r#"{"providers":{"cartelink":{"settings":{"apiKey":"private"}}}}"#,
+        r#"{"providers":{"carte\u006cink":{"headers":{"Authorization":"private"}}}}"#,
+        r#"{"agents":{"build":{"model":"private/other"}}}"#,
+        r#"{"agents":{"title":{"model":"private/other"}}}"#,
+        r#"{"agents":{"build":{"disabled":true},"plan":{"model":"private/other"}}}"#,
+        r#"{"policies":[{"action":"provider.use","resource":"carte*","effect":"deny"}]}"#,
+        r#"{"experimental":{"policies":[{"action":"provider.use","resource":"*","effect":"deny"}]}}"#,
+        r#"{"model":{"unknown":"private"}}"#
+    ] {
+        let issue = client_opencode_conflict(source)?
+        assert !issue.is_empty() && !issue.contains("private")
+    }
+    let rules = r#"{"policies":[{"action":"provider.use","resource":"*","effect":"deny"},{"action":"provider.use","resource":"cartelink","effect":"allow"},{"action":"tool.use","resource":"*","effect":"deny"}]}"#
+    assert client_opencode_conflict(rules)?.is_empty()
+    let disabled = r#"{"agents":{"title":{"disabled":true,"model":"other/demo"}}}"#
+    assert client_opencode_conflict(disabled)?.is_empty()
+    let linked = client_opencode(disabled, "http://127.0.0.1:8317", "local")?
+    assert linked.contains("other/demo") && linked.contains("\"disabled\":true")
+}
+
+test "OpenCode clients honor directory and inline overrides and support undo after conflicts" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let base = "http://127.0.0.1:8317"
+        let key = "local"
+        let directory = client_join(home, "Проєкти")
+        let main = client_join(directory, "opencode.json")
+        let explicit = client_join(home, "Профіль.json")
+        std.sys.Env.Test.set("OPENCODE_CONFIG_DIR", directory)
+        let ctx = client_context(home)
+        assert ctx.opencode_dir == directory && !ctx.opencode_inline
+        assert client_path_for("opencode", ctx)? == main
+        let review = client_action_for("preview", "opencode", ctx, base, key, "")
+        let draft = client_action_for("apply", "opencode", ctx, base, key, review.revision)
+        assert review.ok && draft.ok
+        assert client_action_for("commit", "opencode", ctx, base, key, draft.revision).ok
+        assert std.sys.Fs.exists(main)?
+        std.sys.Env.Test.set("OPENCODE_CONFIG_CONTENT", "{\"model\":\"sensitive/test\"}")
+        let blocked = client_context(home)
+        let denied = client_action_for("preview", "opencode", blocked, base, key, "")
+        assert !denied.ok && denied.message.contains("OPENCODE_CONFIG_CONTENT") && !denied.message.contains("sensitive")
+        assert !client_scoped_for("opencode", blocked, base, Profile { key: key.clone() }).connected
+        assert client_action_for("undo", "opencode", blocked, base, key, "").ok
+        assert !std.sys.Fs.exists(main)?
+        std.sys.Env.Test.set("OPENCODE_CONFIG_CONTENT", "")
+        std.sys.Env.Test.set("OPENCODE_CONFIG", explicit)
+        let both = client_context(home)
+        assert client_path_for("opencode", both)? == explicit
+        let custom = r#"{"model":"other/foreign"}"#
+        std.sys.Fs.write_atomic(main, custom)?
+        let conflict = client_action_for("preview", "opencode", both, base, key, "")
+        assert !conflict.ok && conflict.message.contains("OPENCODE_CONFIG_DIR")
+        assert std.sys.Fs.read_text(main)? == custom && !std.sys.Fs.exists(explicit)?
+        std.sys.Env.Test.set("CARTELINK_CLIENT_HOME", home)
+        std.sys.Env.Test.set("OPENCODE_CONFIG_CONTENT", "private")
+        let isolated = client_context(home)
+        assert isolated.opencode_config.is_empty() && isolated.opencode_dir.is_empty() && !isolated.opencode_inline
+        assert client_action_for("preview", "opencode", isolated, base, key, "").ok
+    }
+}
+
+test "OpenCode legacy home settings and other credentials cannot become a hidden route" {
+    provide { std.sys.MemFs, Platform } {
+        let home = client_test_home()
+        let ctx = ClientContext { home: home.clone() }
+        let dir = client_join(home, ".opencode")
+        std.sys.Fs.make_dir_all(dir)?
+        let legacy = client_join(dir, "opencode.json")
+        std.sys.Fs.write_atomic(legacy, r#"{"model":"other/demo"}"#)?
+        let base = "http://127.0.0.1:8317"
+        let denied = client_action_for("preview", "opencode", ctx, base, "local", "")
+        assert !denied.ok && denied.message.contains(".opencode/opencode.json")
+        std.sys.Fs.remove(legacy)?
+        for name in ["auth.json", "credentials.json", "package.json", "tokens.json", ".codex/auth.json"] {
+            ctx.opencode_config = client_join(home, name)
+            let wrong = client_action_for("preview", "opencode", ctx, base, "local", "")
+            assert !wrong.ok && wrong.message.contains("OPENCODE_CONFIG")
+        }
+        ctx.opencode_config = ""
+        ctx.opencode_dir = "relative"
+        let invalid = client_action_for("preview", "opencode", ctx, base, "local", "")
+        assert !invalid.ok && invalid.message.contains("OPENCODE_CONFIG_DIR")
+    }
+}

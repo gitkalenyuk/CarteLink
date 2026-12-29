@@ -1,0 +1,116 @@
+namespace cartelink
+
+test "Codex Windows installer folders honor CODEX_INSTALL_DIR as the bin itself" {
+    let custom = "D:\\Інструменти 🌲"
+    let local = "C:\\Users\\Test\\AppData\\Local"
+    let standard = "$local\\Programs\\OpenAI\\Codex\\bin"
+    let bins = client_codex_bins(custom, local)
+    assert bins.len() == 2 && bins[0] == custom && bins[1] == standard
+    assert client_codex_bins(standard.ascii_lower_str(), local).len() == 1
+    assert client_codex_bins("D:/tools/bin/", "")[0] == "D:\\tools\\bin"
+    assert client_codex_bins("", local)[0] == standard
+    for invalid in ["", "relative", "\\bin", "C:bin", "D:\\bin:extra", "\\\\server\\share",
+                    "\\\\?\\C:\\bin", "C:\\x\nbin", "C:\\x\\..\\bin", "D:\\bin.", "C:\\AUX.json", "C:\\Lpt1"] {
+        assert client_codex_bins(invalid, invalid).is_empty()
+    }
+}
+
+test "Codex discovery finds both standalone Windows installers without PATH or a client profile" {
+    assert std.path.host_flavor() is .Windows
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let home = client_test_home()
+        let tools = client_join(home, "CLI Tools")
+        let local = client_join(home, "Local")
+        let custom = client_join(tools, "codex.exe")
+        let standard = client_join(local, "Programs\\OpenAI\\Codex\\bin")
+        let default_exe = client_join(standard, "codex.exe")
+        std.sys.Env.Test.set("CODEX_INSTALL_DIR", tools)
+        std.sys.Env.Test.set("LOCALAPPDATA", local)
+        std.sys.Fs.make_dir_all(tools)?
+        std.sys.Fs.make_dir_all(standard)?
+        std.sys.Fs.write_atomic(custom, "test binary")?
+        assert client_detected("codex", home) && !client_detected("opencode", home)
+        std.sys.Fs.remove(custom)?
+        assert !client_detected("codex", home)
+        std.sys.Fs.write_atomic(default_exe, "test binary")?
+        assert client_context(home).found.contains("codex")
+        assert !std.sys.Fs.exists(client_join(home, ".codex"))?
+        std.sys.Fs.remove(default_exe)?
+        std.sys.Fs.make_dir_all(default_exe)?
+        assert !client_detected("codex", home)
+        let direct = client_join(home, "codex-portable.exe")
+        std.sys.Env.Test.set("CARTELINK_CODEX_EXE", direct)
+        std.sys.Fs.write_atomic(direct, "portable")?
+        assert client_detected("codex", home)
+    }
+}
+
+test "client detection recognizes npm, Bun and pnpm shims with stale Windows PATH" {
+    assert std.path.host_flavor() is .Windows
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let home = client_test_home()
+        let roaming = client_join(home, "Roaming")
+        let local = client_join(home, "Local")
+        std.sys.Env.Test.set("APPDATA", roaming)
+        std.sys.Env.Test.set("LOCALAPPDATA", local)
+        for pair in [
+            "Roaming\\npm|opencode.cmd", "Roaming\\npm|opencode2.cmd", "Roaming\\npm|codex.ps1", "Local\\pnpm\\bin|opencode.exe",
+            "Local\\pnpm|codex.cmd", ".bun\\bin|opencode.exe", ".opencode\\bin|opencode.exe",
+            ".local\\bin|codex.exe"
+        ] {
+            let parts = pair.split("|")
+            let dir = client_join(home, parts[0])
+            let file = client_join(dir, parts[1])
+            let id = if parts[1].starts_with("codex") { "codex" } else { "opencode" }
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.write_atomic(file, "fixture only")?
+            assert client_detected(id, home)
+            std.sys.Fs.remove(file)?
+            assert !client_detected(id, home)
+        }
+        for name in ["NPM_CONFIG_PREFIX", "PNPM_HOME", "BUN_INSTALL"] {
+            let prefix = client_join(home, name)
+            std.sys.Env.Test.set(name, prefix)
+            let dir = if name == "NPM_CONFIG_PREFIX" { prefix.clone() } else { client_join(prefix, "bin") }
+            std.sys.Fs.make_dir_all(dir)?
+            let file = client_join(dir, "opencode.cmd")
+            std.sys.Fs.write_atomic(file, "fixture")?
+            assert client_detected("opencode", home)
+            std.sys.Fs.remove(file)?
+            assert !client_detected("opencode", home)
+        }
+        let path = client_join(home, "path with spaces")
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.Fs.write_atomic(client_join(path, "codex.exe"), "command")?
+        std.sys.Fs.write_atomic(client_join(path, "opencode.cmd"), "command")?
+        std.sys.Env.Test.set("PATH", path)
+        assert client_detected("codex", home) && client_detected("opencode", home)
+        assert !client_detected("other", home)
+    }
+}
+
+test "client preview binds to existing Windows directories and refuses linked parents" {
+    provide { std.sys.MemFs, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, "Справжня тека")
+        let alias = client_join(home, "Інша")
+        let base = "http://127.0.0.1:8317"
+        let key = "test-key"
+        let ctx = ClientContext { home: home.clone(), codex_home: dir.clone() }
+        std.sys.Fs.make_dir_all(home)?
+        let before = client_action_for("preview", "codex", ctx, base, key, "")
+        assert before.ok
+        std.sys.Fs.make_dir_all(dir)?
+        let stale = client_action_for("apply", "codex", ctx, base, key, before.revision)
+        assert !stale.ok && stale.message.contains("після перегляду")
+        std.sys.Fs.symlink(dir, alias)?
+        ctx.codex_home = alias.clone()
+        ctx.opencode_dir = alias.clone()
+        for id in ["codex", "opencode"] {
+            let blocked = client_action_for("preview", id, ctx, base, key, "")
+            assert !blocked.ok && blocked.message.contains("посилань")
+        }
+        assert !std.sys.Fs.exists(client_join(dir, "config.toml"))?
+        assert !std.sys.Fs.exists(client_join(dir, "opencode.json"))?
+    }
+}

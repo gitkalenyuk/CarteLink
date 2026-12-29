@@ -133,7 +133,7 @@ try {
   const alternate = JSON.stringify({ npm: '@ai-sdk/openai', name: 'Інший',
     options: { apiKey: secrets[2], baseURL: other }, models: { demo: { name: 'Test' } } })
   const workProfile = 'model_provider = "third.party"\r\nmodel = "demo"\r\n'
-  const global = JSON.stringify({ $schema: schema, disabled_providers: ['cartelink'] })
+  const global = JSON.stringify({ $schema: schema, disabled_providers: ['unused'] })
   const original = {
     codex: '\uFEFF# Розробка 🌲\r\n"model" = "demo" # модель\r\nmodel_provider = "third.party"\r\n' +
       '[model_providers."third.party"]\r\n' + provider + '[profiles.work]\r\n' + workProfile,
@@ -152,6 +152,9 @@ try {
   const authConflict = JSON.stringify({ $schema: schema,
     provider: { cartelink: { options: { headers: { Authorization: 'Bearer ' + secrets[2] } } } } })
   await deniedPreview('opencode', lower, authConflict, 'provider.cartelink')
+  // V2 enforces a lower layer's deny even if the top file contains an
+  // empty disabled_providers list that would clear it on OpenCode 1.x.
+  await deniedPreview('opencode', lower, JSON.stringify({ disabled_providers: ['cartelink'] }), 'disabled_providers')
   await writeFile(lower, global)
   await writeFile(config.codex, original.codex)
   for (const id of ids) {
@@ -197,7 +200,7 @@ try {
     assert(await read(config[id]) === original[id] && !existsSync(backup(id)))
   }
   assert(await read(lower) === global && await read(profile) === workProfile && !foreignRequests)
-  console.log(JSON.stringify({ rejectedConflicts: 6, stalePreview: 2, protectedPostConnectEdits: 2,
+  console.log(JSON.stringify({ rejectedConflicts: 7, stalePreview: 2, protectedPostConnectEdits: 2,
     portChanged: true, sharedKeyRotated: true, foreignRequests, restored: 2 }))
   passed = true
 } finally {

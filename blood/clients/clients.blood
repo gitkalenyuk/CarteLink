@@ -53,28 +53,50 @@ priv fn client_opencode(source: str, base: str, key: str) -> str fails { std.Mal
     if client_json_get(root, "$$schema", "")?.is_empty() {
         root = client_json_put(root, "$$schema", "https://opencode.ai/config.json")?
     }
-    if !client_json_get(root, "providers", "")?.is_empty() {
-        fail std.Malformed { at: 0 }
-    }
-    let providers = client_json_get(root, "provider", "{}")?
+    // V2 accepts V1 at the top level, but each provider entry has to use
+    // one format. Leave fresh files portable, and follow the existing map
+    // on native V2 profiles without converting unrelated provider settings.
+    let legacy = client_json_get(root, "provider", "")?
+    let modern = client_json_get(root, "providers", "")?
+    let old_entry = !legacy.is_empty() && !client_json_get(legacy, "cartelink", "")?.is_empty()
+    let new_entry = !modern.is_empty() && !client_json_get(modern, "cartelink", "")?.is_empty()
+    if old_entry && new_entry { fail std.Malformed { at: 0 } }
+    let native = !old_entry && (!modern.is_empty() || (legacy.is_empty() &&
+        (!client_json_get(root, "agents", "")?.is_empty() || !client_json_get(root, "policies", "")?.is_empty())))
+    let group = if native { "providers" } else { "provider" }
+    let settings = if native { "settings" } else { "options" }
+    let runner = if native { "package" } else { "npm" }
+    let adapter = if native { "aisdk:@ai-sdk/openai" } else { "@ai-sdk/openai" }
+    let providers = client_json_get(root, group, "{}")?
     let existing = client_json_get(providers, "cartelink", "")?
-    if !existing.is_empty() && !client_open_owned(client_json_view(existing)?)? {
+    if !existing.is_empty() && !client_open_owned(client_json_view(existing)?, native)? {
         fail std.Malformed { at: 0 }
     }
     let refresh = !existing.is_empty() &&
-        std.json.decode<str>(client_json_get(existing, "npm", "")?)? == "@ai-sdk/openai"
-    let options = if refresh { client_json_get(existing, "options", "{}")? } else { "{}" }
+        std.json.decode<str>(client_json_get(existing, runner, "")?)? == adapter
+    let options = if refresh { client_json_get(existing, settings, "{}")? } else { "{}" }
     options = client_json_put(options, "baseURL", "$base/v1")?
     options = client_json_put(options, "apiKey", key)?
     let link = if refresh { existing.clone() } else { client_json_put("{}", "name", "CarteLink")? }
     if !refresh {
-        link = client_json_put(link, "npm", "@ai-sdk/openai")?
+        link = client_json_put(link, runner, adapter)?
         link = client_json_set(link, "models", r#"{"cartelink-main":{"name":"CarteLink"}}"#)?
     }
-    link = client_json_set(link, "options", options)?
+    link = client_json_set(link, settings, options)?
     providers = client_json_set(providers, "cartelink", link)?
-    root = client_json_set(root, "provider", providers)?
-    root = client_json_put(root, "small_model", "cartelink/cartelink-main")?
+    root = client_json_set(root, group, providers)?
+    if native {
+        let agents = client_json_get(root, "agents", "{}")?
+        let title = client_json_get(agents, "title", "{}")?
+        if client_json_get(title, "model", "")?.is_empty() {
+            title = client_json_put(title, "model", "cartelink/cartelink-main")?
+        }
+        agents = client_json_set(agents, "title", title)?
+        root = client_json_set(root, "agents", agents)?
+    }
+    if !native || !client_json_get(root, "small_model", "")?.is_empty() {
+        root = client_json_put(root, "small_model", "cartelink/cartelink-main")?
+    }
     root = client_json_put(root, "model", "cartelink/cartelink-main")?
     client_json_final(source, root)?
 }

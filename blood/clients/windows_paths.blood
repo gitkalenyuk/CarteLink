@@ -1,0 +1,90 @@
+namespace cartelink
+
+// Keep Windows deployment overrides out of the working directory. Paths
+// starting with a slash alone, drive-relative paths, device namespaces and
+// alternate data streams do not identify an ordinary local installation.
+priv fn client_windows_path(path: str) -> bool {
+    if path.is_empty() || !app_plain(path, true, false) || !(std.path.parse_win_prefix(path).kind is .DriveAbs) {
+        return false
+    }
+    let rest = path[2..path.len()].clone()
+    for c in [":", "\"", "*", "?", "<", ">", "|"] {
+        if rest.contains(c) { return false }
+    }
+    for piece in std.text.replace(rest, "/", "\\").split("\\") {
+        if piece.ends_with(" ") || piece.ends_with(".") { return false }
+        if piece.is_empty() { continue }
+        let name = piece.split(".")[0].trim().ascii_lower_str()
+        if name == "con" || name == "nul" || name == "aux" || name == "prn" { return false }
+        if name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) &&
+            name.byte(3) >= 49 && name.byte(3) <= 57 { return false }
+    }
+    true
+}
+
+// CODEX_INSTALL_DIR is the visible command folder itself. The standalone
+// installer adds "bin" only to its default %LOCALAPPDATA% destination.
+priv fn client_codex_bins(install: str, local: str) -> Vec<str> {
+    let folders = Vec.new<str>()
+    if client_windows_path(install) {
+        folders.push(std.path.normalize_in(.Windows, install))
+    }
+    if client_windows_path(local) {
+        let path = std.path.normalize_in(.Windows, std.path.join_in(.Windows, local, "Programs\\OpenAI\\Codex\\bin"))
+        if folders.is_empty() || folders[0].ascii_lower_str() != path.ascii_lower_str() { folders.push(move path) }
+    }
+    folders
+}
+
+// Detection only reads file metadata. An npm/PowerShell shim is evidence of
+// an installed client, never permission to execute a script or read its text.
+priv fn client_command_file(path: str) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return false
+    stat.kind is .File && stat.len > 0
+}
+
+priv fn client_windows_shim(folder: str, id: str) -> bool needs { std.sys.Fs } {
+    if !client_windows_path(folder) { return false }
+    for extension in [".exe", ".cmd", ".ps1"] {
+        if client_command_file(client_join(folder, "$id$extension")) { return true }
+        if id == "opencode" && client_command_file(client_join(folder, "opencode2$extension")) { return true }
+    }
+    false
+}
+
+priv fn client_windows_detected(id: str, home: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if id == "codex" {
+        let specified = std.sys.Env.var_non_empty("CARTELINK_CODEX_EXE").unwrap_or("")
+        if client_windows_path(specified) && specified.ascii_lower_str().ends_with(".exe") &&
+            client_command_file(specified) { return true }
+    }
+    if std.sys.which(id, .AllowScripts) is .Some(path) {
+        if client_windows_path(path) && client_command_file(path) { return true }
+    }
+    if id == "opencode" && std.sys.which("opencode2", .AllowScripts) is .Some(other) {
+        if client_windows_path(other) && client_command_file(other) { return true }
+    }
+    let local = std.sys.Env.var_non_empty("LOCALAPPDATA").unwrap_or("")
+    if id == "codex" {
+        let install = std.sys.Env.var_non_empty("CODEX_INSTALL_DIR").unwrap_or("")
+        for folder in client_codex_bins(install, local) {
+            if client_command_file(client_join(folder, "codex.exe")) { return true }
+        }
+    }
+    // A package manager updates the user's PATH, but a running desktop app
+    // can still have the PATH from before installation.
+    let roaming = std.sys.Env.var_non_empty("APPDATA").unwrap_or("")
+    let prefix = std.sys.Env.var_non_empty("NPM_CONFIG_PREFIX").unwrap_or("")
+    if client_windows_shim(prefix, id) { return true }
+    if client_windows_path(roaming) && client_windows_shim(client_join(roaming, "npm"), id) { return true }
+    let pnpm = std.sys.Env.var_non_empty("PNPM_HOME").unwrap_or("")
+    if pnpm.is_empty() && client_windows_path(local) { pnpm = client_join(local, "pnpm") }
+    if client_windows_path(pnpm) &&
+        (client_windows_shim(client_join(pnpm, "bin"), id) || client_windows_shim(pnpm, id)) { return true }
+    let bun = std.sys.Env.var_non_empty("BUN_INSTALL").unwrap_or("")
+    if bun.is_empty() && client_windows_path(home) { bun = client_join(home, ".bun") }
+    if client_windows_path(bun) && client_windows_shim(client_join(bun, "bin"), id) { return true }
+    if !client_windows_path(home) { return false }
+    if id == "opencode" && client_command_file(client_join(home, ".opencode\\bin\\opencode.exe")) { return true }
+    client_command_file(client_join(home, ".local\\bin\\$id.exe"))
+}

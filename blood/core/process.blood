@@ -121,6 +121,10 @@ priv fn app_codex_binary() -> str needs { Platform, std.sys.Fs } {
         let result = app_codex_at(dir.trim().trim_matches("\""))
         if !result.is_empty() { return result }
     }
+    for dir in client_codex_bins(platform_env("CODEX_INSTALL_DIR"), platform_env("LOCALAPPDATA")) {
+        let result = app_codex_at(dir)
+        if !result.is_empty() { return result }
+    }
     app_codex_at(app_join(platform_env("APPDATA"), "npm"))
 }
 

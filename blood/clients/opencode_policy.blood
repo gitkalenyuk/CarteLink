@@ -1,0 +1,47 @@
+namespace cartelink
+
+// OpenCode 2 matches whole provider IDs with * and ?. Match the fixed
+// local name only. No shell expansion, regex or recursion is involved.
+priv fn client_open_rule_matches(pattern: str) -> bool {
+    let name = "cartelink"
+    let pos = 0u64
+    let at = 0u64
+    let star = pattern.len()
+    let retry = 0u64
+    while at < name.len() {
+        if pos < pattern.len() && pattern.byte(pos) == 42 {
+            star = pos
+            pos += 1
+            retry = at
+        } else if pos < pattern.len() && (pattern.byte(pos) == 63 || pattern.byte(pos) == name.byte(at)) {
+            pos += 1
+            at += 1
+        } else if star < pattern.len() {
+            pos = star + 1
+            retry += 1
+            at = retry
+        } else { return false }
+    }
+    while pos < pattern.len() && pattern.byte(pos) == 42 { pos += 1 }
+    pos == pattern.len()
+}
+
+priv fn client_open_provider_policy(fields: Map<str, str>) -> Option<bool> fails { std.Malformed, std.json.Bad } {
+    let result: Option<bool> = .None
+    let experimental = client_open_fields(fields.get_str("experimental") ?? "{}")?
+    for raw in [experimental.get_str("policies") ?? "[]", fields.get_str("policies") ?? "[]"] {
+        let c = std.json.Cursor.new(raw)
+        if !(c.kind()? is .Array) { fail std.Malformed { at: 0 } }
+        while true {
+            let .Some(element) = c.next_elem()? else { break }
+            let end = c.offset()
+            let start = end - element.raw()?.len
+            let rule = client_open_fields(raw[start..end].clone())?
+            if client_open_string(rule, "action")? != "provider.use" { continue }
+            if !client_open_rule_matches(client_open_string(rule, "resource")?) { continue }
+            let effect = client_open_string(rule, "effect")?
+            if effect == "allow" || effect == "deny" { result = .Some(effect == "allow") }
+        }
+    }
+    result
+}
