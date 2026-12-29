@@ -37,6 +37,11 @@ priv fn identity_name(preset: str) -> str {
 // ShellExecute target. Links to key creation stay separate from OAuth sign-in.
 priv fn identity_portal_url(id: str) -> str {
     match id {
+        "install-codex" => "https://developers.openai.com/codex/cli/"
+        "install-opencode" => "https://opencode.ai/docs/"
+        "install-claude" => "https://code.claude.com/docs/en/setup"
+        "install-gemini" => "https://geminicli.com/docs/get-started/installation/"
+        "install-qwen" => "https://qwenlm.github.io/qwen-code-docs/en/users/quickstart/"
         "openai" => "https://platform.openai.com/api-keys"
         "gitlab-token" => "https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens/#create-a-fine-grained-personal-access-token"
         "entra-application" => "https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration"
@@ -90,6 +95,7 @@ priv fn identity_portal(args: Vec<str>) -> UiReply needs { Platform } {
     let url = identity_portal_url(args[0])
     if url.is_empty() { return app_error("Для цього сервісу немає посилання на кабінет.") }
     if !identity_browser(url) { return app_error("Не вдалося відкрити браузер. Перевірте браузер за замовчуванням.") }
+    if args[0].starts_with("install-") { return app_ok("Інструкцію зі встановлення відкрито в браузері.") }
     app_ok("Сторінку сервісу відкрито в браузері.")
 }
 

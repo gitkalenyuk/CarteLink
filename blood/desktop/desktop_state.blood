@@ -397,6 +397,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 }
 
 fn desk_back(mut s: Desk) {
+    if s.page == .Programs && s.all_apps { s.all_apps = false; return }
     if s.page == .Doctor { s.check = UiCheck {}; desk_alert(mut s, "", false) }
     if s.page == .DoctorApps { desk_alert(mut s, "", false) }
     if s.page == .Activity && !s.logging_choice.is_empty() { s.logging_choice = ""; return }

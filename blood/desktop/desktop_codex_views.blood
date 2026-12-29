@@ -28,7 +28,8 @@ fn desk_codex_profiles(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
     }
     if !found {
         desk_paragraph(mut v, "install",
-            "Codex CLI не знайдено. Встановіть його й оновіть список програм.", p.link, 14.5, width - 18.0)
+            "Codex CLI не знайдено. Установіть його й оновіть список програм.", p.muted, 14.5, width - 18.0)
+        desk_button(mut v, p, "how-codex", "Як установити Codex CLI  ↗", .Link, .Portal("install-codex"))
     } else {
         desk_paragraph(mut v, "intro",
             "Виберіть профіль ChatGPT і теку проєкту. Codex CLI відкриється окремо. Профілі не беруть участі в черзі API.",

@@ -277,10 +277,19 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     desk_title(mut v, p, name, 30.0)
     if !c.found {
         desk_status(mut v, p, false, "Програму не знайдено")
+        let system = if std.os.macos() { "Mac" } else { "Windows" }
         desk_paragraph(mut v, "setup",
-            "Установіть ${name} з офіційного джерела. Переконайтеся, що програма запускається з термінала, і оновіть список.",
+            "Відкрийте офіційну інструкцію в браузері. Установіть ${name} для ${system} й натисніть «Перевірити ще раз».",
             p.muted, 15.0, width - 16.0)
-        desk_button(mut v, p, "reload", "Перевірити ще раз", .Normal, .Run("state"))
+        v.row("install", ui.Box.row(8.0)) { mut v =>
+            if client_known(c.id) {
+                desk_button(mut v, p, "guide", "Як установити  ↗", .Primary, .Portal("install-${c.id}"))
+            }
+            desk_button(mut v, p, "reload", "Перевірити ще раз", .Normal, .Run("state"))
+        }
+        desk_paragraph(mut v, "tip",
+            "Уже встановили? Якщо програми досі не видно, закрийте CarteLink і відкрийте знову.",
+            p.muted, 14.0, width - 16.0)
     } else {
         let issue = desk_client_issue(s.state, c)
         if !issue.is_empty() { desk_status(mut v, p, false, issue) }

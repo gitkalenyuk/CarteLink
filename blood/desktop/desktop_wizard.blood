@@ -41,7 +41,11 @@ fn desk_app_card(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState, c: Clien
     let name = desk_client_title(c.id)
     let style = desk_card(mut v, p, true, false)
     let issue = desk_client_issue(state, c)
-    let subtitle = if !c.found { "Не знайдено" }
+    let subtitle = if !c.found && !c.backup && client_known(c.id) {
+                       let maker = desk_client_maker(c.id)
+                       "${maker} · Як установити"
+                   }
+                   else if !c.found { "Не знайдено" }
                    else if !issue.is_empty() { issue.clone() }
                    else if c.connected && !c.account_id.is_empty() { desk_route_name(state, c.account_id) }
                    else if c.connected { "Підключено" } else { desk_client_maker(c.id) }
@@ -73,9 +77,10 @@ fn desk_programs(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     if s.all_apps {
         v.row("all-title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
             desk_title(mut v, p, "Усі програми", 29.0)
-            desk_button(mut v, p, "detected", "Лише знайдені", .Link, .Apps)
+            desk_button(mut v, p, "detected", if found == 0 { "Назад" } else { "Лише знайдені" }, .Link, .Apps)
         }
-    } else if short { desk_title(mut v, p, "Виберіть програму", 30.0) }
+    } else if found == 0 { desk_title(mut v, p, "З чого почати?", if short { 30.0 } else { 41.0 }) }
+    else if short { desk_title(mut v, p, "Виберіть програму", 30.0) }
     else {
         v.col("question", ui.Box {}) { mut v =>
             desk_title(mut v, p, "Яку програму", 41.0)
@@ -84,18 +89,21 @@ fn desk_programs(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     }
     if found == 0 && !s.all_apps {
         desk_paragraph(mut v, "empty",
-            "Не знайдено підтримуваних програм. Якщо ви вже встановили програму, оновіть список або перевірте, чи вона доступна в терміналі.",
+            "Програм ще не знайдено. Установіть Codex CLI, OpenCode чи іншу програму зі списку. Уже встановили? Оновіть список.",
             p.muted, 16.0, m.column - 20.0)
         v.row("detect", ui.Box.row(9.0)) { mut v =>
-            desk_button(mut v, p, "refresh", "Оновити список", .Primary, .Run("state"))
-            desk_button(mut v, p, "standalone", "Додати акаунт", .Normal, .StartAdd)
+            if !s.state.clients.is_empty() {
+                desk_button(mut v, p, "install", "Як установити", .Primary, .Apps)
+            }
+            desk_button(mut v, p, "refresh", "Оновити список", .Normal, .Run("state"))
         }
     } else {
-        let text = if s.all_apps { "Програми з автоматичним налаштуванням." }
+        let text = if found == 0 { "Виберіть програму для інструкції." }
+                   else if s.all_apps { "Програми з автоматичним налаштуванням." }
                    else if found == 1 { "На цьому комп’ютері є одна сумісна програма." }
                    else if found < 5 { "Знайдено ${found} програми на цьому комп’ютері." }
                    else { "Знайдено ${found} програм на цьому комп’ютері." }
-        if s.all_apps {
+        if s.all_apps && found > 0 {
             desk_button(mut v, p, "manual", "Інші програми · підключити вручну  →", .Link, .Go(.Manual))
         }
         desk_label(mut v, "intro", text, p.muted, 15.0, ui.FACE_REGULAR)
@@ -107,14 +115,15 @@ fn desk_programs(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     }
     v.row("more", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         if !s.all_apps {
-            desk_button(mut v, p, "all", "Усі програми", .Link, .Apps)
+            if found == 0 { desk_button(mut v, p, "standalone", "Додати акаунт", .Link, .StartAdd) }
+            else { desk_button(mut v, p, "all", "Усі програми", .Link, .Apps) }
             if !s.state.codex_profiles.is_empty() || desk_found(s.state, "codex") {
                 desk_button(mut v, p, "profiles", "Профілі Codex", .Link, .Go(.CodexProfiles))
             }
         }
         if !s.back.is_empty() { desk_back_button(mut v, p) }
         else if found > 0 { desk_button(mut v, p, "refresh", "Оновити список", .Quiet, .Run("state")) }
-        else if !s.all_apps { desk_button(mut v, p, "manual", "Підключити вручну", .Link, .Go(.Manual)) }
+        else { desk_button(mut v, p, "manual", "Підключити вручну", .Link, .Go(.Manual)) }
     }
 }
 

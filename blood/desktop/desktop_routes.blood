@@ -264,6 +264,10 @@ fn desk_routes(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     if !c.found || s.sync_failed {
         desk_paragraph(mut v, "missing", "Перевірте, чи встановлено ${name}, і оновіть список програм.",
             p.muted, 15.0, m.column - 16.0)
+        if !c.found && client_known(c.id) {
+            desk_button(mut v, p, "guide", "Як установити  ↗", .Normal, .Portal("install-${c.id}"))
+        }
+        desk_button(mut v, p, "reload", "Оновити список", .Primary, .Run("state"))
         return
     }
     let issue = desk_client_issue(s.state, c)

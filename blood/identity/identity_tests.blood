@@ -127,6 +127,17 @@ test "identity renewal preserves the selected account model and order" {
     assert p.selected == "original" && p.accounts[0].requests == 19 && p.accounts[0].revision == 1
 }
 
+test "identity installation guides are restricted to official documentation for supported programs" {
+    assert identity_portal_url("install-codex") == "https://developers.openai.com/codex/cli/"
+    assert identity_portal_url("install-opencode") == "https://opencode.ai/docs/"
+    assert identity_portal_url("install-claude") == "https://code.claude.com/docs/en/setup"
+    assert identity_portal_url("install-gemini") == "https://geminicli.com/docs/get-started/installation/"
+    assert identity_portal_url("install-qwen") == "https://qwenlm.github.io/qwen-code-docs/en/users/quickstart/"
+    for id in ["install-", "install-git", "install-codex?url=file://test", "install-https://example.invalid", "install-claude/path"] {
+        assert identity_portal_url(id).is_empty()
+    }
+}
+
 test "identity no portal accepts external inputs or unapproved schemes" {
     for id in ["https://example.invalid", "file:///test", "custom", "codex", "github-models", ""] {
         assert identity_portal_url(id) == ""

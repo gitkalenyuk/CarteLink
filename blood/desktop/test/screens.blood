@@ -259,6 +259,11 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     s.state.clients[0].found = false
     s.state.clients[1].found = false
     if !public_frame(mut win, mut s, .Programs, "compact-empty") { return 14 }
+    let help = s.clone()
+    help.all_apps = true
+    if !public_frame(mut win, mut help, .Programs, "compact-install-list") { return 107 }
+    help.client = "opencode"
+    if !public_frame(mut win, mut help, .Client, "compact-install") { return 108 }
     s.state.clients[0].found = true
     s.state.clients[1].found = true
     if !public_frame(mut win, mut s, .Providers, "compact-providers") { return 15 }

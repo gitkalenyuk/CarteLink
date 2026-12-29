@@ -8,6 +8,37 @@ priv fn desk_key_frame(mut scene: ui.Scene<DeskMsg>, mut s: Desk, mut shell: ui.
     }
 }
 
+test "desktop first install needs an explicit guide choice and a fresh scan before connecting" {
+    let v = desk_key_scene()
+    let s = desk_key_wizard()
+    let win = ui.Window.headless(.Light)
+    s.state.clients[0].found = false
+    s.state.clients[1].found = false
+    let body = desk_test_body(.Programs)
+    assert desk_key_enter(mut v, mut s, mut win, body.child("detect").child("install"))
+    assert s.all_apps && s.job.cmd == ""
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert !s.all_apps && s.page == .Programs && s.job.cmd == ""
+    assert desk_key_enter(mut v, mut s, mut win, body.child("detect").child("install"))
+    assert desk_key_enter(mut v, mut s, mut win, body.child("programs").child("opencode"))
+    assert s.page == .Client && s.client == "opencode" && s.job.cmd == ""
+    let details = desk_scroller(s)
+    let install = details.child("install")
+    assert v.rect_of(details.child("actions").child("connect")).is_none()
+    assert desk_key_enter(mut v, mut s, mut win, install.child("guide"))
+    assert s.job.cmd == "portal" && s.job.args.len() == 1 && s.job.args[0] == "install-opencode"
+    s.job = DeskJob {}
+    assert desk_key_enter(mut v, mut s, mut win, install.child("reload"))
+    assert s.job.cmd == "state" && s.job.args.is_empty()
+    s.job = DeskJob {}
+    let state = s.state.clone()
+    state.clients[1].found = true
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move state })
+    assert s.page == .Client && s.job.cmd == ""
+    assert desk_key_enter(mut v, mut s, mut win, details.child("actions").child("connect"))
+    assert s.page == .Login && s.client == "opencode" && s.job.cmd == ""
+}
+
 priv fn desk_key_tab(mut scene: ui.Scene<DeskMsg>, mut s: Desk, mut shell: ui.Window, target: ui.Id) -> bool {
     desk_key_frame(mut scene, mut s, mut shell)
     for _i in 0..40 {
