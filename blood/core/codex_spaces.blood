@@ -54,7 +54,7 @@ priv fn codex_upgrade(mut p: Profile) {
         count -= 1
         if p.accounts[count].kind != "codex" && p.accounts[count].managed_auth.is_empty() { continue }
         let old = p.accounts.remove(count) ?? continue
-        if p.cursor == old.id { p.cursor = "" }
+        if p.cursor == old.id { p.cursor = ""; p.cursor_turn = 0 }
         if p.selected == old.id { p.selected = "" }
         if p.discover_account == old.id { p.discover_id = ""; p.discover_account = "" }
         if p.limits_account == old.id { p.limits_id = ""; p.limits_account = "" }

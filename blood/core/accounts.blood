@@ -61,10 +61,12 @@ priv fn app_endpoint_issue(base: str, port: u16, has_key: bool) -> str {
 priv fn app_activate(mut p: Profile, id: str) {
     p.selected = id.clone()
     p.cursor = ""
+    p.cursor_turn = 0
 }
 
 priv fn app_choose_remaining(mut p: Profile, now: u64) {
     p.cursor = ""
+    p.cursor_turn = 0
     p.selected = ""
     if p.policy == "manual" { return }
     for a in p.accounts {
@@ -197,7 +199,7 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
             app_activity_forget(mut p, args[0])
             pool_forget_account(mut p, args[0])
             if p.selected == args[0] { app_choose_remaining(mut p, now) }
-            if p.cursor == args[0] { p.cursor = "" }
+            if p.cursor == args[0] { p.cursor = ""; p.cursor_turn = 0 }
             app_ok("Акаунт видалено з CarteLink.")
         },
         "scope" => account_scope_set(mut p, i, args[1], now),
@@ -251,6 +253,7 @@ priv fn app_preference(mut p: Profile, cmd: str, value: str) -> UiReply {
             if value != "drain" && value != "manual" && value != "round-robin" { return app_bad_args() }
             p.policy = value.clone()
             p.cursor = ""
+            p.cursor_turn = 0
             app_ok("Правила перемикання збережено.")
         },
         "theme" => {

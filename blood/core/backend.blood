@@ -7,6 +7,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
         "add-key" | "edit-key" => app_key_change(mut p, args, cmd == "edit-key"),
         "gitlab" => gitlab_account(mut p, args),
         "billing-fallback" | "billing-resume" => billing_change(mut p, cmd, args, now),
+        "weight" => account_weight(mut p, args),
         "daily-limit" => app_daily_limit(mut p, args, now),
         "activity" => app_activity_change(mut p, args),
         "login" => login_begin(mut p, args, now),
@@ -152,7 +153,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
     let active_before = read.config.active
     let result = app_apply(mut read.config, cmd, args, now, ctx)
     if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" ||
-        cmd == "billing-fallback" || cmd == "billing-resume" ||
+        cmd == "weight" || cmd == "billing-fallback" || cmd == "billing-resume" ||
         cmd == "edit-key" || cmd == "gitlab" || cmd == "model" || cmd == "policy" || cmd == "identity" || cmd == "reauthorize" ||
        cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "rotate-key" || cmd == "stop" || cmd == "scope" ||
        (cmd.starts_with("pool-") && cmd != "pool-copy")) {

@@ -31,9 +31,11 @@ priv fn pool_review(p: Profile, access: AppAccess, draft: ClientResult) -> UiRep
         if i >= p.accounts.len() || p.accounts[i].private_only { return pool_stale() }
         let a = p.accounts[i]
         let active = if a.enabled { "on" } else { "off" }
-        signature = app_confirm_revision(a, "$signature\n$active")
+        let factor = if policy == "round-robin" { a.weight } else { 1u64 }
+        signature = app_confirm_revision(a, "$signature\n$active\n$factor")
         if n < 4 {
-            let item = a.name
+            let label = a.name
+            let item = if factor == 1 { label } else { "$label ×$factor" }
             let suffix = if a.enabled { "" } else { " (вимкнено)" }
             labels = if n == 0 { "$item$suffix" } else { "$labels → $item$suffix" }
         }
@@ -56,15 +58,15 @@ priv fn pool_forecast(p: Profile, slot: u64, now: u64) -> Vec<str> {
     let result = Vec.new<str>()
     if !pool_enabled(p, slot) { return result }
     let pool = p.pools[slot]
-    let trial = Profile {}
+    let trial = Profile { schema: p.schema }
     trial.pools.push(Pool { id: pool.id.clone(), policy: pool.policy.clone(), selected: pool.selected.clone(),
-        cursor: pool.cursor.clone(), members: pool.members.clone(), grant_id: "forecast", grant_key: "forecast" })
+        cursor: pool.cursor.clone(), cursor_turn: pool.cursor_turn, members: pool.members.clone(), grant_id: "forecast", grant_key: "forecast" })
     for id in pool.members {
         let i = account_index(p, id)
         if i >= p.accounts.len() { continue }
         let a = p.accounts[i]
         trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: queue_account(a),
-            cooldown_until: a.cooldown_until, billing: a.billing, usage: a.usage, status: a.status })
+            weight: a.weight, cooldown_until: a.cooldown_until, billing: a.billing, usage: a.usage, status: a.status })
     }
     let none = Vec.new<str>()
     for _ in 0..4 {

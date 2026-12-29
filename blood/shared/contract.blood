@@ -120,6 +120,8 @@ pub struct UiAccount {
     pub private_only: bool = false
     pub pools_only: bool = false
     pub scope_revision: str = ""
+    pub weight: u64 = 1
+    pub weight_revision: str = ""
     pub models: Vec<str> = Vec.new<str>()
     pub discovering: bool = false
     pub discovery_note: str = ""

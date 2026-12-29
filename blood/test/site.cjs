@@ -88,7 +88,34 @@ async function evaluate(bundle, browser, base, mode, width, height){
     await next()
     assert.equal(await active(),name)
   }
+  assert(await page.locator('#weights').isVisible())
+  const weight = n => page.locator('[data-weight="'+n+'"]')
+  await weight(2).click()
+  assert.equal(await weight(2).getAttribute('aria-pressed'),'true')
+  assert.match(await page.locator('#result').textContent(),/2 з 4/)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), 'Weight controls overflow')
+  for (const name of ['Особистий','Робочий','Резервний','Особистий','Особистий']) {
+    assert.equal(await active(),name)
+    await next()
+  }
+  if ([320,390,1440].includes(width)) {
+    await page.locator('.device').screenshot({path:join(output,filename+'-weighted.png')})
+  }
+  await weight(3).click()
+  assert.equal(await page.locator('#counter').textContent(),'Надіслано 0')
+  assert.match(await page.locator('#result').textContent(),/3 з 5/)
+  for (const name of ['Особистий','Особистий','Робочий','Резервний','Особистий']) {
+    assert.equal(await active(),name)
+    await next()
+  }
+  if(width === 390) {
+    for(let i=0;i<10;i++) await next()
+    assert.equal((await page.locator('.send').textContent()).trim(),'Спробувати ще раз')
+    await next()
+    assert.equal(await weight(3).getAttribute('aria-pressed'),'true')
+  }
   await page.locator('[data-mode=manual]').click()
+  assert(await page.locator('#weights').isHidden())
   await page.locator('.meter').nth(2).click()
   for(let i=0;i<4;i++)await next()
   assert.equal(await page.locator('.send').isDisabled(),true)
@@ -107,6 +134,7 @@ async function evaluate(bundle, browser, base, mode, width, height){
   assert.equal(await page.locator('#step-index').textContent(),'01 / 10')
   for (const [id, content] of [
     ['client-queues', /До ліміту.+По колу/],
+    ['account-weights', /Частка запитів.+×2.+×1.+дві з трьох/],
     ['account-access', /Доступ нових акаунтів.+Окремі черги.+Лише окремий ключ/],
     ['provider-balance', /DeepSeek.+Kimi API.+OpenRouter.+бюджет/]
   ]) {

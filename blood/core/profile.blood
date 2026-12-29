@@ -17,6 +17,7 @@ priv struct Identity {
     grant_key: str = ""
     private_only: bool = false
     pools_only: bool = false
+    weight: u64 = 1
     account_id: str = ""
     managed_auth: str = "" // Read-only compatibility with pre-release imports.
     oauth_kind: str = ""
@@ -74,6 +75,7 @@ priv struct Profile {
     policy: str = "drain"
     selected: str = ""
     cursor: str = ""
+    cursor_turn: u64 = 0
     activity_id: str = ""
     recent: Vec<UiAttempt> = Vec.new<UiAttempt>()
     accounts: Vec<Identity> = Vec.new<Identity>()

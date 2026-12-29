@@ -79,6 +79,7 @@ priv fn pool_update(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply needs
     // policy starts at the top of the reviewed list on the next request.
     if updated.policy != policy || updated.members != members {
         updated.cursor = ""
+        updated.cursor_turn = 0
         updated.selected = members[0].clone()
     }
     updated.members = move members
@@ -146,7 +147,7 @@ priv fn pool_forget_account(mut p: Profile, id: str) {
             if member != id { keep.push(member.clone()) }
         }
         pool.members = move keep
-        if pool.cursor == id { pool.cursor = "" }
+        if pool.cursor == id { pool.cursor = ""; pool.cursor_turn = 0 }
         if pool.selected == id {
             pool.selected = if pool.members.is_empty() { "" } else { pool.members[0].clone() }
         }

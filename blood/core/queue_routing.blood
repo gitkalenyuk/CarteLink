@@ -73,16 +73,20 @@ priv fn pool_next(p: Profile, slot: u64, want: str, excluded: Vec<str>, now: u64
         }
     }
     let alias = route_alias(want)
+    let anchor = weight_anchor(p, slot)
+    let pick = WeightSlot { index: none }
     for offset in 0..count {
-        let id = group.members[(start + offset) % count]
+        let pos = (start + offset) % count
+        let id = group.members[pos]
         if excluded.contains(id) { continue }
         let i = account_index(p, id)
         if i >= none { continue }
         let a = p.accounts[i]
         if !queue_account(a) || account_wait(a, now) != 0 || (!alias && want != a.model) { continue }
-        return i
+        if anchor.factor == 0 { return i }
+        pick = weight_earlier(pick, weight_next(anchor, i, pos, a.weight))
     }
-    none
+    pick.index
 }
 
 // A pause caused by a provider or daily limit is temporary. Keep the key
@@ -117,6 +121,9 @@ priv fn reserve_grant(mut p: Profile, i: u64, now: u64, grant: str) -> EngineRou
     let slot = pool_for_grant(p, grant)
     let route = reserve_for(mut p, i, now, true)
     if slot < p.pools.len() && !route.id.is_empty() {
+        let anchor = weight_anchor(p, slot)
+        let pos = weight_position(p.pools[slot], route.id)
+        p.pools[slot].cursor_turn = weight_next(anchor, i, pos, p.accounts[i].weight).turn
         p.pools[slot].selected = route.id.clone()
         p.pools[slot].cursor = route.id.clone()
         route.pool_id = p.pools[slot].id.clone()

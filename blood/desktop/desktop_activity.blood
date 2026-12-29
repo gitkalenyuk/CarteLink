@@ -57,6 +57,9 @@ priv fn desk_forecast_note(state: UiState) -> str {
     if state.policy == "manual" { return "За ліміту запити чекатимуть на ваш вибір." }
     if state.policy == "round-robin" {
         if state.fallback.is_empty() { return "Зараз доступний один акаунт. Для чергування знадобиться ще один." }
+        if desk_weight_varies(state, true) {
+            return "Черга розподіляє спроби за частками акаунтів. Недоступні акаунти пропускаємо."
+        }
         return "Після кожного запиту черга переходить далі. Акаунти, які досягли ліміту, пропускаємо."
     }
     if !state.fallback.is_empty() {

@@ -1,0 +1,100 @@
+namespace cartelink
+
+// Each entry occupies w positions in one cycle. The midpoint of position k is
+// (2*k + 1)/(2*w). Compare integers and break ties in the queue's own order.
+// Only the last account and its turn are saved. Skipped accounts never accrue
+// credit during a pause, even if other members receive thousands of requests.
+@derive(Copy)
+priv struct WeightSlot {
+    index: u64 = 0
+    position: u64 = 0
+    factor: u64 = 0
+    turn: u64 = 0
+    wrapped: bool = false
+}
+
+priv fn weight_cursor_valid(p: Profile, id: str, turn: u64, policy: str) -> bool {
+    if turn == 0 { return true }
+    if policy != "round-robin" || p.schema < 5 || id.is_empty() || turn >= 10 { return false }
+    let i = account_index(p, id)
+    i < p.accounts.len() && turn < p.accounts[i].weight
+}
+
+priv fn weight_position(group: Pool, id: str) -> u64 {
+    for j in 0..group.members.len() {
+        if group.members[j] == id { return j }
+    }
+    group.members.len()
+}
+
+// The sentinel pools.len() denotes the shared queue. A zero factor keeps the
+// ordinary path for equal shares in older profiles and for explicit selection.
+priv fn weight_anchor(p: Profile, slot: u64) -> WeightSlot {
+    if p.schema < 5 { return WeightSlot {} }
+    if slot < p.pools.len() {
+        let group = p.pools[slot]
+        if group.policy != "round-robin" || group.cursor.is_empty() { return WeightSlot {} }
+        let i = account_index(p, group.cursor)
+        if i >= p.accounts.len() { return WeightSlot {} }
+        return WeightSlot { position: weight_position(group, group.cursor),
+            factor: p.accounts[i].weight, turn: group.cursor_turn }
+    }
+    if p.policy != "round-robin" || p.cursor.is_empty() { return WeightSlot {} }
+    let i = account_index(p, p.cursor)
+    if i >= p.accounts.len() { return WeightSlot {} }
+    WeightSlot { position: i, factor: p.accounts[i].weight, turn: p.cursor_turn }
+}
+
+priv fn weight_next(anchor: WeightSlot, i: u64, pos: u64, weight: u64) -> WeightSlot {
+    let candidate = WeightSlot { index: i, position: pos, factor: weight }
+    if anchor.factor == 0 { return candidate }
+    let after = (2 * anchor.turn + 1) * weight
+    for j in 0..weight {
+        let value = (2 * j + 1) * anchor.factor
+        if value > after || (value == after && pos > anchor.position) {
+            candidate.turn = j
+            return candidate
+        }
+    }
+    candidate.wrapped = true
+    candidate
+}
+
+priv fn weight_earlier(best: WeightSlot, candidate: WeightSlot) -> WeightSlot {
+    if best.factor == 0 { return candidate }
+    if best.wrapped != candidate.wrapped { return if candidate.wrapped { best } else { candidate } }
+    let left = (2 * best.turn + 1) * candidate.factor
+    let right = (2 * candidate.turn + 1) * best.factor
+    if left < right || (left == right && best.position <= candidate.position) { best } else { candidate }
+}
+
+priv fn weight_revision(a: Identity, access: str) -> str {
+    let value = a.weight
+    client_hash("weight-v1\n$access\n$value")
+}
+
+priv fn account_weight(mut p: Profile, args: Vec<str>) -> UiReply {
+    if args.len() != 2 && args.len() != 3 { return app_bad_args() }
+    let i = account_index(p, args[0])
+    if i >= p.accounts.len() { return app_bad_id() }
+    let a = p.accounts[i]
+    if a.private_only { return app_error("Акаунт з окремим ключем не бере участі в чергах.") }
+    if args.len() == 3 && args[2] != weight_revision(a, account_scope_revision(p, a, true)) {
+        return app_error("Акаунт, чергу або частку змінено. Перегляньте налаштування ще раз.")
+    }
+    let text = args[1].trim()
+    let message = "Введіть ціле число від 1 до 10."
+    if text.is_empty() || text.len() > 2 { return app_error(message) }
+    let num = text.parse_u64() ?? return app_error(message)
+    if num < 1 || num > 10 || text != "$num" { return app_error(message) }
+    if a.weight == num { return app_ok("Таку частку вже встановлено.") }
+    if p.schema < 5 { p.schema = 5 }
+    p.accounts[i].weight = num
+    // Keep every cursor on the same account. Only a turn of this particular
+    // identity can become out of range after a change of weight.
+    if p.cursor == args[0] { p.cursor_turn = 0 }
+    for j in 0..p.pools.len() {
+        if p.pools[j].cursor == args[0] { p.pools[j].cursor_turn = 0 }
+    }
+    app_ok("Частку збережено. Вона діє лише в режимі «По колу».")
+}

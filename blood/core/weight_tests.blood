@@ -1,0 +1,155 @@
+namespace cartelink
+
+priv fn weight_spin(mut p: Profile, slot: u64, count: u64, now: u64) -> str {
+    let ids = ""
+    for _ in 0..count {
+        let i = if slot < p.pools.len() { pool_next(p, slot, "", Vec.new<str>(), now) }
+                else { next_route(p, "", Vec.new<str>(), now) }
+        if i >= p.accounts.len() { break }
+        let grant = if slot < p.pools.len() { p.pools[slot].grant_id.clone() } else { "" }
+        let choice = reserve_grant(mut p, i, now, grant)
+        assert !choice.id.is_empty()
+        ids.push(choice.id)
+    }
+    ids
+}
+
+test "weight round robin covers every ratio without tracking per-client debt" {
+    for x in 1..11 {
+        for y in 1..11 {
+            for z in [1u64, 5u64, 10u64] {
+                let p = route_fixture("round-robin")
+                p.schema = 5
+                p.accounts[0].weight = x
+                p.accounts[1].weight = y
+                p.accounts[2].weight = z
+                let cycle = weight_spin(mut p, 0, x + y + z, 90)
+                assert p.accounts[0].requests == x && p.accounts[1].requests == y && p.accounts[2].requests == z
+                assert pool_profile_valid(p)
+                assert weight_spin(mut p, 0, x + y + z, 100) == cycle
+                assert p.accounts[0].requests == x * 2 && p.accounts[1].requests == y * 2 && p.accounts[2].requests == z * 2
+            }
+        }
+    }
+}
+
+test "weight forecast follows actual attempts, avoids paused entries and never changes the profile" {
+    let p = route_fixture("round-robin")
+    assert account_weight(mut p, "a|3".split("|")).ok
+    assert account_weight(mut p, "b|2".split("|")).ok
+    let before = std.json.encode(p)
+    let view = UiState {}
+    app_queue_snapshot(p, mut view, 99)
+    assert std.text.join(view.upcoming, "") == "abac"
+    assert view.fallback == "b" && std.json.encode(p) == before
+    assert weight_spin(mut p, 0, 6, 99) == "abacba"
+    p.accounts[0].cooldown_until = 600
+    assert weight_spin(mut p, 0, 12, 100) == "bcbbcbbcbbcb"
+    assert weight_spin(mut p, 0, 6, 601) == "aabacb"
+    assert p.accounts[0].requests == 6
+    p.accounts[0].usage.limit = 7
+    p.accounts[2].enabled = false
+    assert weight_spin(mut p, 0, 6, 602) == "abbbbb"
+    assert p.accounts[0].requests == 7
+    p.accounts[1].usage.limit = 1
+    assert weight_spin(mut p, 0, 1, 603).is_empty()
+}
+
+test "weight grants respect distinct queue positions, model filters, retries and pinned accounts" {
+    let p = queue_routing_fixture()
+    assert account_weight(mut p, "a|2".split("|")).ok
+    assert app_preference(mut p, "policy", "round-robin").ok
+    app_activate(mut p, "a")
+    p.pools[1].policy = "round-robin"
+    assert weight_spin(mut p, 2, 1, 100) == "a"
+    assert weight_spin(mut p, 0, 2, 100) == "ba"
+    assert weight_spin(mut p, 1, 1, 100) == "a"
+    let before = std.json.encode(p)
+    assert std.text.join(pool_forecast(p, 0, 100), "") == "abaa"
+    assert std.text.join(pool_forecast(p, 1, 100), "") == "baab"
+    assert std.json.encode(p) == before
+    assert reserve_grant(mut p, 0, 100, "only-a").id == "a"
+    assert weight_spin(mut p, 1, 4, 100) == "baab"
+    assert weight_spin(mut p, 0, 4, 100) == "abaa"
+    assert weight_spin(mut p, 2, 3, 100) == "bca"
+    assert next_route(p, "beta", Vec.new<str>(), 100) == 1
+    assert next_route(p, "", "a|c".split("|"), 100) == 1
+    assert pool_next(p, 0, "gamma", Vec.new<str>(), 100) == 3
+    assert pool_next(p, 0, "", "a".split("|"), 100) == 1
+    assert account_scope_set(mut p, 0, "pools", 100).ok
+    assert weight_spin(mut p, 2, 4, 100) == "bcbc"
+    assert weight_spin(mut p, 0, 3, 100) == "baa"
+    assert account_scope_set(mut p, 0, "private", 100).ok
+    assert p.accounts[0].weight == 1 && !account_weight(mut p, "a|2".split("|")).ok
+    assert weight_spin(mut p, 0, 3, 100) == "bbb"
+}
+
+test "weight validation stays compatible with older profiles until the first unequal share" {
+    let p = route_fixture("round-robin")
+    for bad in ["missing|1", "a", "a|", "a|0", "b|11", "a|+3", "a|2.5", "a|02", "a|-1", "b|3|stale"] {
+        assert !account_weight(mut p, bad.split("|")).ok
+    }
+    assert account_weight(mut p, "a|1".split("|")).ok && p.schema == 1
+    let stamp = weight_revision(p.accounts[0], account_scope_revision(p, p.accounts[0], true))
+    assert weight_spin(mut p, 0, 3, 34) == "abc"
+    assert account_weight(mut p, "a|10|$stamp".split("|")).ok && p.schema == 5
+    assert !account_weight(mut p, "a|1|$stamp".split("|")).ok
+    assert weight_spin(mut p, 0, 2, 35) == "aa" && p.cursor_turn > 0
+    assert pool_profile_valid(p)
+    let bad = p.clone()
+    bad.schema = 4
+    assert !pool_profile_valid(bad)
+    bad.schema = 5
+    bad.cursor_turn = 10
+    assert !pool_profile_valid(bad)
+    bad.cursor_turn = 0
+    bad.accounts[0].weight = 0
+    assert !pool_profile_valid(bad)
+    assert account_weight(mut p, "a|1".split("|")).ok && p.cursor_turn == 0
+    assert billing_change(mut p, "billing-fallback", "b|on".split("|"), 36).ok
+    assert pool_profile_valid(p) && p.schema == 5
+    assert weight_spin(mut p, 0, 5, 37) == "bcabc"
+}
+
+test "weight and payment decisions cannot be cleared by a stale scope form" {
+    let p = route_fixture("round-robin")
+    let before = account_scope_revision(p, p.accounts[0], true)
+    assert account_weight(mut p, "a|4".split("|")).ok
+    assert !app_account_action(mut p, "scope", "a|private|$before".split("|"), 1).ok
+    let weighted = account_scope_revision(p, p.accounts[0], true)
+    assert billing_change(mut p, "billing-fallback", "a|on".split("|"), 2).ok
+    assert !app_account_action(mut p, "scope", "a|private|$weighted".split("|"), 3).ok
+    assert p.accounts[0].billing.enabled && p.accounts[0].weight == 4 && account_shared(p.accounts[0])
+    let confirmed = account_scope_revision(p, p.accounts[0], true)
+    assert app_account_action(mut p, "scope", "a|private|$confirmed".split("|"), 4).ok
+    assert !p.accounts[0].billing.enabled && p.accounts[0].weight == 1 && p.accounts[0].private_only
+}
+
+test "weight changes leave manual selection and drain policy untouched" {
+    for style in ["manual", "drain"] {
+        let p = route_fixture(style)
+        assert account_weight(mut p, "c|10".split("|")).ok
+        assert weight_spin(mut p, 0, 8, 24) == "aaaaaaaa"
+        assert p.cursor_turn == 0 && p.accounts[2].requests == 0
+        assert app_account_action(mut p, "choose", "b".split("|"), 25).ok
+        assert weight_spin(mut p, 0, 4, 25) == "bbbb"
+    }
+}
+
+test "weight named preview changes with shares while live requests never invalidate it" {
+    provide { std.sys.Host, Platform } {
+        let p = pool_test_profile()
+        assert pool_change(mut p, "pool-new", "Round|round-robin|a|b|c".split("|")).ok
+        let draft = ClientResult { ok: true, revision: "client-rev" }
+        let access = pool_access(p, p.pools[0].id, 100)
+        let before = pool_review(p, access, draft)
+        assert before.ok && account_weight(mut p, "a|3".split("|")).ok
+        let review = pool_review(p, access, draft)
+        assert review.revision != before.revision && review.detail.contains("Альфа ×3")
+        assert weight_spin(mut p, 0, 5, 101) == "aabca"
+        assert pool_review(p, access, draft).revision == review.revision
+        assert pool_profile_valid(p)
+        assert account_scope_set(mut p, 0, "private", 102).ok
+        assert p.pools[0].cursor.is_empty() && p.pools[0].cursor_turn == 0 && pool_profile_valid(p)
+    }
+}

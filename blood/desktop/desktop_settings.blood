@@ -33,15 +33,18 @@ fn desk_policy(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     desk_option(mut v, p, "drain", "До ліміту",
         "Після вичерпання ліміту перейти на наступний акаунт.",
         width, s.state.policy == "drain", .Policy("drain"))
+    let shares = desk_weight_hint(s.state, true)
     desk_option(mut v, p, "round-robin", "По колу",
-        "Кожен запит надсилати через наступний доступний акаунт.",
+        if shares { "Чергувати акаунти за частками з розділу «Використання»." }
+        else if desk_weight_varies(s.state, true) { "Чергувати доступні акаунти з урахуванням їхніх часток." }
+        else { "Кожен запит надсилати через наступний доступний акаунт." },
         width, s.state.policy == "round-robin", .Policy("round-robin"))
     desk_option(mut v, p, "manual", "Вручну",
         "Використовувати лише вибраний акаунт.",
         width, s.state.policy == "manual", .Policy("manual"))
     v.row("more", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_button(mut v, p, "history", "Черга та журнал  →", .Normal, .Go(.Activity))
-        desk_button(mut v, p, "order", "Порядок акаунтів  →", .Link, .Tab(.Accounts))
+        desk_button(mut v, p, "order", if shares { "Порядок і частки  →" } else { "Порядок акаунтів  →" }, .Link, .Tab(.Accounts))
     }
     v.row("access", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_button(mut v, p, "new", "Доступ нових акаунтів  →", .Link, .Go(.DefaultAccess))
@@ -103,6 +106,7 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let rows = desk_find_rows(s)
     desk_find_bar(s, mut v, p, rows, width)
     if rows.indices.is_empty() { return }
+    let marks = s.state.policy == "round-robin" && desk_weight_varies(s.state, true)
     for i in rows.indices {
         let a = s.state.accounts[i]
         let shared = desk_shared_account(a)
@@ -126,17 +130,19 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             desk_icon_tile(mut v, "account", .Key,
                 if a.enabled { p.ink } else { p.muted }, if in_use { p.card } else { p.soft }, 37.0)
             v.col("name", ui.Box { gap: 3.0 }) { mut v =>
-                desk_line(mut v, "label", a.name, p.ink, 16.5, ui.FACE_SEMIBOLD, label_width)
+                desk_weight_name(mut v, p, "label", a, 16.5, label_width, marks && shared)
                 desk_line(mut v, "model", subtitle, p.muted, 13.5, ui.FACE_REGULAR, label_width)
             }
             desk_badge(mut v, "status", note, color, bg)
             desk_icon(mut v, "arrow", .Arrow, p.muted)
         }
         v.on_click(.Account(a.id.clone()))
-        v.describe_label("${a.name}. ${note}. ${subtitle}")
+        let share = if marks && shared { ". Частка запитів ×${a.weight}." } else { "" }
+        v.describe_label("${a.name}. ${note}. ${subtitle}${share}")
     }
-    desk_paragraph(mut v, "hint", "Відкрийте акаунт, щоб змінити порядок або денний ліміт.",
-        p.muted, 13.5, width - 16.0)
+    let hint = if desk_weight_hint(s.state, true) { "Щоб змінити частку й ліміт, відкрийте акаунт → «Використання»." }
+               else { "Відкрийте акаунт, щоб змінити порядок або денний ліміт." }
+    desk_paragraph(mut v, "hint", hint, p.muted, 13.5, width - 16.0)
 }
 
 fn desk_codex_limits(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, width: f32) {
@@ -521,13 +527,14 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 }
 
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
-    let gap = if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .Billing || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
+    let gap = if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .Billing || s.page == .Weight || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
     v.scroll("settings-${s.page}", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
         match s.page {
             .Accounts => desk_accounts(s, mut v, p, width)
             .Account => desk_account(s, mut v, p, width)
             .Usage => desk_usage(s, mut v, p, width)
             .Billing => desk_billing_review(s, mut v, p, width)
+            .Weight => desk_weight_view(s, mut v, p, width)
             .CodexProfiles => desk_codex_profiles(s, mut v, p, width)
             .CodexProfile => desk_codex_profile(s, mut v, p, width)
             .CodexModels => desk_codex_models(s, mut v, p, width)

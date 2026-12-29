@@ -14,9 +14,11 @@ priv fn account_scope_valid(scope: str) -> bool {
 // account for a shared one. Never downgrade after deleting a pool or changing
 // the default back. Old readers must stop before considering credentials.
 priv fn account_scopes_valid(p: Profile) -> bool {
-    if p.schema < 1 || p.schema > 4 || !account_scope_valid(p.new_scope) { return false }
+    if p.schema < 1 || p.schema > 5 || !account_scope_valid(p.new_scope) { return false }
     if p.schema < 3 && p.new_scope != "shared" { return false }
+    if !weight_cursor_valid(p, p.cursor, p.cursor_turn, p.policy) { return false }
     for a in p.accounts {
+        if a.weight < 1 || a.weight > 10 || ((p.schema < 5 || a.private_only) && a.weight != 1) { return false }
         if !billing_rule_valid(a, p.schema) { return false }
         if a.pools_only && (a.private_only || p.schema < 3) { return false }
     }
@@ -29,7 +31,11 @@ priv fn account_scopes_valid(p: Profile) -> bool {
 priv fn account_scope_revision(p: Profile, a: Identity, has_groups: bool) -> str {
     let scope = if a.private_only { "private" } else if a.pools_only { "pools" } else { "shared" }
     let status = if a.enabled { "on" } else { "off" }
-    let details = "access-v1\n$scope\n$status"
+    // Moving to a private key clears both the account's share and payment
+    // consent. A stale access confirmation must never erase a later edit.
+    let share = a.weight
+    let consent = a.billing.version
+    let details = "access-v2\n$scope\n$status\n$share\n$consent"
     if has_groups {
         for pool in p.pools {
             if pool.members.contains(a.id) {
@@ -77,11 +83,12 @@ priv fn account_scope_set(mut p: Profile, i: u64, scope: str, now: u64) -> UiRep
         return app_ok("Акаунт у спільній черзі. Склад окремих черг збережено.")
     }
     if p.selected == id { app_choose_remaining(mut p, now) }
-    if p.cursor == id { p.cursor = "" }
+    if p.cursor == id { p.cursor = ""; p.cursor_turn = 0 }
     if scope == "pools" {
         if p.schema < 3 { p.schema = 3 }
         return app_ok("Доступ лише через вибрані окремі черги або власний ключ акаунта.")
     }
+    p.accounts[i].weight = 1
     billing_forget(mut p.accounts[i])
     pool_forget_account(mut p, id)
     app_ok("Акаунт поза всіма чергами. Доступ лише за його окремим ключем.")

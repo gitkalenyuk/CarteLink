@@ -7,7 +7,7 @@ enum DeskPage {
     Programs, Login, Providers, Authorization, AuthFields, GitLab, GitLabToken, VertexFile, VertexReview, Key, KeyModels, Waiting, Preview, Changes, Ready,
     CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
-    Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, Manual, Guide,
+    Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Weight, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
 }
 
@@ -69,6 +69,7 @@ struct Desk {
     codex: DeskCodex = DeskCodex {}
     usage: DeskUsage = DeskUsage {}
     billing: DeskBillingTarget = DeskBillingTarget {}
+    weight: DeskWeight = DeskWeight {}
     access: DeskAccess = DeskAccess {}
     added: DeskAdded = DeskAdded {}
     renew: bool = false
@@ -149,6 +150,8 @@ enum DeskMsg {
     DailyLimit(str)
     Balance(DeskBalanceTarget)
     BillingAction(DeskBillingTarget, DeskBillingAction)
+    WeightChoice(str, u64)
+    WeightSave(DeskWeight)
     ResetLimit
     ImportPath(str)
     Search(str)
@@ -348,6 +351,7 @@ priv fn desk_has_accounts_for_resume(state: UiState) -> bool {
 }
 
 fn desk_home(mut s: Desk) {
+    s.weight = DeskWeight {}
     s.account_query = ""
     s.billing = DeskBillingTarget {}
     s.access = DeskAccess {}
@@ -399,6 +403,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if !desk_codex_transition(mut s, to) { return }
     if to == .Usage && (s.page != .Account || !desk_usage_reset(mut s)) { return }
     if to == .Billing && !desk_billing_open(mut s) { return }
+    if to == .Weight && !desk_weight_start(mut s) { return }
     if (to == .PoolEdit || to == .PoolApps || to == .PoolRotate || to == .PoolRemove) && !desk_pool_begin(mut s, to) { return }
     if to == .Test {
         let .Some(i) = desk_client_id(s.state, s.client) else { return }
@@ -442,6 +447,7 @@ fn desk_back(mut s: Desk) {
     if s.page == .Accounts { s.account_query = "" }
     if s.page == .PoolEdit { s.pool.query = "" }
     if s.page == .Billing { s.billing = DeskBillingTarget {} }
+    if s.page == .Weight { s.weight = DeskWeight {} }
     if s.page == .AccessReview { s.access = DeskAccess {} }
     if s.page == .Usage { desk_balance_clear(mut s) }
     if s.page == .Programs && s.all_apps { s.all_apps = false; return }

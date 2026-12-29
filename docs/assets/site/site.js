@@ -211,7 +211,15 @@ function installSwitchboard() {
   const names = ['Особистий','Робочий','Резервний']
   const choices = all('[data-mode]')
   const send = get('.send')
-  let mode = 'drain', left, selected, sent
+  const weights = all('[data-weight]')
+  let mode = 'drain', left, selected, sent, factor = 1, order, turn
+  // The same midpoint ordering as the native queue, for three demo accounts.
+  function roundOrder() {
+    return [factor,1,1]
+      .flatMap((weight,i) => Array.from({length:weight},(_,k) => ({i,at:(2*k+1)/weight})))
+      .sort((a,b) => a.at-b.at || a.i-b.i)
+      .map(slot => slot.i)
+  }
   const meters = names.map((name, i) => {
     const meter = document.createElement('button')
     meter.type = 'button'
@@ -243,7 +251,11 @@ function installSwitchboard() {
     send.querySelector('span').textContent = left.some(Boolean) ? 'Надіслати запит' : 'Спробувати ще раз'
   }
   function reset() {
-    left = [2,5,4]
+    get('#weights').hidden = mode !== 'round'
+    weights.forEach(button => button.setAttribute('aria-pressed',String(Number(button.dataset.weight) === factor)))
+    order = roundOrder()
+    turn = 0
+    left = mode === 'round' ? [5,5,5] : [2,5,4]
     sent = 0
     selected = 0
     choices.forEach(button => {
@@ -251,7 +263,9 @@ function installSwitchboard() {
       button.setAttribute('aria-pressed', String(current))
       if (current) get('#mode-name').textContent = button.querySelector('strong').textContent
     })
-    paint(mode === 'manual' ? 'Натисніть на акаунт, щоб закріпити його.' : 'Першим відповість особистий акаунт.')
+    const start = factor === 1 ? 'Усі три акаунти отримують запити по черзі.' :
+      `Поки доступні всі три, «Особистий» отримає ${factor} з ${factor+2} запитів.`
+    paint(mode === 'round' ? start : mode === 'manual' ? 'Натисніть на акаунт, щоб закріпити його.' : 'Першим відповість особистий акаунт.')
   }
   send.addEventListener('click', () => {
     if (!left.some(Boolean)) return reset()
@@ -259,7 +273,12 @@ function installSwitchboard() {
     const used = selected
     left[used]--
     sent++
-    if (mode === 'round' || (mode === 'drain' && !left[used])) {
+    if (mode === 'round') {
+      for (let i=0; i<order.length; i++) {
+        turn = (turn+1)%order.length
+        if (left[order[turn]]) { selected = order[turn]; break }
+      }
+    } else if (mode === 'drain' && !left[used]) {
       for (let i=1; i<=left.length; i++) {
         const candidate = (used+i)%left.length
         if (left[candidate]) { selected = candidate; break }
@@ -272,12 +291,22 @@ function installSwitchboard() {
     const message = !left.some(Boolean) ? 'Запити закінчилися на всіх трьох акаунтах.' :
       !left[used] && mode === 'manual' ? 'Ліміт вичерпано. Виберіть інший акаунт вручну.' :
       !left[used] ? `«${names[used]}» досяг ліміту. Далі працює «${names[selected]}».` :
+      mode === 'round' && selected === used ? `Відповів «${names[used]}». Наступний запит також піде сюди.` :
       mode === 'round' ? `Відповів «${names[used]}». Наступний — «${names[selected]}».` :
       `Запит №${sent} обробив акаунт «${names[used]}».`
     paint(message)
   })
   get('.reset').addEventListener('click',reset)
-  choices.forEach(button => button.addEventListener('click',() => {mode = button.dataset.mode;reset()}))
+  choices.forEach(button => button.addEventListener('click',() => {
+    mode = button.dataset.mode
+    factor = 1
+    reset()
+  }))
+  weights.forEach(button => button.addEventListener('click',() => {
+    if (mode !== 'round' || factor === Number(button.dataset.weight)) return
+    factor = Number(button.dataset.weight)
+    reset()
+  }))
   reset()
 }
 

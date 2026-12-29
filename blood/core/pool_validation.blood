@@ -47,6 +47,7 @@ priv fn pool_profile_valid(p: Profile) -> bool {
         }
     }
     for pool in p.pools {
+        if !weight_cursor_valid(p, pool.cursor, pool.cursor_turn, pool.policy) { return false }
         let lower = std.text.lower(pool.name)
         if !pool_id_valid(pool.id, "pool-", 32) || !pool_id_valid(pool.grant_id, "pool-grant-", 32) ||
            !pool_id_valid(pool.grant_key, "cl-api-", 64) || !pool_id_valid(pool.revision, "", 32) ||

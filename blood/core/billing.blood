@@ -57,7 +57,7 @@ priv fn billing_change(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> Ui
     }
     if a.billing.version >= 9_007_199_254_740_991 { return app_error("Не вдалося оновити налаштування.") }
     let serial = a.billing.version + 1
-    p.schema = 4
+    if p.schema < 4 { p.schema = 4 }
     p.accounts[i].billing = BillingRule { enabled: enable, version: serial }
     if resume {
         return app_ok("Локальну паузу знято. Ліміти сервісу й денна межа спроб залишилися чинними.")

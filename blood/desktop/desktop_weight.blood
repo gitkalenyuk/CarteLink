@@ -1,0 +1,185 @@
+namespace cartelink
+
+// A choice remains local until the user confirms the displayed value. Neither
+// a rotating queue nor a background refresh can substitute another revision.
+@derive(Eq)
+struct DeskWeight {
+    id: str = ""
+    alias: str = ""
+    revision: str = ""
+    original: u64 = 1
+    choice: u64 = 1
+}
+
+priv fn desk_weight_allowed(a: UiAccount) -> bool {
+    desk_pool_member(a) && !a.weight_revision.is_empty() && a.weight >= 1 && a.weight <= 10
+}
+
+priv fn desk_weight_start(mut s: Desk) -> bool {
+    if s.page != .Usage || s.sync_failed || s.usage.owner != s.account { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    let a = s.state.accounts[i]
+    if !desk_weight_allowed(a) { return false }
+    s.weight = DeskWeight {
+        id: a.id.clone(), alias: a.name.clone(), revision: a.weight_revision.clone(),
+        original: a.weight, choice: a.weight
+    }
+    true
+}
+
+priv fn desk_weight_current(s: Desk) -> bool {
+    if s.sync_failed || s.weight.id != s.account || s.usage.owner != s.account { return false }
+    let .Some(i) = desk_account_id(s.state, s.weight.id) else { return false }
+    let a = s.state.accounts[i]
+    desk_weight_allowed(a) && a.weight_revision == s.weight.revision &&
+        a.name == s.weight.alias && a.weight == s.weight.original
+}
+
+priv fn desk_weight_choose(mut s: Desk, revision: str, choice: u64) {
+    if s.page != .Weight || choice < 1 || choice > 10 || s.weight.revision != revision ||
+       !desk_weight_current(s) { return }
+    s.weight.choice = choice
+}
+
+priv fn desk_weight_apply(mut s: Desk, review: DeskWeight) {
+    if s.page != .Weight || review != s.weight || review.choice == review.original ||
+       review.choice < 1 || review.choice > 10 || !desk_weight_current(s) { return }
+    desk_queue(mut s, "weight")
+    s.job.args.push(review.id.clone())
+    s.job.args.push("${review.choice}")
+    s.job.args.push(review.revision.clone())
+}
+
+// The account list describes the shared route. The editor compares all
+// eligible candidates, while a saved pool compares only its own members.
+priv fn desk_weight_varies(state: UiState, shared: bool) -> bool {
+    let first = 0u64
+    for a in state.accounts {
+        if !desk_pool_member(a) || (shared && !desk_shared_account(a)) { continue }
+        if first != 0 && first != a.weight { return true }
+        first = a.weight
+    }
+    false
+}
+
+priv fn desk_weight_pool(state: UiState, pool: UiPool) -> bool {
+    if pool.policy != "round-robin" { return false }
+    let first = 0u64
+    for id in pool.members {
+        let .Some(i) = desk_account_id(state, id) else { continue }
+        let a = state.accounts[i]
+        if !desk_pool_member(a) { continue }
+        if first != 0 && first != a.weight { return true }
+        first = a.weight
+    }
+    false
+}
+
+priv fn desk_weight_hint(state: UiState, shared: bool) -> bool {
+    if shared && state.policy != "round-robin" { return false }
+    for a in state.accounts {
+        if (!shared || desk_shared_account(a)) && desk_weight_allowed(a) { return true }
+    }
+    false
+}
+
+priv fn desk_weight_name(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, a: UiAccount, size: f32, width: f32, marks: bool) {
+    if !marks {
+        desk_line(mut v, key, a.name, p.ink, size, ui.FACE_SEMIBOLD, width)
+        return
+    }
+    v.row(key, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        desk_label(mut v, "factor", "×${a.weight}", p.link, 14.0, ui.FACE_SEMIBOLD)
+        desk_line(mut v, "caption", a.name, p.ink, size, ui.FACE_SEMIBOLD, width - 36.0)
+    }
+}
+
+priv fn desk_weight_link(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount) {
+    if !desk_weight_allowed(a) || s.sync_failed || s.usage.owner != a.id { return }
+    let style = desk_card(mut v, p, true, false)
+    let label = "Частка запитів · «По колу»"
+    v.row("weight-settings", ui.Box {
+        h: .Fixed(if v.height() < 588.0 { 40.0 } else { 46.0 }), pad: ui.Insets.xy(14.0, 0.0),
+        align: .Center, gap: 8.0, style
+    }) { mut v =>
+        desk_label(mut v, "name", label, p.ink, 15.0, ui.FACE_SEMIBOLD)
+        v.space()
+        desk_label(mut v, "value", "×${a.weight}", if a.weight == 1 { p.muted } else { p.link }, 15.0, ui.FACE_SEMIBOLD)
+        desk_icon(mut v, "open", .Arrow, p.muted)
+    }
+    v.on_click(.Go(.Weight))
+    v.describe_label("$label. ×${a.weight}. Налаштувати для ${a.name}.")
+}
+
+priv fn desk_weight_choices(mut v: ui.View<DeskMsg>, p: DeskPaint, d: DeskWeight) {
+    v.row("factors", ui.Box.row(4.0)) { mut v =>
+        for n in 1..11 {
+            let selected = d.choice == n
+            let style = v.style(ui.Style {
+                bg: .Some(if selected { p.tint } else { p.card }), hover_bg: .Some(p.tint),
+                border: .Some(if selected { p.action } else { p.rule }), hover_border: .Some(p.action),
+                border_w: if selected { 2.0 } else { 1.0 }, radius: 10.0
+            })
+            v.row("value-$n", ui.Box { w: .Fill, h: .Fixed(42.0), align: .Center, justify: .Center, style }) { mut v =>
+                desk_label(mut v, "choice", "×$n", if selected { p.link } else { p.ink }, 15.0, ui.FACE_SEMIBOLD)
+            }
+            v.on_click(.WeightChoice(d.revision.clone(), n))
+            v.describe_label("Частка запитів ×$n")
+            v.describe_radio(selected)
+        }
+    }
+}
+
+priv fn desk_weight_example(mut v: ui.View<DeskMsg>, p: DeskPaint, value: u64, width: f32) {
+    let style = desk_card(mut v, p, false, false)
+    let total = value + 1
+    v.col("example", ui.Box { style, gap: 8.0, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
+        desk_label(mut v, "title", "Приклад для двох доступних акаунтів", p.muted, 14.0, ui.FACE_REGULAR)
+        v.row("parts", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "this", "Цей акаунт · $value із $total спроб", p.link, 15.0, ui.FACE_SEMIBOLD)
+            desk_label(mut v, "other", "Другий · ×1", p.muted, 14.0, ui.FACE_SEMIBOLD)
+        }
+        let active = v.style(ui.Style { bg: .Some(p.action), radius: 4.0 })
+        let other = v.style(ui.Style { bg: .Some(p.rule), radius: 4.0 })
+        v.row("bar", ui.Box.row(4.0)) { mut v =>
+            let span = (width - 40.0) * (value.to_f32() / total.to_f32())
+            v.rect("left", ui.Box { w: .Fixed(span), h: .Fixed(8.0), style: active })
+            v.rect("right", ui.Box { w: .Fill, h: .Fixed(8.0), style: other })
+        }
+    }
+}
+
+priv fn desk_weight_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_weight_current(s) {
+        desk_title(mut v, p, "Дані змінилися", 27.0)
+        desk_paragraph(mut v, "stale", "Поверніться до використання й перевірте акаунт знову.", p.muted, 15.0, width - 18.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    let d = s.weight
+    v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Частка запитів", 29.0)
+        desk_badge(mut v, "current", "Зараз ×${d.original}", p.muted, p.soft)
+    }
+    desk_line(mut v, "name", d.alias, p.ink, 17.0, ui.FACE_SEMIBOLD, width - 18.0)
+    desk_paragraph(mut v, "rule", "Що більша частка, то більше спроб отримує цей акаунт. Вибір діє в усіх його чергах лише в режимі «По колу».",
+        p.muted, 14.5, width - 16.0)
+    desk_weight_choices(mut v, p, d)
+    desk_weight_example(mut v, p, d.choice, width)
+    v.row("actions", ui.Box.row(8.0)) { mut v =>
+        if d.choice != d.original {
+            desk_button(mut v, p, "save", "Зберегти частку", .Primary, .WeightSave(d.clone()))
+        } else {
+            let style = v.style(ui.Style { bg: .Some(p.soft), radius: 11.0 })
+            v.row("unchanged", ui.Box {
+                w: .Hug, h: .Fixed(42.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style
+            }) { mut v =>
+                desk_label(mut v, "caption", "Зберегти частку", p.muted, 15.0, ui.FACE_SEMIBOLD)
+            }
+            v.describe_label("Щоб зберегти, спочатку виберіть іншу частку.")
+        }
+        desk_button(mut v, p, "cancel", if d.choice != d.original { "Скасувати" } else { "Назад" }, .Normal, .Back)
+    }
+    desk_paragraph(mut v, "details", "Черга пропускає недоступні акаунти. Вартість кожної спроби залежить від тарифу й моделі.",
+        p.muted, 14.0, width - 18.0)
+}

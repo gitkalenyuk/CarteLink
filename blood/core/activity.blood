@@ -5,11 +5,12 @@ namespace cartelink
 priv fn app_queue_snapshot(p: Profile, mut view: UiState, now: u64) {
     view.recording = !p.activity_id.is_empty()
     if view.recording { view.recent = p.recent.clone() }
-    let trial = Profile { policy: p.policy.clone(), cursor: p.cursor.clone(), selected: p.selected.clone() }
+    let trial = Profile { schema: p.schema, policy: p.policy.clone(), cursor: p.cursor.clone(),
+        cursor_turn: p.cursor_turn, selected: p.selected.clone() }
     for a in p.accounts {
         trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: a.enabled,
             private_only: a.private_only, pools_only: a.pools_only, cooldown_until: a.cooldown_until,
-            usage: a.usage, billing: a.billing, status: a.status })
+            weight: a.weight, usage: a.usage, billing: a.billing, status: a.status })
     }
     let none = Vec.new<str>()
     for n in 0..4 {

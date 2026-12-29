@@ -10,6 +10,7 @@ priv struct Pool {
     policy: str = "drain"
     selected: str = ""
     cursor: str = ""
+    cursor_turn: u64 = 0
     paused: bool = false
     members: Vec<str> = Vec.new<str>()
     grant_id: str = ""

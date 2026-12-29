@@ -573,6 +573,25 @@ try {
     assert.deepEqual(await readFile(profile),off)
     console.log('PASS profile schema 3 → 4 • previous executable leaves the payment preference untouched')
   }
+  const olderWeights=!Object.hasOwn(previousView.accounts[0],'weight')
+  const unequal=(await run(['weight',rejoin,'7'])).snapshot
+  assert.equal(unequal.accounts.find(a=>a.id===rejoin).weight,7)
+  if (olderWeights) {
+    const weighted=await readFile(profile)
+    await run(['state'],{program:previous,ok:false})
+    await run(['theme','light'],{program:previous,ok:false})
+    assert.deepEqual(await readFile(profile),weighted,'older build reset relative shares')
+  }
+  await run(['billing-fallback',rejoin,'on'])
+  await run(['default-scope','shared'])
+  assert.equal((await run(['state'])).snapshot.accounts.find(a=>a.id===rejoin).weight,7)
+  await run(['weight',rejoin,'1'])
+  if (olderWeights) {
+    const unweighted=await readFile(profile)
+    await run(['state'],{program:previous,ok:false})
+    assert.deepEqual(await readFile(profile),unweighted)
+    console.log('PASS profile schema 4 → 5 • previous executable leaves queue shares untouched')
+  }
   await writeFile(profile,'intentionally corrupt')
   await run(['state'],{ok:false})
   assert.equal(await readFile(profile,'utf8'),'intentionally corrupt')

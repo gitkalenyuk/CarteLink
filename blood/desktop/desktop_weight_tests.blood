@@ -1,0 +1,185 @@
+namespace cartelink
+
+priv fn desk_weight_fixture() -> Desk {
+    let s = Desk { page: .Accounts, state: desk_test_connected() }
+    s.state.policy = "round-robin"
+    s.state.accounts[0].weight_revision = "first"
+    s.state.accounts[1].weight_revision = "second"
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Go(.Usage))
+    move s
+}
+
+test "desktop weight actions require explicit confirmation on the reviewed account" {
+    let s = desk_weight_fixture()
+    desk_update(mut s, .Go(.Weight))
+    assert s.page == .Weight && desk_weight_current(s)
+    desk_update(mut s, .WeightChoice("second", 2))
+    assert s.weight.choice == 2 && s.job.cmd.is_empty()
+    let target = s.weight.clone()
+    desk_update(mut s, .WeightSave(move target))
+    assert s.job.cmd == "weight" && s.job.args[0] == "two" && s.job.args[1] == "2" && s.job.args[2] == "second"
+}
+
+test "desktop weight compact keyboard previews factors and saves exactly once without changing the daily draft" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let s = desk_weight_fixture()
+    desk_update(mut s, .DailyLimit("350"))
+    let link = desk_scroller(s).child("weight-settings")
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    assert s.page == .Weight && s.job.cmd.is_empty()
+    let page = desk_scroller(s)
+    let save = page.child("actions").child("save")
+    assert v.rect_of(save) is .None
+    assert desk_key_enter(mut v, mut s, mut win, page.child("factors").child("value-10"))
+    assert s.weight.choice == 10 && s.job.cmd.is_empty()
+    let .Some(box) = v.rect_of(save) else { assert false; return }
+    assert box.x >= 0.0 && box.x + box.w <= 738.0 && box.y + box.h <= 433.0
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.page == .Usage && s.job.cmd.is_empty() && s.weight.id.is_empty()
+    assert s.usage.value == "350" && s.state.accounts[1].weight == 1
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    assert desk_key_enter(mut v, mut s, mut win, page.child("factors").child("value-3"))
+    assert s.weight.choice == 3 && s.state.accounts[1].weight == 1
+    assert desk_key_enter(mut v, mut s, mut win, save)
+    assert s.job.cmd == "weight" && s.job.args.len() == 3
+    assert s.job.args[0] == "two" && s.job.args[1] == "3" && s.job.args[2] == "second"
+    let changed = s.state.clone()
+    changed.accounts[1].weight = 3
+    changed.accounts[1].weight_revision = "after-save"
+    assert desk_accept(mut s, "weight", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .Usage && s.weight.id.is_empty() && s.job.cmd.is_empty()
+    assert s.usage.value == "350" && s.state.accounts[1].weight == 3 && desk_active_id(s.state) == "one"
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    assert s.weight.choice == 3 && s.weight.revision == "after-save"
+    assert desk_key_enter(mut v, mut s, mut win, page.child("factors").child("value-1"))
+    assert desk_key_enter(mut v, mut s, mut win, page.child("actions").child("cancel"))
+    assert s.page == .Usage && s.job.cmd.is_empty() && s.state.accounts[1].weight == 3
+}
+
+test "desktop weight refresh preserves unsaved choices but rejects stale revisions and replayed actions" {
+    let s = desk_weight_fixture()
+    desk_update(mut s, .Go(.Weight))
+    desk_update(mut s, .WeightChoice("second", 4))
+    let old = s.weight.clone()
+    let fresh = s.state.clone()
+    fresh.accounts[1].requests = 123
+    fresh.accounts[1].cooldown = 42
+    fresh.accounts[0].active = false
+    fresh.accounts[1].active = true
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: fresh.clone() })
+    assert s.page == .Weight && s.weight.choice == 4 && s.weight.revision == "second"
+    desk_update(mut s, .WeightChoice("second", 7))
+    desk_update(mut s, .WeightSave(old.clone()))
+    assert s.job.cmd.is_empty() && s.weight.choice == 7
+    fresh.accounts[1].weight_revision = "membership-changed"
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move fresh })
+    assert s.page == .Usage && s.problem && s.weight.id.is_empty()
+    desk_update(mut s, .WeightSave(old.clone()))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Go(.Weight))
+    assert s.weight.revision == "membership-changed" && s.weight.choice == 1
+    desk_update(mut s, .WeightChoice("second", 5))
+    desk_update(mut s, .WeightSave(move old))
+    assert s.job.cmd.is_empty() && s.weight.choice == 1
+}
+
+test "desktop weight never applies to private missing or wrong owners and needs a revision" {
+    for reason in ["private", "missing", "no-revision", "sync", "wrong", "usage", "codex"] {
+        let s = desk_weight_fixture()
+        if reason == "private" { s.state.accounts[1].private_only = true }
+        if reason == "missing" { s.state.accounts.clear() }
+        if reason == "no-revision" { s.state.accounts[1].weight_revision = "" }
+        if reason == "sync" { s.sync_failed = true }
+        if reason == "wrong" { s.account = "one" }
+        if reason == "usage" { s.usage.owner = "one" }
+        if reason == "codex" { s.state.accounts[1].kind = "codex" }
+        desk_update(mut s, .Go(.Weight))
+        desk_update(mut s, .Run("weight"))
+        assert s.page == .Usage && s.weight.id.is_empty() && s.job.cmd.is_empty()
+    }
+    let s = desk_weight_fixture()
+    s.state.accounts[1].pools_only = true
+    s.state.accounts[1].enabled = false
+    s.state.policy = "manual"
+    desk_update(mut s, .Go(.Weight))
+    assert s.page == .Weight && desk_weight_current(s)
+    for n in [0u64, 11u64, 100u64] {
+        desk_update(mut s, .WeightChoice("second", n))
+        assert s.weight.choice == 1
+    }
+    desk_update(mut s, .WeightSave(s.weight.clone()))
+    desk_update(mut s, .Run("weight"))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .WeightChoice("second", 10))
+    let target = s.weight.clone()
+    s.state.accounts[1].private_only = true
+    s.state.accounts[1].pools_only = false
+    assert !desk_weight_current(s)
+    desk_update(mut s, .WeightSave(move target))
+    assert s.job.cmd.is_empty()
+}
+
+test "desktop weight distinguishes a named queue from shared traffic and keeps equal factors quiet" {
+    let s = desk_weight_fixture()
+    s.state.accounts.push(UiAccount {
+        id: "local", kind: "api", name: "Окремий", weight: 3, weight_revision: "third", pools_only: true
+    })
+    let group = UiPool { id: "pool-one", policy: "round-robin", members: "two|local".split("|") }
+    assert !desk_weight_varies(s.state, true) && desk_weight_varies(s.state, false)
+    assert desk_weight_pool(s.state, group)
+    s.state.accounts[0].weight = 3
+    s.state.accounts[1].weight = 3
+    assert !desk_weight_pool(s.state, group) && !desk_weight_varies(s.state, false)
+    s.state.accounts[1].weight = 2
+    assert desk_weight_pool(s.state, group) && desk_weight_varies(s.state, true)
+    group.policy = "drain"
+    s.state.policy = "drain"
+    assert !desk_weight_pool(s.state, group) && !desk_weight_hint(s.state, true)
+    s.state.policy = "round-robin"
+    assert desk_weight_hint(s.state, true)
+}
+
+test "desktop weight compact policy route displays factors and warns before switching to private" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let s = desk_weight_fixture()
+    s.state.dark = true
+    s.state.accounts[1].weight = 2
+    desk_update(mut s, .Tab(.Policy))
+    let policy = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, policy.child("more").child("order"))
+    assert s.page == .Accounts
+    let list = desk_scroller(s)
+    let label = list.child("two").child("name").child("label")
+    assert v.rect_of(label.child("factor")) is .Some(_)
+    assert desk_key_enter(mut v, mut s, mut win, list.child("two"))
+    desk_update(mut s, .Go(.Access))
+    desk_update(mut s, .Scope("private"))
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.page == .AccessReview && s.job.cmd.is_empty()
+    let page = desk_test_body(.AccessReview)
+    assert v.rect_of(page.child("weight")) is .Some(_)
+    assert desk_key_enter(mut v, mut s, mut win, page.child("actions").child("cancel"))
+    assert s.job.cmd.is_empty() && s.state.accounts[1].weight == 2
+}
+
+test "desktop weight server conflict never changes the reviewed draft to a new revision" {
+    let s = desk_weight_fixture()
+    desk_update(mut s, .Go(.Weight))
+    desk_update(mut s, .WeightChoice("second", 2))
+    let reviewed = s.weight.clone()
+    desk_update(mut s, .WeightSave(reviewed.clone()))
+    assert s.job.cmd == "weight"
+    let next = s.state.clone()
+    next.accounts[1].weight_revision = "updated"
+    assert desk_accept(mut s, "weight", UiReply { ok: false, message: "Черга змінилася.", snapshot: move next })
+    assert s.page == .Weight && s.problem && !desk_weight_current(s) && s.weight.revision == "second"
+    desk_update(mut s, .WeightSave(move reviewed))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Go(.Weight))
+    assert s.weight.revision == "updated" && s.weight.choice == 1 && s.job.cmd.is_empty()
+}
