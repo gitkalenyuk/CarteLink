@@ -1,0 +1,178 @@
+namespace cartelink
+
+pub struct GatewayModels {
+    pub models: Vec<str> = Vec.new<str>()
+    pub error: str = ""
+}
+
+struct GateModelPage {
+    ok: bool = false
+    cursor: str = ""
+}
+
+priv fn gate_model_error(status: u64) -> str {
+    match status {
+        401 | 403 => "Сервіс відмовив у доступі до списку. Перевірте ключ або увійдіть знову."
+        404 | 405 => "Сервіс не підтримує пошук моделей за цією адресою. Введіть модель вручну."
+        429 => "Сервіс тимчасово обмежив запити. Спробуйте пізніше."
+        0 => "Не вдалося з’єднатися із сервісом. Перевірте адресу й підключення."
+        _ => "Не вдалося отримати список моделей. Перевірте адресу або введіть модель вручну."
+    }
+}
+
+priv fn gate_contains_secret(candidate: str, secret: str) -> bool {
+    !secret.is_empty() && (candidate == secret || (secret.len() >= 4 && candidate.contains(secret)))
+}
+
+priv fn gate_sensitive_value(text: str, account: Identity) -> bool {
+    gate_contains_secret(text, account.token) || gate_contains_secret(text, account.account_id) ||
+    gate_contains_secret(text, account.grant_key) || gate_contains_secret(text, account.grant_id) ||
+    gate_contains_secret(text, account.oauth_secret) || gate_contains_secret(text, account.oauth_refresh)
+}
+
+priv fn gate_model_characters(bytes: [u8]) -> bool {
+    let run = 0u64
+    for b in bytes {
+        if std.text.is_ascii_alnum(b) {
+            run += 1
+            if run >= 48 { return false }
+        } else {
+            if b != '-' && b != '.' && b != '_' && b != '/' && b != ':' && b != '+' { return false }
+            run = 0
+        }
+    }
+    true
+}
+
+// Catalogs are untrusted even when the provider accepted the request. Never
+// display an error body, arbitrary display name, reflected key or token.
+priv fn gate_model_safe(model: str, account: Identity) -> bool {
+    if !app_model_valid(model) || !gate_model_characters(model) || model.contains("//") ||
+       model.starts_with("/") || model.ends_with("/") { return false }
+    if gate_sensitive_value(model, account) { return false }
+    let lower = model.ascii_lower_str()
+    if lower.contains("cl-api-") || (model.len() >= 35 &&
+       (lower.starts_with("cl-") || lower.contains("/cl-") || lower.contains(":cl-"))) { return false }
+    for prefix in [
+        "sk-", "sk_", "rk-", "ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "glpat-", "glrt-",
+        "aiza", "ya29.", "gocspx-", "eyj", "xoxb-", "xoxp-", "xapp-", "bearer", "api_key", "api-key",
+        "hf_", "gsk_", "nvapi-", "xai-", "pplx-"
+    ] {
+        if lower.starts_with(prefix) { return false }
+        if lower.contains("/$prefix") || lower.contains(":$prefix") { return false }
+    }
+    true
+}
+
+priv fn gate_generative(item: std.json.DocNode) -> bool {
+    let .Some(methods) = item.get("supportedGenerationMethods") else { return true }
+    let names = methods.elems()
+    while names.next(methods) is .Some(entry) {
+        let method = entry.as_str() ?? ""
+        if method == "generateContent" || method == "streamGenerateContent" { return true }
+    }
+    false
+}
+
+priv fn gate_collect_models(mut out: Vec<str>, list: std.json.DocNode, account: Identity) -> bool {
+    if !list.is_array() { return false }
+    let entries = list.elems()
+    let scanned = 0u64
+    while entries.next(list) is .Some(item) {
+        if out.len() >= 512 || scanned >= 10_000 { break }
+        scanned += 1
+        let name = item.as_str() ?? gate_text(item, "id")
+        if account.kind == "gemini" {
+            if !gate_generative(item) { continue }
+            if item.get("name") is .Some(field) { name = field.as_str() ?? "" }
+            if name.starts_with("models/") { name = name.strip_prefix("models/") ?? "" }
+        } else if name.is_empty() && account.kind == "compat" {
+            name = gate_text(item, "name")
+        }
+        if gate_model_safe(name, account) && !out.contains(name) { out.push(move name) }
+    }
+    true
+}
+
+priv fn gate_model_page(mut out: Vec<str>, body: str, account: Identity) -> GateModelPage {
+    let doc = gate_document(body) ?? return GateModelPage {}
+    let root = doc.root()
+    if root.get("error") is .Some(error) && !error.is_null() { return GateModelPage {} }
+    let ok = false
+    if root.get("data") is .Some(list) {
+        ok = gate_collect_models(mut out, list, account)
+    } else if root.get("models") is .Some(list) {
+        ok = gate_collect_models(mut out, list, account)
+    } else if root.is_array() {
+        ok = gate_collect_models(mut out, root, account)
+    }
+    let cursor = ""
+    if account.kind == "gemini" {
+        cursor = gate_text(root, "nextPageToken")
+    } else if gate_bool(root, "has_more") {
+        cursor = gate_text(root, "last_id")
+    }
+    if cursor.len() > 2048 || !gate_ascii(cursor, false) || gate_sensitive_value(cursor, account) { cursor = "" }
+    GateModelPage { ok, cursor }
+}
+
+priv fn gate_model_url(base: str, kind: str, cursor: str) -> str {
+    let url = base.strip_suffix("/") ?? base.clone()
+    url.push("/models")
+    let next = ""
+    if !cursor.is_empty() { std.url.encode_component(mut next, cursor) }
+    if kind == "gemini" {
+        url.push("?pageSize=512")
+        if !next.is_empty() { url.push("&pageToken=$next") }
+    } else if kind == "anthropic" {
+        url.push("?limit=512")
+        if !next.is_empty() { url.push("&after_id=$next") }
+    } else if !next.is_empty() {
+        url.push("?after=$next")
+    }
+    url
+}
+
+// Explicit refresh only. No chat request, account rotation or settings write.
+// Follow only encoded cursors on the configured service, never provider URLs.
+pub fn gateway_models(account: Identity) -> GatewayModels needs { GatewayWin } {
+    let kind = account.kind.clone()
+    if kind == "codex" { return GatewayModels { models: app_models("codex") } }
+    if kind != "api" && kind != "compat" && kind != "anthropic" && kind != "gemini" {
+        return GatewayModels { error: "Введіть модель для цього сервісу вручну." }
+    }
+    if account.base.contains("?") || account.base.contains("#") || gate_endpoint(account.base).port == 0 ||
+       gate_contains_secret(account.base, account.grant_key) || gate_contains_secret(account.base, account.token) ||
+       gate_contains_secret(account.base, account.oauth_refresh) || gate_contains_secret(account.base, account.oauth_secret) {
+        return GatewayModels { error: "Перевірте адресу сервісу. Для зовнішнього сервісу потрібен HTTPS." }
+    }
+    let route = EngineRoute {
+        kind: kind.clone(), base: account.base.clone(), token: account.token.clone(),
+        oauth_project: if account.oauth_kind == "gemini-native" { account.oauth_project.clone() } else { "" }
+    }
+    let headers = gate_upstream_headers(GateRequest {}, GateTarget {}, route)
+    if headers.is_empty() { return GatewayModels { error: "Перевірте дані для входу в сервіс." } }
+    let models = Vec.new<str>()
+    let cursor = ""
+    let started = std.perf.now_ns()
+    for _page in 0..3 {
+        let url = gate_model_url(account.base, kind, cursor)
+        let reply = http_json("GET", url, headers, "")
+        if reply.error == "response_too_large" {
+            return GatewayModels { error: "Список від сервісу завеликий. Введіть модель вручну." }
+        }
+        if reply.error == "invalid_utf8" { return GatewayModels { error: gate_model_error(502) } }
+        if reply.status != 200 {
+            return GatewayModels { error: gate_model_error(reply.status) }
+        }
+        let page = gate_model_page(mut models, reply.body, account)
+        if !page.ok { return GatewayModels { error: gate_model_error(502) } }
+        if page.cursor.is_empty() || page.cursor == cursor || models.len() >= 512 ||
+           std.perf.now_ns() - started > 8_000_000_000 { break }
+        cursor = page.cursor.clone()
+    }
+    if models.len() == 0 {
+        return GatewayModels { error: "Сервіс не повернув список доступних моделей. Введіть модель вручну." }
+    }
+    GatewayModels { models }
+}

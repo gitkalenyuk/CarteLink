@@ -1,0 +1,42 @@
+LANGUAGE 0, 0
+1 ICON "icon.ico"
+1 24 "app.manifest"
+#ifndef CONSOLE_APP
+101 RCDATA "portal.png"
+102 RCDATA "account.png"
+103 RCDATA "backup.png"
+104 RCDATA "ready.png"
+#endif
+
+1 VERSIONINFO
+FILEVERSION 4,0,0,1
+PRODUCTVERSION 4,0,0,1
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x2L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "CarteLink"
+            VALUE "FileDescription", "CarteLink for Windows"
+            VALUE "FileVersion", "4.0.0-alpha.1"
+            VALUE "InternalName", "CarteLink"
+            VALUE "LegalCopyright", "Copyright (c) CarteLink contributors"
+#ifdef CONSOLE_APP
+            VALUE "OriginalFilename", "CarteLink-CLI.exe"
+#else
+            VALUE "OriginalFilename", "CarteLink.exe"
+#endif
+            VALUE "ProductName", "CarteLink"
+            VALUE "ProductVersion", "4.0.0-alpha.1"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

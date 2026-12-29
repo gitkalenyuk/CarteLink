@@ -1,0 +1,291 @@
+namespace cartelink
+
+test "gateway accepts plain HTTP only on local addresses" {
+    let local = gate_endpoint("http://localhost:1133/v1/responses?stream=true")
+    assert local.host == "127.0.0.1" && local.port == 1133
+    assert local.path == "/v1/responses?stream=true"
+    assert !local.secure
+    let remote = gate_endpoint("https://example.invalid/v1")
+    assert remote.port == 443 && remote.secure
+    for url in [
+        "http://example.invalid/v1",
+        "http://127.0.0.1.invalid/v1",
+        "https://user@example.invalid",
+        "http://localhost:0/v1",
+        "https://example.invalid/v1#fragment",
+        "https://example.invalid/v1\r\nX-Bad: value"
+    ] {
+        assert gate_endpoint(url).port == 0
+    }
+}
+
+test "gateway never reuses a Windows session across accounts, origins or revisions" {
+    let active = GateCachedSession {
+        account: "first", revision: 7, base: "https://example.invalid/v1", session: GateSession {}
+    }
+    let route = EngineRoute { id: "first", revision: 7, base: active.base.clone() }
+    assert gate_session_matches(active, route)
+    route.id = "second"
+    assert !gate_session_matches(active, route)
+    route.id = "first"
+    route.revision = 8
+    assert !gate_session_matches(active, route)
+    route.revision = 7
+    route.base = "https://other.invalid/v1"
+    assert !gate_session_matches(active, route)
+}
+
+test "gateway rounds provider cooldowns up and bounds overflow and malformed dates" {
+    assert gate_delay("1", true) == 1
+    assert gate_delay("1000", true) == 1
+    assert gate_delay("1001", true) == 2
+    assert gate_delay("0.001", false) == 1
+    assert gate_delay("2.0", false) == 2
+    assert gate_delay("18446744073709551615", true) == GATE_MAX_DELAY
+    assert gate_delay("18446744073709551616", false) == GATE_MAX_DELAY
+    for bad in ["-3", "0", "1.5.0", "nan", "", "7.0s", "infinity", "3e9", "1\r\n2"] {
+        assert gate_delay(bad, false) == 0
+    }
+    let start = "Sat, 31 Jan 2026 23:59:54 GMT"
+    let end = "Sun, 01 Feb 2026 00:00:15 GMT"
+    assert gate_date_delay(end, start, 1) == 21
+    assert gate_date_delay(end, "", gate_http_epoch(start)) == 21
+    assert gate_date_delay(start, end, 0) == 0
+    assert gate_date_delay(end, "invalid", 0) == 0
+    assert gate_http_epoch("Mon, 31 Feb 2026 00:00:15 GMT") == 0
+    let doc = gate_document(r#"{"retry_after_ms":1100,"resets_in_seconds":"2.75","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"3.1s"}]}"#)?
+    assert gate_provider_delay(doc.root()) == 4
+    let relay = GateRelay { retry_after: 12 }
+    gate_record_error(mut relay, doc.root())
+    assert relay.retry_after == 12
+}
+
+test "gateway preserves nested structured output schemas across all four wire protocols" {
+    let memo = std.sync.Mutex.new(GateSignatures {})
+    defer gate_clear_signatures(move memo)
+    let target = GateTarget { wire: "responses" }
+    let route = EngineRoute { model: "fixture" }
+    let schema = r#"{"type":"object","properties":{"answer":{"type":"integer","maximum":9007199254740993}},"required":["answer"],"additionalProperties":false}"#
+    let doc = gate_document("{\"input\":\"answer\",\"text\":{\"format\":{\"type\":\"json_schema\",\"name\":\"example\",\"schema\":$schema,\"strict\":true}}}")?
+    for wire in "chat|anthropic|gemini".split("|") {
+        let payload = gate_bridge_request(doc.root(), target, route, wire, memo)
+        let translated = gate_document(payload)?
+        let format = gate_response_format(translated.root(), wire)
+        assert format.kind == "json_schema" && format.schema == schema
+        if wire == "chat" { assert format.name == "example" && format.strict == "true" }
+        let back = gate_bridge_request(translated.root(), GateTarget { wire: wire.clone() }, route, "responses", memo)
+        let parsed = gate_document(back)?
+        assert gate_response_format(parsed.root(), "responses").schema == schema
+    }
+    let simple = gate_document(r#"{"input":"json","text":{"format":{"type":"json_object"}}}"#)?
+    assert gate_bridge_request(simple.root(), target, route, "gemini", memo).contains("application/json")
+    assert gate_bridge_request(simple.root(), target, route, "anthropic", memo).is_empty()
+    let missing = gate_document(r#"{"input":"json","text":{"format":{"type":"json_schema","name":"broken"}}}"#)?
+    assert gate_bridge_request(missing.root(), target, route, "chat", memo).is_empty()
+}
+
+test "gateway scopes local keys on every input channel and filters both model catalogs" {
+    let s = EngineSettings { port: 8317, key: "master-demo", models: "cartelink-main|red|blue|leak-key-red|master-demo".split("|") }
+    s.grants.push(EngineGrant { id: "red-id", key: "key-red", model: "red" })
+    s.grants.push(EngineGrant { id: "blue-id", key: "key-blue", model: "blue" })
+    let local = "GET /v1/models HTTP/1.1\r\nHost: localhost:8317"
+    let scoped = "$local\r\nAuthorization: Bearer key-red"
+    let red = gate_parse_head("$scoped\r\nSession-id: extra-master-demo\r\nThread-id: key-blue\r\nanthropic-beta: one,key-red\r\nanthropic-version: key-blue", s)
+    assert red.status == 200 && red.grant_id == "red-id"
+    assert red.session.is_empty() && red.thread.is_empty() && red.beta.is_empty() && red.version.is_empty()
+    assert gate_parse_head("$local\r\nx-api-key: key-blue", s).grant_id == "blue-id"
+    assert gate_parse_head("$local\r\nx-goog-api-key: key-red", s).grant_id == "red-id"
+    assert gate_parse_head("$scoped\r\nx-api-key: master-demo", s).status == 401
+    let google = "GET /v1beta/models?key=key-blue HTTP/1.1\r\nHost: localhost:8317"
+    let blue = gate_parse_head(google, s)
+    assert blue.status == 200 && blue.grant_id == "blue-id" && blue.query.is_empty()
+    assert gate_parse_head("$google\r\nAuthorization: Bearer key-red", s).status == 401
+    let names = gate_visible_models(s, red.grant_id)
+    assert names.len() == 4 && names.contains("red") && !names.contains("blue")
+    assert names.contains("cartelink-main") && names.contains("cartelink-fast") && names.contains("cartelink-max")
+    assert gate_visible_models(s, "revoked").len() == 0
+    let all = gate_visible_models(s, "")
+    assert all.len() == 3 && all.contains("red") && all.contains("blue")
+    s.grants.push(EngineGrant { id: "", key: "bad-grant", model: "blue" })
+    assert gate_parse_head("$local\r\nAuthorization: Bearer bad-grant", s).status == 401
+    s.grants.push(EngineGrant { id: "ambiguous", key: "key-red", model: "blue" })
+    assert gate_parse_head(scoped, s).status == 401
+}
+
+test "gateway validates the host, origin, authorization and length before dispatch" {
+    let s = EngineSettings { port: 8317, key: "local" }
+    let post = "POST /v1/responses HTTP/1.1\r\nHost: 127.0.0.1:8317\r\nAuthorization: Bearer local"
+    assert gate_parse_head("$post\r\nContent-Length: 5", s).status == 200
+    assert gate_parse_head("$post\r\nTransfer-Encoding: chunked", s).chunked
+    assert gate_parse_head("$post\r\nContent-Length: 1\r\nTransfer-Encoding: chunked", s).status == 400
+    assert gate_parse_head("$post\r\nContent-Length: 1\r\nContent-Length: 1", s).status == 400
+    assert gate_parse_head("$post\r\nContent-Length: +1", s).status == 400
+    assert gate_parse_head("$post\r\nContent-Length: 16777217", s).status == 413
+    assert gate_parse_head("$post\r\nOrigin: null", s).status == 403
+    assert gate_parse_head("$post\r\nHost: 127.0.0.1:8317", s).status == 403
+    assert gate_parse_head("GET /healthz HTTP/1.1\r\nHost: localhost:8317", s).status == 200
+    assert gate_parse_head("GET /healthz HTTP/1.1\r\nHost: foreign.invalid", s).status == 403
+    assert gate_parse_head("GET /v1/models HTTP/1.1\r\nHost: localhost:8317", s).status == 401
+    assert gate_parse_head("GET /v1/models HTTP/1.1\r\nHost: localhost:8317\r\nx-api-key: local", s).status == 200
+}
+
+test "gateway builds fresh credentials and header framing for each provider" {
+    let request = GateRequest { session: "demo-session" }
+    let target = GateTarget { wire: "responses" }
+    let profile = EngineRoute { base: "https://example.invalid/v1", kind: "api", token: "provider" }
+    let auth = gate_upstream_headers(request, target, profile)
+    assert auth.contains("Authorization: Bearer provider\r\n")
+    assert !auth.contains("demo-session")
+    profile.token = "provider\r\nX-Injected: blocked"
+    assert gate_upstream_headers(request, target, profile).is_empty()
+    profile.token = "provider"
+    profile.base = "https://test.openai.azure.com/openai/v1"
+    assert gate_upstream_headers(request, target, profile).contains("api-key: provider\r\n")
+    profile.kind = "gemini"
+    assert gate_upstream_headers(request, target, profile).contains("x-goog-api-key: provider\r\n")
+    profile.oauth_project = "fixture"
+    let oauth = gate_upstream_headers(request, target, profile)
+    assert oauth.contains("x-goog-user-project: fixture\r\n") && !oauth.contains("x-goog-api-key")
+    assert gate_headers("Host: bad.invalid").is_empty()
+    assert gate_headers("Content-Length: 123").is_empty()
+    assert gate_headers("Content-Type: application/x-www-form-urlencoded").contains("urlencoded")
+}
+
+test "gateway changes the envelope without rewriting user data or tool schemas" {
+    let raw = "{\"model\":\"alias\",\"input\":\"A quote \\\" and Україна\",\"tools\":[{\"type\":\"function\",\"name\":\"where\",\"parameters\":{\"model\":9007199254740993}}]}"
+    let doc = gate_document(raw)?
+    let patched = gate_model_request(doc.root(), "actual", "responses")
+    let result = gate_document(patched)?
+    assert gate_text(result.root(), "model") == "actual"
+    assert gate_text(result.root(), "input") == "A quote \" and Україна"
+    assert gate_value(result.root(), "tools") == gate_value(doc.root(), "tools")
+    let duplicate = gate_document("{\"model\":\"first\",\"mo\\u0064el\":\"second\"}")?
+    assert !gate_envelope_valid(duplicate.root())
+}
+
+test "Codex normalizes streaming requests without persisting the conversation" {
+    let doc = gate_document("{\"input\":[{\"role\":\"system\",\"content\":\"Read only\"},{\"role\":\"user\",\"content\":\"Check\"}],\"max_output_tokens\":42,\"temperature\":1,\"store\":true}")?
+    let transformed = gate_document(gate_coding_request(doc.root(), "actual", false))?
+    let output = transformed.root()
+    assert gate_bool(output, "stream")
+    assert gate_value(output, "store") == "false"
+    assert gate_text(output, "instructions") == "Read only"
+    assert gate_value(output, "input") == "[{\"role\":\"user\",\"content\":\"Check\"}]"
+    assert output.get("max_output_tokens") is .None && output.get("temperature") is .None
+    let compact = gate_document(gate_coding_request(doc.root(), "actual", true))?
+    assert compact.root().get("stream") is .None
+}
+
+test "gateway handles native compact, token count and embedding responses explicitly" {
+    let root = gate_document("{\"model\":\"fixture\"}")?
+    let compact = gate_target("/v1/responses/compact", root.root())
+    let count = gate_target("/v1/messages/count_tokens", root.root())
+    let tokens = gate_target("/v1beta/models/model:countTokens", root.root())
+    let vector = gate_target("/v1/embeddings", root.root())
+    assert compact.compact && gate_url("https://example.invalid/v1", compact, "responses", "") == "https://example.invalid/v1/responses/compact"
+    assert count.count && tokens.count && tokens.model == "model"
+    assert gate_wire("compat", vector.wire) == "embeddings"
+    let relay = GateRelay {}
+    let invalid = HttpReply { status: 200, body: "{\"ok\":true}" }
+    for wire in "responses|chat|anthropic|gemini".split("|") {
+        let infer = GateRelay { wire: wire.clone() }
+        assert gate_inspect_reply(mut infer, GateTarget { wire: wire.clone() }, invalid) == 502
+    }
+    assert gate_inspect_reply(mut relay, vector, invalid) == 502
+    assert gate_inspect_reply(mut relay, count, invalid) == 502
+    assert gate_inspect_reply(mut relay, compact, invalid) == 502
+    assert gate_inspect_reply(mut relay, vector, HttpReply { status: 200, body: "{\"data\":[{\"embedding\":[0.5]}]}" }) == 200
+    assert gate_inspect_reply(mut relay, count, HttpReply { status: 200, body: "{\"input_tokens\":8}" }) == 200
+    assert gate_inspect_reply(mut relay, tokens, HttpReply { status: 200, body: "{\"totalTokens\":9}" }) == 200
+    assert gate_inspect_reply(mut relay, compact, HttpReply { status: 200, body: "{\"output\":[]}" }) == 200
+}
+
+test "gateway recognizes provider rate limits in SSE errors and skips opaque error messages" {
+    let doc = gate_document("{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"usage_limit_reached\",\"resets_in_seconds\":41,\"message\":\"private\"}}}")?
+    let relay = GateRelay {}
+    assert gate_detect_error(mut relay, doc.root(), "response.failed")
+    assert relay.status == 429 && relay.retry_after == 41
+    assert relay.response.is_empty()
+    let rejection = HttpReply { status: 401, error: "invalid_utf8" }
+    let next = GateRelay {}
+    assert gate_inspect_reply(mut next, GateTarget {}, rejection) == 401
+}
+
+test "gateway preserves interleaved calls and ignores private reasoning" {
+    let bridge = GateBridge {}
+    assert gate_collect_call(mut bridge, 0, "a", "first", "{\"x\":", false)
+    assert gate_collect_call(mut bridge, 1, "b", "second", "{\"y\":", false)
+    assert gate_collect_call(mut bridge, 1, "", "", "2}", false)
+    assert gate_collect_call(mut bridge, 0, "", "", "1}", false)
+    assert bridge.calls[0].args == "{\"x\":1}" && bridge.calls[1].args == "{\"y\":2}"
+    let doc = gate_document("{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"private\"},{\"type\":\"text\",\"text\":\"public\"}]}]}")?
+    let memo = std.sync.Mutex.new(GateSignatures {})
+    defer gate_clear_signatures(move memo)
+    let result = gate_bridge_request(doc.root(), GateTarget { wire: "anthropic" }, EngineRoute { model: "fixture" }, "responses", memo)
+    assert result.contains("public") && !result.contains("private")
+}
+
+test "gateway keeps opaque Gemini call signatures tied to one account and model" {
+    let memo = std.sync.Mutex.new(GateSignatures {})
+    defer gate_clear_signatures(move memo)
+    let route = EngineRoute { id: "one", kind: "gemini", model: "fixture" }
+    let relay = GateRelay { wire: "gemini", want: "responses", completed: true }
+    relay.bridge.calls.push(GatePending { source: 0, id: "tool-id", name: "forecast", signature: "opaque" })
+    gate_cache_signatures(memo, route, relay)
+    let request = gate_document("{\"input\":[{\"type\":\"function_call\",\"call_id\":\"tool-id\",\"name\":\"forecast\",\"arguments\":\"{}\"},{\"type\":\"function_call_output\",\"call_id\":\"tool-id\",\"output\":\"sunny\"}]}")?
+    let target = GateTarget { wire: "responses" }
+    let payload = gate_bridge_request(request.root(), target, route, "gemini", memo)
+    assert payload.contains("\"thoughtSignature\":\"opaque\"")
+    route.id = "two"
+    assert !gate_bridge_request(request.root(), target, route, "gemini", memo).contains("opaque")
+    route.id = "one"
+    route.model = "different"
+    assert !gate_bridge_request(request.root(), target, route, "gemini", memo).contains("opaque")
+    route.model = "fixture"
+    route.revision = 1
+    assert !gate_bridge_request(request.root(), target, route, "gemini", memo).contains("opaque")
+}
+
+test "gateway translates flat provider tool names back to Codex namespaces" {
+    let node = gate_document("{\"type\":\"function\",\"name\":\"search\",\"parameters\":{\"type\":\"object\"}}")?
+    let a = gate_flat_tool("files", "search")
+    let b = gate_flat_tool("issues", "search")
+    assert a != b && a.len() <= 64 && b.len() <= 64
+    let bridge = GateBridge {}
+    gate_remember_tool(mut bridge, node.root(), "files")
+    gate_remember_tool(mut bridge, node.root(), "issues")
+    let call = GatePending { source: 0, name: b, args: "{}", id: "fixture" }
+    let output = gate_document(gate_output_call(bridge, call, 0, "responses", false))?
+    assert gate_text(output.root(), "name") == "search"
+    assert gate_text(output.root(), "namespace") == "issues"
+    assert gate_flat_tool("", "search") == "search"
+}
+
+test "gateway model refresh filters duplicate labels and reflected credentials" {
+    let account = Identity { kind: "api", token: "fixture-token", oauth_refresh: "renewal-secret", grant_key: "test-scoped" }
+    let out = Vec.new<str>()
+    let json = r#"{"data":[{"id":"demo/large:latest"},{"id":"demo/large:latest"},{"id":"fixture-token"},{"id":"group/renewal-secret"},{"id":"sk-proj-opaque"},{"id":"ghp_opaque"},{"id":"Bearer token"},{"id":"https://bad.invalid/key"},{"id":"cartelink-main"},{"id":"small"}],"has_more":true,"last_id":"fixture-token"}"#
+    let page = gate_model_page(mut out, json, account)
+    assert page.ok && page.cursor.is_empty()
+    assert out.len() == 2 && out[0] == "demo/large:latest" && out[1] == "small"
+    assert !gate_model_page(mut out, "{\"error\":{\"message\":\"private\"}}", account).ok
+    assert !gate_model_error(403).contains("private")
+    for model in ["org/test-scoped", "team/cl-api-demo", "demo/ghr_mock", "gsk_mock", "hf_mock", "provider/nvapi-mock"] {
+        assert !gate_model_safe(model, account)
+    }
+}
+
+test "gateway uses service-specific model pagination and Gemini generation methods" {
+    let account = Identity { kind: "gemini" }
+    let out = Vec.new<str>()
+    let text = r#"{"models":[{"name":"models/demo","supportedGenerationMethods":["generateContent"]},{"name":"models/embed","supportedGenerationMethods":["embedContent"]}],"nextPageToken":"a&b"}"#
+    let page = gate_model_page(mut out, text, account)
+    assert page.ok && page.cursor == "a&b"
+    assert out.len() == 1 && out[0] == "demo"
+    let url = "https://example.invalid/v1"
+    let gemini = gate_model_url(url, "gemini", page.cursor)
+    assert gemini.starts_with("$url/models?pageSize=512&pageToken=")
+    assert !gemini.contains("a&b")
+    assert gate_model_url(url, "anthropic", "a") == "$url/models?limit=512&after_id=a"
+    assert gate_model_url(url, "compat", "") == "$url/models"
+}

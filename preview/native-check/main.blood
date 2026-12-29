@@ -1,0 +1,196 @@
+namespace cartelink_window
+
+// A small Windows rendering and input check. Model labels are local demo data.
+@derive(Copy, Eq) enum Msg { Change, Cancel, Model(u64), Theme }
+@derive(Copy) struct Sample {
+    dark: bool
+    picture: ui.ImageId
+    choosing: bool = false
+    selected: u64 = 0
+}
+
+fn model_name(index: u64) -> str {
+    if index == 0 { "GPT-5.5" } else if index == 1 { "GPT-5.5 mini" } else { "GPT-5" }
+}
+
+fn update(mut s: Sample, msg: Msg) {
+    match msg {
+        .Change => s.choosing = true
+        .Cancel => s.choosing = false
+        .Model(id) => {
+            if id < 3 { s.selected = id }
+            s.choosing = false
+        }
+        .Theme => s.dark = !s.dark
+    }
+}
+
+fn on(mut s: Sample, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, msg)
+    move cmds
+}
+
+fn color(dark: bool, a: u32, b: u32) -> ui.Color {
+    ui.Color.from_rgb(if dark { b } else { a }, 1.0)
+}
+
+fn draw(s: Sample, mut v: ui.View<Msg>) {
+    let ink = color(s.dark, 0x242423, 0xf6f5f2)
+    let paper = color(s.dark, 0xfcfbf8, 0x171818)
+    let card = color(s.dark, 0xf1efe9, 0x2d302f)
+    let mat = color(s.dark, 0xffecd4, 0x442d1f)
+    let green = color(s.dark, 0x146848, 0x8de3b6)
+    let muted = color(s.dark, 0x64635f, 0xbcbdb9)
+    let root = v.style(ui.Style { bg: .Some(paper), pad: ui.Insets.all(34.0) })
+    let label = v.style(ui.Style { color: .Some(green), font: ui.Font { size_pt: 16.0, face: ui.FACE_SEMIBOLD } })
+    let brand = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 19.0, face: ui.FACE_BOLD } })
+    let title = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 34.0, face: ui.FACE_BOLD } })
+    let text = v.style(ui.Style { color: .Some(muted), font: ui.Font { size_pt: 16.0 } })
+    let button_font = ui.Font { size_pt: 16.0, face: ui.FACE_SEMIBOLD, align: .Center }
+    let action = v.style(ui.Style {
+        color: .Some(ui.Color.from_rgb(0x2e1606, 1.0)),
+        bg: .Some(ui.Color.from_rgb(0xff822e, 1.0)),
+        hover_bg: .Some(ui.Color.from_rgb(0xff9a54, 1.0)),
+        radius: 12.0, font: button_font, text_align: .Some(.Center)
+    })
+    let normal = v.style(ui.Style {
+        color: .Some(ink), bg: .Some(card), radius: 12.0,
+        hover_bg: .Some(mat), font: button_font, text_align: .Some(.Center)
+    })
+    let art = v.style(ui.Style { bg: .Some(mat), radius: 28.0 })
+    v.col("body", ui.Box { h: .Fill, gap: 20.0, style: root }) { mut v =>
+        v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("brand", "CarteLink    /    Демо на Blood", brand)
+            v.button_box("theme", if s.dark { "Світла тема" } else { "Темна тема" },
+                .Fixed(144.0), .Fixed(42.0), normal, .Theme)
+        }
+        v.row("pair", ui.Box { h: .Fill, gap: 38.0, align: .Center }) { mut v =>
+            v.col("left", ui.Box { w: .Fixed(350.0), gap: 14.0 }) { mut v =>
+                if s.choosing {
+                    v.text("choose", "Вибери модель", title)
+                    v.row("first", ui.Box { align: .Center }) { mut v =>
+                        v.button_box("model0", model_name(0), .Fixed(243.0), .Fixed(42.0), if s.selected == 0 { action } else { normal }, .Model(0))
+                    }
+                    v.row("second", ui.Box { align: .Center }) { mut v =>
+                        v.button_box("model1", model_name(1), .Fixed(243.0), .Fixed(42.0), if s.selected == 1 { action } else { normal }, .Model(1))
+                    }
+                    v.row("third", ui.Box { align: .Center }) { mut v =>
+                        v.button_box("model2", model_name(2), .Fixed(243.0), .Fixed(42.0), if s.selected == 2 { action } else { normal }, .Model(2))
+                    }
+                    v.button_box("back", "Назад", .Fixed(105.0), .Fixed(42.0), normal, .Cancel)
+                } else {
+                    v.text("state", "Підключено", label)
+                    v.text("title", "Усе працює", title)
+                    v.text("program", "Codex CLI через ChatGPT", text)
+                    v.text("model", "Активна модель    ·    ${model_name(s.selected)}", brand)
+                    v.row("action", ui.Box { align: .Center }) { mut v =>
+                        v.button_box("change", "Змінити", .Fixed(148.0), .Fixed(42.0), action, .Change)
+                    }
+                }
+            }
+            v.col("art", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: art }) { mut v =>
+                if !s.picture.is_none() {
+                    v.image("device", ui.Size { w: 308.0, h: 231.0 }, s.picture)
+                    v.describe_image("З’єднання встановлено")
+                }
+            }
+        }
+        v.text("note", "Це приклад. Акаунти й налаштування не змінюються.", text)
+    }
+}
+
+priv fn render_sample(png: [u8], dark: bool, interactive: bool) -> u8 needs { ui.WindowHost } fails { image.Error } {
+    let mode: ui.SurfaceMode = if interactive {
+        .Standard { min_w_pt: 804.0, min_h_pt: 465.0 }
+    } else {
+        .Headless { scale: .Scale1x }
+    }
+    let surface = ui.Window.open(824.0, 488.0, "CarteLink · Демо Blood", if dark { .Dark } else { .Light }, mode)
+    if !surface.is_open() { return 2 }
+    defer surface.close()
+    let img = image.decode(png, image.Caps { max_pixels: 4000000 })?
+    let id = surface.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+    if id.is_none() { return 4 }
+    defer surface.release_image(id)
+    let scene = ui.Scene.new<Msg>(824.0, 488.0)
+    let sample = Sample { dark, picture: id }
+    if interactive {
+        surface.run_with(mut scene, mut sample, 1000, draw, on)
+    } else {
+        if dark { update(mut sample, .Change) }
+        let kind = scene.step_host_with(sample, mut surface, draw)
+        surface.encode(scene, kind)
+        let _ = surface.present_offscreen(mut scene, kind, true)
+        let target = if dark { "sample-dark.png" } else { "sample-light.png" }
+        if !surface.screenshot(target) { return 5 }
+    }
+    0
+}
+
+priv fn art_path(native: std.path.PathFlavor, executable: str) -> str {
+    let dir = std.path.parent_in(native, executable) ?? "."
+    std.path.join_in(native, std.path.join_in(native, dir, "assets"), "ready.png")
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, image.Error } {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        let .Some(raw_path) = std.sys.Env.arg0_bytes() else { return 6 }
+        let png = std.sys.Fs.read(art_path(std.path.host_flavor(), raw_path.to_str()?))?
+        if args.len() == 1 && args[0] == "--check" {
+            let code = render_sample(png.view_of(), false, false)?
+            if code != 0 { return code }
+            render_sample(png.view_of(), true, false)?
+        } else {
+            render_sample(png.view_of(), false, true)?
+        }
+    }
+}
+
+test "windows resolves art beside the executable with spaces and non-ascii letters" {
+    let path = art_path(.Windows, "C:\\Мої програми\\CarteLink\\Демо.exe")
+    assert path == "C:\\Мої програми\\CarteLink\\assets\\ready.png"
+}
+
+test "model selection and cancellation" {
+    let s = Sample { dark: false, picture: ui.ImageId.none() }
+    update(mut s, .Change)
+    assert s.choosing
+    update(mut s, .Model(1))
+    assert !s.choosing && s.selected == 1
+    update(mut s, .Change)
+    update(mut s, .Cancel)
+    assert !s.choosing && s.selected == 1
+    update(mut s, .Theme)
+    assert s.dark && s.selected == 1
+}
+
+test "ukrainian control tree in both themes" {
+    for dark in [false, true] {
+        let w = ui.Scene.new<Msg>(824.0, 488.0)
+        let shell = ui.Window.headless(if dark { .Dark } else { .Light })
+        let _ = w.step_with(Sample { dark, picture: ui.ImageId.none() }, mut shell, ui.OutlineText {}, draw)
+        assert w.node_count() >= 10
+        assert w.a11y_count() >= 2
+    }
+}
+
+priv fn tap(mut scene: ui.Scene<Msg>, mut state: Sample, x: f32, y: f32) {
+    scene.input_with(mut state, .Down { x, y }, draw, on)
+    scene.input_with(mut state, .Up { x, y }, draw, on)
+}
+
+test "on-screen buttons route pointer input to the selected model and theme" {
+    let scene = ui.Scene.new<Msg>(824.0, 488.0)
+    let surface = ui.Window.headless(.Light)
+    let state = Sample { dark: false, picture: ui.ImageId.none() }
+    let _ = scene.step_with(state, mut surface, ui.OutlineText {}, draw)
+    tap(mut scene, mut state, 105.0, 338.0)
+    assert state.choosing
+    let _ = scene.step_with(state, mut surface, ui.OutlineText {}, draw)
+    tap(mut scene, mut state, 130.0, 257.0)
+    assert !state.choosing && state.selected == 1
+    let _ = scene.step_with(state, mut surface, ui.OutlineText {}, draw)
+    tap(mut scene, mut state, 709.0, 55.0)
+    assert state.dark && state.selected == 1
+}

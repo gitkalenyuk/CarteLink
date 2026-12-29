@@ -1,0 +1,81 @@
+namespace cartelink
+
+// OPENFILENAMEW for Win64. RtlMoveMemory is restricted to freshly allocated
+// buffers with explicit capacities. The dialog owns no persistent storage.
+priv fn desk_wide_buffer(data: Vec<u16>) -> u64 needs { Platform } {
+    let n = data.len() * 2
+    let address = Platform.allocate(64, n)
+    if address != 0 { Platform.copy_wide(address, data.view_of(), n) }
+    address
+}
+
+priv fn desk_decode_path(address: u64, capacity: u64) -> str needs { Platform } {
+    if address == 0 || capacity < 2 || capacity > 32768 { return "" }
+    let buf = Vec.filled<u16>(capacity, 0)
+    Platform.read_wide(mut buf.view_of_mut(), address, capacity * 2)
+    let n = 0u64
+    while n < capacity && buf[n] != 0 { n = n + 1 }
+    if n == 0 || n >= capacity { return "" }
+    std.sys.utf16_slice_to_utf8(buf.view_of()[0..n]) ?? ""
+}
+
+priv fn desk_picker_filter() -> Vec<u16> {
+    let filter = std.sys.utf8_to_utf16_nul("Налаштування CarteLink (*.json, *.yaml, *.yml)")
+    let patterns = std.sys.utf8_to_utf16_nul("*.json;*.yaml;*.yml")
+    for ch in patterns { filter.push(ch) }
+    filter.push(0)
+    move filter
+}
+
+priv fn desk_picker_layout(owner: u64, filter: u64, file: u64, caption: u64) -> Vec<u64> {
+    let opts = Vec.filled<u64>(19, 0)
+    opts[0] = 152             // lStructSize
+    opts[1] = owner           // hwndOwner
+    opts[3] = filter          // lpstrFilter
+    opts[5] = 4294967296      // nFilterIndex = 1, nMaxCustFilter = 0
+    opts[6] = file            // lpstrFile
+    opts[7] = 32768           // nMaxFile in UTF-16 code units
+    opts[11] = caption        // lpstrTitle
+    // Explorer, existing path and file, hide read-only, no recent documents,
+    // do not resolve shortcuts, do not change the process directory.
+    opts[12] = 0x0218180c
+    move opts
+}
+
+priv fn desk_open_config(mut s: Desk) needs { Platform } {
+    if s.page != .Import { return }
+    let error = "Не вдалося відкрити вікно вибору. Введіть шлях до файлу вручну."
+    let caption = desk_wide_buffer(std.sys.utf8_to_utf16_nul("Виберіть файл налаштувань CarteLink 3"))
+    if caption == 0 { desk_alert(mut s, error, true); return }
+    defer { let _ = Platform.free(caption) }
+    let filter = desk_wide_buffer(desk_picker_filter())
+    if filter == 0 { desk_alert(mut s, error, true); return }
+    defer { let _ = Platform.free(filter) }
+    let file = Platform.allocate(64, 65536)
+    if file == 0 { desk_alert(mut s, error, true); return }
+    defer { let _ = Platform.free(file) }
+    let options = desk_picker_layout(Platform.active_window(), filter, file, caption)
+    if Platform.pick_config(mut options.view_of_mut()) == 0 {
+        if Platform.dialog_error() != 0 { desk_alert(mut s, error, true) }
+        return
+    }
+    let path = desk_decode_path(file, 32768)
+    desk_select_import(mut s, path)
+}
+
+test "desktop Win64 configuration picker preserves Cyrillic and surrogate pairs without opening a dialog" {
+    provide { Platform } {
+        let path = "C:\\Моя тека\\Копія 🟠\\config.yaml"
+        let data = std.sys.utf8_to_utf16_nul(path)
+        let address = desk_wide_buffer(data)
+        assert address != 0
+        defer { let _ = Platform.free(address) }
+        assert desk_decode_path(address, data.len()) == path
+        assert desk_decode_path(address, data.len() - 1).is_empty()
+        let opts = desk_picker_layout(15, 17, address, 18)
+        assert opts.len() * 8 == opts[0] && opts[6] == address && opts[7] == 32768
+        assert opts[1] == 15 && opts[3] == 17 && opts[11] == 18
+        let filter = desk_picker_filter()
+        assert filter[filter.len() - 1] == 0 && filter[filter.len() - 2] == 0
+    }
+}

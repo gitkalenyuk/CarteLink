@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="uk" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>CarteLink · Демо</title>
+  <link rel="icon" href="../docs/assets/brand/cartelink-128.webp">
+  <link rel="stylesheet" href="style.css">
+<script defer src="clients.js"></script>
+  <script defer src="detected.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div class="brand"><img width="34" height="34" alt="" src="../docs/assets/brand/cartelink-128.webp">CarteLink</div>
+      <button type="button" class="demo" data-action="scenarios" aria-haspopup="dialog" title="Вибрати демонстраційний сценарій">Демо</button>
+      <div class="utilities">
+        <button type="button" class="utility" data-action="theme" aria-haspopup="dialog" aria-label="Оформлення"></button>
+        <button type="button" class="utility" data-action="help" aria-haspopup="dialog" aria-label="Допомога"></button>
+      </div>
+    </header>
+    <main id="stage">
+      <noscript>Для перегляду інтерактивного прототипу ввімкни JavaScript.</noscript>
+    </main>
+    <footer>
+      <p id="disclaimer"></p>
+      <button type="button" class="quiet" data-action="scenarios" aria-haspopup="dialog">Сценарії демо</button>
+    </footer>
+  </div>
+  <dialog id="panel" aria-labelledby="modal-heading"></dialog>
+  <div role="status" id="notice" class="notice" aria-atomic="true"></div>
+  <div role="status" id="a11y-status" class="sr-only"></div>
+</body>
+</html>

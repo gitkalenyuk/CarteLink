@@ -1,0 +1,100 @@
+namespace cartelink
+
+priv fn migration_json_unique(value: std.json.Cursor) fails { std.json.Bad, std.Malformed } {
+    let c = std.json.Cursor.new(value.raw()?)
+    if !(c.kind()? is .Object) { fail std.Malformed { at: 0 } }
+    let used = Map.new<str, bool>()
+    while true {
+        let .Some(field) = c.next_field()? else { break }
+        let name = field.key_str()?
+        if used.contains(name) { fail std.Malformed { at: c.offset() } }
+        used.insert(move name, true)
+    }
+    if !c.at_end() { fail std.Malformed { at: c.offset() } }
+}
+
+priv fn migration_json_strings(value: std.json.Cursor, name: str) -> Vec<str> fails { std.json.Bad, std.Malformed } {
+    let .Some(list) = value.opt_field(name)? else { return Vec.new<str>() }
+    let items = Vec.new<str>()
+    let cursor = list
+    while true {
+        let .Some(item) = cursor.next_elem()? else { break }
+        if items.len() >= 8192 { fail std.Malformed { at: cursor.offset() } }
+        items.push(item.as_str()?)
+    }
+    items
+}
+
+priv fn migration_json_provider(mut src: MigrationSource, value: std.json.Cursor)
+    fails { std.json.Bad, std.Malformed } {
+    migration_json_unique(value)?
+    let base = app_endpoint(value.opt_str("baseUrl")?.unwrap_or(""))
+    if base.starts_with("embedded://") {
+        src.embedded += 1
+        return
+    }
+    if value.opt_field("extraHeaders")? is .Some(headers) {
+        let c = headers
+        if !(c.kind()? is .Object) || c.next_field()? is .Some(_) {
+            src.skipped += 1
+            return
+        }
+    }
+    let format = value.opt_str("format")?.unwrap_or("openai")
+    let wire = match format {
+        "openai" => if base == "https://api.openai.com/v1" { "api" } else { "compat" },
+        "anthropic" => "anthropic",
+        "gemini" => "gemini",
+        _ => ""
+    }
+    if wire.is_empty() {
+        src.skipped += 1
+        return
+    }
+    if wire == "anthropic" && base == "https://api.anthropic.com" { base.push("/v1") }
+    if wire == "gemini" && base == "https://generativelanguage.googleapis.com" { base.push("/v1beta") }
+    let keys = migration_json_strings(value, "keys")?
+    let models = migration_json_strings(value, "models")?
+    src.entries.push(MigrationProvider { wire: move wire, base: move base, keys: move keys, models: move models })
+}
+
+priv fn migration_json(source: str) -> MigrationSource fails { std.json.Bad, std.Malformed } {
+    let check = std.json.Cursor.new(source)
+    check.skip_value()?
+    if !check.at_end() { fail std.Malformed { at: check.offset() } }
+    let root = std.json.Cursor.new(source)
+    migration_json_unique(root)?
+    if root.field("schema")?.as_u64()? != 3 { fail std.Malformed { at: 0 } }
+    let src = MigrationSource {}
+    // These are local/management credentials, never provider credentials.
+    // Compare digests only so they cannot accidentally become upstream keys.
+    let local = root.opt_str("apiKey")?.unwrap_or("")
+    migration_forbid(mut src, local)
+    let identified = local.starts_with("cl-")
+    if root.opt_field("cliproxy")? is .Some(engine) {
+        migration_json_unique(engine)?
+        identified = true
+        src.engine_port = engine.opt_u64("port")?.unwrap_or(0)
+        migration_forbid(mut src, engine.opt_str("managementSecret")?.unwrap_or(""))
+        for token in migration_json_strings(engine, "apiKeys")? { migration_forbid(mut src, token) }
+    }
+    if !identified { fail std.Malformed { at: 0 } }
+    if root.opt_field("scopedKeys")? is .Some(scoped) {
+        let keys = scoped
+        while true {
+            let .Some(item) = keys.next_elem()? else { break }
+            migration_json_unique(item)?
+            migration_forbid(mut src, item.opt_str("key")?.unwrap_or(""))
+        }
+    }
+    for model in migration_json_strings(root, "modelBlacklist")? {
+        src.blacklist.insert(std.text.ascii_lower_str(model.trim()), true)
+    }
+    let providers = root.field("providers")?
+    while true {
+        let .Some(provider) = providers.next_elem()? else { break }
+        if src.entries.len() >= 8192 { fail std.Malformed { at: providers.offset() } }
+        migration_json_provider(mut src, provider)?
+    }
+    src
+}

@@ -1,0 +1,62 @@
+namespace cartelink
+
+// These are instructions only. The UI obtains the local token separately
+// through the host's copy-key action; no credential enters a UI snapshot.
+pub fn client_manual_ids() -> Vec<str> {
+    let ids = Vec.new<str>()
+    for id in ["aider", "crush", "goose", "cline", "roo-code", "kilo-code", "continue", "zed",
+        "copilot-vscode", "jetbrains-ai", "cursor", "windsurf", "open-webui", "librechat",
+        "cherry-studio", "chatbox", "openai-sdk", "anthropic-sdk", "curl"] {
+        ids.push(id.clone())
+    }
+    ids
+}
+
+pub fn client_manual_name(id: str) -> str {
+    match id {
+        "aider" => "Aider",
+        "crush" => "Crush",
+        "goose" => "Goose",
+        "cline" => "Cline",
+        "roo-code" => "Roo Code",
+        "kilo-code" => "Kilo Code",
+        "continue" => "Continue",
+        "zed" => "Zed",
+        "copilot-vscode" => "GitHub Copilot у VS Code",
+        "jetbrains-ai" => "JetBrains AI Assistant",
+        "cursor" => "Cursor",
+        "windsurf" => "Windsurf",
+        "open-webui" => "Open WebUI",
+        "librechat" => "LibreChat",
+        "cherry-studio" => "Cherry Studio",
+        "chatbox" => "Chatbox",
+        "openai-sdk" => "OpenAI SDK",
+        "anthropic-sdk" => "Anthropic SDK",
+        "curl" => "curl у PowerShell",
+        _ => ""
+    }
+}
+
+pub fn client_manual(id: str, base: str) -> str {
+    if !client_local(base, "local") { return "Перевірте локальну адресу CarteLink." }
+    let url = "$base/v1"
+    let shared = "Base URL = $url\nAPI Key = <локальний ключ CarteLink>\nModel ID = cartelink-main"
+    match id {
+        "aider" => "Задайте змінні для поточного сеансу Aider.\nOPENAI_API_BASE = $url\nOPENAI_API_KEY = <локальний ключ CarteLink>\nЗапустіть aider --model openai/cartelink-main",
+        "crush" => "Додайте власного провайдера типу completions.\nbase_url = $url\napi_key = <локальний ключ CarteLink>\nДодайте модель cartelink-main і виберіть її через Ctrl+L.",
+        "goose" => "Виберіть OpenAI в goose configure.\nOPENAI_HOST = $base\nOPENAI_BASE_PATH = v1/chat/completions\nOPENAI_API_KEY = <локальний ключ CarteLink>\nМодель cartelink-main",
+        "cline" | "roo-code" | "kilo-code" => "У налаштуваннях виберіть OpenAI Compatible.\n$shared",
+        "continue" => "У конфігурації Continue додайте модель.\nprovider = openai\napiBase = $url\napiKey = <локальний ключ CarteLink>\nmodel = cartelink-main",
+        "zed" => "У налаштуваннях Agent додайте провайдера OpenAI Compatible з назвою CarteLink.\n$shared",
+        "copilot-vscode" => "Відкрийте Language Models → Add Model Provider.\nЯкщо доступна власна адреса OpenAI, виберіть її для чату.\n$shared\nДля поля повної адреси вкажіть $url/chat/completions",
+        "jetbrains-ai" => "У AI Assistant додайте OpenAI Compatible.\n$shared\nПризначте модель потрібним функціям у налаштуваннях.",
+        "cursor" | "windsurf" => "Спершу перевірте, чи ваша версія підтримує власну адресу OpenAI та локальні запити.\nХмарний сервер не бачить 127.0.0.1 вашого ПК. Не публікуйте локальний ключ.\nДля локального режиму\n$shared",
+        "open-webui" => "Відкрийте Admin Panel → Settings → Connections та додайте OpenAI.\n$shared\nВебсервер має бачити цю адресу на вашому ПК. Контейнер має власну адресу 127.0.0.1.",
+        "librechat" => "У librechat.yaml додайте endpoints.custom та перезапустіть сервер.\nbaseURL = $url\napiKey = <локальний ключ CarteLink>\nМодель cartelink-main\nЗапустіть сервер на цьому ПК. У Docker адреса 127.0.0.1 веде до контейнера.",
+        "cherry-studio" | "chatbox" => "Додайте провайдера OpenAI.\nAPI Host = $base\nAPI Key = <локальний ключ CarteLink>\nМодель cartelink-main\nПеревірте, що повна адреса запиту — $url/chat/completions",
+        "openai-sdk" => "Передайте параметри клієнту OpenAI.\nbase_url (JS — baseURL) = $url\napi_key (JS — apiKey) = <локальний ключ CarteLink>\nВикличте responses.create з model = cartelink-main.",
+        "anthropic-sdk" => "Передайте параметри клієнту Anthropic.\nbase_url (JS — baseURL) = $base\napi_key (JS — apiKey) = <локальний ключ CarteLink>\nВикличте messages.create з model = cartelink-main.",
+        "curl" => "Спершу скопіюйте ключ CarteLink. Виконайте в PowerShell\n\"Authorization: Bearer $$(Get-Clipboard)\" | curl.exe -fsS -H '@-' \"$url/models\"\nУ списку має бути cartelink-main. Після перевірки очистьте буфер обміну.",
+        _ => "Програму не знайдено."
+    }
+}

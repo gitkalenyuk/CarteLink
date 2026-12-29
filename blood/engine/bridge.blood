@@ -1,0 +1,270 @@
+namespace cartelink
+
+struct GatePending {
+    source: u64
+    id: str = ""
+    name: str = ""
+    args: str = ""
+    signature: str = ""
+}
+
+struct GateToolAlias {
+    flat: str
+    name: str
+    group: str
+    custom: bool
+}
+
+struct GateBridge {
+    uid: str = ""
+    created: i64 = 0
+    seq: u64 = 0
+    begun: bool = false
+    limited: bool = false
+    stopped: bool = false
+    input: u64 = 0
+    output: u64 = 0
+    cached: u64 = 0
+    reasoning: u64 = 0
+    total_args: u64 = 0
+    text: str = ""
+    calls: Vec<GatePending> = Vec.new<GatePending>()
+    aliases: Vec<GateToolAlias> = Vec.new<GateToolAlias>()
+}
+
+priv fn gate_remember_tool(mut bridge: GateBridge, tool: std.json.DocNode, group: str) {
+    let name = gate_text(tool, "name")
+    let custom = gate_text(tool, "type") == "custom"
+    if name.is_empty() || (group.is_empty() && !custom) || bridge.aliases.len() >= 1024 { return }
+    let flat = gate_flat_tool(group, name)
+    bridge.aliases.push(GateToolAlias { flat, name, group: group.clone(), custom })
+}
+
+priv fn gate_bridge_init(fd: u64, mut relay: GateRelay, root: std.json.DocNode) needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns
+    relay.bridge.uid = "${now}_$fd"
+    relay.bridge.created = now / 1_000_000_000
+    if relay.want == "responses" && relay.want != relay.wire && root.get("tools") is .Some(tools) {
+        let entries = tools.elems()
+        while entries.next(tools) is .Some(tool) {
+            if gate_text(tool, "type") == "namespace" && tool.get("tools") is .Some(children) {
+                let group = gate_text(tool, "name")
+                if group.is_empty() || group.len() > 256 { continue }
+                let nested = children.elems()
+                while nested.next(children) is .Some(child) {
+                    gate_remember_tool(mut relay.bridge, child, group)
+                }
+            } else {
+                gate_remember_tool(mut relay.bridge, tool, "")
+            }
+        }
+    }
+}
+
+priv fn gate_is_custom(bridge: GateBridge, name: str) -> bool {
+    for tool in bridge.aliases {
+        if tool.flat == name { return tool.custom }
+    }
+    false
+}
+
+priv fn gate_response_name(bridge: GateBridge, name: str) -> str {
+    for tool in bridge.aliases {
+        if tool.flat == name && !tool.group.is_empty() {
+            return "\"namespace\":${gate_quote(tool.group)},\"name\":${gate_quote(tool.name)}"
+        }
+    }
+    "\"name\":${gate_quote(name)}"
+}
+
+priv fn gate_custom_input(args: str) -> str {
+    let doc = gate_document(args) ?? return args.clone()
+    if doc.root().get("input") is .Some(input) { return input.as_str() ?? args.clone() }
+    args.clone()
+}
+
+priv fn gate_counts(bridge: GateBridge, wire: str) -> str {
+    let i = bridge.input
+    let o = bridge.output
+    let total = i + o
+    let cached = bridge.cached
+    let thought = bridge.reasoning
+    if wire == "gemini" {
+        return "{\"promptTokenCount\":$i,\"candidatesTokenCount\":$o,\"totalTokenCount\":$total,\"cachedContentTokenCount\":$cached}"
+    }
+    if wire == "chat" {
+        return "{\"prompt_tokens\":$i,\"completion_tokens\":$o,\"total_tokens\":$total,\"prompt_tokens_details\":{\"cached_tokens\":$cached},\"completion_tokens_details\":{\"reasoning_tokens\":$thought}}"
+    }
+    if wire == "anthropic" {
+        return "{\"input_tokens\":$i,\"output_tokens\":$o}"
+    }
+    "{\"input_tokens\":$i,\"output_tokens\":$o,\"total_tokens\":$total,\"input_tokens_details\":{\"cached_tokens\":$cached},\"output_tokens_details\":{\"reasoning_tokens\":$thought}}"
+}
+
+priv fn gate_output_message(bridge: GateBridge) -> str {
+    let text = gate_quote(bridge.text)
+    "{\"type\":\"message\",\"id\":\"msg_${bridge.uid}\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":$text,\"annotations\":[],\"logprobs\":[]}]}"
+}
+
+priv fn gate_output_call(bridge: GateBridge, call: GatePending, index: u64, wire: str, partial: bool) -> str {
+    let name = gate_quote(call.name)
+    let id = gate_quote(call.id)
+    if wire == "responses" {
+        let state = if partial { "in_progress" } else { "completed" }
+        let public_name = gate_response_name(bridge, call.name)
+        let base = "\"id\":\"fc_${bridge.uid}_$index\",\"status\":\"$state\",\"call_id\":$id,$public_name"
+        if gate_is_custom(bridge, call.name) {
+            let input = if partial { "\"\"" } else { gate_quote(gate_custom_input(call.args)) }
+            return "{\"type\":\"custom_tool_call\",$base,\"input\":$input}"
+        }
+        let args = if partial { "\"\"" } else { gate_quote(call.args) }
+        return "{\"type\":\"function_call\",$base,\"arguments\":$args}"
+    }
+    if wire == "chat" {
+        let slot = if partial { "\"index\":$index," } else { "" }
+        return "{$slot\"id\":$id,\"type\":\"function\",\"function\":{\"name\":$name,\"arguments\":${gate_quote(call.args)}}}"
+    }
+    if wire == "anthropic" {
+        let args = if partial { "{}" } else { gate_arguments(call.args) }
+        return "{\"type\":\"tool_use\",\"id\":$id,\"name\":$name,\"input\":$args}"
+    }
+    "{\"functionCall\":{\"id\":$id,\"name\":$name,\"args\":${gate_arguments(call.args)}}}"
+}
+
+priv fn gate_output_reason(relay: GateRelay) -> str {
+    let tools = relay.bridge.calls.len() > 0
+    if relay.want == "chat" {
+        if relay.bridge.limited { return "length" }
+        if tools { return "tool_calls" }
+        return "stop"
+    }
+    if relay.want == "anthropic" {
+        if relay.bridge.limited { return "max_tokens" }
+        if tools { return "tool_use" }
+        return "end_turn"
+    }
+    if relay.want == "gemini" {
+        if relay.bridge.limited { return "MAX_TOKENS" }
+        return "STOP"
+    }
+    if relay.bridge.limited { return "incomplete" }
+    "completed"
+}
+
+priv fn gate_result_parts(bridge: GateBridge, wire: str, include_text: bool) -> str {
+    let items = ""
+    if include_text && !bridge.text.is_empty() {
+        if wire == "responses" { gate_item(mut items, gate_output_message(bridge)) }
+        if wire == "anthropic" { gate_item(mut items, "{\"type\":\"text\",\"text\":${gate_quote(bridge.text)}}") }
+        if wire == "gemini" { gate_item(mut items, "{\"text\":${gate_quote(bridge.text)}}") }
+    }
+    for i in 0..bridge.calls.len() {
+        gate_item(mut items, gate_output_call(bridge, bridge.calls[i], i, wire, false))
+    }
+    items
+}
+
+priv fn gate_output_body(relay: GateRelay, opening: bool) -> str {
+    let wire = relay.want.clone()
+    let uid = relay.bridge.uid.clone()
+    let created = relay.bridge.created
+    let model = gate_quote(relay.model)
+    let usage = gate_counts(relay.bridge, wire)
+    let reason = gate_output_reason(relay)
+    let items = if opening { "" } else { gate_result_parts(relay.bridge, wire, true) }
+    if wire == "chat" {
+        let message = "\"role\":\"assistant\""
+        gate_field(mut message, "content", gate_quote(relay.bridge.text))
+        if !items.is_empty() { gate_field(mut message, "tool_calls", "[$items]") }
+        return "{\"id\":\"chatcmpl-$uid\",\"object\":\"chat.completion\",\"created\":$created,\"model\":$model,\"choices\":[{\"index\":0,\"message\":{$message},\"finish_reason\":\"$reason\"}],\"usage\":$usage}"
+    }
+    if wire == "anthropic" {
+        let stop = if opening { "null" } else { gate_quote(reason) }
+        return "{\"id\":\"msg_$uid\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[$items],\"model\":$model,\"stop_reason\":$stop,\"stop_sequence\":null,\"usage\":$usage}"
+    }
+    if wire == "gemini" {
+        return "{\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[$items]},\"finishReason\":\"$reason\"}],\"modelVersion\":$model,\"responseId\":\"$uid\",\"usageMetadata\":$usage}"
+    }
+    let status = if opening { "in_progress" } else { reason.clone() }
+    let stats = if opening { "null" } else { usage.clone() }
+    let incomplete = if status == "incomplete" { "{\"reason\":\"max_output_tokens\"}" } else { "null" }
+    "{\"id\":\"resp_$uid\",\"object\":\"response\",\"created_at\":$created,\"status\":\"$status\",\"error\":null,\"incomplete_details\":$incomplete,\"model\":$model,\"output\":[$items],\"usage\":$stats,\"parallel_tool_calls\":true,\"tools\":[]}"
+}
+
+priv fn gate_response_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, name: str, fields: str) -> bool needs { GatewayWin } {
+    let seq = relay.bridge.seq
+    relay.bridge.seq += 1
+    gate_emit(fd, halt, mut relay, name, "{\"type\":\"$name\",\"sequence_number\":$seq,$fields}")
+}
+
+priv fn gate_chat_delta(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, delta: str, final: bool) -> bool needs { GatewayWin } {
+    let reason = if final { gate_quote(gate_output_reason(relay)) } else { "null" }
+    let usage = if final { ",\"usage\":${gate_counts(relay.bridge, "chat")}" } else { "" }
+    let data = "{\"id\":\"chatcmpl-${relay.bridge.uid}\",\"object\":\"chat.completion.chunk\",\"created\":${relay.bridge.created},\"model\":${gate_quote(relay.model)},\"choices\":[{\"index\":0,\"delta\":{$delta},\"finish_reason\":$reason}]$usage}"
+    gate_emit(fd, halt, mut relay, "", data)
+}
+
+priv fn gate_gemini_delta(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, parts: str, final: bool) -> bool needs { GatewayWin } {
+    let reason = if final { ",\"finishReason\":\"${gate_output_reason(relay)}\"" } else { "" }
+    let usage = if final { ",\"usageMetadata\":${gate_counts(relay.bridge, "gemini")}" } else { "" }
+    let data = "{\"candidates\":[{\"index\":0,\"content\":{\"role\":\"model\",\"parts\":[$parts]}$reason}],\"modelVersion\":${gate_quote(relay.model)},\"responseId\":\"${relay.bridge.uid}\"$usage}"
+    gate_emit(fd, halt, mut relay, "", data)
+}
+
+priv fn gate_bridge_start(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay) -> bool needs { GatewayWin } {
+    if relay.bridge.begun || !relay.stream { return true }
+    relay.bridge.begun = true
+    if relay.want == "chat" {
+        return gate_chat_delta(fd, halt, mut relay, "\"role\":\"assistant\"", false)
+    }
+    if relay.want == "gemini" { return true }
+    let body = gate_output_body(relay, true)
+    if relay.want == "anthropic" {
+        return gate_emit(fd, halt, mut relay, "message_start", "{\"type\":\"message_start\",\"message\":$body}")
+    }
+    gate_response_event(fd, halt, mut relay, "response.created", "\"response\":$body")
+}
+
+priv fn gate_bridge_text(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, delta: str) -> bool needs { GatewayWin } {
+    if delta.is_empty() { return true }
+    if relay.bridge.text.len() + delta.len() > GATE_MAX_BODY { return false }
+    if !gate_bridge_start(fd, halt, mut relay) { return false }
+    let first = relay.bridge.text.is_empty()
+    relay.bridge.text.push(delta)
+    if !relay.stream { return true }
+    let text = gate_quote(delta)
+    if relay.want == "chat" {
+        return gate_chat_delta(fd, halt, mut relay, "\"content\":$text", false)
+    }
+    if relay.want == "gemini" {
+        return gate_gemini_delta(fd, halt, mut relay, "{\"text\":$text}", false)
+    }
+    if relay.want == "anthropic" {
+        if first && !gate_emit(fd, halt, mut relay, "content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}") {
+            return false
+        }
+        return gate_emit(fd, halt, mut relay, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":$text}}")
+    }
+    let id = "msg_${relay.bridge.uid}"
+    let slot = "\"item_id\":\"$id\",\"output_index\":0,\"content_index\":0"
+    if first {
+        let start = "{\"type\":\"message\",\"id\":\"$id\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[]}"
+        if !gate_response_event(fd, halt, mut relay, "response.output_item.added", "\"output_index\":0,\"item\":$start") ||
+           !gate_response_event(fd, halt, mut relay, "response.content_part.added", "$slot,\"part\":{\"type\":\"output_text\",\"text\":\"\",\"annotations\":[],\"logprobs\":[]}") { return false }
+    }
+    gate_response_event(fd, halt, mut relay, "response.output_text.delta", "$slot,\"delta\":$text,\"logprobs\":[]")
+}
+
+priv fn gate_end_text(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay) -> bool needs { GatewayWin } {
+    if relay.bridge.text.is_empty() { return true }
+    if relay.want == "anthropic" {
+        return gate_emit(fd, halt, mut relay, "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}")
+    }
+    if relay.want != "responses" { return true }
+    let text = gate_quote(relay.bridge.text)
+    let slot = "\"item_id\":\"msg_${relay.bridge.uid}\",\"output_index\":0,\"content_index\":0"
+    let message = gate_output_message(relay.bridge)
+    gate_response_event(fd, halt, mut relay, "response.output_text.done", "$slot,\"text\":$text,\"logprobs\":[]") &&
+    gate_response_event(fd, halt, mut relay, "response.content_part.done", "$slot,\"part\":{\"type\":\"output_text\",\"text\":$text,\"annotations\":[],\"logprobs\":[]}") &&
+    gate_response_event(fd, halt, mut relay, "response.output_item.done", "\"output_index\":0,\"item\":$message")
+}

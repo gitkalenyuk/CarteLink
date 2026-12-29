@@ -1,0 +1,156 @@
+namespace cartelink
+
+fn desk_art_path(flavor: std.path.PathFlavor, app: str, file: str) -> str {
+    let dir = std.path.parent_in(flavor, app) ?? "."
+    std.path.join_in(flavor, std.path.join_in(flavor, dir, "assets"), file)
+}
+
+fn desk_image(mut window: ui.Window, app: str, file: str) -> ui.ImageId
+    needs { std.sys.Fs, Platform, ui.WindowHost } fails { std.sys.IoError, image.Error } {
+    let bytes = platform_art(file)
+    if bytes.is_empty() {
+        if app == "" { return ui.ImageId.none() }
+        let path = desk_art_path(std.path.host_flavor(), app, file)
+        bytes = std.sys.Fs.read(path)?
+    }
+    let picture = image.decode(bytes.view_of(), image.Caps { max_pixels: 4000000 })?
+    window.upload_image(picture.pixels.view_of(), picture.w.to_u64(), picture.h.to_u64())
+}
+
+fn desk_assets(mut window: ui.Window) -> DeskArt needs { std.sys.Process, std.sys.Fs, Platform, ui.WindowHost } {
+    let app = std.sys.Process.self_path() ?? ""
+    DeskArt {
+        portal: desk_image(mut window, app, "portal.png") ?? ui.ImageId.none(),
+        account: desk_image(mut window, app, "account.png") ?? ui.ImageId.none(),
+        backup: desk_image(mut window, app, "backup.png") ?? ui.ImageId.none(),
+        ready: desk_image(mut window, app, "ready.png") ?? ui.ImageId.none()
+    }
+}
+
+fn desk_release(mut window: ui.Window, art: DeskArt) needs { ui.WindowHost } {
+    for id in [art.portal, art.account, art.backup, art.ready] {
+        if !id.is_none() { window.release_image(id) }
+    }
+}
+
+// Page Up and Page Down address the visible list first. Lists nested inside
+// the wizard own their own scroll range, independent of the page container.
+priv fn desk_scroller(s: Desk) -> ui.Id {
+    let app = ui.Id.root().child("app")
+    if desk_settings_page(s.page) { return app.child("settings").child("settings-${s.page}") }
+    let outer = app.child("split").child("flow-${s.page}")
+    if s.page == .Providers && !s.via_browser { return outer.child("content").child("providers") }
+    if s.page == .Models { return outer.child("content").child("choices") }
+    outer
+}
+
+priv fn desk_scroll_controls(mut scene: ui.Scene<DeskMsg>, mut s: Desk) -> bool {
+    let id = desk_scroller(s)
+    let offset = scene.scroll_of(id)
+    let extent = if scene.scroll_range_of(id) is .Some(range) { range.most } else { 0.0 }
+    let up = offset > 1.0 && extent > 1.0
+    let down = offset + 1.0 < extent
+    let request = std.mem.replace(mut s.page_scroll, .None)
+    if request is .Some(forward) {
+        if (forward && down) || (!forward && up) {
+            if scene.rect_of(id) is .Some(r) {
+                let dy = desk_max(40.0, r.h - 55.0)
+                scene.input_with(mut s, .Wheel {
+                    x: r.x + r.w * 0.5, y: r.y + r.h * 0.5, dy: if forward { dy } else { -dy }
+                }, desk_draw, desk_on)
+                return true
+            }
+        }
+    }
+    if up == s.can_scroll_up && down == s.can_scroll_down { return false }
+    s.can_scroll_up = up
+    s.can_scroll_down = down
+    scene.invalidate()
+    true
+}
+
+fn desk_perform(mut window: ui.Window, mut s: Desk)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost } {
+    let job = std.mem.replace(mut s.job, DeskJob {})
+    let dark = s.state.dark
+    let previous_notice = s.notice.clone()
+    if job.cmd == "pick-config" {
+        desk_open_config(mut s)
+    } else if job.cmd == "paste" {
+        desk_key_from_clipboard(mut s, window.clipboard_read() ?? "")
+    } else if job.cmd == "copy-url" {
+        let ok = window.clipboard_write(desk_local_url(s.state.port))
+        desk_alert(mut s, if ok { "Адресу скопійовано." } else { "Не вдалося скопіювати адресу." }, !ok)
+    } else {
+        let reply = ui_backend(job.cmd, job.args)
+        desk_reply(mut s, job.cmd, move reply)
+    }
+    if dark != s.state.dark {
+        let _ = window.set_theme(if s.state.dark { .Dark } else { .Light })
+    }
+    // Asynchronous work finishes via state polling. Announce new results once
+    // without repeating a persistent notice on every background refresh.
+    if s.notice != "" && (job.cmd != "state" || s.notice != previous_notice) {
+        let _ = window.a11y_announce(s.notice, !s.problem)
+    }
+}
+
+pub fn desktop_main() -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost } {
+    let initial = ui_backend("state", Vec.new<str>())
+    let s = Desk {}
+    desk_begin(mut s, move initial.snapshot)
+    if !initial.ok { desk_alert(mut s, initial.message, true) }
+    let width = 1032.0f32
+    let height = 626.0f32
+    let surface = ui.Window.open(width, height, "CarteLink", if s.state.dark { .Dark } else { .Light },
+        .Standard { min_w_pt: 738.0, min_h_pt: 488.0 })
+    if !surface.is_open() { return 2 }
+    defer surface.close()
+    let marker = tray_window_opened()
+    let art = desk_assets(mut surface)
+    defer desk_release(mut surface, art)
+    s.art = art
+    let scene = ui.Scene.new<DeskMsg>(width, height)
+    let instant = s.state.reduced_motion
+    if instant { scene.prefer(.Instant) }
+    let zero = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let events = std.buf.filled<ui.engine.HostEvent>(32u64, zero)
+    let last_poll = std.sys.Clock.now()
+    let last_step = last_poll
+    let active = false
+    loop {
+        // A custom pump keeps window effects on the UI thread, outside the pure
+        // draw/update callbacks. Submit a busy frame before a local mutation.
+        let kind = scene.step_host_with(s, mut surface, desk_draw)
+        if !(kind is .Idle) || active || surface.has_pending_submit() {
+            active = scene.wants_frame()
+            let _ = surface.present(mut scene, kind, active)
+        }
+        if desk_scroll_controls(mut scene, mut s) { continue }
+        let now = std.sys.Clock.now()
+        if s.job.cmd != "" || now - last_poll >= 2000000000 {
+            if s.job.cmd == "" { s.job.cmd = "state" }
+            desk_perform(mut surface, mut s)
+            if s.state.reduced_motion != instant {
+                instant = s.state.reduced_motion
+                scene.prefer(if instant { .Instant } else { .Full })
+            }
+            last_poll = std.sys.Clock.now()
+            scene.invalidate()
+            continue
+        }
+        if s.pulse > 0 && now - last_step >= 42000000 {
+            s.pulse = s.pulse - 1
+            last_step = now
+            scene.invalidate()
+        }
+        let wait: u64 = if scene.wants_frame_now() { 16 } else if s.pulse > 0 { 42 } else { 350 }
+        let batch = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
+        if !surface.poll_inputs_with(wait, mut batch, mut scene, mut s, ui.OutlineText {}, desk_draw, desk_on) {
+            break
+        }
+    }
+    tray_window_closed(marker, s.state.running || s.state.starting)
+    0
+}

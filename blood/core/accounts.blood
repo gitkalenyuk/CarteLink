@@ -1,0 +1,272 @@
+namespace cartelink
+
+priv fn app_ok(message: str) -> UiReply {
+    UiReply { ok: true, message: message.clone() }
+}
+
+priv fn app_error(message: str) -> UiReply { UiReply { message: message.clone() } }
+
+priv fn app_bad_args() -> UiReply { app_error("Перевірте поля і спробуйте ще раз.") }
+
+priv fn app_bad_id() -> UiReply { app_error("Цей акаунт уже недоступний. Оновіть список.") }
+
+priv fn app_plain(data: [u8], allow_space: bool, ascii_only: bool) -> bool {
+    for b in data {
+        if b < 32 || b == 127 || (b == 32 && !allow_space) || (ascii_only && b > 126) { return false }
+    }
+    true
+}
+
+priv fn app_name_valid(s: str) -> bool {
+    !s.is_empty() && s.len() <= 240 && app_plain(s, true, false)
+}
+
+priv fn app_model_valid(s: str) -> bool {
+    if s.is_empty() || s.len() > 320 || !app_plain(s, false, false) || route_alias(s) { return false }
+    !s.contains("?") && !s.contains("#") && !s.contains("\\") && !s.contains("..")
+}
+
+priv fn app_endpoint(raw: str) -> str {
+    let base = raw.trim()
+    while base.ends_with("/") { base = base.strip_suffix("/") ?? return "" }
+    base
+}
+
+priv fn app_local_host(host: str) -> bool {
+    host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")
+}
+
+priv fn app_endpoint_issue(base: str, port: u16, has_key: bool) -> str {
+    let bad = "Введіть базову адресу API без пароля, параметрів або підказок у дужках."
+    if base.len() > 2048 || !app_plain(base, false, true) || base.contains("\\") ||
+       base.contains("#") || base.contains("?") || base.contains("<") || base.contains(">") ||
+       base.contains("@") || base.contains("\"") || base.contains("..") { return bad }
+    let parts = std.url.parse(base) ?? return bad
+    if !parts.userinfo.is_empty() || parts.host.is_empty() || parts.host.ends_with(".") { return bad }
+    let local = app_local_host(parts.host)
+    if parts.scheme != "https" && !(parts.scheme == "http" && local) {
+        return "Для зовнішнього сервісу потрібна адреса HTTPS. HTTP дозволено лише на цьому комп’ютері."
+    }
+    let actual = parts.port ?? if parts.scheme == "https" { 443 } else { 80 }
+    if actual == 0 { return bad }
+    if local && actual == port { return "Адреса вказує на сам CarteLink. Виберіть адресу сервісу моделі." }
+    if !local && !has_key { return "Вставте ключ API вибраного сервісу." }
+    if base.ends_with("/responses") || base.ends_with("/chat/completions") || base.ends_with("/messages") {
+        return "Введіть базову адресу сервісу. CarteLink додасть шлях до запиту сам."
+    }
+    ""
+}
+
+priv fn app_activate(mut p: Profile, id: str) {
+    p.selected = id.clone()
+    p.cursor = ""
+}
+
+priv fn app_choose_remaining(mut p: Profile, now: u64) {
+    p.cursor = ""
+    p.selected = ""
+    if p.policy == "manual" { return }
+    for a in p.accounts {
+        if a.enabled {
+            if p.selected.is_empty() { p.selected = a.id.clone() }
+            if a.cooldown_until <= now {
+                p.selected = a.id.clone()
+                return
+            }
+        }
+    }
+}
+
+priv fn app_key_change(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply needs { std.sys.Random } {
+    let first: u64 = if edit { 1 } else { 0 }
+    if args.len() < first + 4 || args.len() > first + 5 { return app_bad_args() }
+    let index = if edit { account_index(p, args[0]) } else { p.accounts.len() }
+    if edit && (index == p.accounts.len() || p.accounts[index].kind == "codex" || !p.accounts[index].oauth_kind.is_empty()) { return app_bad_id() }
+    let name = args[first].trim()
+    let base = app_endpoint(args[first + 1])
+    let model = args[first + 2].trim()
+    let token = args[first + 3].trim()
+    let preset = if args.len() > first + 4 { args[first + 4].clone() } else { "" }
+    if preset.is_empty() && edit { preset = p.accounts[index].preset.clone() }
+    if preset.is_empty() { preset = if base == "https://api.openai.com/v1" { "openai" } else { "custom" } }
+    let provider = app_preset(preset)
+    if provider.id.is_empty() { return app_error("Оберіть тип API.") }
+    if name.is_empty() { name = provider.name.clone() }
+    if !app_name_valid(name) { return app_error("Вкажіть коротку назву акаунта.") }
+    if !app_model_valid(model) { return app_error("Вкажіть назву моделі з кабінету вашого сервісу.") }
+    if token.is_empty() && edit {
+        if base != p.accounts[index].base {
+            return app_error("Адресу змінено. Вставте новий ключ, щоб старий не потрапив до іншого сервісу.")
+        }
+        token = p.accounts[index].token.clone()
+    }
+    if !app_plain(token, false, true) || token.len() > 16384 || app_key_local(p, token) {
+        return app_error("Перевірте ключ провайдера. Локальний ключ CarteLink сюди не підходить.")
+    }
+    if !token.is_empty() && (name == token || model == token || (token.len() >= 12 && base.contains(token))) {
+        return app_error("Залиште ключ лише в полі для ключа API.")
+    }
+    let error = app_endpoint_issue(base, p.port, !token.is_empty())
+    if !error.is_empty() { return app_error(error) }
+    for i in 0..p.accounts.len() {
+        if i != index && p.accounts[i].token == token && p.accounts[i].base == base && p.accounts[i].model == model {
+            return app_error("Цей ключ і модель уже є у списку.")
+        }
+    }
+    let kind = provider.kind.clone()
+    if edit {
+        let changed = p.accounts[index].token != token || p.accounts[index].base != base ||
+            p.accounts[index].model != model || p.accounts[index].kind != kind
+        p.accounts[index].name = name
+        p.accounts[index].base = base
+        p.accounts[index].model = model
+        p.accounts[index].token = token
+        p.accounts[index].kind = kind
+        p.accounts[index].preset = preset
+        if changed {
+            p.accounts[index].revision += 1
+            p.accounts[index].model_list = Vec.new<str>()
+            p.accounts[index].discovery_note = ""
+            p.accounts[index].discovery_ok = false
+            p.accounts[index].cooldown_until = 0
+            p.accounts[index].streak = 0
+            p.accounts[index].status = 0
+        }
+        return app_ok("Зміни збережено.")
+    }
+    let id = app_nonce(16)
+    if id.is_empty() { return app_error("Не вдалося створити акаунт.") }
+    p.accounts.push(Identity { id: id.clone(), name, base, model, token, preset, kind })
+    if p.selected.is_empty() { app_activate(mut p, id) }
+    app_ok("Акаунт додано.")
+}
+
+priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply {
+    let count: u64 = if cmd == "rename" || cmd == "move" { 2 } else { 1 }
+    if args.len() != count { return app_bad_args() }
+    let i = account_index(p, args[0])
+    if i == p.accounts.len() { return app_bad_id() }
+    match cmd {
+        "rename" => {
+            let name = args[1].trim()
+            if !app_name_valid(name) { return app_error("Вкажіть коротку назву акаунта.") }
+            p.accounts[i].name = name
+            app_ok("Назву змінено.")
+        },
+        "delete" => {
+            if p.login.replace == args[0] { return app_error("Спершу завершіть або скасуйте вхід.") }
+            if p.discover_account == args[0] { p.discover_id = ""; p.discover_account = "" }
+            if p.limits_account == args[0] { p.limits_id = ""; p.limits_account = "" }
+            let _ = p.accounts.remove(i) ?? return app_bad_id()
+            if p.selected == args[0] { app_choose_remaining(mut p, now) }
+            if p.cursor == args[0] { p.cursor = "" }
+            app_ok("Акаунт видалено з CarteLink.")
+        },
+        "choose" => {
+            if !p.accounts[i].enabled { return app_error("Спершу ввімкніть цей акаунт.") }
+            if p.accounts[i].cooldown_until > now { return app_error("Цей акаунт ще на паузі. Виберіть інший.") }
+            app_activate(mut p, args[0])
+            app_ok("Акаунт вибрано.")
+        },
+        "toggle" => {
+            p.accounts[i].enabled = !p.accounts[i].enabled
+            if !p.accounts[i].enabled && p.selected == args[0] { app_choose_remaining(mut p, now) }
+            if p.selected.is_empty() && p.accounts[i].enabled && p.policy != "manual" { app_activate(mut p, args[0]) }
+            app_ok(if p.accounts[i].enabled { "Акаунт увімкнено." } else { "Акаунт вимкнено." })
+        },
+        "move" => {
+            if args[1] == "up" && i > 0 { p.accounts.swap(i, i - 1) }
+            else if args[1] == "down" && i + 1 < p.accounts.len() { p.accounts.swap(i, i + 1) }
+            else { return app_bad_args() }
+            app_ok("Порядок змінено.")
+        },
+        _ => app_bad_args()
+    }
+}
+
+priv fn app_preference(mut p: Profile, cmd: str, value: str) -> UiReply {
+    match cmd {
+        "policy" => {
+            if value != "drain" && value != "manual" && value != "round-robin" { return app_bad_args() }
+            p.policy = value.clone()
+            p.cursor = ""
+            app_ok("Правила перемикання збережено.")
+        },
+        "theme" => {
+            if value != "system" && value != "light" && value != "dark" { return app_bad_args() }
+            p.theme = value.clone()
+            app_ok("Оформлення оновлено.")
+        },
+        "model" => {
+            let index = account_index(p, p.selected)
+            if index == p.accounts.len() { return app_error("Спершу виберіть акаунт.") }
+            let model = value.trim()
+            if !app_model_valid(model) { return app_error("Перевірте назву моделі.") }
+            if model != p.accounts[index].model {
+                p.accounts[index].revision += 1
+                p.accounts[index].status = 0
+            }
+            p.accounts[index].model = model
+            app_ok("Модель змінено. Нові запити підуть до неї.")
+        },
+        "port" => {
+            let n = value.parse_u64() ?? return app_error("Введіть номер порту.")
+            if n < 1024 || n > 65535 { return app_error("Виберіть порт від 1024 до 65535.") }
+            if p.active { return app_error("Спершу зупиніть локальний сервер.") }
+            for a in p.accounts {
+                if !app_endpoint_issue(a.base, n.to_u16(), !a.token.is_empty()).is_empty() {
+                    return app_error("Цей порт уже використовує локальний провайдер.")
+                }
+            }
+            p.port = n.to_u16()
+            app_ok("Порт змінено. Підключіть програми до нової адреси.")
+        },
+        _ => app_bad_args()
+    }
+}
+
+test "accept TLS and isolated loopback only, reject credential injection, aliases and recursion" {
+    assert app_endpoint_issue("https://api.example.com/v1", 8317, true) == ""
+    assert app_endpoint_issue("http://127.0.0.1:11434/v1", 8317, false) == ""
+    assert app_endpoint_issue("http://localhost:9000/v1", 8317, false) == ""
+    for bad in "https://u@x.io|http://x.io|http://127.0.0.1:8317/v1|https://x.api/v1?q=token|https://x.api/v1#|https://<id>.test|https://host\r\nxx|file:///private|http://127.0.0.1.test".split("|") {
+        assert !app_endpoint_issue(bad, 8317, true).is_empty()
+    }
+    assert !app_model_valid("cartelink-main") && !app_model_valid("m\r\n")
+    assert app_model_valid("@cf/meta/llama-3.1")
+    assert app_endpoint(" https://test.example/v1/// ") == "https://test.example/v1"
+}
+
+test "account editing keeps a blank key only at the original endpoint" {
+    provide { std.sys.Host } {
+        let p = Profile { key: "cl-local" }
+        let add = "Test|https://a.example/v1|foo|fake|custom".split("|")
+        assert app_key_change(mut p, add, false).ok
+        assert !app_key_change(mut p, add, false).ok
+        let id = p.accounts[0].id.clone()
+        let edit = "$id|Test 2|https://a.example/v1|bar||custom".split("|")
+        assert app_key_change(mut p, edit, true).ok
+        assert p.accounts[0].token == "fake"
+        edit[2] = "https://b.example/v1"
+        assert !app_key_change(mut p, edit, true).ok
+        assert p.accounts[0].base == "https://a.example/v1"
+        edit[4] = "other"
+        assert app_key_change(mut p, edit, true).ok
+        assert p.accounts[0].token == "other"
+    }
+}
+
+test "choosing, reordering and removing accounts preserves a valid active choice" {
+    let p = route_fixture("drain")
+    assert app_account_action(mut p, "toggle", "a".split("|"), 1).ok
+    assert p.selected == "b"
+    assert !app_account_action(mut p, "choose", "a".split("|"), 1).ok
+    assert app_account_action(mut p, "move", "c|up".split("|"), 1).ok
+    assert p.accounts[1].id == "c"
+    assert app_account_action(mut p, "delete", "b".split("|"), 2).ok
+    assert p.selected == "c"
+    assert app_preference(mut p, "model", "openai/custom").ok
+    assert p.accounts[1].model == "openai/custom"
+    assert app_preference(mut p, "policy", "round-robin").ok
+    assert !app_preference(mut p, "port", "65536").ok
+}

@@ -1,0 +1,115 @@
+namespace cartelink
+
+// Shared types used by the native UI, Windows service host and client adapters.
+// Secrets belong to EngineSettings / EngineRoute only. No raw tokens in a UI snapshot.
+pub struct EngineGrant {
+    pub id: str = ""
+    pub key: str = ""
+    pub model: str = ""
+}
+
+pub struct EngineSettings {
+    pub port: u16 = 8317
+    pub key: str = ""
+    pub grants: Vec<EngineGrant> = Vec.new<EngineGrant>()
+    pub models: Vec<str> = Vec.new<str>()
+    pub active: bool = false
+    pub generation: str = ""
+}
+
+pub struct EngineRoute {
+    pub revision: u64 = 0
+    pub id: str = ""
+    pub kind: str = ""
+    pub base: str = ""
+    pub model: str = ""
+    pub token: str = ""
+    pub account_id: str = ""
+    pub oauth_project: str = ""
+    pub error: str = ""
+}
+
+@derive(std.Json)
+pub struct ClientInfo {
+    pub id: str = ""
+    pub found: bool = false
+    pub connected: bool = false
+    pub backup: bool = false
+    pub path: str = ""
+    pub error: str = ""
+}
+
+pub struct ClientResult {
+    pub ok: bool = false
+    pub message: str = ""
+    pub detail: str = ""
+    pub revision: str = ""
+}
+
+@derive(std.Json)
+pub struct UiAccount {
+    pub id: str = ""
+    pub preset: str = ""
+    pub oauth_kind: str = ""
+    pub name: str = ""
+    pub kind: str = ""
+    pub base: str = ""
+    pub model: str = ""
+    pub enabled: bool = true
+    pub active: bool = false
+    pub grant: bool = false
+    pub limits_busy: bool = false
+    pub limits_ok: bool = false
+    pub limits_note: str = ""
+    pub limits_primary: str = ""
+    pub limits_secondary: str = ""
+    pub cooldown: u64 = 0
+    pub requests: u64 = 0
+    pub failures: u64 = 0
+    pub status: u64 = 0
+    pub error: str = ""
+}
+
+@derive(std.Json)
+pub struct UiPreset {
+    pub id: str = ""
+    pub name: str = ""
+    pub kind: str = ""
+    pub base: str = ""
+    pub model: str = ""
+}
+
+@derive(std.Json)
+pub struct UiState {
+    pub port: u16 = 8317
+    pub running: bool = false
+    pub starting: bool = false
+    pub policy: str = "drain"
+    pub model: str = ""
+    pub models: Vec<str> = Vec.new<str>()
+    pub accounts: Vec<UiAccount> = Vec.new<UiAccount>()
+    pub clients: Vec<ClientInfo> = Vec.new<ClientInfo>()
+    pub presets: Vec<UiPreset> = Vec.new<UiPreset>()
+    pub theme: str = "system"
+    pub dark: bool = false
+    pub signing_in: bool = false
+    pub login_ok: bool = false
+    pub login_note: str = ""
+    pub testing: bool = false
+    pub test_note: str = ""
+    pub test_ok: bool = false
+    pub discovering: bool = false
+    pub discovery_note: str = ""
+    pub discovery_ok: bool = false
+    pub reduced_motion: bool = false
+    pub error: str = ""
+}
+
+@derive(std.Json)
+pub struct UiReply {
+    pub ok: bool = false
+    pub message: str = ""
+    pub detail: str = ""
+    pub revision: str = ""
+    pub snapshot: UiState = UiState {}
+}

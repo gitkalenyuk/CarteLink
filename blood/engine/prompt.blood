@@ -1,0 +1,345 @@
+namespace cartelink
+
+// Cross-provider requests pass through typed turns only when the wire
+// formats differ. Same-format requests retain the provider's JSON schema.
+struct GatePrompt {
+    system: str = ""
+    turns: Vec<GateTurn> = Vec.new<GateTurn>()
+    tools: Vec<GateTool> = Vec.new<GateTool>()
+    choice: str = ""
+    choice_name: str = ""
+    limit: u64 = 0
+    temperature: str = ""
+    top_p: str = ""
+    stop: str = ""
+    parallel: str = ""
+    calls: u64 = 0
+    results: u64 = 0
+}
+
+struct GateTurn {
+    role: str = "user"
+    parts: Vec<GatePart> = Vec.new<GatePart>()
+}
+
+struct GatePart {
+    kind: str = "text"
+    text: str = ""
+    id: str = ""
+    name: str = ""
+    args: str = ""
+    mime: str = ""
+    signature: str = ""
+}
+
+struct GateTool {
+    name: str
+    description: str
+    schema: str
+}
+
+// Responses can group tools under a namespace. A flat API still needs
+// distinct, stable names for two groups that each offer e.g. "search".
+priv fn gate_tool_hint(bytes: [u8], length: u64) -> str {
+    let out = ""
+    for b in bytes {
+        if out.len() >= length { break }
+        if b < 128 && (std.text.is_ascii_alnum(b) || b == '_' || b == '-') {
+            out.push_byte(b)
+        } else {
+            out.push("_")
+        }
+    }
+    out
+}
+
+priv fn gate_flat_tool(group: str, name: str) -> str {
+    if group.is_empty() || name.is_empty() { return name.clone() }
+    let label = "${gate_tool_hint(group, 16)}_${gate_tool_hint(name, 26)}"
+    let id = std.hash.xxh64("${group.len()}_$group$name", 0)
+    "cl_${label}_${std.text.fmt_hex_u64(id, 16)}"
+}
+
+priv fn gate_paragraph(mut dest: str, text: str) {
+    if text.is_empty() { return }
+    if !dest.is_empty() { dest.push("\n\n") }
+    dest.push(text)
+}
+
+priv fn gate_text_parts(value: std.json.DocNode) -> str {
+    if value.is_str() { return value.as_str() ?? "" }
+    if value.is_object() { return gate_text(value, "text") }
+    let out = ""
+    let items = value.elems()
+    while items.next(value) is .Some(item) {
+        if item.is_str() {
+            gate_paragraph(mut out, item.as_str() ?? "")
+        } else {
+            gate_paragraph(mut out, gate_text(item, "text"))
+        }
+    }
+    out
+}
+
+priv fn gate_string_output(value: std.json.DocNode) -> str {
+    if value.is_str() { return value.as_str() ?? "" }
+    if value.is_array() {
+        let combined = gate_text_parts(value)
+        if !combined.is_empty() { return combined }
+    }
+    gate_raw(value)
+}
+
+priv fn gate_raw_object(text: str) -> str {
+    let doc = gate_document(text) ?? return ""
+    if doc.root().is_object() { return text.clone() }
+    ""
+}
+
+priv fn gate_arguments(arg: str) -> str {
+    if arg.is_empty() { return "{}" }
+    let input = gate_raw_object(arg)
+    if input.is_empty() { return "{\"input\":${gate_quote(arg)}}" }
+    input
+}
+
+priv fn gate_add_call(mut turn: GateTurn, id: str, name: str, args: str) {
+    turn.role = "assistant"
+    turn.parts.push(GatePart { kind: "call", id: id.clone(), name: name.clone(), args: gate_arguments(args) })
+}
+
+priv fn gate_add_result(mut turn: GateTurn, id: str, name: str, text: str) {
+    turn.role = "user"
+    turn.parts.push(GatePart { kind: "result", id: id.clone(), name: name.clone(), text: text.clone() })
+}
+
+priv fn gate_add_image(mut turn: GateTurn, url: str, mime: str) -> bool {
+    if url.is_empty() { return false }
+    if url.starts_with("data:") {
+        let pair = url.split_once(";base64,") ?? return false
+        let media = pair.before.strip_prefix("data:") ?? return false
+        turn.parts.push(GatePart { kind: "image", mime: media, text: pair.after.clone() })
+    } else {
+        turn.parts.push(GatePart { kind: "image", mime: mime.clone(), text: url.clone() })
+    }
+    true
+}
+
+priv fn gate_add_block(mut turn: GateTurn, block: std.json.DocNode) -> bool {
+    if block.is_str() {
+        turn.parts.push(GatePart { text: block.as_str() ?? "" })
+        return true
+    }
+    let kind = gate_text(block, "type")
+    if kind == "thinking" || kind == "redacted_thinking" || kind == "reasoning" || gate_bool(block, "thought") {
+        // Private reasoning is provider-specific and never becomes visible text.
+        return true
+    }
+    if block.get("text") is .Some(text) {
+        turn.parts.push(GatePart { text: text.as_str() ?? "" })
+        return true
+    }
+    if kind == "tool_use" {
+        gate_add_call(mut turn, gate_text(block, "id"), gate_text(block, "name"), gate_value(block, "input"))
+        return true
+    }
+    if kind == "tool_result" {
+        let .Some(content) = block.get("content") else { return false }
+        gate_add_result(mut turn, gate_text(block, "tool_use_id"), "", gate_string_output(content))
+        return true
+    }
+    if block.get("functionCall") is .Some(call) {
+        gate_add_call(mut turn, gate_text(call, "id"), gate_text(call, "name"), gate_value(call, "args"))
+        return true
+    }
+    if block.get("functionResponse") is .Some(result) {
+        gate_add_result(mut turn, gate_text(result, "id"), gate_text(result, "name"), gate_value(result, "response"))
+        return true
+    }
+    if block.get("image_url") is .Some(image) {
+        let url = image.as_str() ?? gate_text(image, "url")
+        return gate_add_image(mut turn, url, "")
+    }
+    if kind == "image" {
+        let .Some(source) = block.get("source") else { return false }
+        if gate_text(source, "type") == "url" { return gate_add_image(mut turn, gate_text(source, "url"), "") }
+        return gate_add_image(mut turn, gate_text(source, "data"), gate_text(source, "media_type"))
+    }
+    if block.get("inlineData") is .Some(data) {
+        return gate_add_image(mut turn, gate_text(data, "data"), gate_text(data, "mimeType"))
+    }
+    if kind == "refusal" {
+        turn.parts.push(GatePart { text: gate_text(block, "refusal") })
+        return true
+    }
+    false
+}
+
+priv fn gate_content(mut turn: GateTurn, content: std.json.DocNode) -> bool {
+    if content.is_null() { return true }
+    if !content.is_array() { return gate_add_block(mut turn, content) }
+    let blocks = content.elems()
+    while blocks.next(content) is .Some(block) {
+        if !gate_add_block(mut turn, block) { return false }
+    }
+    true
+}
+
+priv fn gate_call_name(prompt: GatePrompt, id: str) -> str {
+    let cursor = prompt.turns.len()
+    while cursor > 0 {
+        cursor -= 1
+        for part in prompt.turns[cursor].parts {
+            if part.kind == "call" && part.id == id { return part.name.clone() }
+        }
+        if prompt.turns[cursor].role == "assistant" { break }
+    }
+    ""
+}
+
+priv fn gate_prompt_turn(mut prompt: GatePrompt, msg: std.json.DocNode) -> bool {
+    let role = gate_text(msg, "role")
+    let kind = gate_text(msg, "type")
+    if role == "system" || role == "developer" {
+        if msg.get("content") is .Some(content) { gate_paragraph(mut prompt.system, gate_text_parts(content)) }
+        return true
+    }
+    if kind == "reasoning" || kind == "compaction" { return true }
+    let turn = GateTurn {}
+    if role == "assistant" || role == "model" { turn.role = "assistant" }
+    if kind == "function_call" || kind == "custom_tool_call" {
+        let args = if kind == "custom_tool_call" { "{\"input\":${gate_value(msg, "input")}}" } else { gate_text(msg, "arguments") }
+        let name = gate_flat_tool(gate_text(msg, "namespace"), gate_text(msg, "name"))
+        gate_add_call(mut turn, gate_text(msg, "call_id"), name, args)
+    } else if kind == "function_call_output" || kind == "custom_tool_call_output" {
+        let .Some(output) = msg.get("output") else { return false }
+        let name = gate_flat_tool(gate_text(msg, "namespace"), gate_text(msg, "name"))
+        gate_add_result(mut turn, gate_text(msg, "call_id"), name, gate_string_output(output))
+    } else if role == "tool" || role == "function" {
+        let .Some(content) = msg.get("content") else { return false }
+        gate_add_result(mut turn, gate_text(msg, "tool_call_id"), gate_text(msg, "name"), gate_string_output(content))
+    } else {
+        if msg.get("content") is .Some(content) {
+            if !gate_content(mut turn, content) { return false }
+        } else if msg.get("parts") is .Some(parts) {
+            if !gate_content(mut turn, parts) { return false }
+        } else if !kind.is_empty() && kind != "message" {
+            return false
+        }
+        if msg.get("tool_calls") is .Some(calls) {
+            let entries = calls.elems()
+            while entries.next(calls) is .Some(call) {
+                let .Some(func) = call.get("function") else { return false }
+                gate_add_call(mut turn, gate_text(call, "id"), gate_text(func, "name"), gate_text(func, "arguments"))
+            }
+        }
+    }
+    if turn.parts.len() == 0 { return true }
+    for part in mut turn.parts {
+        if part.kind == "call" {
+            prompt.calls += 1
+            if part.id.is_empty() { part.id = "call_cl_${prompt.calls}" }
+            if part.name.is_empty() { return false }
+        } else if part.kind == "result" {
+            prompt.results += 1
+            if part.id.is_empty() { part.id = "call_cl_${prompt.results}" }
+            if part.name.is_empty() { part.name = gate_call_name(prompt, part.id) }
+        }
+    }
+    prompt.turns.push(move turn)
+    true
+}
+
+priv fn gate_declaration(mut prompt: GatePrompt, tool: std.json.DocNode, group: str) {
+    let name = gate_flat_tool(group, gate_text(tool, "name"))
+    if name.is_empty() || name.len() > 256 { return }
+    let description = gate_text(tool, "description")
+    let schema = gate_value(tool, "parameters")
+    if schema.is_empty() { schema = gate_value(tool, "input_schema") }
+    if schema.is_empty() { schema = gate_value(tool, "parametersJsonSchema") }
+    if schema.is_empty() { schema = "{\"type\":\"object\",\"properties\":{}}" }
+    if gate_text(tool, "type") == "custom" {
+        schema = "{\"type\":\"object\",\"properties\":{\"input\":{\"type\":\"string\"}},\"required\":[\"input\"],\"additionalProperties\":false}"
+    }
+    prompt.tools.push(GateTool { name, description, schema })
+}
+
+priv fn gate_prompt_tools(mut prompt: GatePrompt, root: std.json.DocNode) {
+    if root.get("tools") is .Some(tools) {
+        let entries = tools.elems()
+        while entries.next(tools) is .Some(tool) {
+            if gate_text(tool, "type") == "namespace" && tool.get("tools") is .Some(children) {
+                let group = gate_text(tool, "name")
+                if group.is_empty() || group.len() > 256 { continue }
+                let nested = children.elems()
+                while nested.next(children) is .Some(child) {
+                    gate_declaration(mut prompt, child, group)
+                }
+            } else if tool.get("function") is .Some(func) {
+                gate_declaration(mut prompt, func, "")
+            } else if tool.get("functionDeclarations") is .Some(funcs) {
+                let inner = funcs.elems()
+                while inner.next(funcs) is .Some(func) { gate_declaration(mut prompt, func, "") }
+            } else {
+                gate_declaration(mut prompt, tool, "")
+            }
+        }
+    }
+    if root.get("tool_choice") is .Some(choice) {
+        prompt.choice = choice.as_str() ?? gate_text(choice, "type")
+        prompt.choice_name = gate_flat_tool(gate_text(choice, "namespace"), gate_text(choice, "name"))
+        if choice.get("function") is .Some(func) { prompt.choice_name = gate_text(func, "name") }
+    }
+    if root.get("toolConfig") is .Some(config) {
+        if config.get("functionCallingConfig") is .Some(calls) {
+            prompt.choice = gate_text(calls, "mode").ascii_lower_str()
+            if calls.get("allowedFunctionNames") is .Some(names) {
+                if names.len() == 1 && names.at(0) is .Some(first) { prompt.choice_name = first.as_str() ?? "" }
+            }
+        }
+    }
+    if prompt.choice == "any" { prompt.choice = "required" }
+}
+
+priv fn gate_prompt_read(mut prompt: GatePrompt, root: std.json.DocNode, wire: str) -> bool {
+    if root.get("system") is .Some(system) { gate_paragraph(mut prompt.system, gate_text_parts(system)) }
+    if root.get("systemInstruction") is .Some(system) {
+        if system.get("parts") is .Some(parts) { gate_paragraph(mut prompt.system, gate_text_parts(parts)) }
+    }
+    gate_paragraph(mut prompt.system, gate_text(root, "instructions"))
+    prompt.limit = gate_number(root, "max_output_tokens")
+    if prompt.limit == 0 { prompt.limit = gate_number(root, "max_completion_tokens") }
+    if prompt.limit == 0 { prompt.limit = gate_number(root, "max_tokens") }
+    prompt.temperature = gate_value(root, "temperature")
+    prompt.top_p = gate_value(root, "top_p")
+    prompt.stop = gate_value(root, "stop")
+    if prompt.stop.is_empty() { prompt.stop = gate_value(root, "stop_sequences") }
+    prompt.parallel = gate_value(root, "parallel_tool_calls")
+    if root.get("generationConfig") is .Some(config) {
+        prompt.limit = gate_number(config, "maxOutputTokens")
+        prompt.temperature = gate_value(config, "temperature")
+        prompt.top_p = gate_value(config, "topP")
+        prompt.stop = gate_value(config, "stopSequences")
+    }
+    gate_prompt_tools(mut prompt, root)
+    if prompt.tools.len() > 1024 { return false }
+    for i in 0..prompt.tools.len() {
+        for j in 0..i {
+            if prompt.tools[i].name == prompt.tools[j].name { return false }
+        }
+    }
+    let key = if wire == "responses" { "input" } else if wire == "gemini" { "contents" } else { "messages" }
+    let .Some(input) = root.get(key) else { return false }
+    if input.is_str() {
+        let turn = GateTurn {}
+        turn.parts.push(GatePart { text: input.as_str() ?? "" })
+        prompt.turns.push(move turn)
+        return true
+    }
+    if !input.is_array() || input.len() > 16384 { return false }
+    let messages = input.elems()
+    while messages.next(input) is .Some(message) {
+        if !gate_prompt_turn(mut prompt, message) { return false }
+    }
+    prompt.turns.len() != 0
+}

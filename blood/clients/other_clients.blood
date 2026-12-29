@@ -1,0 +1,146 @@
+namespace cartelink
+
+priv fn client_json_doc(text: str) -> str {
+    if std.text.trim(text).is_empty() { "{}\n" } else { text.clone() }
+}
+
+priv fn client_claude(source: str, base: str, key: str) -> str fails { std.Malformed, std.json.Bad } {
+    let root = client_json_doc(source)
+    let env = client_json_get(root, "env", "{}")?
+    // In non-interactive Claude Code an API key wins over a bearer token.
+    // Back up the entire settings file before the explicitly previewed edit.
+    env = client_json_delete(env, "ANTHROPIC_API_KEY")?
+    env = client_json_put(env, "ANTHROPIC_BASE_URL", base)?
+    env = client_json_put(env, "ANTHROPIC_AUTH_TOKEN", key)?
+    env = client_json_put(env, "ANTHROPIC_MODEL", "cartelink-main")?
+    env = client_json_put(env, "ANTHROPIC_DEFAULT_HAIKU_MODEL", "cartelink-main")?
+    root = client_json_set(root, "env", env)?
+    root = client_json_put(root, "model", "cartelink-main")?
+    client_json_final(source, root)?
+}
+
+priv fn client_cli_auth(source: str, kind: str) -> str fails { std.Malformed, std.json.Bad } {
+    let security = client_json_get(source, "security", "{}")?
+    let auth = client_json_get(security, "auth", "{}")?
+    auth = client_json_put(auth, "selectedType", kind)?
+    security = client_json_set(security, "auth", auth)?
+    let root = client_json_set(source, "security", security)?
+    let model = client_json_get(root, "model", "{}")?
+    model = client_json_put(model, "name", "cartelink-main")?
+    root = client_json_set(root, "model", model)?
+    root
+}
+
+priv fn client_qwen_routes(array: str, base: str) -> str fails { std.Malformed, std.json.Bad } {
+    let entry = client_json_put("{}", "envKey", "CARTELINK_QWEN_TOKEN")?
+    entry = client_json_put(entry, "baseUrl", "$base/v1")?
+    entry = client_json_put(entry, "wireApi", "responses")?
+    entry = client_json_put(entry, "name", "CarteLink")?
+    entry = client_json_put(entry, "id", "cartelink-main")?
+    let clean = client_json_view(array)?
+    let c = std.json.Cursor.new(clean)
+    if !(c.kind()? is .Array) { fail std.Malformed { at: 0 } }
+    let empty = true
+    let start = 0u64
+    let end = 0u64
+    for i in 0..=clean.len() {
+        let .Some(elem) = c.next_elem()? else { break }
+        empty = false
+        let to = c.offset()
+        let from = to - elem.raw()?.len
+        let id = client_json_get(array[from..to].clone(), "id", "\"\"")?
+        if std.json.decode<str>(id)? == "cartelink-main" {
+            if end != 0 { fail std.Malformed { at: from } }
+            start = from
+            end = to
+        }
+    }
+    if !c.at_end() { fail std.Malformed { at: c.offset() } }
+    if end == 0 {
+        start = (clean.find("[") ?? 0) + 1
+        end = start
+        if !empty { entry.push(",") }
+    }
+    let head = array[0..start]
+    let tail = array[end..array.len()]
+    "$head$entry$tail"
+}
+
+priv fn client_qwen(source: str, base: str, key: str) -> str fails { std.Malformed, std.json.Bad } {
+    let root = client_json_doc(source)
+    // New Qwen Code profiles otherwise get rewritten on first run. Existing
+    // version markers are left to Qwen's own settings migration.
+    if client_json_get(root, "$$version", "")?.is_empty() {
+        root = client_json_set(root, "$$version", "4")?
+    }
+    let providers = client_json_get(root, "modelProviders", "{}")?
+    let routes = client_json_get(providers, "openai", "[]")?
+    providers = client_json_set(providers, "openai", client_qwen_routes(routes, base)?)?
+    root = client_json_set(root, "modelProviders", providers)?
+    let env = client_json_get(root, "env", "{}")?
+    env = client_json_put(env, "CARTELINK_QWEN_TOKEN", key)?
+    root = client_json_set(root, "env", env)?
+    client_json_final(source, client_cli_auth(root, "openai")?)?
+}
+
+priv fn client_gemini_settings(source: str) -> str fails { std.Malformed, std.json.Bad } {
+    let text = client_utf8(source)
+    client_json_final(text, client_cli_auth(client_json_doc(text), "gemini-api-key")?)?
+}
+
+// .env values may contain '#' inside a quoted value. Reject multiline
+// assignments instead of treating a continuation as another editable key.
+priv fn client_dotenv_comment(value: str) -> u64 fails { std.Malformed } {
+    let quote = 0u8
+    let escaped = false
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if i == 0 && (c == 39 || c == 34 || c == 96) {
+            quote = c
+        } else if escaped {
+            escaped = false
+        } else if quote != 0 && c == 92 {
+            escaped = true
+        } else if quote != 0 && c == quote {
+            quote = 0
+        } else if quote == 0 && c == 35 {
+            return i
+        }
+    }
+    if quote != 0 { fail std.Malformed { at: value.len() } }
+    value.len()
+}
+
+priv fn client_gemini_env(source: str, base: str, key: str) -> str fails { std.Malformed } {
+    let nl = if source.contains("\r\n") { "\r\n" } else { "\n" }
+    let out = ""
+    let lines = std.text.split(source, "\n")
+    for i in 0..lines.len() {
+        let raw = lines[i]
+        let line = std.text.trim(raw)
+        if !line.is_empty() && !line.starts_with("#") {
+            if line.starts_with("export ") || line.starts_with("export\t") {
+                line = std.text.trim(line[7..line.len()])
+            }
+            let at = line.find("=") ?? line.len()
+            if at == line.len() || at == 0 { fail std.Malformed { at: i } }
+            let name = std.text.ascii_upper_str(std.text.trim(line[0..at]))
+            let value = std.text.trim(line[at + 1..line.len()])
+            let note = client_dotenv_comment(value)?
+            if name == "GOOGLE_GEMINI_BASE_URL" || name == "GEMINI_API_KEY" || name == "GEMINI_MODEL" {
+                if note < value.len() {
+                    out.push(value[note..value.len()])
+                    out.push(nl)
+                }
+                continue
+            }
+        }
+        out.push(raw)
+        if i + 1 < lines.len() { out.push("\n") }
+    }
+    if !out.is_empty() && !out.ends_with("\n") { out.push(nl) }
+    out.push("GOOGLE_GEMINI_BASE_URL=$base$nl")
+    out.push("GEMINI_API_KEY=$key$nl")
+    out.push("GEMINI_MODEL=cartelink-main$nl")
+    out
+}

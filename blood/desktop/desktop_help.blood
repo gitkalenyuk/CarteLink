@@ -1,0 +1,96 @@
+namespace cartelink
+
+priv fn desk_topic(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, icon: DeskIcon, text: str, to: DeskTopic) {
+    let style = desk_card(mut v, p, true, false)
+    let height = if v.height() < 588.0 { 41.0 } else { 51.0 }
+    v.row(key, ui.Box {
+        h: .Fixed(height), style, align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0, 0.0)
+    }) { mut v =>
+        desk_icon(mut v, "icon", icon, p.link)
+        desk_label(mut v, "topic", text, p.ink, 15.0, ui.FACE_SEMIBOLD)
+        v.space()
+        desk_icon(mut v, "open", .Arrow, p.muted)
+    }
+    v.on_click(.Topic(to))
+    v.describe_label(text)
+}
+
+priv fn desk_help(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    desk_title(mut v, p, "Допомога", 30.0)
+    v.col("topics", ui.Box { gap: if v.height() < 588.0 { 6.0 } else { 9.0 } }) { mut v =>
+        desk_topic(mut v, p, "setup", .Terminal, "Як підключити програму й додати акаунти?", .Setup)
+        desk_topic(mut v, p, "chat", .Account, "Як перевірити вхід у ChatGPT?", .ChatGPT)
+        desk_topic(mut v, p, "billing", .Key, "За що сервіс може взяти оплату?", .Costs)
+        desk_topic(mut v, p, "privacy", .Lock, "Де зберігаються мої дані?", .Privacy)
+        desk_topic(mut v, p, "fix", .Help, "Що робити, якщо немає відповіді?", .Troubleshoot)
+        desk_topic(mut v, p, "update", .Server, "Як зупинити сервер перед оновленням?", .Update)
+    }
+    desk_paragraph(mut v, "keyboard", "Tab · наступна дія     Enter · вибрати     Esc · назад     PgUp / PgDn · прокрутити",
+        p.muted, 13.0, width - 18.0)
+}
+
+priv fn desk_help_detail(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let title = ""
+    let first = ""
+    let second = ""
+    let third = ""
+    let action = ""
+    let page: DeskPage = .Clients
+    match s.topic {
+        .Setup => {
+            title = "Програми й акаунти"
+            first = "Відкрийте «Програми». Виберіть програму й додайте акаунт. Для ключа API натисніть «Інші способи»."
+            second = "Перегляньте зміни й підтвердьте підключення. Перезапустіть програму. Щоб відновити попередні налаштування, виберіть «Скасувати зміни»."
+            third = "Ще один акаунт можна додати в розділі «Акаунти». У «Перемиканні» вкажіть, коли переходити на наступний."
+            action = "До програм"
+        }
+        .ChatGPT => {
+            title = "Вхід у ChatGPT"
+            first = "Вхід експериментальний. Установіть Codex CLI, додайте акаунт і завершіть вхід у браузері. У картці акаунта натисніть «Оновити ліміти», щоб дізнатися, скільки використано."
+            second = "Щоб перевірити саме цей акаунт, у «Перемиканні» виберіть «Вручну». У списку акаунтів зробіть потрібний активним."
+            third = "У «Програмах» відкрийте підключену програму й виберіть «Перевірити модель». Запит може витратити ліміт або кошти. Після тесту поверніть звичний режим."
+            action = "До акаунтів"
+            page = .Accounts
+        }
+        .Costs => {
+            title = "Ліміти й оплата"
+            first = "Підключення програми й кнопка «Перевірити сервер» перевіряють лише локальні налаштування. Вони не надсилають запитів до моделі."
+            second = "Коли програма звертається до моделі або ви підтверджуєте «Перевірити модель», сервіс застосовує умови вашого тарифу."
+            third = "Автоматичне перемикання може задіяти кілька сервісів. Залиште ввімкненими лише ті акаунти, які плануєте використовувати."
+            action = "Перевірити акаунти"
+            page = .Accounts
+        }
+        .Privacy => {
+            title = "Дані на комп’ютері"
+            first = "За замовчуванням профіль зберігається у %LOCALAPPDATA%\\CarteLink\\Blood\\profile.dat. Ключі й дані для входу в ньому захищені засобами Windows."
+            second = "Програма отримує локальну адресу й ключ CarteLink. Її файли налаштувань і резервні копії теж можуть містити секрети. Не надсилайте їх іншим."
+            third = "Під час роботи CarteLink передає запити та їхній вміст вибраному сервісу моделі. Видалення акаунта з CarteLink не відкликає ключ у сервісі."
+            action = "До програм"
+        }
+        .Troubleshoot => {
+            title = "Як відновити зв’язок"
+            first = "У розділі «Сервер» запустіть сервер або натисніть «Перевірити сервер». Після зміни порту підключіть програму повторно."
+            second = "Статус «Підключено локально» означає, що локальна частина працює. Перша успішна відповідь моделі підтвердить зв’язок із сервісом."
+            third = "Перевірте інтернет, модель і стан акаунта. За потреби поновіть вхід або ключ API. Після зміни налаштувань перезапустіть програму."
+            action = "До сервера"
+            page = .Server
+        }
+        .Update => {
+            title = "Перед оновленням"
+            first = "Завершіть запити в підключених програмах. Після закриття вікна сервер працює у фоні. Щоб завершити роботу, натисніть правою кнопкою значок CarteLink біля годинника й виберіть «Зупинити сервер і вийти»."
+            second = "Якщо вікно відкрите, виберіть «Ще» → «Сервер» → «Зупинити». Дочекайтеся напису «Зупинено». Закрийте CarteLink і встановіть оновлення."
+            third = "У новій версії відкрийте «Сервер» і натисніть «Запустити сервер», якщо він ще зупинений."
+            action = "До сервера"
+            page = .Server
+        }
+    }
+    desk_title(mut v, p, title, 26.0)
+    for i in 0..3 {
+        let text = if i == 0 { first.clone() } else if i == 1 { second.clone() } else { third.clone() }
+        desk_paragraph(mut v, "part-${i}", text, p.ink, if v.height() < 588.0 { 14.0 } else { 15.5 }, width - 16.0)
+    }
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "go", action, .Normal, .Tab(page))
+        desk_button(mut v, p, "questions", "Усі питання", .Link, .Back)
+    }
+}

@@ -1,0 +1,88 @@
+namespace cartelink
+
+// Preserve structured output contracts across APIs, without injecting format
+// instructions into the user's prompt. Same-protocol requests retain raw JSON.
+struct GateFormat {
+    kind: str = ""
+    schema: str = ""
+    name: str = ""
+    description: str = ""
+    strict: str = ""
+}
+
+priv fn gate_schema_format(node: std.json.DocNode, key: str) -> GateFormat {
+    let .Some(schema) = node.get(key) else { return GateFormat { kind: "invalid" } }
+    if !schema.is_object() { return GateFormat { kind: "invalid" } }
+    let strict = gate_value(node, "strict")
+    if !strict.is_empty() && strict != "true" && strict != "false" { return GateFormat { kind: "invalid" } }
+    GateFormat {
+        kind: "json_schema", schema: gate_raw(schema),
+        name: gate_text(node, "name"), description: gate_text(node, "description"), strict
+    }
+}
+
+priv fn gate_named_format(node: std.json.DocNode, wrapped: bool) -> GateFormat {
+    if node.is_null() || gate_text(node, "type") == "text" { return GateFormat {} }
+    if gate_text(node, "type") == "json_object" { return GateFormat { kind: "json_object" } }
+    if gate_text(node, "type") != "json_schema" { return GateFormat { kind: "invalid" } }
+    if !wrapped { return gate_schema_format(node, "schema") }
+    let .Some(inner) = node.get("json_schema") else { return GateFormat { kind: "invalid" } }
+    gate_schema_format(inner, "schema")
+}
+
+priv fn gate_response_format(node: std.json.DocNode, wire: str) -> GateFormat {
+    if wire == "gemini" {
+        let .Some(config) = node.get("generationConfig") else { return GateFormat {} }
+        let mime = gate_text(config, "responseMimeType")
+        if !mime.is_empty() && mime != "text/plain" && mime != "application/json" {
+            return GateFormat { kind: "invalid" }
+        }
+        if config.get("responseJsonSchema") is .Some(_) { return gate_schema_format(config, "responseJsonSchema") }
+        // The legacy responseSchema uses OpenAPI types and nullability.
+        // Never silently downgrade that request to plain text.
+        if config.get("responseSchema") is .Some(_) { return GateFormat { kind: "invalid" } }
+        if mime == "application/json" { return GateFormat { kind: "json_object" } }
+        return GateFormat {}
+    }
+    if wire == "chat" {
+        let .Some(format) = node.get("response_format") else { return GateFormat {} }
+        return gate_named_format(format, true)
+    }
+    let key = if wire == "responses" { "text" } else { "output_config" }
+    if node.get(key) is .Some(options) {
+        if options.get("format") is .Some(format) { return gate_named_format(format, false) }
+    }
+    if wire == "anthropic" && node.get("output_format") is .Some(old) {
+        return gate_named_format(old, false)
+    }
+    GateFormat {}
+}
+
+priv fn gate_render_format(mut out: str, format: GateFormat, wire: str) -> bool {
+    if format.kind.is_empty() { return true }
+    if format.kind == "invalid" { return false }
+    if wire == "gemini" {
+        gate_field(mut out, "responseMimeType", "\"application/json\"")
+        gate_field(mut out, "responseJsonSchema", format.schema)
+        return true
+    }
+    if wire == "anthropic" {
+        if format.schema.is_empty() { return false }
+        gate_field(mut out, "output_config", "{\"format\":{\"type\":\"json_schema\",\"schema\":${format.schema}}}")
+        return true
+    }
+    let value = "\"type\":${gate_quote(format.kind)}"
+    if !format.schema.is_empty() {
+        let schema = ""
+        let name = if format.name.is_empty() { "structured_response" } else { format.name.clone() }
+        gate_field(mut schema, "name", gate_quote(name))
+        gate_field(mut schema, "schema", format.schema)
+        gate_field(mut schema, "strict", format.strict)
+        if !format.description.is_empty() { gate_field(mut schema, "description", gate_quote(format.description)) }
+        if wire == "chat" { gate_field(mut value, "json_schema", "{$schema}") }
+        else { value.push(",$schema") }
+    }
+    if wire == "chat" { gate_field(mut out, "response_format", "{$value}") }
+    else { gate_field(mut out, "text", "{\"format\":{$value}}") }
+    true
+}

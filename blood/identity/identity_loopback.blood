@@ -1,0 +1,131 @@
+namespace cartelink
+
+priv struct IdentityCallback {
+    code: str = ""
+    denied: bool = false
+}
+
+priv fn identity_open_port(listener: u64) -> u16 needs { GatewayWin } {
+    let addr = GateSockAddr { family: 2, port: 0, ip: 0x0100_007f, padding: 0 }
+    let one = 1i32
+    let size = 16i32
+    if GatewayWin.option(listener, 65535, -5, mut one, 4) != 0 ||
+       !gate_nonblocking(listener) || GatewayWin.bind(listener, addr, 16) != 0 ||
+       GatewayWin.local_address(listener, mut addr, mut size) != 0 || size != 16 ||
+       addr.ip != 0x0100_007f || GatewayWin.listen(listener, 4) != 0 { return 0 }
+    (addr.port >> 8) | (addr.port << 8)
+}
+
+// The ephemeral listener accepts one matching OAuth redirect. Checking Host,
+// path, state and duplicate parameters also prevents stray browser traffic
+// (favicons, speculative connections, stale tabs) from ending a sign-in.
+priv fn identity_parse_callback(head: str, kind: str, port: u16, expected: str) -> IdentityCallback {
+    if head.len() > 16384 || !head.ends_with("\r\n\r\n") || expected.len() < 32 || !identity_supported(kind) {
+        return IdentityCallback {}
+    }
+    let lines = head.split("\r\n")
+    if lines.len() < 4 || lines.len() > 80 { return IdentityCallback {} }
+    let parts = lines[0].split(" ")
+    if parts.len() != 3 || parts[0] != "GET" || parts[2] != "HTTP/1.1" ||
+       parts[1].contains("#") || !app_plain(parts[1], false, true) { return IdentityCallback {} }
+    let target = parts[1].split_once("?") ?? return IdentityCallback {}
+    if target.before != identity_callback_path(kind) { return IdentityCallback {} }
+    let host = false
+    for i in 1..(lines.len() - 2) {
+        if lines[i].is_empty() || lines[i].starts_with(" ") || lines[i].starts_with("\t") { return IdentityCallback {} }
+        let field = lines[i].split_once(":") ?? return IdentityCallback {}
+        if field.before.eq_ignore_ascii_case("host") {
+            if host || !field.after.trim().eq_ignore_ascii_case(identity_host(kind, port)) { return IdentityCallback {} }
+            host = true
+        } else if field.before.eq_ignore_ascii_case("transfer-encoding") ||
+                  (field.before.eq_ignore_ascii_case("content-length") && field.after.trim() != "0") {
+            return IdentityCallback {}
+        }
+    }
+    if !host { return IdentityCallback {} }
+    let parameters = target.after.split("&")
+    if parameters.len() > 32 { return IdentityCallback {} }
+    let valid_state = false
+    let denied = false
+    let code = ""
+    for item in parameters {
+        let pair = item.split_once("=") ?? return IdentityCallback {}
+        let name = ""
+        let value = ""
+        std.url.decode_component(pair.before, mut name) ?? return IdentityCallback {}
+        std.url.decode_component(pair.after, mut value) ?? return IdentityCallback {}
+        if name == "state" {
+            if valid_state || value != expected { return IdentityCallback {} }
+            valid_state = true
+        } else if name == "code" {
+            if !code.is_empty() || value.is_empty() || value.len() > 4096 || !app_plain(value, false, true) {
+                return IdentityCallback {}
+            }
+            code = move value
+        } else if name == "error" {
+            if denied || value.is_empty() { return IdentityCallback {} }
+            denied = true
+        }
+    }
+    if !valid_state || (denied && !code.is_empty()) { return IdentityCallback {} }
+    IdentityCallback { code, denied }
+}
+
+priv fn identity_read_callback(fd: u64, kind: str, port: u16, expected: str) -> IdentityCallback needs { GatewayWin } {
+    let bytes = std.bytes.Bytes.new()
+    let chunk = [0u8; 2048]
+    let start = std.perf.now_ns()
+    while bytes.len() < 16384 && std.perf.now_ns() - start < 1_800_000_000 {
+        let ready = gate_socket_ready(fd, 0x0100, 100)
+        if ready < 0 { break }
+        if ready == 0 { continue }
+        let received = GatewayWin.recv(fd, mut chunk, 2048, 0)
+        if received <= 0 { break }
+        bytes.push_bytes(chunk[0..received.to_u64()])
+        let length = bytes.len()
+        if std.bytes.find(bytes.view_of(), 0, length, "\r\n\r\n") < length {
+            let text = bytes.into_str() ?? return IdentityCallback {}
+            return identity_parse_callback(text, kind, port, expected)
+        }
+    }
+    IdentityCallback {}
+}
+
+priv fn identity_handle_callback(fd: u64, kind: str, port: u16, expected: str) -> IdentityCallback needs { GatewayWin } {
+    defer gate_drop_socket(fd)
+    if !gate_nonblocking(fd) { return IdentityCallback {} }
+    let reply = identity_read_callback(fd, kind, port, expected)
+    let status = if reply.denied || !reply.code.is_empty() { "200 OK" } else { "400 Bad Request" }
+    let note = if reply.denied { "Вхід скасовано. Поверніться до CarteLink." }
+               else if !reply.code.is_empty() { "Код отримано. Поверніться до CarteLink, щоб перевірити результат." }
+               else { "Це посилання недійсне. Поверніться до CarteLink." }
+    let head = "HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${note.len()}\r\n"
+    let extra = "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n"
+    let halt = std.sync.Atomic.new(false)
+    let _sent = gate_send(fd, halt, "${head}${extra}\r\n${note}")
+    let _shutdown = GatewayWin.shutdown(fd, 1)
+    move reply
+}
+
+priv fn identity_await(listener: u64, login: PendingLogin, port: u16, state: str) -> IdentityCallback
+    needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random } {
+    let started = std.perf.now_ns()
+    let checked = started
+    while std.perf.now_ns() - started < 250_000_000_000 {
+        if std.perf.now_ns() - checked > 900_000_000 {
+            if !login_is_current(login.id) { return IdentityCallback {} }
+            checked = std.perf.now_ns()
+        }
+        let ready = gate_socket_ready(listener, 0x0100, 200)
+        if ready < 0 { break }
+        if ready == 0 { continue }
+        let fd = GatewayWin.accept(listener, 0, 0)
+        if fd == std.u64.MAX {
+            if GatewayWin.sock_error() != 10035 { break }
+            continue
+        }
+        let response = identity_handle_callback(fd, login.kind, port, state)
+        if response.denied || !response.code.is_empty() { return response }
+    }
+    IdentityCallback {}
+}

@@ -1,0 +1,340 @@
+namespace cartelink
+
+priv const CLIENT_MAX_CONFIG: u64 = 2097152
+// DPAPI is scoped to the current Windows user. The public magic identifies
+// the on-disk encoding; the protected version separates journals from other
+// DPAPI blobs. The local gateway key can rotate independently of Undo.
+priv const CLIENT_VAULT_HEADER: str = "CarteLink Windows DPAPI v1\n"
+priv const CLIENT_VAULT_VERSION: str = "CarteLink/ClientBackup/DPAPI/1"
+priv const CLIENT_MAX_BACKUP: u64 = 22369651 // magic + Base64 of 16 MiB
+
+// One sibling journal per target. The original survives reconnects. A second
+// preimage exists only between apply and commit, allowing a failed check to
+// restore the immediately previous connection instead of the original file.
+@derive(std.Json)
+priv struct ClientJournal {
+    version: str = CLIENT_VAULT_VERSION
+    id: str = ""
+    path: str = ""
+    original: ClientFile = ClientFile {}
+    original_extra: ClientFile = ClientFile {}
+    last: str = ""
+    last_extra: str = ""
+    route: str = ""
+    pending: str = ""
+    pending_extra: str = ""
+    next_route: str = ""
+    previous: ClientFile = ClientFile {}
+    previous_extra: ClientFile = ClientFile {}
+    receipt: str = ""
+    checksum: str = ""
+}
+
+priv struct ClientSession {
+    path: str
+    extra_path: str
+    backup: str
+    file: ClientFile
+    extra: ClientFile
+    saved: ClientFile
+    journal: ClientJournal
+}
+
+priv fn client_backup_bytes(value: ClientJournal) -> ClientFile needs { Platform } fails { ClientProblem } {
+    let journal = value.clone()
+    journal.checksum = ""
+    journal.checksum = client_hash(std.json.encode(journal))
+    let sealed = platform_vault(std.json.encode(journal), true)
+    if sealed.is_empty() {
+        fail ClientProblem { message: "Windows не вдалося захистити резервну копію. Перевірте профіль Windows і розмір файлу." }
+    }
+    let body = std.enc.base64_str(sealed.view_of(), .Standard)
+    ClientFile { exists: true, text: "$CLIENT_VAULT_HEADER$body" }
+}
+
+priv fn client_unseal(text: str) -> ClientJournal needs { Platform } fails { ClientProblem, std.json.Bad } {
+    // V3 used a different filename. Never treat a previous development
+    // build's plain JSON as trusted input, even if its checksum matches.
+    if !text.starts_with(CLIENT_VAULT_HEADER) {
+        if text.trim().starts_with("{") {
+            fail ClientProblem { message: "Незашифрована копія ранньої збірки. Автоматичне відновлення вимкнено. Файли не змінено." }
+        }
+        fail ClientProblem { message: "Невідомий формат резервної копії. Файли не змінено." }
+    }
+    let body = text[CLIENT_VAULT_HEADER.len()..text.len()]
+    let sealed = std.enc.base64_decode_vec_with(body, .Standard, .Strict) ?? Vec.new<u8>()
+    if sealed.is_empty() || sealed.len() > 16777216 || std.enc.base64_str(sealed.view_of(), .Standard) != body {
+        fail ClientProblem { message: "Резервну копію пошкоджено. Файли не змінено." }
+    }
+    let plain = platform_vault(sealed.view_of(), false)
+    if plain.is_empty() {
+        fail ClientProblem { message: "Перевірте копію й увійдіть у профіль Windows, у якому її створено. Файли не змінено." }
+    }
+    defer plain.zeroize()
+    std.json.decode_bytes<ClientJournal>(plain.view_of())?
+}
+
+priv fn client_load(path: str, id: str) -> ClientSession
+    needs { std.sys.Fs, Platform } fails { std.sys.IoError, std.Malformed, std.json.Bad, ClientProblem } {
+    let file = client_read(path, CLIENT_MAX_CONFIG)?
+    let extra_path = ""
+    let extra = ClientFile {}
+    if id == "gemini" {
+        let parent = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+        if parent.is_empty() { fail ClientProblem { message: "Папку Gemini CLI не знайдено." } }
+        extra_path = client_join(parent, "settings.json")
+        extra = client_read(extra_path, CLIENT_MAX_CONFIG)?
+    }
+    let backup = "$path.cartelink.v2.bak"
+    let saved = client_read(backup, CLIENT_MAX_BACKUP)?
+    let journal = ClientJournal { path: path.clone(), id: id.clone(), original: file.clone(), original_extra: extra.clone() }
+    if saved.exists {
+        journal = client_unseal(saved.text)?
+        let expected = journal.checksum.clone()
+        journal.checksum = ""
+        if journal.version != CLIENT_VAULT_VERSION || journal.path != path || journal.id != id
+            || expected.is_empty() || client_hash(std.json.encode(journal)) != expected {
+            fail ClientProblem { message: "Резервну копію змінено. Щоб не втратити ваші дані, ми залишили обидва файли без змін." }
+        }
+    }
+    ClientSession { path: path.clone(), extra_path: move extra_path, backup: move backup,
+        file: move file, extra: move extra, saved: move saved, journal: move journal }
+}
+
+priv fn client_route(base: str, key: str) -> str { client_hash("$base\n$key") }
+
+priv fn client_has_pending(s: ClientSession) -> bool {
+    !s.journal.pending.is_empty() && client_stamp(s.file) == s.journal.pending
+        && client_stamp(s.extra) == s.journal.pending_extra
+}
+
+priv fn client_matches_original(s: ClientSession) -> bool {
+    client_same(s.file, s.journal.original) && client_same(s.extra, s.journal.original_extra)
+}
+
+priv fn client_matches_last(s: ClientSession) -> bool {
+    s.journal.last == client_stamp(s.file) && s.journal.last_extra == client_stamp(s.extra)
+}
+
+priv fn client_recheck(s: ClientSession) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ClientProblem } {
+    if !client_same(s.file, client_read(s.path, CLIENT_MAX_CONFIG)?) { return false }
+    s.extra_path.is_empty() || client_same(s.extra, client_read(s.extra_path, CLIENT_MAX_CONFIG)?)
+}
+
+// Each target is replaced atomically. For Gemini, undo the first change if
+// the second one fails, including a concurrent edit detected at that boundary.
+priv fn client_write_pair(s: ClientSession, main: ClientFile, extra: ClientFile)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ClientProblem } {
+    if !client_recheck(s)? { fail client_changed() }
+    client_replace(s.path, s.file, main, CLIENT_MAX_CONFIG)?
+    if s.extra_path.is_empty() { return }
+    try {
+        client_replace(s.extra_path, s.extra, extra, CLIENT_MAX_CONFIG)?
+    } catch {
+        error => {
+            client_replace(s.path, main, s.file, CLIENT_MAX_CONFIG)?
+            fail move error
+        }
+    }
+}
+
+priv fn client_info_read(id: str, path: str, base: str, key: str) -> ClientInfo
+    needs { std.sys.Fs, Platform } fails { std.sys.IoError, std.Malformed, std.json.Bad, ClientProblem } {
+    let s = client_load(path, id)?
+    let pending = client_has_pending(s)
+    let route = client_route(base, key)
+    let committed = client_matches_last(s)
+    let connected = if pending { s.journal.next_route == route } else { committed && s.journal.route == route }
+    let error = if pending {
+        "Перевірка підключення не завершена. Можна скасувати зміни."
+    } else if s.saved.exists && !committed && !client_matches_original(s) {
+        client_changed().message
+    } else if committed && !connected {
+        "Адреса або локальний ключ змінилися. Підключіть програму ще раз."
+    } else { "" }
+    ClientInfo { id: id.clone(), path: path.clone(), connected, backup: s.saved.exists, error: move error }
+}
+
+pub fn client_info(id: str, home: str, base: str, key: str) -> ClientInfo needs { std.sys.Fs, std.sys.Env, Platform } {
+    let found = client_detected(id, home)
+    let path = ""
+    let info = try {
+        path = client_path(id, home)?
+        let current = client_info_read(id, path, base, key)?
+        if client_shadowed(id, path)? {
+            current.connected = false
+            current.error = client_shadow_warning()
+        }
+        current
+    } catch {
+        ClientProblem { message } => ClientInfo { error: message.clone() },
+        std.sys.IoError { .. } => ClientInfo { error: "Немає доступу до налаштувань програми." },
+        std.Malformed { .. } => ClientInfo { error: "Файл налаштувань має бути в кодуванні UTF-8." },
+        std.json.Bad { .. } => ClientInfo { error: "Не вдалося прочитати резервну копію." }
+    }
+    info.id = id.clone()
+    info.path = move path
+    info.found = found
+    info
+}
+
+priv fn client_description(id: str, s: ClientSession, base: str) -> str {
+    let changes = if id == "codex" {
+        "Codex CLI • model_provider = cartelink\nmodel = cartelink-main\n$base/v1/responses\nЛокальний ключ CarteLink ••••••••\nПовторними запитами керуватиме CarteLink."
+    } else if id == "opencode" {
+        "OpenCode • провайдер CarteLink (@ai-sdk/openai)\nОсновна модель і назви чатів • cartelink/cartelink-main\n$base/v1/responses\nЛокальний ключ CarteLink ••••••••"
+    } else if id == "claude" {
+        "Claude Code • модель cartelink-main, зокрема Haiku\nANTHROPIC_BASE_URL = $base\nANTHROPIC_AUTH_TOKEN = ••••••••\nПриберемо ANTHROPIC_API_KEY з цього файлу, якщо він є. Ключ залишиться у резервній копії."
+    } else if id == "gemini" {
+        let settings = s.extra_path
+        "Gemini CLI • модель cartelink-main\nGOOGLE_GEMINI_BASE_URL = $base\nGEMINI_API_KEY = ••••••••\nТакож виберемо вхід через API-ключ у $settings. Використовуйте довірену робочу папку."
+    } else {
+        "Qwen Code • модель cartelink-main\nВхід через OpenAI • $base/v1/responses\nCARTELINK_QWEN_TOKEN = ••••••••"
+    }
+    let verb = if s.file.exists { "Оновимо" } else { "Створимо" }
+    let path = s.path
+    let backup = s.backup
+    "$verb $path\n\n$changes\n\nРезервна копія під захистом Windows\n$backup\n\nПісля підключення перезапустіть програму. Щоб повернути попередні налаштування, виберіть «Скасувати зміни»."
+}
+
+priv fn client_unstage(journal: ClientJournal) -> ClientFile needs { Platform } fails { ClientProblem } {
+    if journal.last.is_empty() { return ClientFile {} }
+    let clean = journal.clone()
+    clean.receipt = ""
+    clean.pending = ""
+    clean.pending_extra = ""
+    clean.next_route = ""
+    clean.previous = ClientFile {}
+    clean.previous_extra = ClientFile {}
+    client_backup_bytes(clean)?
+}
+
+priv fn client_restore(s: ClientSession, undo: bool, receipt: str) -> ClientResult
+    needs { std.sys.Fs, Platform } fails { std.sys.IoError, std.Malformed, ClientProblem } {
+    if !s.saved.exists { fail ClientProblem { message: "Резервної копії для цієї програми ще немає." } }
+    let journal = s.journal
+    if !undo && (receipt.is_empty() || receipt != journal.receipt || journal.pending.is_empty()) {
+        fail ClientProblem { message: "Ця перевірка вже завершена або застаріла." }
+    }
+    let next = if undo { journal.original.clone() } else { journal.previous.clone() }
+    let extra = if undo { journal.original_extra.clone() } else { journal.previous_extra.clone() }
+    // A prior interrupted restore may have completed only one replacement.
+    // Every remaining target must still be a known version from this journal.
+    let main_stamp = client_stamp(s.file)
+    let extra_stamp = client_stamp(s.extra)
+    if !client_same(s.file, next) && main_stamp != journal.pending && !(undo && main_stamp == journal.last) {
+        fail client_changed()
+    }
+    if !client_same(s.extra, extra) && extra_stamp != journal.pending_extra && !(undo && extra_stamp == journal.last_extra) {
+        fail client_changed()
+    }
+    let remaining = if undo { ClientFile {} } else { client_unstage(journal)? }
+    if !client_same(s.saved, client_read(s.backup, CLIENT_MAX_BACKUP)?) { fail client_changed() }
+    client_write_pair(s, next, extra)?
+    client_replace(s.backup, s.saved, remaining, CLIENT_MAX_BACKUP)?
+    ClientResult { ok: true, message: "Попередні налаштування відновлено." }
+}
+
+priv fn client_commit(s: ClientSession, expected: str) -> ClientResult
+    needs { std.sys.Fs, Platform } fails { std.sys.IoError, std.Malformed, ClientProblem } {
+    if expected.is_empty() || expected != s.journal.receipt || !client_has_pending(s) {
+        fail client_changed()
+    }
+    let journal = s.journal.clone()
+    journal.last = journal.pending.clone()
+    journal.last_extra = journal.pending_extra.clone()
+    journal.route = journal.next_route.clone()
+    let committed = client_unstage(journal)?
+    if !client_recheck(s)? { fail client_changed() }
+    client_replace(s.backup, s.saved, committed, CLIENT_MAX_BACKUP)?
+    ClientResult { ok: true, message: "Підключення збережено. Перезапустіть програму." }
+}
+
+priv fn client_prepare(action: str, id: str, s: ClientSession, base: str, key: str, expected: str) -> ClientResult
+    needs { std.sys.Fs, Platform } fails { std.sys.IoError, std.Malformed, ClientProblem } {
+    if !client_local(base, key) {
+        fail ClientProblem { message: "Перевірте локальну адресу та ключ CarteLink." }
+    }
+    if client_has_pending(s) {
+        fail ClientProblem { message: "Спершу завершіть перевірку або скасуйте попередні зміни." }
+    }
+    let before = client_stamp(s.file)
+    if s.saved.exists && !client_matches_last(s) && !client_matches_original(s) { fail client_changed() }
+    if id == "opencode" {
+        let warning = client_opencode_conflict(client_utf8(s.file.text)) ?? "Перевірте формат налаштувань OpenCode."
+        if !warning.is_empty() { fail ClientProblem { message: move warning } }
+    }
+    let text = client_merge(id, s.file.text, base, key)
+    if text.is_empty() {
+        fail ClientProblem { message: "Не вдалося безпечно об’єднати налаштування. Перевірте формат файлу. Змін немає." }
+    }
+    let route = client_route(base, key)
+    let next = ClientFile { exists: true, text: move text }
+    let extra = ClientFile {}
+    if id == "gemini" {
+        let settings = client_gemini_settings(s.extra.text) ?? ""
+        if settings.is_empty() { fail ClientProblem { message: "Перевірте формат settings.json у папці Gemini CLI." } }
+        extra = ClientFile { exists: true, text: move settings }
+    }
+    let after = client_stamp(next)
+    let before_extra = client_stamp(s.extra)
+    let after_extra = client_stamp(extra)
+    let saved = client_stamp(s.saved)
+    let path = s.path
+    let revision = client_hash("$id\n$path\n$before\n$after\n$before_extra\n$after_extra\n$saved\n$route")
+    if action == "preview" {
+        return ClientResult { ok: true, message: "Перевірте майбутні зміни.", detail: client_description(id, s, base), revision: move revision }
+    }
+    if expected.is_empty() || revision != expected {
+        fail ClientProblem { message: "Налаштування змінилися після перегляду. Перевірте їх ще раз." }
+    }
+    let draft = s.journal.clone()
+    draft.pending = after.clone()
+    draft.pending_extra = after_extra.clone()
+    draft.next_route = route.clone()
+    draft.previous = s.file.clone()
+    draft.previous_extra = s.extra.clone()
+    draft.receipt = client_hash("apply\n$revision")
+    let staged = client_backup_bytes(draft)?
+    client_replace(s.backup, s.saved, staged, CLIENT_MAX_BACKUP)?
+    // If writing the config fails, keep the journal when the file may have
+    // changed. A subsequent Undo always checks its digest before restoring.
+    try { client_write_pair(s, next, extra)? }
+        catch {
+            std.sys.IoError { .. } | ClientProblem { .. } => {
+                if client_recheck(s)? {
+                    client_replace(s.backup, staged, s.saved, CLIENT_MAX_BACKUP)?
+                }
+                fail ClientProblem { message: "Немає доступу до файлу. Закрийте програму та повторіть спробу." }
+            },
+            _ => ?
+        }
+    ClientResult { ok: true, message: "Зміни внесено. Перевіряємо зв’язок.", revision: draft.receipt.clone() }
+}
+
+priv fn client_run(action: str, id: str, home: str, base: str, key: str, expected: str) -> ClientResult
+    needs { std.sys.Fs, std.sys.Env, Platform } fails { std.sys.IoError, std.Malformed, std.json.Bad, ClientProblem } {
+    let path = client_path(id, home)?
+    let s = client_load(path, id)?
+    if action == "undo" || action == "rollback" {
+        return client_restore(s, action == "undo", expected)?
+    }
+    if client_shadowed(id, path)? { fail ClientProblem { message: client_shadow_warning() } }
+    if action == "commit" { return client_commit(s, expected)? }
+    if action == "preview" || action == "apply" {
+        return client_prepare(action, id, s, base, key, expected)?
+    }
+    fail ClientProblem { message: "Невідома дія." }
+}
+
+pub fn client_action(action: str, id: str, home: str, base: str, key: str, expected: str) -> ClientResult
+    needs { std.sys.Fs, std.sys.Env, Platform } {
+    try { client_run(action, id, home, base, key, expected)? }
+    catch {
+        ClientProblem { message } => ClientResult { message: message.clone() },
+        std.sys.IoError { .. } => ClientResult { message: "Не вдалося відкрити або зберегти налаштування. Перевірте доступ до папки." },
+        std.Malformed { .. } => ClientResult { message: "Файл налаштувань має бути в кодуванні UTF-8." },
+        std.json.Bad { .. } => ClientResult { message: "Резервну копію пошкоджено. Файли залишилися без змін." }
+    }
+}

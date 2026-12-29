@@ -1,0 +1,39 @@
+namespace cartelink
+
+// Do not instantiate TrayWin, open a real window, query the shell or create
+// a helper process from these tests. All fixtures are local values.
+test "desktop tray structures match Windows x64 sizes and use a terminated tooltip" {
+    assert std.mem.size_of<TrayClass>() == 72
+    assert std.mem.size_of<TrayMessage>() == 48
+    assert std.mem.size_of<TrayPoint>() == 8
+    let icon = TrayIcon {}
+    assert std.mem.size_of<TrayIcon>() == icon.size.to_u64()
+    assert icon.version == 4 && icon.callback == TRAY_CALLBACK
+    tray_tip(mut icon, "CarteLink · локальний сервер")
+    assert icon.tip[0] == 67 && icon.tip[127] == 0
+    tray_tip(mut icon, "OK")
+    assert icon.tip[0] == 79 && icon.tip[1] == 75
+    for i in 2..128u64 { assert icon.tip[i] == 0 }
+}
+
+test "desktop tray notification callbacks distinguish pointer and keyboard events without stopping anything" {
+    assert tray_activation(0, 0x00010400) == TRAY_OPEN
+    assert tray_activation(0, 0x00010401) == TRAY_OPEN
+    assert tray_activation(0, 0x0001007b) == TRAY_MENU
+    assert tray_activation(1, 0x0202) == TRAY_OPEN
+    assert tray_activation(1, 0x0205) == TRAY_MENU
+    assert tray_activation(1, 0x00010205) == 0
+    assert tray_activation(2, 0x0202) == 0
+    assert tray_activation(1, 0x00020400) == 0
+    assert tray_activation(1, 0x00010111) == 0
+    assert tray_activation(1, 2) == 0
+}
+
+test "desktop tray scopes use the home path and require an engine generation" {
+    assert tray_scope("C:\\Профілі\\One\\") == tray_scope("c:/профілі/one")
+    assert tray_scope("C:\\Профілі\\One") != tray_scope("C:\\Профілі\\Two")
+    assert tray_valid_generation("0123456789abcdef0123456789abcdef")
+    assert tray_valid_generation(std.text.to_hex(Vec.filled<u8>(16, 0xab)))
+    assert !tray_valid_generation("") && !tray_valid_generation("fake")
+    assert !tray_valid_generation("0123456789abcdef0123456789abcdeg")
+}

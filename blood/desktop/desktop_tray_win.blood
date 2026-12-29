@@ -1,0 +1,158 @@
+namespace cartelink
+
+// Win64 layouts used only by the optional notification-area process. The
+// window is a hidden top-level window so it also receives TaskbarCreated.
+@repr(C)
+priv struct TrayClass {
+    style: u32 = 0
+    callback: u64 = 0
+    class_extra: i32 = 0
+    window_extra: i32 = 0
+    module: u64 = 0
+    icon: u64 = 0
+    cursor: u64 = 0
+    background: u64 = 0
+    menu: u64 = 0
+    name: u64 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct TrayMessage {
+    hwnd: u64 = 0
+    code: u32 = 0
+    wparam: u64 = 0
+    lparam: u64 = 0
+    time: u32 = 0
+    x: i32 = 0
+    y: i32 = 0
+    extra: u32 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct TrayPoint {
+    x: i32 = 0
+    y: i32 = 0
+}
+
+@repr(C)
+priv struct TrayIcon {
+    size: u32 = 976
+    hwnd: u64 = 0
+    id: u32 = 1
+    flags: u32 = 0x87
+    callback: u32 = 0x84a1
+    icon: u64 = 0
+    tip: [u16; 128] = [0u16; 128]
+    state: u32 = 0
+    state_mask: u32 = 0
+    info: [u16; 256] = [0u16; 256]
+    version: u32 = 4
+    title: [u16; 64] = [0u16; 64]
+    info_flags: u32 = 0
+    guid_low: u64 = 0
+    guid_high: u64 = 0
+    balloon_icon: u64 = 0
+}
+
+pub shareable extern service TrayWin {
+    @c_symbol("cartelink_tray_window")
+    fn callback() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> i64>
+    fn module(name: u64) -> u64 = "GetModuleHandleW"
+    fn register(spec: TrayClass) -> u16 = "RegisterClassW"
+    fn unregister(@ptr name: [u16], module: u64) -> i32 = "UnregisterClassW"
+    fn create(extended: u32, @ptr name: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32,
+              parent: u64, menu: u64, module: u64, data: u64) -> u64 = "CreateWindowExW"
+    fn destroy(hwnd: u64) -> i32 = "DestroyWindow"
+    fn default_proc(hwnd: u64, code: u32, wp: u64, lp: u64) -> i64 = "DefWindowProcW"
+    fn broadcast_id(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW"
+    fn post(hwnd: u64, code: u32, wp: u64, lp: u64) -> i32 = "PostMessageW"
+    fn peek(mut msg: TrayMessage, hwnd: u64, first: u32, last: u32, remove: u32) -> i32 = "PeekMessageW"
+    fn translate(msg: TrayMessage) -> i32 = "TranslateMessage"
+    fn dispatch(msg: TrayMessage) -> i64 = "DispatchMessageW"
+    fn wait(count: u32, handles: u64, timeout: u32, mask: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx"
+    fn notify(command: u32, data: TrayIcon) -> i32 = "Shell_NotifyIconW"
+    fn image(module: u64, id: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW"
+    fn system_icon(module: u64, id: u64) -> u64 = "LoadIconW"
+    fn release_icon(icon: u64) -> i32 = "DestroyIcon"
+    fn menu() -> u64 = "CreatePopupMenu"
+    fn append(menu: u64, flags: u32, id: u64, @ptr label: [u16]) -> i32 = "AppendMenuW"
+    fn primary(menu: u64, item: u32, by_position: u32) -> i32 = "SetMenuDefaultItem"
+    fn choose(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, rect: u64) -> i32 = "TrackPopupMenu"
+    fn release_menu(menu: u64) -> i32 = "DestroyMenu"
+    fn foreground(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn cursor(mut pos: TrayPoint) -> i32 = "GetCursorPos"
+}
+
+const TRAY_CALLBACK: u32 = 0x84a1
+const TRAY_OPEN: u32 = 0x84a2
+const TRAY_MENU: u32 = 0x84a3
+const TRAY_BROADCAST: u32 = 0x84a4
+const TRAY_CLOSING: u32 = 0x84a5
+
+// NOTIFYICON_VERSION_4 uses the high word of LPARAM for the icon identifier.
+// The legacy fallback places the same identifier in WPARAM.
+priv fn tray_activation(wp: u64, lp: u64) -> u32 {
+    let id = (lp >> 16) & 65535
+    let event = lp & 65535
+    let legacy = id == 0 && wp == 1
+    if !legacy && id != 1 { return 0 }
+    if event == 0x0202 || event == 0x0400 || event == 0x0401 { return TRAY_OPEN }
+    if event == 0x007b || (legacy && event == 0x0205) { return TRAY_MENU }
+    0
+}
+
+// Never stop the server in a native callback. Only a synchronous return
+// value from our own popup menu can request that operation.
+@c_fn("cartelink_tray_window")
+pub fn tray_window_callback(hwnd: u64, code: u32, wp: u64, lp: u64) -> i64 {
+    provide { TrayWin } {
+        if code == TRAY_CALLBACK {
+            let action = tray_activation(wp, lp)
+            if action != 0 { let _ = TrayWin.post(hwnd, action, 0, 0) }
+            return 0
+        }
+        if code == 0x0010 || (code == 0x0016 && wp != 0) {
+            let _ = TrayWin.post(hwnd, TRAY_CLOSING, 0, 0)
+            return 0
+        }
+        if code >= 0xc000 && code <= 0xffff {
+            let _ = TrayWin.post(hwnd, TRAY_BROADCAST, code.to_u64(), 0)
+        }
+        TrayWin.default_proc(hwnd, code, wp, lp)
+    }
+}
+
+priv fn tray_tip(mut data: TrayIcon, text: str) {
+    let source = std.sys.utf8_to_utf16_nul(text)
+    for i in 0..128u64 {
+        data.tip[i] = if i < 127 && i < source.len() { source[i] } else { 0 }
+    }
+}
+
+priv fn tray_add(data: TrayIcon) -> bool needs { TrayWin } {
+    // Explorer can broadcast TaskbarCreated after a DPI change even if the
+    // previous icon still exists. Modify only our own (HWND, uID) in that case.
+    if TrayWin.notify(0, data) == 0 && TrayWin.notify(1, data) == 0 { return false }
+    let _ = TrayWin.notify(4, data)
+    true
+}
+
+priv fn tray_popup(owner: u64) -> i32 needs { TrayWin } {
+    let menu = TrayWin.menu()
+    if menu == 0 { return 0 }
+    defer { let _ = TrayWin.release_menu(menu) }
+    let open = std.sys.utf8_to_utf16_nul("Відкрити CarteLink")
+    let stop = std.sys.utf8_to_utf16_nul("Зупинити сервер і вийти")
+    if TrayWin.append(menu, 0, 1, open.view_of()) == 0 ||
+       TrayWin.append(menu, 0, 2, stop.view_of()) == 0 { return 0 }
+    let _ = TrayWin.primary(menu, 1, 0)
+    let pt = TrayPoint {}
+    if TrayWin.cursor(mut pt) == 0 { return 0 }
+    let _ = TrayWin.foreground(owner)
+    // TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RIGHTALIGN
+    let selected = TrayWin.choose(menu, 0x01aa, pt.x, pt.y, 0, owner, 0)
+    let _ = TrayWin.post(owner, 0, 0, 0)
+    selected
+}

@@ -1,0 +1,211 @@
+namespace cartelink
+
+struct DeskPaint {
+    dark: bool
+    paper: ui.Color
+    card: ui.Color
+    soft: ui.Color
+    rule: ui.Color
+    ink: ui.Color
+    muted: ui.Color
+    action: ui.Color
+    link: ui.Color
+    tint: ui.Color
+    good: ui.Color
+    good_bg: ui.Color
+    danger: ui.Color
+    danger_bg: ui.Color
+}
+
+fn desk_color(dark: bool, light: u32, night: u32) -> ui.Color {
+    ui.Color.from_rgb(if dark { night } else { light }, 1.0)
+}
+
+fn desk_paint(dark: bool) -> DeskPaint {
+    DeskPaint {
+        dark,
+        paper: desk_color(dark, 0xfcfbf8, 0x171818),
+        card: desk_color(dark, 0xffffff, 0x222423),
+        soft: desk_color(dark, 0xf2f0eb, 0x2d302f),
+        rule: desk_color(dark, 0xe0ded8, 0x404141),
+        ink: desk_color(dark, 0x242423, 0xf6f5f2),
+        muted: desk_color(dark, 0x62615e, 0xbfbfba),
+        action: desk_color(dark, 0xff822e, 0xff9348),
+        link: desk_color(dark, 0xa43e00, 0xffab6f),
+        tint: desk_color(dark, 0xffecd9, 0x462e1e),
+        good: desk_color(dark, 0x126745, 0x8de3b6),
+        good_bg: desk_color(dark, 0xe1f4e8, 0x1d3e31),
+        danger: desk_color(dark, 0xad302c, 0xff9f99),
+        danger_bg: desk_color(dark, 0xffe6e2, 0x4f2725)
+    }
+}
+
+@derive(Copy)
+struct DeskSize {
+    width: f32
+    height: f32
+    px: f32
+    py: f32
+    gap: f32
+    column: f32
+    art: f32
+    compact: bool
+}
+
+fn desk_min(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+fn desk_max(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+fn desk_size(w: f32, h: f32) -> DeskSize {
+    let compact = h < 588.0 || w < 890.0
+    let px = desk_max(if compact { 22.0 } else { w * 0.049 }, (w - 1160.0) * 0.5)
+    let py = desk_max(if compact { 10.0 } else { 18.0 }, (h - 768.0) * 0.5)
+    let gap = if compact { 10.0 } else { 18.0 }
+    let width = w - px * 2.0
+    let height = h - py * 2.0 - gap * 2.0 - 78.0
+    let column = desk_min(width, desk_max(408.0, width * 0.478))
+    let art = desk_max(0.0, width - column - desk_min(74.0, width * 0.061))
+    DeskSize { width, height, px, py, gap, column, art, compact }
+}
+
+fn desk_type(mut v: ui.View<DeskMsg>, color: ui.Color, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font { size_pt: size, face } })
+}
+
+fn desk_label(mut v: ui.View<DeskMsg>, key: str, text: str, ink: ui.Color, size: f32, face: u8) {
+    let style = desk_type(mut v, ink, size, face)
+    v.text(key, text, style)
+}
+
+fn desk_title(mut v: ui.View<DeskMsg>, p: DeskPaint, title: str, size: f32) {
+    let style = v.style(ui.Style {
+        color: .Some(p.ink), font: ui.Font { size_pt: size, face: ui.FACE_BOLD, letter_spacing: -0.5 }
+    })
+    v.text("title", title, style)
+    v.describe_heading()
+}
+
+// UI text must fit even when account names, model IDs or Windows paths are
+// longer than expected. Use actual host font measurements and UTF-8 boundaries.
+fn desk_fit(mut v: ui.View<DeskMsg>, text: str, font: ui.Font, width: f32) -> str {
+    if text.len() < 512 && v.measure_text(text, font) <= width { return text.clone() }
+    // A provider can return hundreds of long model identifiers. Limit font
+    // measurements while keeping emoji and combining marks intact.
+    let edges = Vec.new<u64>()
+    edges.push(0)
+    let at = 0u64
+    while at < text.len() && at < 512 {
+        at = std.text.next_grapheme(text, at)
+        edges.push(at)
+    }
+    let lo = 0u64
+    let hi = edges.len()
+    let available = width - v.measure_text("…", font)
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if v.measure_text(text[0..edges[mid]], font) <= available { lo = mid } else { hi = mid }
+    }
+    let result = text[0..edges[lo]].clone()
+    std.text.push(mut result, "…")
+    move result
+}
+
+fn desk_line(mut v: ui.View<DeskMsg>, key: str, text: str, ink: ui.Color, size: f32, face: u8, width: f32) {
+    let font = ui.Font { size_pt: size, face }
+    let label = desk_fit(mut v, text, font, width)
+    let style = v.style(ui.Style { color: .Some(ink), font })
+    v.text(key, label, style)
+    if label != text { v.describe_label(text) }
+}
+
+fn desk_paragraph(mut v: ui.View<DeskMsg>, key: str, text: str, ink: ui.Color, size: f32, width: f32) {
+    let font = ui.Font { size_pt: size }
+    let style = v.style(ui.Style { color: .Some(ink), font })
+    v.col(key, ui.Box { gap: 3.0 }) { mut v =>
+        for source in std.text.lines(text) {
+            let line = ""
+            for word in std.text.split_whitespace(source) {
+                let candidate = if line == "" { word.clone() } else { "${line} ${word}" }
+                if v.measure_text(candidate, font) <= width {
+                    line = move candidate
+                } else {
+                    if line != "" { v.label_styled(line, style) }
+                    line = ""
+                    for c in std.text.chars(word) {
+                        let next = line.clone()
+                        std.text.push_char(mut next, c)
+                        if v.measure_text(next, font) > width && line != "" {
+                            v.label_styled(line, style)
+                            line = ""
+                            std.text.push_char(mut line, c)
+                        } else { line = move next }
+                    }
+                }
+            }
+            if line != "" { v.label_styled(line, style) }
+        }
+    }
+}
+
+priv fn desk_card(mut v: ui.View<DeskMsg>, p: DeskPaint, interactive: bool, selected: bool) -> ui.StyleId {
+    let fill = if selected { p.tint } else { p.card }
+    let border = if selected { p.action } else { p.rule }
+    v.style(ui.Style {
+        bg: .Some(fill), border: .Some(border), border_w: 1.0, radius: 16.0,
+        hover_bg: .Some(if interactive { p.tint } else { fill }),
+        hover_border: .Some(if interactive { p.action } else { border }),
+        pressed_bg: .Some(if interactive { p.soft } else { fill }),
+        shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: if p.dark { 0.0 } else { 0.05 }
+    })
+}
+
+@derive(Copy, Eq)
+enum DeskButton { Primary, Normal, Link, Quiet, Danger, Selected }
+
+fn desk_button(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, text: str, kind: DeskButton, move msg: DeskMsg) {
+    let primary = kind == .Primary
+    let quiet = kind == .Link || kind == .Quiet
+    let bg = if primary { p.action } else if kind == .Danger { p.danger_bg }
+             else if kind == .Selected { p.tint } else if quiet { p.paper } else { p.card }
+    let hover = if primary { desk_color(p.dark, 0xff994e, 0xffa768) }
+                else if kind == .Danger { p.danger.with_alpha(0.22) } else { p.soft }
+    let fg = if primary { ui.Color.from_rgb(0x301704, 1.0) }
+             else if kind == .Danger { p.danger } else if kind == .Link || kind == .Selected { p.link }
+             else if kind == .Quiet { p.muted } else { p.ink }
+    let style = v.style(ui.Style {
+        bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(if primary { p.action } else { p.tint }),
+        border_w: if kind == .Normal { 1.0 } else { 0.0 }, border: .Some(p.rule), radius: 11.0
+    })
+    let label = desk_type(mut v, fg, if quiet { 14.0 } else { 15.0 }, ui.FACE_SEMIBOLD)
+    v.row(key, ui.Box {
+        w: .Hug, h: .Fixed(if quiet { 36.0 } else { 42.0 }), align: .Center, justify: .Center,
+        pad: ui.Insets.xy(if quiet { 9.0 } else { 16.0 }, 0.0), style
+    }) { mut v =>
+        v.text("caption", text, label)
+    }
+    v.on_click(move msg)
+    v.describe_label(text)
+}
+
+fn desk_badge(mut v: ui.View<DeskMsg>, key: str, text: str, color: ui.Color, fill: ui.Color) {
+    let style = v.style(ui.Style { bg: .Some(fill), radius: 8.0 })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(26.0), pad: ui.Insets.xy(9.0, 0.0), align: .Center, style }) { mut v =>
+        desk_label(mut v, "text", text, color, 12.5, ui.FACE_SEMIBOLD)
+    }
+}
+
+fn desk_field_style(mut v: ui.View<DeskMsg>, p: DeskPaint) -> ui.FieldSpec {
+    let font = ui.Font { size_pt: 15.0 }
+    let style = v.style(ui.Style {
+        color: .Some(p.ink), bg: .Some(p.card), border: .Some(p.rule), caret_ink: .Some(p.link),
+        border_w: 1.0, hover_border: .Some(p.action), radius: 10.0, pad: ui.Insets.xy(12.0, 0.0), font
+    })
+    ui.FieldSpec { h: .Fixed(39.0), style, font: .Some(font) }
+}
+
+fn desk_field_title(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, title: str) {
+    desk_label(mut v, key, title, p.muted, 13.0, ui.FACE_SEMIBOLD)
+}
+
+fn desk_back_button(mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    desk_button(mut v, p, "back", "←  Назад", .Quiet, .Back)
+}

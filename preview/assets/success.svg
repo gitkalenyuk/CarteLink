@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72" fill="none">
+<title>Підключення перевірено</title>
+<style>
+  @media (prefers-reduced-motion:no-preference) {
+    #dot { transform-origin:36px 36px; animation:settle .42s ease-out both }
+    #check { stroke-dasharray:48; animation:draw .29s ease-out .12s both }
+    #rays { transform-origin:36px 36px; animation:shine .43s ease-out .15s both }
+  }
+  @keyframes settle { 0% { transform:scale(.62) } 60% { transform:scale(1.05) } 100% { transform:scale(1) } }
+  @keyframes draw { from { stroke-dashoffset:48 } to { stroke-dashoffset:0 } }
+  @keyframes shine { 0% { opacity:0; transform:scale(.65) } 40% { opacity:1 } 100% { opacity:0; transform:scale(1) } }
+</style>
+<path id="rays" stroke="#37bb75" stroke-linecap="round" stroke-width="3.5" opacity="0" d="M36 8V3M36 64v5M3 36h5m56 0h5M13 13l4 4m38 38 4 4M13 59l4-4m38-38 4-4"/>
+<circle id="dot" cx="36" cy="36" r="24" fill="#188350"/>
+<path id="check" d="m24 37 8 8 17-18" stroke="#fff" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

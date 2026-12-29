@@ -1,0 +1,222 @@
+namespace cartelink
+
+priv fn gate_picture(part: GatePart, wire: str) -> str {
+    let source = gate_quote(part.text)
+    let media = gate_quote(part.mime)
+    if wire == "anthropic" {
+        if part.mime.is_empty() { return "{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":$source}}" }
+        return "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":$media,\"data\":$source}}"
+    }
+    if wire == "gemini" {
+        if part.mime.is_empty() { return "" }
+        return "{\"inlineData\":{\"mimeType\":$media,\"data\":$source}}"
+    }
+    if !part.mime.is_empty() { source = gate_quote("data:${part.mime};base64,${part.text}") }
+    if wire == "responses" { return "{\"type\":\"input_image\",\"image_url\":$source}" }
+    "{\"type\":\"image_url\",\"image_url\":{\"url\":$source}}"
+}
+
+priv fn gate_render_part(part: GatePart, role: str, wire: str) -> str {
+    if part.kind == "image" { return gate_picture(part, wire) }
+    if part.kind == "call" {
+        let name = gate_quote(part.name)
+        let id = gate_quote(part.id)
+        if wire == "responses" {
+            return "{\"type\":\"function_call\",\"call_id\":$id,\"name\":$name,\"arguments\":${gate_quote(part.args)}}"
+        }
+        if wire == "chat" {
+            return "{\"type\":\"function\",\"id\":$id,\"function\":{\"name\":$name,\"arguments\":${gate_quote(part.args)}}}"
+        }
+        if wire == "anthropic" {
+            return "{\"type\":\"tool_use\",\"id\":$id,\"name\":$name,\"input\":${part.args}}"
+        }
+        let stamp = if part.signature.is_empty() { "" } else { ",\"thoughtSignature\":${gate_quote(part.signature)}" }
+        return "{\"functionCall\":{\"id\":$id,\"name\":$name,\"args\":${part.args}}$stamp}"
+    }
+    if part.kind == "result" {
+        let id = gate_quote(part.id)
+        let value = gate_quote(part.text)
+        if wire == "responses" {
+            return "{\"type\":\"function_call_output\",\"call_id\":$id,\"output\":$value}"
+        }
+        if wire == "chat" {
+            return "{\"role\":\"tool\",\"tool_call_id\":$id,\"content\":$value}"
+        }
+        if wire == "anthropic" {
+            return "{\"type\":\"tool_result\",\"tool_use_id\":$id,\"content\":$value}"
+        }
+        if part.name.is_empty() { return "" }
+        let result = gate_raw_object(part.text)
+        if result.is_empty() { result = "{\"result\":$value}" }
+        return "{\"functionResponse\":{\"id\":$id,\"name\":${gate_quote(part.name)},\"response\":$result}}"
+    }
+    let text = gate_quote(part.text)
+    if wire == "gemini" { return "{\"text\":$text}" }
+    if wire == "responses" {
+        let kind = if role == "assistant" { "output_text" } else { "input_text" }
+        return "{\"type\":\"$kind\",\"text\":$text}"
+    }
+    "{\"type\":\"text\",\"text\":$text}"
+}
+
+struct GateOutgoing {
+    role: str = ""
+    content: str = ""
+    calls: str = ""
+    text: str = ""
+    image: bool = false
+}
+
+priv fn gate_flush_turn(mut messages: str, wire: str, mut row: GateOutgoing) {
+    if row.content.is_empty() && row.calls.is_empty() { return }
+    if wire == "gemini" {
+        let actor = if row.role == "assistant" { "model" } else { "user" }
+        gate_item(mut messages, "{\"role\":\"$actor\",\"parts\":[${row.content}]}")
+    } else {
+        let msg = ""
+        gate_field(mut msg, "role", gate_quote(row.role))
+        if !row.content.is_empty() {
+            // Text-only Chat Completions providers can require a string.
+            if wire == "chat" && !row.image {
+                gate_field(mut msg, "content", gate_quote(row.text))
+            } else {
+                gate_field(mut msg, "content", "[${row.content}]")
+            }
+        }
+        if !row.calls.is_empty() { gate_field(mut msg, "tool_calls", "[${row.calls}]") }
+        gate_item(mut messages, "{$msg}")
+    }
+    row.content = ""
+    row.calls = ""
+    row.text = ""
+    row.image = false
+}
+
+priv fn gate_render_messages(prompt: GatePrompt, wire: str) -> str {
+    let messages = ""
+    if wire == "chat" && !prompt.system.is_empty() {
+        gate_item(mut messages, "{\"role\":\"system\",\"content\":${gate_quote(prompt.system)}}")
+    }
+    let row = GateOutgoing {}
+    for turn in prompt.turns {
+        if turn.role != row.role || (wire == "chat" && turn.role == "user") {
+            gate_flush_turn(mut messages, wire, mut row)
+            row.role = turn.role.clone()
+        }
+        for part in turn.parts {
+            let item = gate_render_part(part, row.role, wire)
+            if item.is_empty() { return "" }
+            if (wire == "chat" && part.kind == "result") ||
+               (wire == "responses" && (part.kind == "call" || part.kind == "result")) {
+                gate_flush_turn(mut messages, wire, mut row)
+                gate_item(mut messages, item)
+            } else if wire == "chat" && part.kind == "call" {
+                gate_item(mut row.calls, item)
+            } else {
+                if wire == "chat" && part.kind == "text" { gate_paragraph(mut row.text, part.text) }
+                if part.kind == "image" { row.image = true }
+                gate_item(mut row.content, item)
+            }
+        }
+        if wire == "responses" { gate_flush_turn(mut messages, wire, mut row) }
+    }
+    gate_flush_turn(mut messages, wire, mut row)
+    messages
+}
+
+priv fn gate_render_tools(mut body: str, prompt: GatePrompt, wire: str) {
+    if prompt.tools.len() == 0 { return }
+    let tools = ""
+    for tool in prompt.tools {
+        let fields = ""
+        if wire == "responses" { gate_field(mut fields, "type", "\"function\"") }
+        gate_field(mut fields, "name", gate_quote(tool.name))
+        gate_field(mut fields, "description", gate_quote(tool.description))
+        let schema_key = if wire == "anthropic" { "input_schema" } else if wire == "gemini" { "parametersJsonSchema" } else { "parameters" }
+        gate_field(mut fields, schema_key, tool.schema)
+        if wire == "chat" {
+            gate_item(mut tools, "{\"type\":\"function\",\"function\":{$fields}}")
+        } else {
+            gate_item(mut tools, "{$fields}")
+        }
+    }
+    let name = gate_quote(prompt.choice_name)
+    let specific = !prompt.choice_name.is_empty()
+    let forced = prompt.choice == "required"
+    let none = prompt.choice == "none"
+    if wire == "gemini" {
+        gate_field(mut body, "tools", "[{\"functionDeclarations\":[$tools]}]")
+        let config = ""
+        gate_field(mut config, "mode", if specific || forced { "\"ANY\"" } else if none { "\"NONE\"" } else { "\"AUTO\"" })
+        if specific { gate_field(mut config, "allowedFunctionNames", "[$name]") }
+        gate_field(mut body, "toolConfig", "{\"functionCallingConfig\":{$config}}")
+        return
+    }
+    gate_field(mut body, "tools", "[$tools]")
+    if wire == "anthropic" {
+        let choice = ""
+        let kind = if specific { "tool" } else if forced { "any" } else if none { "none" } else { "auto" }
+        gate_field(mut choice, "type", gate_quote(kind))
+        if specific { gate_field(mut choice, "name", name) }
+        if prompt.parallel == "false" && !none { gate_field(mut choice, "disable_parallel_tool_use", "true") }
+        gate_field(mut body, "tool_choice", "{$choice}")
+        return
+    }
+    if specific {
+        let choice = if wire == "chat" { "{\"type\":\"function\",\"function\":{\"name\":$name}}" }
+            else { "{\"type\":\"function\",\"name\":$name}" }
+        gate_field(mut body, "tool_choice", choice)
+    } else if forced || none || prompt.choice == "auto" {
+        gate_field(mut body, "tool_choice", gate_quote(prompt.choice))
+    }
+    gate_field(mut body, "parallel_tool_calls", prompt.parallel)
+}
+
+priv fn gate_bridge_request(node: std.json.DocNode, target: GateTarget, route: EngineRoute, wire: str, memo: std.sync.Mutex<GateSignatures>) -> str {
+    let prompt = GatePrompt {}
+    if !gate_prompt_read(mut prompt, node, target.wire) { return "" }
+    gate_apply_signatures(memo, route, mut prompt)
+    let messages = gate_render_messages(prompt, wire)
+    if messages.is_empty() { return "" }
+    let body = ""
+    gate_render_tools(mut body, prompt, wire)
+    let format = gate_response_format(node, target.wire)
+    let stop = prompt.stop.clone()
+    if stop.starts_with("\"") { stop = "[$stop]" }
+    if wire == "gemini" {
+        gate_field(mut body, "contents", "[$messages]")
+        if !prompt.system.is_empty() {
+            gate_field(mut body, "systemInstruction", "{\"parts\":[{\"text\":${gate_quote(prompt.system)}}]}")
+        }
+        let options = ""
+        if !gate_render_format(mut options, format, wire) { return "" }
+        if prompt.limit != 0 { gate_field(mut options, "maxOutputTokens", "${prompt.limit}") }
+        gate_field(mut options, "temperature", prompt.temperature)
+        gate_field(mut options, "topP", prompt.top_p)
+        gate_field(mut options, "stopSequences", stop)
+        if !options.is_empty() { gate_field(mut body, "generationConfig", "{$options}") }
+        return "{$body}"
+    }
+    if !gate_render_format(mut body, format, wire) { return "" }
+    gate_field(mut body, "model", gate_quote(route.model))
+    gate_field(mut body, "stream", if target.stream { "true" } else { "false" })
+    gate_field(mut body, "temperature", prompt.temperature)
+    gate_field(mut body, "top_p", prompt.top_p)
+    if wire == "responses" {
+        gate_field(mut body, "input", "[$messages]")
+        gate_field(mut body, "store", "false")
+        if !prompt.system.is_empty() { gate_field(mut body, "instructions", gate_quote(prompt.system)) }
+        if prompt.limit != 0 { gate_field(mut body, "max_output_tokens", "${prompt.limit}") }
+    } else {
+        gate_field(mut body, "messages", "[$messages]")
+        if wire == "anthropic" {
+            if !prompt.system.is_empty() { gate_field(mut body, "system", gate_quote(prompt.system)) }
+            gate_field(mut body, "stop_sequences", stop)
+            if prompt.limit == 0 { prompt.limit = 4096 }
+        } else {
+            gate_field(mut body, "stop", stop)
+        }
+        if prompt.limit != 0 { gate_field(mut body, "max_tokens", "${prompt.limit}") }
+    }
+    "{$body}"
+}

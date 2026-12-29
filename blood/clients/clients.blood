@@ -1,0 +1,94 @@
+namespace cartelink
+
+priv fn client_codex(source: str, base: str, key: str) -> str fails { toml.EditError, toml.Error, std.Malformed } {
+    let v1 = "$base/v1"
+    // A provider table can contain its own auth command, env headers or old
+    // credentials. Replace just CarteLink's table so none can take precedence.
+    let edited = toml.edit(source, [
+        .Set { path: "model", raw_value: "cartelink-main", as_string: true },
+        .Set { path: "model_provider", raw_value: "cartelink", as_string: true },
+        .Del { path: "model_providers.cartelink", if_exists: true },
+        .Set { path: "model_providers.cartelink.name", raw_value: "CarteLink", as_string: true },
+        .Set { path: "model_providers.cartelink.base_url", raw_value: v1.clone(), as_string: true },
+        .Set { path: "model_providers.cartelink.wire_api", raw_value: "responses", as_string: true },
+        .Set { path: "model_providers.cartelink.supports_websockets", raw_value: "false", as_string: false },
+        // Keep retry decisions in the gateway so a partial response does
+        // not trigger a replay of the entire request in Codex.
+        .Set { path: "model_providers.cartelink.request_max_retries", raw_value: "0", as_string: false },
+        .Set { path: "model_providers.cartelink.stream_max_retries", raw_value: "0", as_string: false },
+        .Set { path: "model_providers.cartelink.experimental_bearer_token", raw_value: key.clone(), as_string: true }
+    ])?
+    let root = toml.parse(edited)?
+    let .Some(providers) = root.get_table("model_providers") else { fail std.Malformed { at: 0 } }
+    let .Some(provider) = providers.get_table("cartelink") else { fail std.Malformed { at: 0 } }
+    if root.get_str("model").unwrap_or("") != "cartelink-main"
+        || root.get_str("model_provider").unwrap_or("") != "cartelink"
+        || provider.get_str("base_url").unwrap_or("") != v1
+        || provider.get_str("experimental_bearer_token").unwrap_or("") != key {
+        fail std.Malformed { at: 0 }
+    }
+    edited
+}
+
+priv fn client_opencode_conflict(source: str) -> str fails { std.Malformed, std.json.Bad } {
+    let root = client_json_doc(source)
+    if !client_json_get(root, "providers", "")?.is_empty() {
+        return "Потрібні налаштування OpenCode 1.x із полем provider. Перевірте версію OpenCode."
+    }
+    let allowed = client_json_get(root, "enabled_providers", "")?
+    if !allowed.is_empty() {
+        let ids = std.json.decode<Vec<str>>(client_json_view(allowed)?)?
+        if !ids.contains("cartelink") {
+            return "OpenCode не дозволяє цей провайдер. Перевірте, чи є cartelink у списку enabled_providers."
+        }
+    }
+    let excluded = client_json_get(root, "disabled_providers", "[]")?
+    let blocked = std.json.decode<Vec<str>>(client_json_view(excluded)?)?
+    if blocked.contains("cartelink") {
+        return "OpenCode блокує cartelink у списку disabled_providers. Перевірте цей список."
+    }
+    ""
+}
+
+priv fn client_opencode(source: str, base: str, key: str) -> str fails { std.Malformed, std.json.Bad } {
+    let root = if std.text.trim(source).is_empty() { "{}\n" } else { source.clone() }
+    // OpenCode 1.x writes its schema on first run. Include it up front so
+    // a first run doesn't invalidate the post-apply fingerprint.
+    if client_json_get(root, "$$schema", "")?.is_empty() {
+        root = client_json_put(root, "$$schema", "https://opencode.ai/config.json")?
+    }
+    if !client_json_get(root, "providers", "")?.is_empty() {
+        fail std.Malformed { at: 0 }
+    }
+    let providers = client_json_get(root, "provider", "{}")?
+    let options = client_json_put("{}", "baseURL", "$base/v1")?
+    options = client_json_put(options, "apiKey", key)?
+    let link = client_json_put("{}", "name", "CarteLink")?
+    link = client_json_put(link, "npm", "@ai-sdk/openai")?
+    link = client_json_set(link, "options", options)?
+    link = client_json_set(link, "models", r#"{"cartelink-main":{"name":"CarteLink"}}"#)?
+    providers = client_json_set(providers, "cartelink", link)?
+    root = client_json_set(root, "provider", providers)?
+    root = client_json_put(root, "small_model", "cartelink/cartelink-main")?
+    root = client_json_put(root, "model", "cartelink/cartelink-main")?
+    client_json_final(source, root)?
+}
+
+// Windows PowerShell often writes UTF-8 with a leading byte order mark.
+// The journal retains the untouched original including that marker.
+priv fn client_utf8(source: str) -> str {
+    if source.len() >= 3 && source.byte(0) == 239 && source.byte(1) == 187 && source.byte(2) == 191 {
+        return source[3..source.len()].clone()
+    }
+    source.clone()
+}
+
+priv fn client_merge(id: str, source: str, base: str, key: str) -> str {
+    let text = client_utf8(source)
+    if id == "codex" { return client_codex(text, base, key) ?? "" }
+    if id == "opencode" { return client_opencode(text, base, key) ?? "" }
+    if id == "claude" { return client_claude(text, base, key) ?? "" }
+    if id == "gemini" { return client_gemini_env(text, base, key) ?? "" }
+    if id == "qwen" { return client_qwen(text, base, key) ?? "" }
+    ""
+}

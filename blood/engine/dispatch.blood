@@ -1,0 +1,355 @@
+namespace cartelink
+
+struct GateTarget {
+    wire: str = ""
+    model: str = ""
+    stream: bool = false
+    compact: bool = false
+    count: bool = false
+}
+
+priv fn gate_target(path: str, root: std.json.DocNode) -> GateTarget {
+    let model = gate_text(root, "model")
+    let stream = gate_bool(root, "stream")
+    if path == "/v1/responses" || path == "/responses" || path == "/v1/responses/compact" {
+        return GateTarget { wire: "responses", model, stream, compact: path.ends_with("/compact") }
+    }
+    if path == "/v1/chat/completions" || path == "/chat/completions" {
+        return GateTarget { wire: "chat", model, stream }
+    }
+    if path == "/v1/embeddings" || path == "/embeddings" {
+        return GateTarget { wire: "embeddings", model, stream }
+    }
+    if path == "/v1/messages" || path == "/v1/messages/count_tokens" {
+        return GateTarget { wire: "anthropic", model, stream, count: path.ends_with("/count_tokens") }
+    }
+    if path.starts_with("/v1beta/models/") || path.starts_with("/v1/models/") {
+        let rest = path.rsplit_once("/") ?? return GateTarget {}
+        let action = rest.after.split_once(":") ?? return GateTarget {}
+        let name = ""
+        std.url.decode_segment(action.before, mut name) catch { std.Malformed { .. } => return GateTarget {} }
+        if action.after == "generateContent" || action.after == "streamGenerateContent" || action.after == "countTokens" {
+            return GateTarget { wire: "gemini", model: name, stream: action.after == "streamGenerateContent", count: action.after == "countTokens" }
+        }
+    }
+    GateTarget {}
+}
+
+priv fn gate_visible_models(settings: EngineSettings, grant_id: str) -> Vec<str> {
+    let models = Vec.new<str>()
+    if grant_id.is_empty() {
+        for model in settings.models {
+            if !gate_contains_key(model, settings) { models.push(model.clone()) }
+        }
+        return models
+    }
+    for grant in settings.grants {
+        if grant.id == grant_id && !grant.key.is_empty() {
+            for name in "cartelink-main|cartelink-fast|cartelink-max".split("|") {
+                if !gate_contains_key(name, settings) { models.push(name.clone()) }
+            }
+            if !grant.model.is_empty() && !models.contains(grant.model) && !gate_contains_key(grant.model, settings) {
+                models.push(grant.model.clone())
+            }
+            return models
+        }
+    }
+    models
+}
+
+priv fn gate_models(fd: u64, halt: std.sync.Atomic<bool>, path: str, settings: EngineSettings, grant_id: str) needs { GatewayWin } {
+    let gemini = path.starts_with("/v1beta/models")
+    let single = path.starts_with("/v1/models/") || path.starts_with("/v1beta/models/")
+    if !single && path != "/v1/models" && path != "/models" && path != "/v1beta/models" {
+        gate_failure(fd, halt, 404, "Unknown CarteLink endpoint.", 0)
+        return
+    }
+    let entries = ""
+    let visible = gate_visible_models(settings, grant_id)
+    if !grant_id.is_empty() && visible.len() == 0 {
+        gate_failure(fd, halt, 401, gate_status_text(401), 0)
+        return
+    }
+    for model in visible {
+        let id = gate_quote(model)
+        let item = "{\"id\":$id,\"object\":\"model\",\"created\":0,\"owned_by\":\"cartelink\",\"display_name\":$id,\"type\":\"model\"}"
+        if gemini {
+            item = "{\"name\":${gate_quote("models/$model")},\"displayName\":$id,\"supportedGenerationMethods\":[\"generateContent\",\"streamGenerateContent\",\"countTokens\"]}"
+        }
+        if single {
+            if path == "/v1/models/$model" || path == "/v1beta/models/$model" {
+                let _ok = gate_json(fd, halt, 200, item, 0)
+                return
+            }
+        } else {
+            gate_item(mut entries, item)
+        }
+    }
+    if single {
+        gate_failure(fd, halt, 404, "Model not found.", 0)
+        return
+    }
+    let body = if gemini { "{\"models\":[$entries]}" } else { "{\"object\":\"list\",\"data\":[$entries],\"has_more\":false}" }
+    let _sent = gate_json(fd, halt, 200, body, 0)
+}
+
+priv fn gate_wire(kind: str, want: str) -> str {
+    if want == "embeddings" && (kind == "api" || kind == "compat") { return "embeddings" }
+    if kind == "codex" { return "responses" }
+    if kind == "api" {
+        if want == "chat" { return "chat" }
+        return "responses"
+    }
+    if kind == "compat" { return "chat" }
+    if kind == "anthropic" || kind == "gemini" { return kind.clone() }
+    ""
+}
+
+priv fn gate_url(base: str, target: GateTarget, wire: str, model: str) -> str {
+    if base.contains("?") || base.contains("#") { return "" }
+    let url = base.strip_suffix("/") ?? base.clone()
+    if wire == "responses" {
+        if target.compact { return "$url/responses/compact" }
+        return "$url/responses"
+    }
+    if wire == "chat" { return "$url/chat/completions" }
+    if wire == "embeddings" { return "$url/embeddings" }
+    if wire == "anthropic" {
+        if target.count { return "$url/messages/count_tokens" }
+        return "$url/messages"
+    }
+    if wire == "gemini" {
+        let name = ""
+        let actual = model.strip_prefix("models/") ?? model.clone()
+        std.url.encode_component(mut name, actual)
+        if target.count { return "$url/models/$name:countTokens" }
+        if target.stream { return "$url/models/$name:streamGenerateContent?alt=sse" }
+        return "$url/models/$name:generateContent"
+    }
+    ""
+}
+
+priv fn gate_upstream_headers(req: GateRequest, target: GateTarget, route: EngineRoute) -> str {
+    if !gate_ascii(route.token, false) || !gate_ascii(route.account_id, false) ||
+       !gate_ascii(route.oauth_project, false) { return "" }
+    let stream = !target.compact && !target.count && (target.stream || route.kind == "codex")
+    let out = if stream { "Accept: text/event-stream\r\n" } else { "Accept: application/json\r\n" }
+    if route.kind == "anthropic" {
+        let version = if req.version.is_empty() { "2023-06-01" } else { req.version.clone() }
+        out.push("anthropic-version: $version\r\n")
+        if !req.beta.is_empty() && target.wire == "anthropic" {
+            out.push("anthropic-beta: ${req.beta}\r\n")
+        }
+        if !route.token.is_empty() { out.push("x-api-key: ${route.token}\r\n") }
+    } else if route.kind == "gemini" {
+        if !route.oauth_project.is_empty() {
+            out.push("Authorization: Bearer ${route.token}\r\nx-goog-user-project: ${route.oauth_project}\r\n")
+        } else if !route.token.is_empty() {
+            out.push("x-goog-api-key: ${route.token}\r\n")
+        }
+    } else {
+        if !route.token.is_empty() {
+            let host = gate_endpoint(route.base).host
+            if host.ends_with(".openai.azure.com") || host.ends_with(".services.ai.azure.com") ||
+               host.ends_with(".cognitiveservices.azure.com") {
+                out.push("api-key: ${route.token}\r\n")
+            } else {
+                out.push("Authorization: Bearer ${route.token}\r\n")
+            }
+        }
+        if route.kind == "codex" {
+            out.push("Originator: cartelink\r\n")
+            if !route.account_id.is_empty() { out.push("ChatGPT-Account-Id: ${route.account_id}\r\n") }
+            if !req.session.is_empty() && gate_ascii(req.session, false) {
+                out.push("session-id: ${req.session}\r\n")
+            }
+            if !req.thread.is_empty() && gate_ascii(req.thread, false) {
+                out.push("thread-id: ${req.thread}\r\n")
+            }
+        }
+    }
+    out
+}
+
+priv fn gate_payload(node: std.json.DocNode, target: GateTarget, route: EngineRoute, wire: str, memo: std.sync.Mutex<GateSignatures>) -> str {
+    if target.wire != wire {
+        if target.compact || target.count || target.wire == "embeddings" { return "" }
+        let converted = gate_bridge_request(node, target, route, wire, memo)
+        if route.kind != "codex" || converted.is_empty() { return converted }
+        let doc = gate_document(converted) ?? return ""
+        return gate_coding_request(doc.root(), route.model, false)
+    }
+    if route.kind == "codex" { return gate_coding_request(node, route.model, target.compact) }
+    gate_model_request(node, route.model, wire)
+}
+
+priv fn gate_message(status: u64) -> str {
+    match status {
+        400 => "The provider could not process this request. Check the model, context length and tool support."
+        401 => "The provider rejected the credentials. Sign in again or replace the API key in CarteLink."
+        403 => "This account cannot access the requested model."
+        404 => "The provider could not find this model or endpoint."
+        429 => "No more capacity is available on eligible accounts. Retry later or add another account."
+        503 => "No eligible account is available. Check the accounts in CarteLink."
+        504 => "The provider took too long to reply."
+        _ => "The provider did not return a usable response. Check your connection and account settings."
+    }
+}
+
+priv fn gate_reply_array(node: std.json.DocNode, key: str) -> bool {
+    let .Some(value) = node.get(key) else { return false }
+    value.is_array()
+}
+
+priv fn gate_reply_shape(node: std.json.DocNode, wire: str) -> bool {
+    if wire == "responses" {
+        if gate_reply_array(node, "output") { return true }
+        if node.get("output_text") is .Some(text) && text.is_str() { return true }
+        let state = gate_text(node, "status")
+        return (state == "queued" || state == "in_progress") && !gate_text(node, "id").is_empty()
+    }
+    if wire == "chat" { return gate_reply_array(node, "choices") }
+    if wire == "anthropic" { return gate_reply_array(node, "content") }
+    if wire == "gemini" { return gate_reply_array(node, "candidates") }
+    false
+}
+
+priv fn gate_inspect_reply(mut relay: GateRelay, target: GateTarget, reply: HttpReply) -> u64 {
+    relay.retry_after = std.num.max(relay.retry_after, reply.retry_after)
+    if relay.status != 0 { return relay.status }
+    if reply.status >= 300 {
+        if !reply.body.is_empty() {
+            let doc = gate_document(reply.body) ?? return reply.status
+            let _found = gate_detect_error(mut relay, doc.root(), "error")
+        }
+        return reply.status
+    }
+    if !reply.error.is_empty() { return 0 }
+    if relay.started || !relay.response.is_empty() {
+        if !relay.completed { return 502 }
+        return reply.status
+    }
+    if reply.body.is_empty() { return 502 }
+    let doc = gate_document(reply.body) ?? return 502
+    let node = doc.root()
+    if gate_detect_error(mut relay, node, gate_text(node, "type")) { return relay.status }
+    if !node.is_object() { return 502 }
+    if target.count {
+        let key = if target.wire == "gemini" { "totalTokens" } else { "input_tokens" }
+        let .Some(count) = node.get(key) else { return 502 }
+        if count.as_u64() is .None { return 502 }
+    }
+    if target.compact {
+        let .Some(output) = node.get("output") else { return 502 }
+        if !output.is_array() { return 502 }
+    }
+    if target.wire == "embeddings" {
+        let .Some(data) = node.get("data") else { return 502 }
+        let .Some(first) = data.at(0) else { return 502 }
+        let .Some(value) = first.get("embedding") else { return 502 }
+        if !value.is_array() && !value.is_str() { return 502 }
+    } else if !target.count && !target.compact {
+        // A 200 JSON document from a status page is not an inference result.
+        if relay.wire == "gemini" && node.get("promptFeedback") is .Some(feedback) &&
+           !gate_text(feedback, "blockReason").is_empty() { return 400 }
+        if !gate_reply_shape(node, relay.wire) { return 502 }
+    }
+    reply.status
+}
+
+priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, settings: EngineSettings, memo: std.sync.Mutex<GateSignatures>, mut sessions: GateSessions) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    let doc = gate_document(req.body) ?? {
+        gate_failure(fd, halt, 400, "Invalid JSON request.", 0)
+        return
+    }
+    let root = doc.root()
+    if !gate_envelope_valid(root) {
+        gate_failure(fd, halt, 400, "Expected a JSON object with unique fields.", 0)
+        return
+    }
+    let target = gate_target(req.path, root)
+    if target.wire.is_empty() {
+        gate_failure(fd, halt, 404, "Unknown CarteLink endpoint.", 0)
+        return
+    }
+    if target.stream && (target.count || target.compact || target.wire == "embeddings") {
+        gate_failure(fd, halt, 400, "This endpoint does not support streaming.", 0)
+        return
+    }
+    if target.model.is_empty() || target.model.len() > 512 || gate_contains_key(target.model, settings) ||
+       target.model.find_byte_from(0, { b => b <= 32 || b == 127 }) is .Some(_) {
+        gate_failure(fd, halt, 400, "Specify a valid model.", 0)
+        return
+    }
+    let excluded = Vec.new<str>()
+    let last = 503u64
+    let retry_after = 0u64
+    for _attempt in 0..128 {
+        if gate_cancelled(fd, halt) { return }
+        let route = engine_route_for(target.model, excluded, req.grant_id)
+        if route.id.is_empty() {
+            if excluded.len() == 0 && !route.error.is_empty() && !gate_contains_key(route.error, settings) {
+                gate_failure(fd, halt, 503, route.error, 0)
+                return
+            }
+            break
+        }
+        for previous in excluded {
+            if previous == route.id {
+                gate_failure(fd, halt, last, gate_message(last), retry_after)
+                return
+            }
+        }
+        excluded.push(route.id.clone())
+        let wire = gate_wire(route.kind, target.wire)
+        let url = gate_url(route.base, target, wire, route.model)
+        if wire == "anthropic" && target.wire == "anthropic" &&
+           (std.url.query_param(req.query, "beta") ?? "") == "true" {
+            url.push("?beta=true")
+        }
+        let endpoint = gate_endpoint(url)
+        let headers = gate_upstream_headers(req, target, route)
+        if wire.is_empty() || endpoint.port == 0 || headers.is_empty() ||
+           gate_contains_key(headers, settings) || gate_contains_key(url, settings) || gate_contains_key(route.model, settings) ||
+           (endpoint.host == "127.0.0.1" && endpoint.port == settings.port) {
+            gate_failure(fd, halt, 502, "Check the selected provider URL and credentials in CarteLink.", 0)
+            return
+        }
+        let body = gate_payload(root, target, route, wire, memo)
+        if body.is_empty() || body.len() > GATE_MAX_BODY {
+            gate_failure(fd, halt, 400, "This request is not supported by the selected provider.", 0)
+            return
+        }
+        let relay = GateRelay { want: target.wire.clone(), wire, stream: target.stream, model: route.model.clone() }
+        gate_bridge_init(fd, mut relay, root)
+        let wall = std.sys.Clock.wall().ns
+        let local_epoch = if wall > 0 { wall.to_u64() / 1_000_000_000 } else { 0u64 }
+        let session = gate_session_for(mut sessions, route, endpoint.secure)
+        let reply = gate_http(GateCall { method: "POST", url, headers, body, local_epoch, session }, fd, halt, mut relay)
+        if gate_cancelled(fd, halt) { return }
+        let status = gate_inspect_reply(mut relay, target, reply)
+        if status >= 200 && status < 300 { gate_cache_signatures(memo, route, relay) }
+        let retry = engine_result(route.id, status, relay.retry_after, route.revision)
+        if status >= 200 && status < 300 {
+            if !relay.started {
+                if !relay.response.is_empty() {
+                    let _sent = gate_json(fd, halt, 200, relay.response, 0)
+                } else if relay.wire == relay.want && !relay.stream {
+                    let _sent = gate_json(fd, halt, 200, reply.body, 0)
+                } else {
+                    gate_bridge_reply(fd, halt, mut relay, reply.body)
+                    gate_cache_signatures(memo, route, relay)
+                }
+            }
+            return
+        }
+        if relay.started {
+            gate_emit_failure(fd, halt, mut relay, status)
+            return
+        }
+        last = if status >= 400 && status <= 599 { status } else { 502 }
+        retry_after = relay.retry_after
+        if !retry { break }
+    }
+    gate_failure(fd, halt, last, gate_message(last), retry_after)
+}

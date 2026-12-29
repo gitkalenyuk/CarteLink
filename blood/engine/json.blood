@@ -1,0 +1,157 @@
+namespace cartelink
+
+// A byte limit alone permits millions of tiny array elements. Bound the
+// structural work before allocating a JSON tree on any provider worker.
+priv fn gate_json_budget(bytes: [u8]) -> bool {
+    if bytes.len() > GATE_MAX_BODY { return false }
+    if bytes.len() < 262_144 { return true }
+    let tokens = 0u64
+    let quoted = false
+    let escaped = false
+    for b in bytes {
+        if escaped {
+            escaped = false
+        } else if b == '"' {
+            quoted = !quoted
+        } else if quoted {
+            if b == '\\' { escaped = true }
+        } else if b == '{' || b == '[' || b == ',' || b == ':' {
+            tokens += 1
+            if tokens > 262_144 { return false }
+        }
+    }
+    true
+}
+
+priv fn gate_document(source: str) -> std.json.Doc fails { std.json.Bad } {
+    if !gate_json_budget(source) {
+        fail std.json.Bad { at: 0, expected: "bounded JSON document", found: .Other }
+    }
+    std.json.Doc.parse_with(source, std.json.ParseOptions { max_depth: 96, surrogates: .Reject })?
+}
+
+// Read selected fields from the parsed document. Unmodified values are
+// copied as raw JSON so e.g. tool schemas and large integers round-trip.
+priv fn gate_text(node: std.json.DocNode, key: str) -> str {
+    let .Some(child) = node.get(key) else { return "" }
+    child.as_str() ?? ""
+}
+
+priv fn gate_bool(node: std.json.DocNode, key: str) -> bool {
+    let .Some(child) = node.get(key) else { return false }
+    child.as_bool() ?? false
+}
+
+priv fn gate_number(node: std.json.DocNode, key: str) -> u64 {
+    let .Some(child) = node.get(key) else { return 0 }
+    child.as_u64() ?? 0
+}
+
+priv fn gate_raw(node: std.json.DocNode) -> str {
+    std.bytes.to_str(node.raw_bytes()) ?? "null"
+}
+
+priv fn gate_value(node: std.json.DocNode, key: str) -> str {
+    let .Some(child) = node.get(key) else { return "" }
+    gate_raw(child)
+}
+
+priv fn gate_quote(value: str) -> str {
+    std.json.encode(value)
+}
+
+priv fn gate_item(mut entries: str, raw: str) {
+    if raw.is_empty() { return }
+    if !entries.is_empty() { entries.push(",") }
+    entries.push(raw)
+}
+
+priv fn gate_field(mut pairs: str, key: str, raw: str) {
+    if raw.is_empty() { return }
+    if !pairs.is_empty() { pairs.push(",") }
+    pairs.push(gate_quote(key))
+    pairs.push(":")
+    pairs.push(raw)
+}
+
+priv fn gate_copy(mut pairs: str, node: std.json.DocNode, key: str) {
+    gate_field(mut pairs, key, gate_value(node, key))
+}
+
+priv fn gate_inherit(mut pairs: str, node: std.json.DocNode, omitted: str) {
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        let key = field.key_str()
+        if omitted.contains("|$key|") { continue }
+        gate_field(mut pairs, key, gate_raw(field.value))
+    }
+}
+
+priv fn gate_envelope_valid(node: std.json.DocNode) -> bool {
+    if !node.is_object() || node.len() > 256 { return false }
+    let fields = node.fields()
+    let keys = Vec.new<str>()
+    while fields.next(node) is .Some(field) {
+        let key = field.key_str()
+        if key.len() > 256 { return false }
+        for prior in keys {
+            if prior == key { return false }
+        }
+        keys.push(move key)
+    }
+    true
+}
+
+priv fn gate_coding_request(node: std.json.DocNode, model: str, compact: bool) -> str {
+    let out = ""
+    // ChatGPT Codex uses streamed, non-stored Responses and a narrower
+    // sampling surface. Preserve the client's tools, instructions and input.
+    let omitted = "|model|stream|store|max_output_tokens|max_completion_tokens|temperature|top_p|frequency_penalty|presence_penalty|truncation|stream_options|user|input|instructions|"
+    gate_inherit(mut out, node, omitted)
+    gate_field(mut out, "model", gate_quote(model))
+    if !compact {
+        gate_field(mut out, "stream", "true")
+        gate_field(mut out, "store", "false")
+    }
+    let instructions = gate_text(node, "instructions")
+    if node.get("input") is .Some(input) {
+        if input.is_str() {
+            gate_field(mut out, "input", "[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":${gate_raw(input)}}]}]")
+        } else if input.is_array() {
+            let items = ""
+            let entries = input.elems()
+            while entries.next(input) is .Some(entry) {
+                if gate_text(entry, "role") == "system" {
+                    if items.is_empty() && entry.get("content") is .Some(content) {
+                        let text = gate_text_parts(content)
+                        if !text.is_empty() {
+                            gate_paragraph(mut instructions, text)
+                            continue
+                        }
+                    }
+                    let developer = "\"role\":\"developer\""
+                    gate_inherit(mut developer, entry, "|role|")
+                    gate_item(mut items, "{$developer}")
+                } else {
+                    gate_item(mut items, gate_raw(entry))
+                }
+            }
+            gate_field(mut out, "input", "[$items]")
+        } else {
+            gate_field(mut out, "input", gate_raw(input))
+        }
+    }
+    if !instructions.is_empty() { gate_field(mut out, "instructions", gate_quote(instructions)) }
+    "{$out}"
+}
+
+priv fn gate_model_request(node: std.json.DocNode, model: str, wire: str) -> str {
+    let out = ""
+    if wire == "responses" {
+        gate_inherit(mut out, node, "|model|client_metadata|")
+    } else {
+        gate_inherit(mut out, node, "|model|")
+    }
+    if wire != "gemini" { gate_field(mut out, "model", gate_quote(model)) }
+    "{$out}"
+}

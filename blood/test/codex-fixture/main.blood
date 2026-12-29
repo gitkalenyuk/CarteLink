@@ -1,0 +1,82 @@
+namespace fixture
+
+// Local integration double. No network, UI or FFI permissions. This program is
+// built only for tests and can write only inside a marked disposable directory.
+fn join(a: str, b: str) -> str { std.path.join_in(std.path.host_flavor(), a, b) }
+
+fn read_case(path: str) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 1024) ?? return ""
+    data.to_str() ?? ""
+}
+
+fn wait_for(needle: str) -> bool needs { std.sys.Stdio } {
+    let bytes = std.bytes.Bytes.new()
+    while bytes.len() < 4096 {
+        let n = std.sys.Stdio.read_in_max(mut bytes, 4096 - bytes.len()) ?? return false
+        if n == 0 { return false }
+        let text = bytes.to_str() ?? return false
+        if text.contains(needle) { return true }
+    }
+    false
+}
+
+fn write_fixture(home: str, data: str) -> u8 needs { std.sys.Fs } {
+    std.sys.Fs.write_atomic(join(home, "auth.json"), data) ?? return 9
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() { return 1 }
+        let home = std.os.env("CODEX_HOME") ?? return 2
+        let flavor = std.path.host_flavor()
+        let leaf = std.path.file_name_in(flavor, home) ?? return 3
+        let root = std.path.parent_in(flavor, home) ?? return 3
+        let parent = std.path.file_name_in(flavor, root) ?? return 3
+        if !std.path.is_fully_qualified_win(home) || !leaf.starts_with("CarteLink-rpc-") ||
+            !parent.starts_with("signin-tests-") || read_case(join(home, ".cartelink-session")) != "1" { return 4 }
+        if !read_case(join(home, "config.toml")).contains("cli_auth_credentials_store = \"file\"") { return 5 }
+        for key in "OPENAI_API_KEY|CODEX_API_KEY|CARTELINK_HOME|CARTELINK_CODEX_EXE|ANTHROPIC_API_KEY".split("|") {
+            if std.sys.Env.var(key).is_some() { return 6 }
+        }
+        let mode = read_case(join(root, "scenario.txt")).trim()
+        if args[0] == "app-server" {
+            let cache = read_case(join(home, "auth.json"))
+            if !wait_for("\"initialize\"") { return 11 }
+            std.sys.Stdio.write_out("diagnostic line\n{\"id\":1,\"result\":{}}\n") ?? return 12
+            if mode == "models" {
+                if !cache.contains("fake-one") || !wait_for("\"model/list\"") { return 16 }
+                std.sys.Stdio.write_out("{\"id\":3,\"result\":{\"data\":[{\"id\":\"model-a\"},{\"id\":\"hidden\",\"hidden\":true}],\"nextCursor\":\"page-2\"}}\n") ?? return 17
+                if !wait_for("\"page-2\"") { return 18 }
+                std.sys.Stdio.write_out("{\"id\":4,\"result\":{\"data\":[{\"id\":\"model-a\"},{\"model\":\"model-b\"},{\"id\":\"fake-one\"}]}}\n") ?? return 19
+                return 0
+            }
+            if mode == "limits" || mode == "no-limits" {
+                if !cache.contains("unit-two") || !wait_for("\"account/rateLimits/read\"") { return 20 }
+                if mode == "no-limits" {
+                    std.sys.Stdio.write_out("{\"id\":3,\"error\":{\"message\":\"never display fake-error\"}}\n") ?? return 21
+                } else {
+                    std.sys.Stdio.write_out("{\"id\":3,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":43,\"windowDurationMins\":300},\"secondary\":{\"usedPercent\":72,\"windowDurationMins\":10080}}}}\n") ?? return 22
+                }
+                return 0
+            }
+            if mode != "refresh" || !cache.contains("fake-old") { return 8 }
+            if !wait_for("\"refreshToken\":true") { return 13 }
+            let data = r#"{"tokens":{"account_id":"test-refresh","access_token":"fake-new","refresh_token":"fake-only"}}"#
+            if write_fixture(home, data) != 0 { return 14 }
+            std.sys.Stdio.write_out("{\"method\":\"notice\"}\n{\"id\":2,\"result\":{}}\n") ?? return 15
+            return 0
+        }
+        if args[0] != "login" || mode.is_empty() { return 7 }
+        if mode == "hang" {
+            std.sys.Fs.write_atomic(join(root, "waiting.txt"), "yes") ?? return 10
+            std.sys.Clock.sleep(std.time.millis(15000))
+            return 1
+        }
+        if mode == "corrupt" { return write_fixture(home, "bad fixture") }
+        if mode != "one" && mode != "two" && mode != "three" { return 1 }
+        let data = "{\"tokens\":{\"account_id\":\"unit-$mode\",\"access_token\":\"fake-$mode\",\"refresh_token\":\"fake-only\"}}"
+        write_fixture(home, data)
+    }
+}

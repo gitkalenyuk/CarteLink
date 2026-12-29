@@ -1,0 +1,93 @@
+namespace cartelink
+
+// A manual client may be pinned to exactly one account. The grant nonce is
+// independent of both the account ID and its key, so revoking and recreating
+// a grant also invalidates a request still waiting to reserve its first route.
+priv fn account_for_grant(p: Profile, model: str, excluded: Vec<str>, now: u64, grant: str) -> u64 {
+    if grant.is_empty() { return next_route(p, model, excluded, now) }
+    for i in 0..p.accounts.len() {
+        let a = p.accounts[i]
+        if a.grant_id != grant { continue }
+        if !a.enabled || a.grant_key.is_empty() || a.cooldown_until > now || excluded.contains(a.id) { break }
+        if !route_alias(model) && a.model != model { break }
+        return i
+    }
+    p.accounts.len()
+}
+
+priv fn app_key_local(p: Profile, token: str) -> bool {
+    if token.is_empty() { return false }
+    if token == p.key { return true }
+    for a in p.accounts {
+        if token == a.grant_key { return true }
+    }
+    false
+}
+
+priv fn app_grant_action(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply needs { Platform, std.sys.Random } {
+    if args.len() != 1 { return app_bad_args() }
+    let i = account_index(p, args[0])
+    if i == p.accounts.len() { return app_bad_id() }
+    if cmd == "grant-create" {
+        if !p.accounts[i].grant_key.is_empty() { return app_error("Окремий ключ уже існує. Спочатку відкличте попередній.") }
+        let id = app_nonce(16)
+        let key = app_nonce(32)
+        if id.len() != 32 || key.len() != 64 { return app_error("Windows не вдалося створити окремий ключ.") }
+        p.accounts[i].grant_id = id
+        p.accounts[i].grant_key = "cl-api-$key"
+        return app_ok("Ключ створено. Він працюватиме лише з цим акаунтом.")
+    }
+    if p.accounts[i].grant_key.is_empty() { return app_error("У цього акаунта немає окремого ключа.") }
+    if cmd == "grant-copy" {
+        if !platform_clipboard(p.accounts[i].grant_key) {
+            return app_error("Не вдалося відкрити буфер обміну. Спробуйте ще раз.")
+        }
+        return app_ok("Окремий ключ скопійовано. Вставте його лише в довірену програму.")
+    }
+    if cmd != "grant-revoke" { return app_bad_args() }
+    p.accounts[i].grant_key = ""
+    p.accounts[i].grant_id = ""
+    app_ok("Цей ключ більше не приймає нових запитів.")
+}
+
+test "account grant never changes the chosen account or round-robin cursor" {
+    let p = route_fixture("round-robin")
+    p.accounts[2].grant_id = "grant"
+    p.accounts[2].grant_key = "scoped"
+    p.accounts[2].model = "only-c"
+    p.cursor = "b"
+    let skip = Vec.new<str>()
+    let grants = app_settings(p).grants
+    assert grants.len() == 1 && grants[0].model == "only-c"
+    assert identity_snapshot(p.accounts[2], false, 1).grant
+    assert !std.json.encode(identity_snapshot(p.accounts[2], false, 1)).contains("scoped")
+    assert app_key_local(p, "scoped") && !app_key_local(p, "")
+    assert account_for_grant(p, "same", skip, 1, "grant") == 3
+    assert account_for_grant(p, "only-c", skip, 1, "grant") == 2
+    let i = account_for_grant(p, "cartelink-main", skip, 1, "grant")
+    assert reserve_for(mut p, i, 1, true).id == "c"
+    assert p.cursor == "b" && p.selected == "a"
+    assert p.accounts[2].requests == 1
+    assert account_for_grant(p, "", "c".split("|"), 1, "grant") == 3
+    p.accounts[2].cooldown_until = 7
+    assert account_for_grant(p, "", skip, 6, "grant") == 3
+    p.accounts[2].enabled = false
+    assert app_settings(p).grants.is_empty()
+    assert account_for_grant(p, "", skip, 7, "grant") == 3
+    p.accounts[2].enabled = true
+    p.accounts[2].grant_id = "replacement"
+    assert account_for_grant(p, "", skip, 7, "grant") == 3
+    assert account_for_grant(p, "", skip, 7, "replacement") == 2
+}
+
+test "manual mode waits for explicit selection after disabling or removing a chosen account" {
+    let p = route_fixture("manual")
+    assert app_account_action(mut p, "toggle", "a".split("|"), 1).ok
+    assert p.selected.is_empty()
+    assert next_route(p, "", Vec.new<str>(), 1) == 3
+    assert app_account_action(mut p, "toggle", "a".split("|"), 1).ok
+    assert p.selected.is_empty()
+    assert app_account_action(mut p, "choose", "b".split("|"), 1).ok
+    assert app_account_action(mut p, "delete", "b".split("|"), 1).ok
+    assert p.selected.is_empty() && next_route(p, "", Vec.new<str>(), 1) == 2
+}

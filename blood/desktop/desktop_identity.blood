@@ -1,0 +1,121 @@
+namespace cartelink
+
+fn desk_browser_card(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize, id: str, title: str, note: str, move msg: DeskMsg) {
+    let style = desk_card(mut v, p, true, false)
+    v.row(id, ui.Box {
+        h: .Fixed(if m.compact { 47.0 } else if m.height < 475.0 { 58.0 } else { 64.0 }),
+        style, align: .Center, gap: 11.0, pad: ui.Insets.xy(13.0, 0.0)
+    }) { mut v =>
+        desk_icon_tile(mut v, "person", .Account, p.link, p.tint, 33.0)
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            desk_label(mut v, "label", title, p.ink, 16.0, ui.FACE_SEMIBOLD)
+            desk_line(mut v, "note", note, p.muted, 13.0, ui.FACE_REGULAR, m.column - 128.0)
+        }
+        desk_icon(mut v, "go", .Arrow, p.muted)
+    }
+    v.on_click(move msg)
+    v.describe_label("${title}. ${note}")
+}
+
+fn desk_browsers(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    v.col("browser-choices", ui.Box { gap: if m.compact { 5.0 } else { 8.0 } }) { mut v =>
+        if desk_found(s.state, "codex") {
+            desk_browser_card(mut v, p, m, "codex", "ChatGPT", "Через Codex CLI · експериментально", .Run("login"))
+        }
+        desk_browser_card(mut v, p, m, "openrouter", "OpenRouter", "Створити окремий ключ для CarteLink", .Authorization("openrouter"))
+        desk_browser_card(mut v, p, m, "huggingface", "Hugging Face", "Через власний застосунок OAuth", .Authorization("huggingface"))
+        desk_browser_card(mut v, p, m, "gemini", "Google Gemini", "Через власний проєкт Google Cloud", .Authorization("gemini-native"))
+        desk_browser_card(mut v, p, m, "vertex", "Google Cloud · Vertex AI", "Через власний проєкт Google Cloud", .Authorization("vertex"))
+    }
+    if !desk_found(s.state, "codex") {
+        desk_paragraph(mut v, "codex-note", "Для входу через ChatGPT потрібна встановлена програма Codex CLI.",
+            p.muted, 14.0, m.column - 14.0)
+    }
+}
+
+fn desk_authorization(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let vertex = s.preset == "vertex"
+    let name = if vertex { "Vertex AI" } else { identity_name(s.preset) }
+    let w = m.column - 16.0
+    desk_title(mut v, p, "Вхід у ${name}", if m.compact { 28.0 } else { 31.0 })
+    if s.renew {
+        desk_paragraph(mut v, "confirm",
+            "Повторний вхід оновить дані для акаунта «${s.name}». Виберіть той самий акаунт у браузері.",
+            p.muted, 15.5, w)
+        if s.preset == "openrouter" {
+            desk_paragraph(mut v, "old-key", "Попередній ключ потрібно відкликати окремо в кабінеті OpenRouter.",
+                p.link, 14.0, w)
+        } else if identity_google(s.preset) {
+            if vertex {
+                desk_paragraph(mut v, "billing",
+                    "Запити до глобального сервера Vertex AI оплачуються через проєкт Google Cloud.", p.muted, 15.0, w)
+            }
+            desk_paragraph(mut v, "permission", "Дозвіл cloud-platform надає широкий доступ до ресурсів Google Cloud.",
+                p.link, 14.0, w)
+        }
+    } else if s.preset == "openrouter" {
+        desk_paragraph(mut v, "intro",
+            "OpenRouter запропонує створити окремий ключ для CarteLink. У браузері можна встановити ліміт витрат і строк дії ключа.",
+            p.muted, 15.5, w)
+        let field = desk_field_style(mut v, p)
+        v.col("account", ui.Box { gap: 6.0 }) { mut v =>
+            desk_field_title(mut v, p, "label", "Назва акаунта")
+            v.field("name", "Назва акаунта", s.name, field) { move value => .Name(move value) }
+        }
+    } else if s.preset == "huggingface" {
+        desk_paragraph(mut v, "intro",
+            "Створіть публічний застосунок OAuth без секрету. Дозвіл inference-api дає змогу надсилати запити до моделей.",
+            p.muted, 15.0, w)
+        desk_field_title(mut v, p, "label", "Адреса повернення для застосунку")
+        desk_label(mut v, "uri", "http://127.0.0.1/callback", p.ink, 16.0, ui.FACE_SEMIBOLD)
+        desk_button(mut v, p, "setup", "Створити застосунок ↗", .Link, .Portal("huggingface-application"))
+    } else if vertex {
+        desk_paragraph(mut v, "intro",
+            "Увімкніть оплату та Vertex AI API в проєкті Google Cloud. Створіть власний клієнт OAuth типу Desktop.",
+            p.muted, 15.0, w)
+        desk_paragraph(mut v, "billing",
+            "Запити надходять на глобальний сервер Vertex AI й можуть коштувати грошей. Для Gemini API виберіть Google Gemini.",
+            p.muted, 15.0, w)
+        desk_paragraph(mut v, "permission", "Дозвіл cloud-platform надає широкий доступ до ресурсів Google Cloud.",
+            p.link, 14.0, w)
+        desk_button(mut v, p, "setup", "Інструкція Google ↗", .Link, .Portal("vertex-application"))
+    } else {
+        desk_paragraph(mut v, "intro",
+            "Потрібні проєкт Google Cloud із Gemini API та власний клієнт OAuth типу Desktop. Запити можуть тарифікуватися.",
+            p.muted, 15.0, w)
+        desk_paragraph(mut v, "permission",
+            "Запитуваний дозвіл cloud-platform надає широкий доступ до ресурсів Google Cloud. Для вужчого доступу виберіть ключ API.",
+            p.link, 14.0, w)
+        desk_button(mut v, p, "setup", "Інструкція Google ↗", .Link, .Portal("gemini-application"))
+    }
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        if s.renew || s.preset == "openrouter" {
+            desk_button(mut v, p, "authorize", "Відкрити браузер  →", .Primary, .Run("identity"))
+        } else {
+            desk_button(mut v, p, "settings", "Ввести дані OAuth", .Primary, .Go(.AuthFields))
+        }
+        desk_back_button(mut v, p)
+    }
+}
+
+fn desk_auth_fields(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let google = identity_google(s.preset)
+    desk_title(mut v, p, identity_name(s.preset), 28.0)
+    let field = desk_field_style(mut v, p)
+    v.col("fields", ui.Box { gap: if m.compact { 3.0 } else { 7.0 } }) { mut v =>
+        desk_field_title(mut v, p, "alias", "Назва акаунта")
+        v.field("name", "Назва акаунта", s.name, field) { move value => .Name(move value) }
+        desk_field_title(mut v, p, "client-label", "Ідентифікатор клієнта OAuth")
+        v.field("client", "Client ID", s.oauth_client, field) { move value => .OAuthClient(move value) }
+        if google {
+            desk_field_title(mut v, p, "project-label", "Ідентифікатор проєкту Google Cloud")
+            v.field("project", "Project ID", s.oauth_project, field) { move value => .OAuthProject(move value) }
+            desk_field_title(mut v, p, "secret-label", "Секрет клієнта OAuth")
+            desk_secret(s, mut v, p)
+        }
+    }
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "authorize", "Відкрити браузер  →", .Primary, .Run("identity"))
+        desk_back_button(mut v, p)
+    }
+}

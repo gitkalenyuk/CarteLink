@@ -1,0 +1,151 @@
+namespace cartelink
+
+// STARTUPINFOW, PROCESS_INFORMATION and SECURITY_ATTRIBUTES on Windows x64.
+@repr(C)
+priv struct AppStartup {
+    size: u32 = 104
+    reserved: u64 = 0
+    desktop: u64 = 0
+    title: u64 = 0
+    x: u32 = 0
+    y: u32 = 0
+    width: u32 = 0
+    height: u32 = 0
+    columns: u32 = 0
+    rows: u32 = 0
+    attributes: u32 = 0
+    flags: u32 = 0
+    show: u16 = 0
+    reserved_length: u16 = 0
+    reserved_data: u64 = 0
+    input: u64 = 0
+    output: u64 = 0
+    error: u64 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct AppProcess {
+    process: u64 = 0
+    thread: u64 = 0
+    pid: u32 = 0
+    tid: u32 = 0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct AppSecurity {
+    length: u32 = 24
+    descriptor: u64 = 0
+    inherit: i32 = 1
+}
+
+priv fn app_close(handle: u64) needs { Platform } {
+    if handle != 0 { let _ = Platform.close(handle) }
+}
+
+// Launch a fully qualified binary directly. No shell, interpolated script or
+// credential on a command line. The caller owns the returned process handle.
+priv fn app_spawn(exe: str, args: Vec<str>, cwd: str, environment: Vec<u16>, startup: AppStartup) -> u64 needs { Platform } {
+    if !std.path.is_fully_qualified_win(exe) || !std.path.is_fully_qualified_win(cwd) ||
+       !exe.ascii_lower_str().ends_with(".exe") { return 0 }
+    let file = std.sys.utf8_to_utf16_nul(exe)
+    let command = std.sys.utf8_to_utf16_nul(std.sys.win_build_command_line(exe, args))
+    let work = std.sys.utf8_to_utf16_nul(cwd)
+    let info = AppProcess {}
+    let inherit: i32 = if startup.input != 0 { 1 } else { 0 }
+    let env: Option<[u16]> = if environment.is_empty() { .None } else { .Some(environment.view_of()) }
+    let success = Platform.spawn(file.view_of(), mut command.view_of_mut(), 0, 0, inherit, 0x08000400,
+        env, work.view_of(), startup, mut info)
+    if success == 0 { return 0 }
+    app_close(info.thread)
+    info.process
+}
+
+priv fn app_worker(command: str, ticket: str) -> bool needs { Platform, std.sys.Process } {
+    let exe = std.sys.Process.self_path() ?? return false
+    let cwd = std.path.parent_in(std.path.host_flavor(), exe) ?? return false
+    let args = Vec.new<str>()
+    args.push(command.clone())
+    args.push(ticket.clone())
+    let handle = app_spawn(exe, args, cwd, Vec.new<u16>(), AppStartup {})
+    if handle == 0 { return false }
+    app_close(handle)
+    true
+}
+
+priv fn app_stop_child(handle: u64) needs { Platform } {
+    if handle != 0 && Platform.wait(handle, 0) == 258 {
+        let _ = Platform.terminate(handle, 1)
+        let _ = Platform.wait(handle, 3000)
+    }
+    app_close(handle)
+}
+
+priv fn app_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+priv fn app_codex_at(folder: str) -> str needs { std.sys.Fs } {
+    if !std.path.is_fully_qualified_win(folder) { return "" }
+    let direct = app_join(folder, "codex.exe")
+    if app_exists(direct) { return direct }
+    if !app_exists(app_join(folder, "codex.cmd")) && !app_exists(app_join(folder, "codex.ps1")) { return "" }
+    let vendor = "vendor\\x86_64-pc-windows-msvc"
+    for package in "node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64|node_modules\\@openai\\codex-win32-x64|node_modules\\@openai\\codex".split("|") {
+        let base = app_join(app_join(folder, package), vendor)
+        for binary in "bin\\codex.exe|codex\\codex.exe".split("|") {
+            let path = app_join(base, binary)
+            if app_exists(path) { return path }
+        }
+    }
+    ""
+}
+
+priv fn app_codex_binary() -> str needs { Platform, std.sys.Fs } {
+    let specified = platform_env("CARTELINK_CODEX_EXE")
+    if !specified.is_empty() {
+        if std.path.is_fully_qualified_win(specified) && specified.ascii_lower_str().ends_with(".exe") && app_exists(specified) {
+            return specified.clone()
+        }
+        return ""
+    }
+    for dir in platform_env("PATH").split(";") {
+        let result = app_codex_at(dir.trim().trim_matches("\""))
+        if !result.is_empty() { return result }
+    }
+    app_codex_at(app_join(platform_env("APPDATA"), "npm"))
+}
+
+// The official CLI only receives its own temporary CODEX_HOME and ordinary
+// Windows/network settings, never ambient OpenAI credentials or access keys.
+priv fn app_codex_environment(home: str) -> Vec<u16> needs { Platform } {
+    let block = Vec.new<u16>()
+    for key in "ALL_PROXY|APPDATA|CODEX_HOME|COMSPEC|HOMEDRIVE|HOMEPATH|HTTPS_PROXY|HTTP_PROXY|LOCALAPPDATA|NO_PROXY|PATH|PATHEXT|PROGRAMDATA|PROGRAMFILES|SYSTEMDRIVE|SYSTEMROOT|TEMP|TMP|USERDOMAIN|USERNAME|USERPROFILE|WINDIR".split("|") {
+        if key == "CODEX_HOME" {
+            for word in std.sys.utf8_to_utf16_nul("CODEX_HOME=$home") { block.push(word) }
+            continue
+        }
+        let value = platform_env(key)
+        if !value.is_empty() {
+            for word in std.sys.utf8_to_utf16_nul("$key=$value") { block.push(word) }
+        }
+    }
+    block.push(0)
+    block
+}
+
+test "Windows launches a trusted executable and tracks its own child without shell expansion" {
+    provide { std.sys.Host, Platform } {
+        let system = app_join(platform_env("SYSTEMROOT"), "System32")
+        let path = app_join(system, "whoami.exe")
+        let handle = app_spawn(path, Vec.new<str>(), system, app_codex_environment(system), AppStartup {})
+        assert handle != 0
+        defer app_stop_child(handle)
+        assert Platform.wait(handle, 10000) == 0
+        let result: u32 = 1
+        assert Platform.exit_code(handle, mut result) != 0
+        assert result == 0
+        assert app_spawn("cli.cmd", Vec.new<str>(), system, Vec.new<u16>(), AppStartup {}) == 0
+    }
+}

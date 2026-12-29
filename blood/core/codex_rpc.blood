@@ -1,0 +1,200 @@
+namespace cartelink
+
+// Codex owns the OAuth transaction, workspace selection and refresh-token
+// rotation. The app-server transport is a private pair of inherited pipes.
+@derive(Copy)
+priv struct AppPipes {
+    child: u64 = 0
+    requests: u64 = 0
+    replies: u64 = 0
+}
+
+@derive(Copy)
+priv struct AppPipe {
+    read: u64 = 0
+    write: u64 = 0
+}
+
+priv fn app_pipe(parent_reads: bool) -> AppPipe needs { Platform } {
+    let pipe = AppPipe {}
+    if Platform.pipe(mut pipe.read, mut pipe.write, AppSecurity {}, 65536) == 0 { return AppPipe {} }
+    let private_end = if parent_reads { pipe.read } else { pipe.write }
+    if Platform.handle_flags(private_end, 1, 0) == 0 {
+        app_close(pipe.read)
+        app_close(pipe.write)
+        return AppPipe {}
+    }
+    pipe
+}
+
+priv fn rpc_open(exe: str, home: str) -> AppPipes needs { Platform } {
+    let incoming = app_pipe(true)
+    if incoming.read == 0 { return AppPipes {} }
+    defer app_close(incoming.write)
+    let outgoing = app_pipe(false)
+    if outgoing.read == 0 {
+        app_close(incoming.read)
+        return AppPipes {}
+    }
+    defer app_close(outgoing.read)
+    let startup = AppStartup { flags: 256, input: outgoing.read, output: incoming.write, error: incoming.write }
+    // A Windows console broker can retain the working directory after exit.
+    let cwd = std.path.parent_in(std.path.host_flavor(), home) ?? home.clone()
+    let child = app_spawn(exe, "app-server|--listen|stdio://".split("|"), cwd, app_codex_environment(home), startup)
+    if child == 0 {
+        app_close(incoming.read)
+        app_close(outgoing.write)
+        return AppPipes {}
+    }
+    AppPipes { child, requests: outgoing.write, replies: incoming.read }
+}
+
+priv fn rpc_close(channel: AppPipes) needs { Platform } {
+    app_close(channel.requests)
+    let _ = Platform.wait(channel.child, 800)
+    app_stop_child(channel.child)
+    app_close(channel.replies)
+}
+
+priv fn rpc_send(channel: AppPipes, message: [u8]) -> bool needs { Platform } {
+    let count: u32 = 0
+    if message.len() > 4096 { return false }
+    Platform.pipe_write(channel.requests, message, message.len().to_u32(), mut count, 0) != 0 && count.to_u64() == message.len()
+}
+
+priv fn rpc_result(channel: AppPipes, message: str, id: u64, timeout: u64) -> std.json.Value needs { Platform, std.sys.Clock } {
+    if !rpc_send(channel, "$message\n") { return .Null }
+    let deadline = Platform.ticks() + timeout
+    let row = std.bytes.Bytes.new()
+    while Platform.ticks() < deadline {
+        let available: u32 = 0
+        if Platform.pipe_check(channel.replies, 0, 0, 0, mut available, 0) == 0 { return .Null }
+        if available == 0 {
+            if Platform.wait(channel.child, 0) != 258 { return .Null }
+            std.sys.Clock.sleep(std.time.millis(20))
+            continue
+        }
+        let length = std.num.min(available, 16384)
+        let bytes = Vec.zeroed_u8(length.to_u64())
+        let got: u32 = 0
+        if Platform.pipe_read(channel.replies, mut bytes.view_of_mut(), length, mut got, 0) == 0 || got == 0 { return .Null }
+        for i in 0..got.to_u64() {
+            if bytes[i] == 10 {
+                // Notices and non-JSON stderr are never logged or returned.
+                let value = std.json.Value.parse_bytes(row.view_of()) ?? {
+                    row.clear()
+                    continue
+                }
+                row.clear()
+                let record = value.get("id") ?? continue
+                if record.as_u64() is .Some(sequence) && sequence == id {
+                    let result = value.get("result") ?? return .Null
+                    return result
+                }
+            } else {
+                if row.len() >= 1048576 { return .Null }
+                row.push_byte(bytes[i])
+            }
+        }
+    }
+    .Null
+}
+
+priv fn rpc_initialize(rpc: AppPipes) -> bool needs { Platform, std.sys.Clock } {
+    let init = r#"{"method":"initialize","id":1,"params":{"clientInfo":{"name":"cartelink","title":"CarteLink","version":"4.0.0"}}}"#
+    if !rpc_result(rpc, init, 1, 15000).is_object() { return false }
+    if !rpc_send(rpc, "{\"method\":\"initialized\",\"params\":{}}\n") { return false }
+    true
+}
+
+priv fn codex_account_read(exe: str, home: str, refresh: bool) -> bool needs { Platform, std.sys.Clock } {
+    let rpc = rpc_open(exe, home)
+    if rpc.child == 0 { return false }
+    defer rpc_close(rpc)
+    if !rpc_initialize(rpc) { return false }
+    let query = if refresh {
+        r#"{"id":2,"method":"account/read","params":{"refreshToken":true}}"#
+    } else {
+        r#"{"id":2,"method":"account/read","params":{"refreshToken":false}}"#
+    }
+    rpc_result(rpc, query, 2, 30000).is_object()
+}
+
+priv fn app_empty_scratch(path: str) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(path) ?? return false
+    entries.is_empty()
+}
+
+priv fn app_prune_scratch() needs { Platform, std.sys.Fs, std.sys.Clock } {
+    let root = app_home()
+    if root.is_empty() { return }
+    let entries = std.sys.Fs.list(root) ?? return
+    let now = app_now()
+    for entry in entries {
+        if entry.kind != .Dir || !entry.name.starts_with("CarteLink-rpc-") { continue }
+        let suffix = entry.name.strip_prefix("CarteLink-rpc-") ?? continue
+        if suffix.len() != 32 { continue }
+        let safe = true
+        for i in 0..suffix.len() { if !std.text.is_ascii_hexdigit(suffix.byte(i)) { safe = false } }
+        if !safe { continue }
+        let path = app_join(root, entry.name)
+        let info = std.sys.Fs.stat(path) ?? continue
+        if info.kind != .Dir || info.modified.ns < 0 { continue }
+        let modified = info.modified.ns.to_u64() / 1000000000
+        if now <= modified + 660 { continue }
+        if app_empty_scratch(path) {
+            let wide = std.sys.utf8_to_utf16_nul(path)
+            let _ = Platform.remove_folder(wide.view_of())
+        } else if app_exists(app_join(path, ".cartelink-session")) {
+            let _ = app_clean_scratch(path)
+        }
+    }
+}
+
+// Called only for a newly created, randomly named CarteLink working directory.
+// Windows can briefly retain directory handles after the CLI has closed.
+priv fn app_clean_scratch(home: str) -> bool needs { std.sys.Fs, std.sys.Clock, Platform } {
+    let path = home.replace("/", "\\")
+    let name = path.split("\\")
+    if !std.path.is_fully_qualified_win(path) || name.len() < 3 || path.contains("\\..\\") { return false }
+    let leaf = name[name.len() - 1]
+    let suffix = leaf.strip_prefix("CarteLink-rpc-") ?? return false
+    if suffix.len() != 32 { return false }
+    for i in 0..suffix.len() { if !std.text.is_ascii_hexdigit(suffix.byte(i)) { return false } }
+    for i in 0..8 {
+        if i > 0 { std.sys.Clock.sleep(std.time.millis(i.to_i64() * 100)) }
+        let file = app_join(path, "auth.json")
+        if app_exists(file) {
+            let removed = try { std.sys.Fs.remove(file)?; true } catch { std.sys.IoError { .. } => false }
+            if !removed { continue }
+        }
+        let done = try { std.sys.Fs.remove_tree(path)?; true } catch { std.sys.IoError { .. } => false }
+        if done || !(std.sys.Fs.exists(path) ?? true) { return true }
+        let wide = std.sys.utf8_to_utf16_nul(path)
+        if Platform.remove_folder(wide.view_of()) != 0 { return true }
+        // A process can hold an empty directory open. The next launch removes
+        // that directory. Never treat a remaining auth file as a success.
+        if i >= 2 && app_empty_scratch(path) { return true }
+    }
+    false
+}
+
+test "optional official Codex app-server stdio exchange in a brand new signed-out profile" {
+    provide { std.sys.Host, Platform } {
+        assert !app_clean_scratch("not-an-absolute-session")
+        if platform_env("CARTELINK_TEST_CODEX") == "1" {
+            let path = app_codex_binary()
+            assert !path.is_empty()
+            let temp = platform_env("TEMP")
+            assert std.path.is_fully_qualified_win(temp)
+            let nonce = app_nonce(16)
+            assert nonce.len() == 32
+            let home = app_join(temp, "CarteLink-rpc-$nonce")
+            assert !std.sys.Fs.exists(home)?
+            std.sys.Fs.make_dir_all(home)?
+            assert codex_account_read(path, home, false)
+            assert !std.sys.Fs.exists(app_join(home, "auth.json"))?
+            assert app_clean_scratch(home)
+        }
+    }
+}

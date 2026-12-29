@@ -1,0 +1,199 @@
+namespace cartelink
+
+// Starting suggestions from CarteLink 3 plus native provider protocols.
+// A preset never enables a connection. Endpoint and model can be edited.
+priv fn app_catalog() -> Vec<UiPreset> {
+    let list = Vec.new<UiPreset>()
+    list.push(UiPreset { id: "openai", name: "OpenAI", kind: "api", base: "https://api.openai.com/v1", model: "gpt-6.2-sol" })
+    list.push(UiPreset { id: "anthropic-native", name: "Anthropic · Messages", kind: "anthropic", base: "https://api.anthropic.com/v1", model: "claude-opus-5-5" })
+    list.push(UiPreset { id: "gemini-native", name: "Google Gemini · API", kind: "gemini", base: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-3.8-pro" })
+    list.push(UiPreset { id: "custom", name: "Свій API · Responses", kind: "api", base: "", model: "" })
+    list.push(UiPreset { id: "custom-compat", name: "Свій API · Chat Completions", kind: "compat", base: "", model: "" })
+    list.push(UiPreset { id: "opencode-go", name: "OpenCode Go", kind: "compat", base: "https://opencode.ai/inference/go/openai/v1", model: "kimi-k3" })
+    list.push(UiPreset { id: "opencode-zen", name: "OpenCode Console · Chat", kind: "compat", base: "https://opencode.ai/inference/openai/v1", model: "kimi-k3" })
+    list.push(UiPreset { id: "opencode-gpt", name: "OpenCode Console · Responses", kind: "api", base: "https://opencode.ai/inference/openai/v1", model: "gpt-6.2-sol" })
+    list.push(UiPreset { id: "opencode-claude", name: "OpenCode Console · Claude", kind: "anthropic", base: "https://opencode.ai/inference/anthropic/v1", model: "claude-opus-5-6" })
+    list.push(UiPreset { id: "anthropic", name: "Anthropic (OpenAI SDK compat)", kind: "compat", base: "https://api.anthropic.com/v1", model: "claude-opus-5-5" })
+    list.push(UiPreset { id: "gemini", name: "Google Gemini (OpenAI compat)", kind: "compat", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-3.8-pro" })
+    list.push(UiPreset { id: "xai", name: "xAI (Grok)", kind: "api", base: "https://api.x.ai/v1", model: "grok-4.7" })
+    list.push(UiPreset { id: "mistral", name: "Mistral AI", kind: "compat", base: "https://api.mistral.ai/v1", model: "mistral-large-latest" })
+    list.push(UiPreset { id: "codestral", name: "Mistral Codestral (окремий endpoint)", kind: "compat", base: "https://codestral.mistral.ai/v1", model: "codestral-latest" })
+    list.push(UiPreset { id: "deepseek", name: "DeepSeek", kind: "compat", base: "https://api.deepseek.com/v1", model: "deepseek-chat" })
+    list.push(UiPreset { id: "meta", name: "Meta Llama API", kind: "compat", base: "https://api.llama.com/compat/v1", model: "Llama-4-Maverick-17B-128E-Instruct-FP8" })
+    list.push(UiPreset { id: "perplexity", name: "Perplexity (Sonar)", kind: "compat", base: "https://api.perplexity.ai", model: "sonar-pro" })
+    list.push(UiPreset { id: "cohere", name: "Cohere (compat)", kind: "compat", base: "https://api.cohere.ai/compatibility/v1", model: "command-a-03-2025" })
+    list.push(UiPreset { id: "ai21", name: "AI21 (Jamba)", kind: "compat", base: "https://api.ai21.com/studio/v1", model: "jamba-large" })
+    list.push(UiPreset { id: "reka", name: "Reka", kind: "compat", base: "https://api.reka.ai/v1", model: "reka-flash-3" })
+    list.push(UiPreset { id: "inception", name: "Inception Labs (Mercury)", kind: "compat", base: "https://api.inceptionlabs.ai/v1", model: "mercury-coder" })
+    list.push(UiPreset { id: "upstage", name: "Upstage (Solar)", kind: "compat", base: "https://api.upstage.ai/v1", model: "solar-pro2" })
+    list.push(UiPreset { id: "nous", name: "Nous Research", kind: "compat", base: "https://inference-api.nousresearch.com/v1", model: "Hermes-4-405B" })
+    list.push(UiPreset { id: "poe", name: "Poe API", kind: "compat", base: "https://api.poe.com/v1", model: "Claude-Sonnet-4.5" })
+    list.push(UiPreset { id: "openrouter", name: "OpenRouter", kind: "compat", base: "https://openrouter.ai/api/v1", model: "openai/gpt-5.5" })
+    list.push(UiPreset { id: "vercel-gateway", name: "Vercel AI Gateway", kind: "compat", base: "https://ai-gateway.vercel.sh/v1", model: "openai/gpt-5" })
+    list.push(UiPreset { id: "requesty", name: "Requesty Router", kind: "compat", base: "https://router.requesty.ai/v1", model: "openai/gpt-4o" })
+    list.push(UiPreset { id: "portkey", name: "Portkey Gateway", kind: "compat", base: "https://api.portkey.ai/v1", model: "gpt-4o" })
+    list.push(UiPreset { id: "aimlapi", name: "AI/ML API", kind: "compat", base: "https://api.aimlapi.com/v1", model: "gpt-4o" })
+    list.push(UiPreset { id: "huggingface", name: "Hugging Face Inference", kind: "compat", base: "https://router.huggingface.co/v1", model: "deepseek-ai/DeepSeek-V3.1" })
+    list.push(UiPreset { id: "litellm", name: "LiteLLM Proxy (свій)", kind: "compat", base: "http://127.0.0.1:4000/v1", model: "gpt-4o" })
+    list.push(UiPreset { id: "groq", name: "Groq", kind: "compat", base: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" })
+    list.push(UiPreset { id: "cerebras", name: "Cerebras", kind: "compat", base: "https://api.cerebras.ai/v1", model: "llama-3.3-70b" })
+    list.push(UiPreset { id: "sambanova", name: "SambaNova Cloud", kind: "compat", base: "https://api.sambanova.ai/v1", model: "DeepSeek-V3.1" })
+    list.push(UiPreset { id: "together", name: "Together AI", kind: "compat", base: "https://api.together.xyz/v1", model: "deepseek-ai/DeepSeek-V3.1" })
+    list.push(UiPreset { id: "fireworks", name: "Fireworks AI", kind: "compat", base: "https://api.fireworks.ai/inference/v1", model: "accounts/fireworks/models/deepseek-v3p1" })
+    list.push(UiPreset { id: "deepinfra", name: "DeepInfra", kind: "compat", base: "https://api.deepinfra.com/v1/openai", model: "deepseek-ai/DeepSeek-V3.1" })
+    list.push(UiPreset { id: "hyperbolic", name: "Hyperbolic", kind: "compat", base: "https://api.hyperbolic.xyz/v1", model: "deepseek-ai/DeepSeek-V3" })
+    list.push(UiPreset { id: "novita", name: "Novita AI", kind: "compat", base: "https://api.novita.ai/v3/openai", model: "deepseek/deepseek-v3.1" })
+    list.push(UiPreset { id: "nebius", name: "Nebius AI Studio", kind: "compat", base: "https://api.studio.nebius.com/v1", model: "deepseek-ai/DeepSeek-V3-0324" })
+    list.push(UiPreset { id: "nvidia", name: "NVIDIA NIM", kind: "compat", base: "https://integrate.api.nvidia.com/v1", model: "deepseek-ai/deepseek-v3.1" })
+    list.push(UiPreset { id: "lambda", name: "Lambda Inference", kind: "compat", base: "https://api.lambda.ai/v1", model: "deepseek-v3-0324" })
+    list.push(UiPreset { id: "featherless", name: "Featherless", kind: "compat", base: "https://api.featherless.ai/v1", model: "deepseek-ai/DeepSeek-V3-0324" })
+    list.push(UiPreset { id: "baseten", name: "Baseten Model APIs", kind: "compat", base: "https://inference.baseten.co/v1", model: "deepseek-ai/DeepSeek-V3.1" })
+    list.push(UiPreset { id: "kluster", name: "kluster.ai", kind: "compat", base: "https://api.kluster.ai/v1", model: "deepseek-ai/DeepSeek-V3.1" })
+    list.push(UiPreset { id: "parasail", name: "Parasail", kind: "compat", base: "https://api.parasail.io/v1", model: "parasail-deepseek-v3-1" })
+    list.push(UiPreset { id: "friendli", name: "Friendli Serverless", kind: "compat", base: "https://api.friendli.ai/serverless/v1", model: "deepseek-ai/DeepSeek-R1-0528" })
+    list.push(UiPreset { id: "chutes", name: "Chutes (Bittensor)", kind: "compat", base: "https://llm.chutes.ai/v1", model: "deepseek-ai/DeepSeek-V3.1" })
+    list.push(UiPreset { id: "targon", name: "Targon", kind: "compat", base: "https://api.targon.com/v1", model: "deepseek-ai/DeepSeek-V3-0324" })
+    list.push(UiPreset { id: "venice", name: "Venice AI", kind: "compat", base: "https://api.venice.ai/api/v1", model: "llama-3.3-70b" })
+    list.push(UiPreset { id: "avian", name: "Avian", kind: "compat", base: "https://api.avian.io/v1", model: "DeepSeek-V3.1" })
+    list.push(UiPreset { id: "arcee", name: "Arcee Conductor", kind: "compat", base: "https://conductor.arcee.ai/v1", model: "auto" })
+    list.push(UiPreset { id: "infermatic", name: "Infermatic", kind: "compat", base: "https://api.totalgpt.ai/v1", model: "Llama-3.3-70B-Instruct" })
+    list.push(UiPreset { id: "ovh", name: "OVHcloud AI Endpoints", kind: "compat", base: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", model: "Meta-Llama-3_3-70B-Instruct" })
+    list.push(UiPreset { id: "scaleway", name: "Scaleway Generative APIs", kind: "compat", base: "https://api.scaleway.ai/v1", model: "llama-3.3-70b-instruct" })
+    list.push(UiPreset { id: "cloudflare", name: "Cloudflare Workers AI", kind: "compat", base: "https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" })
+    list.push(UiPreset { id: "azure", name: "Azure OpenAI (v1 API)", kind: "compat", base: "https://<RESOURCE>.openai.azure.com/openai/v1", model: "gpt-4.1" })
+    list.push(UiPreset { id: "bedrock-mantle", name: "Amazon Bedrock (OpenAI compat)", kind: "compat", base: "https://bedrock-mantle.us-east-1.api.aws/v1", model: "openai.gpt-oss-120b-1:0" })
+    list.push(UiPreset { id: "databricks", name: "Databricks Model Serving", kind: "compat", base: "https://<WORKSPACE>.cloud.databricks.com/serving-endpoints", model: "databricks-claude-sonnet-4" })
+    list.push(UiPreset { id: "moonshot", name: "Kimi · Moonshot", kind: "compat", base: "https://api.moonshot.ai/v1", model: "kimi-k3.1-pro" })
+    list.push(UiPreset { id: "zhipu", name: "Zhipu / Z.ai (GLM) — intl", kind: "compat", base: "https://api.z.ai/api/paas/v4", model: "glm-4.6" })
+    list.push(UiPreset { id: "qwen", name: "Alibaba Qwen (DashScope) — intl", kind: "compat", base: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", model: "qwen3-max" })
+    list.push(UiPreset { id: "minimax", name: "MiniMax — intl", kind: "compat", base: "https://api.minimax.io/v1", model: "MiniMax-M2" })
+    list.push(UiPreset { id: "doubao", name: "Volcengine Ark (Doubao)", kind: "compat", base: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-seed-1-6-250615" })
+    list.push(UiPreset { id: "siliconflow", name: "SiliconFlow", kind: "compat", base: "https://api.siliconflow.cn/v1", model: "deepseek-ai/DeepSeek-V3.1" })
+    list.push(UiPreset { id: "stepfun", name: "StepFun", kind: "compat", base: "https://api.stepfun.com/v1", model: "step-3" })
+    list.push(UiPreset { id: "baichuan", name: "Baichuan", kind: "compat", base: "https://api.baichuan-ai.com/v1", model: "Baichuan4-Turbo" })
+    list.push(UiPreset { id: "yi", name: "01.AI (Yi)", kind: "compat", base: "https://api.lingyiwanwu.com/v1", model: "yi-lightning" })
+    list.push(UiPreset { id: "hunyuan", name: "Tencent Hunyuan", kind: "compat", base: "https://api.hunyuan.cloud.tencent.com/v1", model: "hunyuan-turbos-latest" })
+    list.push(UiPreset { id: "qianfan", name: "Baidu Qianfan (ERNIE)", kind: "compat", base: "https://qianfan.baidubce.com/v2", model: "ernie-4.5-turbo-128k" })
+    list.push(UiPreset { id: "spark", name: "iFlytek Spark", kind: "compat", base: "https://spark-api-open.xf-yun.com/v1", model: "4.0Ultra" })
+    list.push(UiPreset { id: "modelscope", name: "ModelScope API-Inference", kind: "compat", base: "https://api-inference.modelscope.cn/v1", model: "deepseek-ai/DeepSeek-V3.1" })
+    list.push(UiPreset { id: "gitee", name: "Gitee AI (Serverless)", kind: "compat", base: "https://ai.gitee.com/v1", model: "DeepSeek-V3" })
+    list.push(UiPreset { id: "ollama", name: "Ollama (локально)", kind: "compat", base: "http://127.0.0.1:11434/v1", model: "llama3.3" })
+    list.push(UiPreset { id: "lmstudio", name: "LM Studio (локально)", kind: "compat", base: "http://127.0.0.1:1234/v1", model: "qwen2.5-coder-32b-instruct" })
+    list.push(UiPreset { id: "llamacpp", name: "llama.cpp server (локально)", kind: "compat", base: "http://127.0.0.1:8080/v1", model: "default" })
+    list.push(UiPreset { id: "vllm", name: "vLLM (локально / свій сервер)", kind: "compat", base: "http://127.0.0.1:8000/v1", model: "Qwen/Qwen3-Coder-30B-A3B-Instruct" })
+    list.push(UiPreset { id: "localai", name: "LocalAI (локально)", kind: "compat", base: "http://127.0.0.1:8080/v1", model: "gpt-4" })
+    list.push(UiPreset { id: "jan", name: "Jan (локально)", kind: "compat", base: "http://127.0.0.1:1337/v1", model: "llama3.2-3b-instruct" })
+    list.push(UiPreset { id: "koboldcpp", name: "KoboldCpp (локально)", kind: "compat", base: "http://127.0.0.1:5001/v1", model: "koboldcpp" })
+    list.push(UiPreset { id: "textgen", name: "text-generation-webui (локально)", kind: "compat", base: "http://127.0.0.1:5000/v1", model: "default" })
+    list.push(UiPreset { id: "msty", name: "Msty / Open WebUI (локально)", kind: "compat", base: "http://127.0.0.1:10000/v1", model: "llama3.3" })
+    list
+}
+
+priv fn app_models(preset: str) -> Vec<str> {
+    let items = match preset {
+        "codex" => "gpt-6.2-sol|gpt-6.3-astra|gpt-6.2-astra|gpt-6.1-sol|gpt-6.1-terra|gpt-6-luna|gpt-5.5|gpt-5.4|gpt-5.4-mini|gpt-5.3-codex",
+        "openai" => "gpt-6.2-sol|gpt-5.5|gpt-5.5-mini|gpt-5|gpt-4.1|gpt-4o|gpt-4o-mini|o3|o4-mini|gpt-6.3-astra|gpt-6.2-astra|gpt-6.1-sol|gpt-6.1-terra|gpt-6-luna|gpt-5.4|gpt-5.4-mini|gpt-5.3-codex",
+        "anthropic-native" => "claude-opus-5-5|claude-sonnet-5-5|claude-fable-5-1|claude-haiku-4-5|claude-opus-5|claude-sonnet-5|claude-opus-4-6|claude-sonnet-4-6",
+        "gemini-native" => "gemini-3.8-pro|gemini-3.8-flash|gemini-3.5-flash-lite|gemini-2.5-pro|gemini-2.5-flash",
+        "vertex" => "google/gemini-3.5-flash|google/gemini-3.8-flash",
+        "opencode-go" => "kimi-k3|qwen3.8-max",
+        "opencode-zen" => "kimi-k3|qwen3.8-omni-flash|qwen3.8-max",
+        "opencode-gpt" => "gpt-6.2-sol|gpt-6.3-astra|gpt-5.5",
+        "opencode-claude" => "claude-opus-5-6|claude-opus-5-5|claude-fable-5-2",
+        "anthropic" => "claude-opus-5-5|claude-sonnet-5-5|claude-fable-5-1|claude-haiku-4-5|claude-opus-5|claude-sonnet-5|claude-opus-4-6|claude-sonnet-4-6",
+        "gemini" => "gemini-3.8-pro|gemini-3.8-flash|gemini-3.5-flash-lite|gemini-2.5-pro|gemini-2.5-flash",
+        "xai" => "grok-4.7|grok-4|grok-code-fast-1",
+        "mistral" => "mistral-large-latest|mistral-medium-latest|mistral-small-latest|codestral-latest|magistral-medium-latest|devstral-medium-latest",
+        "codestral" => "codestral-latest",
+        "deepseek" => "deepseek-chat|deepseek-reasoner",
+        "meta" => "Llama-4-Maverick-17B-128E-Instruct-FP8|Llama-4-Scout-17B-16E-Instruct-FP8|Llama-3.3-70B-Instruct",
+        "perplexity" => "sonar-pro|sonar|sonar-reasoning-pro|sonar-deep-research",
+        "cohere" => "command-a-03-2025|command-r-plus-08-2024|command-r7b-12-2024",
+        "ai21" => "jamba-large|jamba-mini",
+        "reka" => "reka-flash-3|reka-core",
+        "inception" => "mercury-coder|mercury",
+        "upstage" => "solar-pro2|solar-mini",
+        "nous" => "Hermes-4-405B|Hermes-4-70B|DeepHermes-3-Mistral-24B-Preview",
+        "poe" => "Claude-Sonnet-4.5|GPT-5|Gemini-2.5-Pro|Grok-4|Llama-3.1-405B",
+        "openrouter" => "openai/gpt-5.5|anthropic/claude-sonnet-4.6|google/gemini-3.8-pro|deepseek/deepseek-chat-v3.1:free|qwen/qwen3-coder:free|meta-llama/llama-3.3-70b-instruct:free",
+        "vercel-gateway" => "openai/gpt-5|anthropic/claude-sonnet-4.5|google/gemini-2.5-pro|xai/grok-4",
+        "requesty" => "openai/gpt-4o|anthropic/claude-3-7-sonnet-latest",
+        "portkey" => "gpt-4o",
+        "aimlapi" => "gpt-4o|claude-3-7-sonnet-20250219|deepseek/deepseek-r1",
+        "huggingface" => "deepseek-ai/DeepSeek-V3.1|Qwen/Qwen3-Coder-480B-A35B-Instruct|meta-llama/Llama-3.3-70B-Instruct|moonshotai/Kimi-K2-Instruct",
+        "litellm" => "gpt-4o",
+        "groq" => "llama-3.3-70b-versatile|llama-3.1-8b-instant|openai/gpt-oss-120b|openai/gpt-oss-20b|moonshotai/kimi-k2-instruct|qwen/qwen3-32b",
+        "cerebras" => "llama-3.3-70b|gpt-oss-120b|qwen-3-235b-a22b-instruct-2507|qwen-3-coder-480b|llama3.1-8b",
+        "sambanova" => "DeepSeek-V3.1|DeepSeek-R1|Meta-Llama-3.3-70B-Instruct|Llama-4-Maverick-17B-128E-Instruct|Qwen3-32B",
+        "together" => "deepseek-ai/DeepSeek-V3.1|deepseek-ai/DeepSeek-R1|Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8|meta-llama/Llama-3.3-70B-Instruct-Turbo|moonshotai/Kimi-K2-Instruct",
+        "fireworks" => "accounts/fireworks/models/deepseek-v3p1|accounts/fireworks/models/kimi-k2-instruct|accounts/fireworks/models/qwen3-coder-480b-a35b-instruct|accounts/fireworks/models/llama4-maverick-instruct-basic",
+        "deepinfra" => "deepseek-ai/DeepSeek-V3.1|Qwen/Qwen3-Coder-480B-A35B-Instruct|meta-llama/Llama-3.3-70B-Instruct|moonshotai/Kimi-K2-Instruct",
+        "hyperbolic" => "deepseek-ai/DeepSeek-V3|Qwen/Qwen3-Coder-480B-A35B-Instruct|meta-llama/Llama-3.3-70B-Instruct",
+        "novita" => "deepseek/deepseek-v3.1|qwen/qwen3-coder-480b-a35b-instruct|moonshotai/kimi-k2-instruct|meta-llama/llama-3.3-70b-instruct",
+        "nebius" => "deepseek-ai/DeepSeek-V3-0324|deepseek-ai/DeepSeek-R1-0528|Qwen/Qwen3-Coder-480B-A35B-Instruct|meta-llama/Llama-3.3-70B-Instruct",
+        "nvidia" => "deepseek-ai/deepseek-v3.1|meta/llama-3.3-70b-instruct|qwen/qwen3-coder-480b-a35b-instruct|moonshotai/kimi-k2-instruct|nvidia/llama-3.3-nemotron-super-49b-v1.5",
+        "lambda" => "deepseek-v3-0324|deepseek-r1-0528|llama-4-maverick-17b-128e-instruct-fp8|qwen3-32b-fp8",
+        "featherless" => "deepseek-ai/DeepSeek-V3-0324|Qwen/Qwen3-235B-A22B|meta-llama/Llama-3.3-70B-Instruct",
+        "baseten" => "deepseek-ai/DeepSeek-V3.1|moonshotai/Kimi-K2-Instruct|Qwen/Qwen3-Coder-480B-A35B-Instruct",
+        "kluster" => "deepseek-ai/DeepSeek-V3.1|Qwen/Qwen3-235B-A22B-Instruct-2507|meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
+        "parasail" => "parasail-deepseek-v3-1|parasail-qwen3-coder-480b",
+        "friendli" => "deepseek-ai/DeepSeek-R1-0528|meta-llama-3.3-70b-instruct|Qwen/Qwen3-235B-A22B",
+        "chutes" => "deepseek-ai/DeepSeek-V3.1|deepseek-ai/DeepSeek-R1|Qwen/Qwen3-Coder-480B-A35B-Instruct|moonshotai/Kimi-K2-Instruct",
+        "targon" => "deepseek-ai/DeepSeek-V3-0324|deepseek-ai/DeepSeek-R1",
+        "venice" => "llama-3.3-70b|deepseek-r1-671b|qwen3-235b|mistral-31-24b",
+        "avian" => "DeepSeek-V3.1|DeepSeek-R1|Meta-Llama-3.3-70B-Instruct",
+        "arcee" => "auto|coder-large|virtuoso-large|maestro-reasoning",
+        "infermatic" => "Llama-3.3-70B-Instruct|Qwen3-235B-A22B",
+        "ovh" => "Meta-Llama-3_3-70B-Instruct|DeepSeek-R1-Distill-Llama-70B|Qwen3-32B|Mistral-Small-3.2-24B-Instruct-2506",
+        "scaleway" => "llama-3.3-70b-instruct|deepseek-r1-distill-llama-70b|qwen3-coder-30b-a3b-instruct|gpt-oss-120b|mistral-small-3.2-24b-instruct-2506",
+        "cloudflare" => "@cf/meta/llama-3.3-70b-instruct-fp8-fast|@cf/meta/llama-4-scout-17b-16e-instruct|@cf/qwen/qwen2.5-coder-32b-instruct|@cf/openai/gpt-oss-120b",
+        "azure" => "gpt-4.1|gpt-4o|o4-mini",
+        "bedrock-mantle" => "openai.gpt-oss-120b-1:0|openai.gpt-oss-20b-1:0|qwen.qwen3-coder-480b-a35b-v1:0|deepseek.v3-v1:0",
+        "databricks" => "databricks-claude-sonnet-4|databricks-meta-llama-3-3-70b-instruct|databricks-gpt-oss-120b",
+        "moonshot" => "kimi-k3.1-pro|kimi-k3|kimi-k3.1-pro-highspeed",
+        "zhipu" => "glm-4.6|glm-4.5|glm-4.5-air|glm-4.5-flash",
+        "qwen" => "qwen3-max|qwen3-coder-plus|qwen-plus|qwen-turbo|qwen3-235b-a22b-instruct-2507|qwen3-coder-480b-a35b-instruct",
+        "minimax" => "MiniMax-M2|MiniMax-M1|MiniMax-Text-01",
+        "doubao" => "doubao-seed-1-6-250615|doubao-seed-1-6-thinking-250715|deepseek-v3-1-250821",
+        "siliconflow" => "deepseek-ai/DeepSeek-V3.1|deepseek-ai/DeepSeek-R1|Qwen/Qwen3-Coder-480B-A35B-Instruct|moonshotai/Kimi-K2-Instruct-0905|zai-org/GLM-4.5",
+        "stepfun" => "step-3|step-2-16k|step-1-flash",
+        "baichuan" => "Baichuan4-Turbo|Baichuan4-Air",
+        "yi" => "yi-lightning|yi-large",
+        "hunyuan" => "hunyuan-turbos-latest|hunyuan-t1-latest|hunyuan-a13b",
+        "qianfan" => "ernie-4.5-turbo-128k|ernie-x1-turbo-32k|deepseek-v3.1",
+        "spark" => "4.0Ultra|generalv3.5|lite",
+        "modelscope" => "deepseek-ai/DeepSeek-V3.1|Qwen/Qwen3-Coder-480B-A35B-Instruct|ZhipuAI/GLM-4.5",
+        "gitee" => "DeepSeek-V3|Qwen3-235B-A22B|GLM-4.5",
+        "ollama" => "llama3.3|qwen3:32b|qwen2.5-coder:32b|deepseek-r1:32b|gpt-oss:20b|gemma3:27b",
+        "lmstudio" => "qwen2.5-coder-32b-instruct|llama-3.3-70b-instruct|gpt-oss-20b",
+        "llamacpp" => "default",
+        "vllm" => "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+        "localai" => "gpt-4",
+        "jan" => "llama3.2-3b-instruct",
+        "koboldcpp" => "koboldcpp",
+        "textgen" => "default",
+        "msty" => "llama3.3",
+        _ => ""
+    }
+    if items.is_empty() { return Vec.new<str>() }
+    items.split("|")
+}
+
+priv fn app_preset(id: str) -> UiPreset {
+    for row in app_catalog() {
+        if row.id == id { return row.clone() }
+    }
+    UiPreset {}
+}
+
+test "all provider templates have distinct IDs and usable model suggestions" {
+    let seen = Vec.new<str>()
+    for row in app_catalog() {
+        assert !row.id.is_empty()
+        assert !seen.contains(row.id)
+        seen.push(row.id.clone())
+        if !row.model.is_empty() { assert app_models(row.id).contains(row.model) }
+    }
+    assert seen.len() == 82
+    assert app_preset("not-a-provider").id == ""
+}

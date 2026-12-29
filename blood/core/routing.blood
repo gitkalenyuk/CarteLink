@@ -1,0 +1,232 @@
+namespace cartelink
+
+priv fn account_index(p: Profile, id: str) -> u64 {
+    for i in 0..p.accounts.len() {
+        if p.accounts[i].id == id { return i }
+    }
+    p.accounts.len()
+}
+
+priv fn route_alias(model: str) -> bool {
+    match model {
+        "" | "cartelink-main" | "cartelink-fast" | "cartelink-max"
+        | "claude-cartelink-fast" | "claude-cartelink-main" | "claude-cartelink-max"
+        | "cursor-small" | "cursor-sonnet" | "cursor-primary" | "cursor-default"
+        | "codex-mini" | "codex-smart" | "codex-default" | "codex-reason"
+        | "windsurf-fast" | "windsurf-base" | "windsurf-adv"
+        | "cascade-fast" | "cascade-base" | "cascade-adv" | "cascade-advanced" => true,
+        _ => false
+    }
+}
+
+priv fn app_model_names(p: Profile) -> Vec<str> {
+    let names = "cartelink-main|cartelink-fast|cartelink-max".split("|")
+    for a in p.accounts {
+        if a.enabled && !a.model.is_empty() && !names.contains(a.model) { names.push(a.model.clone()) }
+    }
+    names
+}
+
+priv fn app_settings(p: Profile) -> EngineSettings {
+    let grants = Vec.new<EngineGrant>()
+    for a in p.accounts {
+        if a.enabled && !a.grant_id.is_empty() && !a.grant_key.is_empty() {
+            grants.push(EngineGrant { id: a.grant_id.clone(), key: a.grant_key.clone(), model: a.model.clone() })
+        }
+    }
+    EngineSettings {
+        grants,
+        port: p.port,
+        key: p.key.clone(),
+        models: app_model_names(p),
+        active: p.active,
+        generation: p.generation.clone()
+    }
+}
+
+// The returned sentinel is accounts.len(). Never silently replace a specific
+// model with one from an unrelated provider. Aliases select each identity's model.
+priv fn next_route(p: Profile, want: str, exclude: Vec<str>, now: u64) -> u64 {
+    let count = p.accounts.len()
+    if count == 0 { return count }
+    let alias = route_alias(want)
+    let selected = account_index(p, p.selected)
+    let start = if selected < count { selected } else { 0 }
+    if p.policy == "round-robin" {
+        let last = account_index(p, p.cursor)
+        if last < count { start = (last + 1) % count }
+    }
+    for offset in 0..count {
+        let index = (start + offset) % count
+        if p.policy == "manual" && index != selected { continue }
+        let a = p.accounts[index]
+        if !a.enabled || a.cooldown_until > now || exclude.contains(a.id) { continue }
+        if !alias && want != a.model { continue }
+        return index
+    }
+    count
+}
+
+// Selection and the cursor advance are one transaction under a cross-process
+// mutex. No lock is held during the provider request.
+priv fn reserve_route(mut p: Profile, index: u64, now: u64) -> EngineRoute {
+    reserve_for(mut p, index, now, false)
+}
+
+priv fn reserve_for(mut p: Profile, index: u64, now: u64, pinned: bool) -> EngineRoute {
+    if index >= p.accounts.len() { return EngineRoute { error: "No available account for this model." } }
+    let id = p.accounts[index].id.clone()
+    if !pinned {
+        p.cursor = id.clone()
+        p.selected = id.clone()
+    }
+    p.accounts[index].requests += 1
+    p.accounts[index].last_used = now
+    let a = p.accounts[index]
+    EngineRoute {
+        revision: a.revision,
+        id,
+        kind: a.kind.clone(),
+        base: a.base.clone(),
+        model: a.model.clone(),
+        token: a.token.clone(),
+        account_id: a.account_id.clone(),
+        oauth_project: if a.oauth_kind == "gemini-native" { a.oauth_project.clone() } else { "" }
+    }
+}
+
+priv fn route_retryable(code: u64) -> bool {
+    code == 0 || code == 401 || code == 403 || code == 408 || code == 429 || (code >= 500 && code <= 599)
+}
+
+priv fn route_delay(code: u64, suggested: u64, streak: u64) -> u64 {
+    if !route_retryable(code) { return 0 }
+    if suggested != 0 { return std.num.min(suggested, 2592000) }
+    if code == 401 || code == 403 { return 900 }
+    let step = if code == 429 { 60 } else { 5 }
+    for _i in 1..std.num.min(streak, 6) { step = step * 2 }
+    step
+}
+
+priv fn record_route(mut p: Profile, id: str, code: u64, retry_after: u64, now: u64) -> bool {
+    let i = account_index(p, id)
+    if i == p.accounts.len() { return false }
+    if code >= 200 && code < 300 {
+        // A late parallel success must not erase a newer rate-limit response.
+        if p.accounts[i].cooldown_until <= now {
+            p.accounts[i].status = code
+            p.accounts[i].streak = 0
+            p.accounts[i].cooldown_until = 0
+        }
+        return false
+    }
+    p.accounts[i].failures += 1
+    if !route_retryable(code) {
+        if p.accounts[i].cooldown_until <= now { p.accounts[i].status = code }
+        return false
+    }
+    p.accounts[i].status = code
+    p.accounts[i].streak += 1
+    let until = now + route_delay(code, retry_after, p.accounts[i].streak)
+    if until > p.accounts[i].cooldown_until { p.accounts[i].cooldown_until = until }
+    if p.policy == "manual" { return false }
+    if p.policy == "drain" && p.selected == id {
+        let next = next_route(p, "", Vec.new<str>(), now)
+        if next < p.accounts.len() { p.selected = p.accounts[next].id.clone() }
+    }
+    true
+}
+
+priv fn identity_problem(a: Identity, now: u64) -> str {
+    if !a.enabled { return "Вимкнено" }
+    if a.cooldown_until <= now { return "" }
+    match a.status {
+        429 => "Досягнуто ліміту",
+        401 => "Перевірте вхід або ключ",
+        403 => "Немає доступу до моделі",
+        0 | 408 => "З’єднання перервано",
+        _ => "Сервіс тимчасово недоступний"
+    }
+}
+
+priv fn identity_snapshot(a: Identity, active: bool, now: u64) -> UiAccount {
+    UiAccount {
+        id: a.id.clone(),
+        name: a.name.clone(),
+        preset: a.preset.clone(),
+        oauth_kind: a.oauth_kind.clone(),
+        kind: a.kind.clone(),
+        base: a.base.clone(),
+        model: a.model.clone(),
+        enabled: a.enabled,
+        active,
+        grant: !a.grant_id.is_empty() && !a.grant_key.is_empty(),
+        cooldown: if a.cooldown_until > now { a.cooldown_until - now } else { 0 },
+        requests: a.requests,
+        failures: a.failures,
+        status: a.status,
+        error: identity_problem(a, now)
+    }
+}
+
+priv fn route_fixture(policy: str) -> Profile {
+    let p = Profile { policy: policy.clone(), selected: "a" }
+    for name in "a|b|c".split("|") {
+        p.accounts.push(Identity { id: name.clone(), model: "same", kind: "api", token: "fake" })
+    }
+    p
+}
+
+test "drain stays with one account, honors retry-after and does not jump back prematurely" {
+    let p = route_fixture("drain")
+    let skip = Vec.new<str>()
+    for _i in 0..5 {
+        let index = next_route(p, "cartelink-main", skip, 100)
+        assert reserve_route(mut p, index, 100).id == "a"
+        assert !record_route(mut p, "a", 200, 0, 100)
+    }
+    assert record_route(mut p, "a", 429, 17, 100)
+    assert p.accounts[0].cooldown_until == 117
+    assert !record_route(mut p, "a", 200, 0, 101)
+    assert p.accounts[0].status == 429
+    assert p.selected == "b"
+    assert next_route(p, "cartelink-fast", skip, 102) == 1
+    assert next_route(p, "cartelink-max", skip, 120) == 1
+    assert record_route(mut p, "b", 503, 0, 130)
+    assert next_route(p, "same", skip, 131) == 2
+    assert p.accounts[0].requests == 5 && p.accounts[0].failures == 1
+}
+
+test "round robin advances on dispatch and skips suspended, disabled and attempted identities" {
+    let p = route_fixture("round-robin")
+    let skip = Vec.new<str>()
+    for i in 0..30 {
+        let at = next_route(p, "", skip, 99)
+        assert at == i % 3
+        let _ = reserve_route(mut p, at, 99)
+    }
+    assert p.accounts[0].requests == 10 && p.accounts[2].requests == 10
+    p.accounts[0].enabled = false
+    assert next_route(p, "same", skip, 100) == 1
+    assert record_route(mut p, "b", 0, 0, 100)
+    assert next_route(p, "same", skip, 100) == 2
+    skip.push("c")
+    assert next_route(p, "same", skip, 100) == 3
+    assert next_route(p, "same", skip, 105) == 1
+    assert next_route(p, "missing", skip, 105) == 3
+}
+
+test "manual never leaks a request to another account, even after key rejection" {
+    let p = route_fixture("manual")
+    let skip = Vec.new<str>()
+    assert !record_route(mut p, "a", 401, 0, 3)
+    assert next_route(p, "", skip, 3) == 3
+    assert next_route(p, "", skip, 903) == 0
+    assert !record_route(mut p, "a", 400, 0, 903)
+    assert next_route(p, "", skip, 904) == 0
+    p.selected = "removed"
+    assert next_route(p, "", skip, 904) == 3
+    assert !route_retryable(404) && !route_retryable(422)
+    assert route_delay(429, 0, 3) == 240
+    assert route_delay(503, 9999999999, 3) == 2592000
+}

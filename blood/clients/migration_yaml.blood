@@ -1,0 +1,160 @@
+namespace cartelink
+
+// CLIProxyAPI 7.3.20 was embedded in CarteLink 3. Only read provider API-key
+// sections. No OAuth, remote management, plugin or auth-dir value can become
+// an Identity. The auth-dir string is used solely as a provenance marker.
+priv fn migration_yaml_scalar(doc: yaml.Doc, node: yaml.NodeId, name: str) -> str {
+    let .Some(value) = doc.get(node, name) else { return "" }
+    if !(doc.kind(value) is .Scalar) || doc.is_null(value) { return "" }
+    doc.as_str(value).unwrap_or("").trim()
+}
+
+priv fn migration_yaml_items(doc: yaml.Doc, node: yaml.NodeId, name: str) -> Vec<yaml.NodeId>
+    fails { std.Malformed } {
+    let items = Vec.new<yaml.NodeId>()
+    let .Some(list) = doc.get(node, name) else { return items }
+    if doc.is_null(list) { return items }
+    if !(doc.kind(list) is .Seq) { fail std.Malformed { at: 0 } }
+    let next = doc.first_child(list)
+    while true {
+        let .Some(item) = next else { break }
+        next = doc.next_child(list, item)
+        items.push(item)
+    }
+    items
+}
+
+priv fn migration_yaml_extra(doc: yaml.Doc, node: yaml.NodeId) -> bool {
+    for name in ["headers", "extra-headers", "proxy-url", "prefix", "excluded-models",
+        "auth", "oauth", "oauth-token", "access-token", "refresh-token", "api-key-env"] {
+        let .Some(value) = doc.get(node, name) else { continue }
+        if doc.is_null(value) { continue }
+        if doc.kind(value) is .Scalar {
+            if !doc.as_str(value).unwrap_or("").trim().is_empty() { return true }
+        } else if doc.child_count(value) != 0 { return true }
+    }
+    false
+}
+
+priv fn migration_yaml_provider(mut src: MigrationSource, doc: yaml.Doc, node: yaml.NodeId,
+    section: str, catalog: Vec<UiPreset>) fails { std.Malformed } {
+    if !(doc.kind(node) is .Map) || migration_yaml_extra(doc, node) {
+        src.skipped += 1
+        return
+    }
+    if doc.get(node, "base-url") is .Some(endpoint) {
+        if !(doc.kind(endpoint) is .Scalar) || doc.is_null(endpoint) {
+            src.skipped += 1
+            return
+        }
+    }
+    let raw_base = migration_yaml_scalar(doc, node, "base-url")
+    let base = app_endpoint(raw_base)
+    if base.is_empty() && !raw_base.is_empty() {
+        src.skipped += 1
+        return
+    }
+    let wire = match section {
+        "openai-compatibility" => "compat",
+        "claude-api-key" => "anthropic",
+        "gemini-api-key" => "gemini",
+        "xai-api-key" | "codex-api-key" | "meta-api-key" => "api",
+        _ => ""
+    }
+    if wire.is_empty() { return }
+    // Preserve the host that the old executor used. Unlike a static OpenAI
+    // API key, codex-api-key without a base used the ChatGPT backend. Never
+    // guess that such a credential can be sent to a different host.
+    if section == "claude-api-key" {
+        if base.is_empty() { base = "https://api.anthropic.com" }
+        if !base.ends_with("/v1") { base.push("/v1") }
+    } else if section == "gemini-api-key" {
+        if base.is_empty() { base = "https://generativelanguage.googleapis.com" }
+        if !base.ends_with("/v1beta") && !base.ends_with("/v1") { base.push("/v1beta") }
+    } else if section == "xai-api-key" && base.is_empty() {
+        base = "https://api.x.ai/v1"
+    } else if section == "meta-api-key" && base.is_empty() {
+        base = "https://api.meta.ai/v1"
+    }
+    if base.is_empty() {
+        src.skipped += 1
+        return
+    }
+    let models = Vec.new<str>()
+    let suggested = false
+    let mappings = migration_yaml_items(doc, node, "models")?
+    for mapping in mappings {
+        if !(doc.kind(mapping) is .Map) || migration_yaml_extra(doc, mapping) {
+            src.skipped += 1
+            continue
+        }
+        let name = migration_yaml_scalar(doc, mapping, "name")
+        if !name.is_empty() { models.push(move name) }
+    }
+    if mappings.is_empty() {
+        // Only suggest a catalog default for an exact, known endpoint.
+        let preset = migration_preset(wire, base, catalog)
+        if preset.base == base && !preset.model.is_empty() {
+            models.push(preset.model.clone())
+            suggested = true
+        }
+    }
+    let keys = Vec.new<str>()
+    if section == "openai-compatibility" {
+        for item in migration_yaml_items(doc, node, "api-key-entries")? {
+            if !(doc.kind(item) is .Map) || migration_yaml_extra(doc, item) {
+                src.skipped += 1
+                continue
+            }
+            keys.push(migration_yaml_scalar(doc, item, "api-key"))
+        }
+    } else {
+        keys.push(migration_yaml_scalar(doc, node, "api-key"))
+    }
+    src.entries.push(MigrationProvider { wire: move wire, base: move base, keys: move keys, models: move models, suggested })
+}
+
+priv fn migration_yaml(source: str) -> MigrationSource fails { std.Malformed, yaml.Error } {
+    let options = yaml.Options { max_depth: 48, max_nodes: 100000, max_alias_expansions: 0,
+        max_decoded_bytes: 8388608, max_input_bytes: 8388608, allow_duplicate_keys: false, validate_aliases: true }
+    let doc = yaml.parse_all_with(source, options)?
+    if doc.doc_count() != 1 { fail std.Malformed { at: 0 } }
+    for i in 0..doc.node_count() {
+        let id = yaml.NodeId { idx: i.to_u32() }
+        if doc.kind(id) is .Alias || doc.tag(id) is .Some(_) || doc.anchor(id) is .Some(_) {
+            fail std.Malformed { at: i }
+        }
+    }
+    let .Some(root) = doc.root_id() else { fail std.Malformed { at: 0 } }
+    if !(doc.kind(root) is .Map) { fail std.Malformed { at: 0 } }
+    let src = MigrationSource { yaml_file: true }
+    let host = migration_yaml_scalar(doc, root, "host")
+    src.engine_port = std.text.parse_u64(migration_yaml_scalar(doc, root, "port")) ?? 0
+    if host != "127.0.0.1" || src.engine_port == 0 || src.engine_port > 65535 {
+        fail std.Malformed { at: 0 }
+    }
+    let header = source.trim().starts_with("# Managed by CarteLink 3")
+    let auth = std.text.replace(migration_yaml_scalar(doc, root, "auth-dir"), "\\", "/")
+    let managed = std.text.ascii_lower_str(auth).ends_with("/data/cliproxy/auths")
+    let internal = false
+    for item in migration_yaml_items(doc, root, "api-keys")? {
+        let key = doc.as_str(item).unwrap_or("").trim()
+        if key.starts_with("cl-internal-") { internal = true }
+        migration_forbid(mut src, key)
+    }
+    if !internal || !(header || managed) { fail std.Malformed { at: 0 } }
+    if doc.get(root, "remote-management") is .Some(remote) {
+        migration_forbid(mut src, migration_yaml_scalar(doc, remote, "secret-key"))
+    }
+    if !migration_yaml_scalar(doc, root, "proxy-url").is_empty() {
+        src.skipped += 1
+        return src
+    }
+    let catalog = app_catalog()
+    for section in ["openai-compatibility", "claude-api-key", "gemini-api-key", "xai-api-key", "codex-api-key", "meta-api-key"] {
+        for item in migration_yaml_items(doc, root, section)? {
+            migration_yaml_provider(mut src, doc, item, section, catalog)?
+        }
+    }
+    src
+}

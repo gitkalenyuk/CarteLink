@@ -1,0 +1,165 @@
+namespace cartelink
+
+struct GateRelay {
+    want: str = ""
+    wire: str = ""
+    model: str = ""
+    stream: bool = false
+    started: bool = false
+    completed: bool = false
+    status: u64 = 0
+    retry_after: u64 = 0
+    response: str = ""
+    pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    data: str = ""
+    event: str = ""
+    bridge: GateBridge = GateBridge {}
+}
+
+priv fn gate_error_status(error: std.json.DocNode) -> u64 {
+    for name in ["status", "status_code", "code"] {
+        let status = gate_number(error, name)
+        if status >= 400 && status <= 599 { return status }
+    }
+    let kind = "${gate_text(error, "code")} ${gate_text(error, "type")} ${gate_text(error, "status")}".ascii_lower_str()
+    if kind.contains("rate_limit") || kind.contains("usage_limit") || kind.contains("quota") ||
+       kind.contains("resource_exhausted") || kind.contains("too_many_requests") { return 429 }
+    if kind.contains("authentication") || kind.contains("invalid_api_key") || kind.contains("unauthenticated") ||
+       kind.contains("token_expired") || kind.contains("invalid_token") { return 401 }
+    if kind.contains("permission") || kind.contains("forbidden") { return 403 }
+    if kind.contains("invalid_request") || kind.contains("invalid_argument") || kind.contains("context_length") { return 400 }
+    if kind.contains("overloaded") || kind.contains("unavailable") { return 503 }
+    502
+}
+
+priv fn gate_record_error(mut relay: GateRelay, node: std.json.DocNode) {
+    relay.status = gate_error_status(node)
+    relay.retry_after = std.num.max(relay.retry_after, gate_provider_delay(node))
+}
+
+priv fn gate_detect_error(mut relay: GateRelay, node: std.json.DocNode, event: str) -> bool {
+    if node.get("error") is .Some(error) {
+        if !error.is_null() {
+            gate_record_error(mut relay, error)
+            return true
+        }
+    }
+    if event == "response.failed" || event == "error" || gate_text(node, "status") == "failed" {
+        if node.get("response") is .Some(response) {
+            if response.get("error") is .Some(error) {
+                gate_record_error(mut relay, error)
+                return true
+            }
+        }
+        gate_record_error(mut relay, node)
+        return true
+    }
+    false
+}
+
+priv fn gate_emit(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, name: str, data: str) -> bool needs { GatewayWin } {
+    if !relay.started {
+        relay.started = true
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+        if !gate_send(fd, halt, header) { return false }
+    }
+    let packet = ""
+    if !name.is_empty() && gate_ascii(name, false) && name.len() <= 128 {
+        packet.push("event: $name\n")
+    }
+    if data.contains("\r") { return false }
+    for line in data.split("\n") {
+        packet.push("data: $line\n")
+    }
+    packet.push("\n")
+    gate_send(fd, halt, packet)
+}
+
+priv fn gate_emit_failure(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, status: u64) needs { GatewayWin } {
+    let code = if status == 0 { 502u64 } else { status }
+    let msg = gate_quote(gate_status_text(code))
+    let error = "{\"code\":$code,\"message\":$msg,\"type\":\"cartelink_error\"}"
+    let event = if relay.want == "chat" || relay.want == "gemini" { "" } else { "error" }
+    let _sent = gate_emit(fd, halt, mut relay, event, "{\"type\":\"error\",\"error\":$error,\"message\":$msg,\"code\":$code}")
+}
+
+// Split SSE on event boundaries, independent of HTTP chunk sizes and UTF-8
+// codepoint boundaries. Never expose a raw provider error or a local key.
+priv fn gate_stream_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, name: str, data: str) -> bool needs { GatewayWin } {
+    if data == "[DONE]" {
+        if relay.want != relay.wire || (!relay.stream && relay.wire != "responses") {
+            return gate_bridge_end(fd, halt, mut relay)
+        }
+        relay.completed = true
+        return !relay.stream || gate_emit(fd, halt, mut relay, "", data)
+    }
+    let doc = gate_document(data) ?? return false
+    let node = doc.root()
+    let kind = gate_text(node, "type")
+    if kind.is_empty() { kind = name.clone() }
+    if gate_detect_error(mut relay, node, kind) { return false }
+    if relay.wire != relay.want || (!relay.stream && relay.wire != "responses") {
+        return gate_bridge_event(fd, halt, mut relay, kind, node)
+    }
+    if kind == "response.completed" || kind == "response.incomplete" || kind == "response.done" {
+        let .Some(response) = node.get("response") else { return false }
+        if !response.is_object() { return false }
+        relay.completed = true
+        if !relay.stream {
+            if !gate_reply_shape(response, "responses") { return false }
+            relay.response = gate_raw(response)
+        }
+    } else if kind == "message_stop" {
+        relay.completed = true
+    } else if relay.wire == "gemini" && data.contains("\"finishReason\"") {
+        relay.completed = true
+    } else if relay.wire == "chat" && node.get("choices") is .Some(choices) {
+        if choices.at(0) is .Some(choice) {
+            if !gate_text(choice, "finish_reason").is_empty() { relay.bridge.stopped = true }
+        }
+    }
+    if !relay.stream { return true }
+    gate_emit(fd, halt, mut relay, name, data)
+}
+
+priv fn gate_stream_line(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, line: str) -> bool needs { GatewayWin } {
+    if line.is_empty() {
+        let data = move relay.data
+        relay.data = ""
+        let event = move relay.event
+        relay.event = ""
+        if data.is_empty() { return true }
+        return gate_stream_event(fd, halt, mut relay, event, data)
+    }
+    if line.starts_with(":") {
+        if relay.started { return gate_send(fd, halt, ": keepalive\n\n") }
+        return true
+    }
+    let pair = line.split_once(":") ?? return true
+    let value = pair.after.strip_prefix(" ") ?? pair.after.clone()
+    if pair.before == "event" {
+        if value.len() > 128 || !gate_ascii(value, false) { return false }
+        relay.event = value
+    } else if pair.before == "data" {
+        if relay.data.len() + value.len() > GATE_MAX_BODY { return false }
+        if !relay.data.is_empty() { relay.data.push("\n") }
+        relay.data.push(value)
+    }
+    true
+}
+
+priv fn gate_stream_chunk(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, chunk: [u8]) -> bool needs { GatewayWin } {
+    let at = 0u64
+    while at < chunk.len() {
+        let end = std.bytes.find_byte(chunk, at, chunk.len(), '\n')
+        if relay.pending.len() + end - at > GATE_MAX_BODY { return false }
+        relay.pending.push_bytes(chunk[at..end])
+        if end == chunk.len() { return true }
+        let line = relay.pending.to_str() ?? return false
+        relay.pending.clear()
+        if line.ends_with("\r") { line = line.strip_suffix("\r") ?? "" }
+        if !gate_stream_line(fd, halt, mut relay, line) { return false }
+        at = end + 1
+    }
+    true
+}

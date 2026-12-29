@@ -1,0 +1,75 @@
+namespace cartelink
+
+// Each worker has its own bounded list. A session is never used by two
+// concurrent requests or shared across identities, addresses or revisions.
+@derive(Copy)
+struct GateSession {
+    handle: u64 = 0
+    private_pool: bool = false
+}
+
+struct GateCachedSession {
+    account: str
+    revision: u64
+    base: str
+    session: GateSession
+}
+
+struct GateSessions {
+    items: Vec<GateCachedSession> = Vec.new<GateCachedSession>()
+    next: u64 = 0
+}
+
+priv fn gate_open_session(secure: bool, probe: bool, timeout: u64) -> GateSession needs { GatewayWin } {
+    let agent = std.sys.utf8_to_utf16_nul("CarteLink/1 Windows")
+    // WINHTTP_FLAG_SECURE_DEFAULTS enables asynchronous I/O and TLS 1.2+.
+    let options = if secure { 0x3000_0000u32 } else { 0x1000_0000u32 }
+    let handle = GatewayWin.session(agent, 1, 0, 0, options)
+    if handle == 0 { return GateSession {} }
+    // WINHTTP_OPTION_DISABLE_GLOBAL_POOLING. On Windows versions without
+    // this option, requests disable keep-alive as a conservative fallback.
+    let private_pool = gate_option(handle, 195, 1)
+    let configured = if probe { GatewayWin.timeouts(handle, 250, 400, 400, 650) }
+        else { GatewayWin.timeouts(handle, 10000, 12000, 30000, timeout.to_i32() * 1000) }
+    if configured == 0 {
+        gate_web_release(handle)
+        return GateSession {}
+    }
+    GateSession { handle, private_pool }
+}
+
+priv fn gate_release_session(handle: u64, owned: bool) needs { GatewayWin } {
+    if owned && handle != 0 { gate_web_release(handle) }
+}
+
+priv fn gate_close_sessions(move sessions: GateSessions) needs { GatewayWin } {
+    for entry in sessions.items { gate_web_release(entry.session.handle) }
+}
+
+priv fn gate_session_matches(entry: GateCachedSession, route: EngineRoute) -> bool {
+    entry.account == route.id && entry.revision == route.revision && entry.base == route.base
+}
+
+priv fn gate_session_for(mut sessions: GateSessions, route: EngineRoute, secure: bool) -> GateSession needs { GatewayWin } {
+    let slot = sessions.items.len()
+    for i in 0..sessions.items.len() {
+        if gate_session_matches(sessions.items[i], route) { return sessions.items[i].session }
+        if sessions.items[i].account == route.id { slot = i }
+    }
+    let session = gate_open_session(secure, false, 180)
+    if session.handle == 0 { return session }
+    let entry = GateCachedSession {
+        account: route.id.clone(), revision: route.revision, base: route.base.clone(), session
+    }
+    if slot == sessions.items.len() && slot < 8 {
+        sessions.items.push(move entry)
+    } else {
+        if slot == sessions.items.len() {
+            slot = sessions.next
+            sessions.next = (sessions.next + 1) % 8
+        }
+        gate_web_release(sessions.items[slot].session.handle)
+        sessions.items[slot] = move entry
+    }
+    session
+}

@@ -1,0 +1,155 @@
+namespace cartelink
+
+priv fn identity_request(p: Profile, args: Vec<str>, now: u64) -> PendingLogin {
+    if args.len() < 2 || args.len() > 6 { return PendingLogin {} }
+    let login = PendingLogin { kind: args[0].clone(), name: args[1].trim(), started: now }
+    if login.name.is_empty() { login.name = identity_name(login.kind) }
+    if args.len() >= 3 { login.oauth_client = args[2].trim() }
+    if args.len() >= 4 { login.oauth_project = args[3].trim() }
+    if args.len() >= 5 { login.oauth_secret = args[4].trim() }
+    if args.len() == 6 {
+        let i = account_index(p, args[5])
+        if i >= p.accounts.len() || p.accounts[i].oauth_kind != login.kind { return PendingLogin {} }
+        let current = p.accounts[i]
+        login.replace = current.id.clone()
+        // Re-authorize the same client. Do not copy its secret into a new one
+        // or expose the previous secret to the form or CLI.
+        if !login.oauth_client.is_empty() || !login.oauth_project.is_empty() ||
+           !login.oauth_secret.is_empty() { return PendingLogin {} }
+        login.oauth_client = current.oauth_client.clone()
+        login.oauth_project = current.oauth_project.clone()
+        login.oauth_secret = current.oauth_secret.clone()
+        login.name = current.name.clone()
+    }
+    move login
+}
+
+priv fn identity_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply
+    needs { Platform, std.sys.Process, std.sys.Random } {
+    if !p.login.id.is_empty() { return app_error("Завершіть або скасуйте попередній вхід.") }
+    let login = identity_request(p, args, now)
+    let issue = identity_issue(login)
+    if !issue.is_empty() { return app_error(issue) }
+    login.id = app_nonce(16)
+    login.note = "Завершіть вхід у ${identity_name(login.kind)} у браузері."
+    if login.id.is_empty() || !app_worker("--identity", login.id) {
+        return app_error("Не вдалося почати вхід. Спробуйте ще раз.")
+    }
+    p.login = move login
+    app_ok(p.login.note)
+}
+
+priv fn identity_load(ticket: str) -> PendingLogin needs { Platform, std.sys.Fs, std.sys.Random } {
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return PendingLogin {} }
+    defer platform_unlock(lock)
+    let read = read_profile(false)
+    if !read.error.is_empty() || read.config.login.id != ticket { return PendingLogin {} }
+    read.config.login.clone()
+}
+
+priv fn identity_complete(mut p: Profile, ticket: str, account: Identity, issue: str) -> bool {
+    if ticket.is_empty() || p.login.id != ticket || !identity_supported(p.login.kind) { return false }
+    let login = p.login.clone()
+    p.login = PendingLogin { note: issue.clone() }
+    if !issue.is_empty() { return true }
+    let source = identity_source(login)
+    if account.token.is_empty() || account.id != ticket || account.oauth_kind != login.kind ||
+       account.preset != source.id || account.kind != source.kind || account.base != source.base {
+        p.login.note = "Не вдалося підтвердити вхід. Спробуйте ще раз."
+        return true
+    }
+    for saved in p.accounts {
+        if saved.id != login.replace && saved.base == account.base && saved.token == account.token {
+            p.login.note = "Цей акаунт уже додано. Виберіть його у списку."
+            return true
+        }
+    }
+    if !login.replace.is_empty() {
+        let i = account_index(p, login.replace)
+        if i >= p.accounts.len() || p.accounts[i].oauth_kind != login.kind || p.accounts[i].base != source.base {
+            p.login.note = "Акаунт змінився під час входу. Оновіть список."
+            return true
+        }
+        p.accounts[i].revision += 1
+        p.accounts[i].token = account.token.clone()
+        p.accounts[i].oauth_refresh = account.oauth_refresh.clone()
+        p.accounts[i].expires = account.expires
+        p.accounts[i].cooldown_until = 0
+        p.accounts[i].status = 0
+        p.accounts[i].streak = 0
+    } else {
+        p.accounts.push(account.clone())
+        if p.selected.is_empty() { app_activate(mut p, ticket) }
+    }
+    p.login = PendingLogin { ok: true, note: "Акаунт ${identity_name(login.kind)} підключено." }
+    true
+}
+
+priv fn identity_publish(ticket: str, account: Identity, issue: str) -> u8
+    needs { Platform, std.sys.Fs, std.sys.Random } {
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return 1 }
+    defer platform_unlock(lock)
+    let read = read_profile(false)
+    if !read.error.is_empty() || !identity_complete(mut read.config, ticket, account, issue) { return 1 }
+    if !save_profile(read.config) || !read.config.login.ok { return 1 }
+    0
+}
+
+priv fn identity_failure(ticket: str, problem: str) -> u8 needs { Platform, std.sys.Fs, std.sys.Random } {
+    identity_publish(ticket, Identity {}, problem)
+}
+
+priv fn identity_attempt(login: PendingLogin, verifier: str, state: str, mut port: u16) -> IdentityCallback
+    needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random } {
+    let wsa = [0u64; 64]
+    if GatewayWin.startup(0x0202, mut wsa) != 0 { return IdentityCallback {} }
+    defer gate_clean_wsa()
+    let socket = GatewayWin.socket(2, 1, 6)
+    if socket == std.u64.MAX { return IdentityCallback {} }
+    defer gate_drop_socket(socket)
+    port = identity_open_port(socket)
+    if port == 0 { return IdentityCallback {} }
+    let url = identity_authorize(login, port, verifier, state)
+    if !login_is_current(login.id) || !identity_browser(url) {
+        port = 0
+        return IdentityCallback {}
+    }
+    identity_await(socket, login, port, state)
+}
+
+// The parent process persists the new ticket under the profile lock before
+// this worker can read it. No browser, socket or HTTPS work holds that lock.
+// Only an opaque ticket appears on the worker command line.
+priv fn identity_worker(ticket: str) -> u8
+    needs { Platform, GatewayWin, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if ticket.len() != 32 || !identity_client_id(ticket) { return 1 }
+    let running = platform_lock("identity.$ticket", 0)
+    if running == 0 { return 1 }
+    defer platform_unlock(running)
+    let login = identity_load(ticket)
+    if login.id != ticket || !identity_issue(login).is_empty() { return 1 }
+    let verifier = app_nonce(32)
+    let state = app_nonce(24)
+    if verifier.len() != 64 || state.len() != 48 {
+        return identity_failure(ticket, "Не вдалося підготувати вхід. Спробуйте ще раз.")
+    }
+    let port = 0u16
+    let response = identity_attempt(login, verifier, state, mut port)
+    if !login_is_current(ticket) { return 1 }
+    if port == 0 {
+        return identity_failure(ticket, "Не вдалося відкрити браузер або локальний порт. Спробуйте ще раз.")
+    }
+    if response.denied { return identity_failure(ticket, "Доступ відхилено. Спробуйте ще раз або введіть ключ API.") }
+    if response.code.is_empty() { return identity_failure(ticket, "Час входу сплив. Спробуйте ще раз.") }
+    let reply = identity_exchange(login, port, verifier, response.code)
+    if reply.status == 0 {
+        return identity_failure(ticket, "Не вдалося зв’язатися із сервісом. Перевірте інтернет і повторіть вхід.")
+    }
+    if !identity_exchange_ok(login.kind, reply.status) {
+        return identity_failure(ticket, "Сервіс не підтвердив вхід. Перевірте параметри входу або скористайтеся ключем API.")
+    }
+    let credentials = identity_tokens(login, reply, app_now())
+    identity_publish(ticket, credentials, "")
+}

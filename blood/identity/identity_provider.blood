@@ -1,0 +1,253 @@
+namespace cartelink
+
+// The supported services below use an explicit desktop authorization
+// protocol. API keys and provider-specific login systems are separate choices.
+priv fn identity_supported(preset: str) -> bool {
+    preset == "openrouter" || preset == "huggingface" || identity_google(preset)
+}
+
+priv fn identity_google(kind: str) -> bool { kind == "gemini-native" || kind == "vertex" }
+
+// Vertex uses Google desktop OAuth, but its OpenAI-compatible resource is
+// bound to the approved project and global location, not the Gemini API host.
+priv fn identity_source(login: PendingLogin) -> UiPreset {
+    if login.kind != "vertex" { return app_preset(login.kind) }
+    if !identity_project(login.oauth_project) { return UiPreset {} }
+    let project = login.oauth_project
+    UiPreset {
+        id: "vertex", name: "Google Cloud · Vertex AI", kind: "compat",
+        base: "https://aiplatform.googleapis.com/v1/projects/$project/locations/global/endpoints/openapi",
+        model: "google/gemini-3.5-flash"
+    }
+}
+
+priv fn identity_name(preset: str) -> str {
+    match preset {
+        "openrouter" => "OpenRouter"
+        "huggingface" => "Hugging Face"
+        "gemini-native" => "Google Gemini"
+        "vertex" => "Google Cloud · Vertex AI"
+        _ => ""
+    }
+}
+
+// Neither edited API endpoints nor arbitrary CLI arguments can become a
+// ShellExecute target. Links to key creation stay separate from OAuth sign-in.
+priv fn identity_portal_url(id: str) -> str {
+    match id {
+        "openai" => "https://platform.openai.com/api-keys"
+        "anthropic-native" | "anthropic" => "https://platform.claude.com/settings/keys"
+        "gemini-native" | "gemini" => "https://aistudio.google.com/apikey"
+        "moonshot" => "https://platform.kimi.ai/console/api-keys"
+        "xai" => "https://console.x.ai/"
+        "openrouter" => "https://openrouter.ai/keys"
+        "huggingface" => "https://huggingface.co/settings/tokens"
+        "opencode-go" | "opencode-zen" | "opencode-gpt" | "opencode-claude" => "https://opencode.ai/console/login"
+        "deepseek" => "https://platform.deepseek.com/api_keys"
+        "groq" => "https://console.groq.com/keys"
+        "cohere" => "https://dashboard.cohere.com/api-keys"
+        "mistral" | "codestral" => "https://console.mistral.ai/"
+        "perplexity" => "https://console.perplexity.ai/project/keys"
+        "poe" => "https://poe.com/api/keys"
+        "requesty" => "https://app.requesty.ai/sign-in"
+        "together" => "https://api.together.ai/settings/projects/~current/api-keys"
+        "deepinfra" => "https://deepinfra.com/dash/keys"
+        "fireworks" => "https://app.fireworks.ai/settings/users/api-keys"
+        "zhipu" => "https://z.ai/manage-apikey/apikey-list"
+        "qwen" => "https://modelstudio.console.alibabacloud.com/ap-southeast-1/settings/api-key"
+        "minimax" => "https://platform.minimax.io/console/keys"
+        "siliconflow" => "https://cloud.siliconflow.cn/account/ak"
+        "venice" => "https://venice.ai/settings/api"
+        "huggingface-application" => "https://huggingface.co/settings/applications/new"
+        "gemini-application" => "https://ai.google.dev/gemini-api/docs/oauth"
+        "vertex-application" => "https://docs.cloud.google.com/gemini/platform/models/start/openai"
+        _ => ""
+    }
+}
+
+priv fn identity_browser(url: str) -> bool needs { Platform } {
+    if !url.starts_with("https://") || url.len() > 2000 || !app_plain(url, false, true) ||
+       url.contains("\"") || url.contains("\\") { return false }
+    let open = std.sys.utf8_to_utf16_nul("open")
+    let target = std.sys.utf8_to_utf16_nul(url)
+    Platform.browse(0, open.view_of(), target.view_of(), 0, 0, 1) > 32
+}
+
+priv fn identity_portal(args: Vec<str>) -> UiReply needs { Platform } {
+    if args.len() != 1 { return app_bad_args() }
+    let url = identity_portal_url(args[0])
+    if url.is_empty() { return app_error("Для цього сервісу немає посилання на кабінет.") }
+    if !identity_browser(url) { return app_error("Не вдалося відкрити браузер. Перевірте браузер за замовчуванням.") }
+    app_ok("Сторінку сервісу відкрито в браузері.")
+}
+
+priv fn identity_client_id(value: str) -> bool {
+    if value.is_empty() || value.len() > 256 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+             c == '-' || c == '_' || c == '.') { return false }
+    }
+    true
+}
+
+priv fn identity_project(value: str) -> bool {
+    // A project ID or project number is used in x-goog-user-project. Restrict
+    // this field before it enters the profile and again before token refresh.
+    if value.len() < 6 || value.len() > 30 || value.ends_with("-") { return false }
+    let numeric = value.byte(0) >= '0' && value.byte(0) <= '9'
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c >= '0' && c <= '9' { continue }
+        if numeric || !(c >= 'a' && c <= 'z' || (i > 0 && c == '-')) { return false }
+    }
+    true
+}
+
+priv fn identity_issue(login: PendingLogin) -> str {
+    if !identity_supported(login.kind) { return "Виберіть підтримуваний спосіб входу." }
+    if !app_name_valid(login.name) { return "Вкажіть коротку назву акаунта." }
+    if login.kind != "openrouter" && !identity_client_id(login.oauth_client) {
+        return "Введіть ідентифікатор свого застосунку OAuth."
+    }
+    if identity_google(login.kind) {
+        if !login.oauth_client.ends_with(".apps.googleusercontent.com") {
+            return "Потрібен ідентифікатор клієнта Google для настільного застосунку."
+        }
+        if !identity_project(login.oauth_project) { return "Перевірте ідентифікатор проєкту Google Cloud." }
+        if login.oauth_secret.len() > 4096 || !app_plain(login.oauth_secret, false, true) {
+            return "Перевірте секрет клієнта OAuth."
+        }
+    } else if !login.oauth_secret.is_empty() || !login.oauth_project.is_empty() ||
+              (login.kind == "openrouter" && !login.oauth_client.is_empty()) {
+        return "Перевірте параметри входу."
+    }
+    ""
+}
+
+priv fn identity_component(value: str) -> str {
+    let output = ""
+    std.url.encode_component(mut output, value)
+    move output
+}
+
+priv fn identity_challenge(verifier: str) -> str {
+    let digest = std.crypto.sha256(verifier)
+    std.enc.base64_str(digest, .UrlNoPad)
+}
+
+priv fn identity_host(kind: str, port: u16) -> str {
+    if kind == "openrouter" { "localhost:${port}" } else { "127.0.0.1:${port}" }
+}
+
+priv fn identity_callback_path(kind: str) -> str {
+    if identity_google(kind) { "/" } else { "/callback" }
+}
+
+priv fn identity_redirect(kind: str, port: u16) -> str {
+    "http://${identity_host(kind, port)}${identity_callback_path(kind)}"
+}
+
+priv fn identity_authorize(login: PendingLogin, port: u16, verifier: str, state: str) -> str {
+    if !identity_issue(login).is_empty() || verifier.len() < 43 || state.len() < 32 || port == 0 { return "" }
+    let callback = identity_component(identity_redirect(login.kind, port))
+    let challenge = identity_challenge(verifier)
+    let common = "code_challenge=${challenge}&code_challenge_method=S256&state=${identity_component(state)}"
+    let grant = "response_type=code&client_id=${identity_component(login.oauth_client)}&redirect_uri=${callback}"
+    match login.kind {
+        "openrouter" => "https://openrouter.ai/auth?callback_url=${callback}&key_label=CarteLink&${common}"
+        "huggingface" => "https://huggingface.co/oauth/authorize?${grant}&scope=inference-api&${common}"
+        "gemini-native" | "vertex" => {
+            let scope = identity_component("https://www.googleapis.com/auth/cloud-platform")
+            "https://accounts.google.com/o/oauth2/v2/auth?${grant}&scope=${scope}&access_type=offline&prompt=consent&${common}"
+        }
+        _ => ""
+    }
+}
+
+priv fn identity_exchange_url(kind: str) -> str {
+    match kind {
+        "openrouter" => "https://openrouter.ai/api/v1/auth/keys"
+        "huggingface" => "https://huggingface.co/oauth/token"
+        "gemini-native" | "vertex" => "https://oauth2.googleapis.com/token"
+        _ => ""
+    }
+}
+
+priv fn identity_form_client(login: PendingLogin) -> str {
+    let value = "client_id=${identity_component(login.oauth_client)}"
+    if identity_google(login.kind) && !login.oauth_secret.is_empty() {
+        value.push("&client_secret=${identity_component(login.oauth_secret)}")
+    }
+    move value
+}
+
+priv fn identity_exchange_body(login: PendingLogin, port: u16, verifier: str, code: str) -> str {
+    if login.kind == "openrouter" {
+        return "{\"code\":${std.json.encode(code)},\"code_verifier\":${std.json.encode(verifier)},\"code_challenge_method\":\"S256\"}"
+    }
+    let redirect = identity_component(identity_redirect(login.kind, port))
+    let grant = "grant_type=authorization_code&code=${identity_component(code)}&redirect_uri=${redirect}"
+    "${grant}&code_verifier=${identity_component(verifier)}&${identity_form_client(login)}"
+}
+
+priv fn identity_exchange(login: PendingLogin, port: u16, verifier: str, code: str) -> HttpReply needs { GatewayWin } {
+    let url = identity_exchange_url(login.kind)
+    if url.is_empty() { return HttpReply {} }
+    let headers = if login.kind == "openrouter" { "Content-Type: application/json" }
+                  else { "Content-Type: application/x-www-form-urlencoded" }
+    http_json("POST", url, headers, identity_exchange_body(login, port, verifier, code))
+}
+
+priv fn identity_exchange_ok(kind: str, status: u64) -> bool {
+    status == 200 || (kind == "openrouter" && status == 201)
+}
+
+priv fn identity_tokens(login: PendingLogin, reply: HttpReply, now: u64) -> Identity {
+    if !identity_exchange_ok(login.kind, reply.status) ||
+       reply.body.len() > 262144 || !identity_issue(login).is_empty() { return Identity {} }
+    let doc = std.json.Value.parse(reply.body) ?? return Identity {}
+    let source = identity_source(login)
+    if source.id != login.kind { return Identity {} }
+    let key = if login.kind == "openrouter" { "key" } else { "access_token" }
+    let token = app_field(doc, key)
+    if token.is_empty() || token.len() > 16384 || !app_plain(token, false, true) { return Identity {} }
+    let refresh = ""
+    let expires = 0u64
+    if login.kind != "openrouter" {
+        let ty = app_field(doc, "token_type")
+        if !ty.is_empty() && !ty.eq_ignore_ascii_case("bearer") { return Identity {} }
+        refresh = app_field(doc, "refresh_token")
+        if refresh.len() > 16384 || !app_plain(refresh, false, true) { return Identity {} }
+        let seconds = app_number(doc, "expires_in")
+        if seconds < 91 || seconds > 315360000 || now > std.u64.MAX - seconds { return Identity {} }
+        expires = now + seconds
+    }
+    Identity {
+        id: login.id.clone(), name: login.name.clone(), kind: source.kind.clone(), preset: source.id.clone(),
+        base: source.base.clone(), model: source.model.clone(), token, expires,
+        oauth_kind: login.kind.clone(), oauth_client: login.oauth_client.clone(),
+        oauth_project: login.oauth_project.clone(), oauth_secret: login.oauth_secret.clone(), oauth_refresh: refresh
+    }
+}
+
+priv fn identity_refresh(current: Identity) -> Identity needs { std.sys.Clock, GatewayWin } {
+    if !identity_google(current.oauth_kind) && current.oauth_kind != "huggingface" { return Identity {} }
+    if current.oauth_refresh.is_empty() || current.oauth_refresh.len() > 16384 { return Identity {} }
+    let login = PendingLogin {
+        kind: current.oauth_kind.clone(), name: current.name.clone(), oauth_client: current.oauth_client.clone(),
+        oauth_project: current.oauth_project.clone(), oauth_secret: current.oauth_secret.clone()
+    }
+    if !identity_issue(login).is_empty() || identity_source(login).base != current.base { return Identity {} }
+    let grant = "grant_type=refresh_token&refresh_token=${identity_component(current.oauth_refresh)}"
+    let url = identity_exchange_url(login.kind)
+    let reply = http_json("POST", url, "Content-Type: application/x-www-form-urlencoded",
+        "${grant}&${identity_form_client(login)}")
+    let next = identity_tokens(login, reply, app_now())
+    if next.token.is_empty() { return Identity {} }
+    let updated = current.clone()
+    updated.token = move next.token
+    updated.expires = next.expires
+    if !next.oauth_refresh.is_empty() { updated.oauth_refresh = move next.oauth_refresh }
+    move updated
+}

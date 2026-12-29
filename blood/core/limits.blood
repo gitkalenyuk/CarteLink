@@ -1,0 +1,119 @@
+namespace cartelink
+
+// Codex reports usage for one or two time windows. Keep this explicit snapshot
+// separate from routing: a displayed percentage never substitutes for a 429.
+@derive(std.Json, Copy)
+priv struct CodexWindow {
+    known: bool = false
+    percent: u64 = 0
+    minutes: u64 = 0
+    reset: u64 = 0
+}
+
+@derive(std.Json)
+priv struct CodexLimits {
+    primary: CodexWindow = CodexWindow {}
+    secondary: CodexWindow = CodexWindow {}
+    updated: u64 = 0
+    error: str = ""
+}
+
+priv fn read_codex_window(data: std.json.Value, name: str) -> CodexWindow {
+    let v = data.get(name) ?? return CodexWindow {}
+    let field = v.get("usedPercent") ?? return CodexWindow {}
+    let percent = field.as_u64() ?? return CodexWindow {}
+    if percent > 100 { return CodexWindow {} }
+    let minutes = app_number(v, "windowDurationMins")
+    let reset = app_number(v, "resetsAt")
+    CodexWindow {
+        known: true, percent,
+        minutes: if minutes <= 527040 { minutes } else { 0 },
+        reset: if reset <= 253402300799 { reset } else { 0 }
+    }
+}
+
+priv fn read_codex_limits(result: std.json.Value) -> CodexLimits {
+    let row = result.get("rateLimits") ?? .Null
+    if !row.is_object() {
+        let map = result.get("rateLimitsByLimitId") ?? return CodexLimits {}
+        row = map.get("codex") ?? return CodexLimits {}
+    }
+    CodexLimits { primary: read_codex_window(row, "primary"), secondary: read_codex_window(row, "secondary") }
+}
+
+priv fn codex_period(minutes: u64) -> str {
+    if minutes == 0 { return "" }
+    if minutes % 1440 == 0 { let days = minutes / 1440; return "$days дн." }
+    if minutes % 60 == 0 { let hours = minutes / 60; return "$hours год" }
+    "$minutes хв"
+}
+
+priv fn codex_relative(seconds: u64) -> str {
+    if seconds < 60 { return "<1 хв" }
+    if seconds < 3600 { let mins = seconds / 60; return "$mins хв" }
+    if seconds < 86400 { let hours = seconds / 3600; return "$hours год" }
+    let days = seconds / 86400
+    "$days дн."
+}
+
+priv fn codex_window_text(window: CodexWindow, now: u64, fallback: str) -> str {
+    if !window.known { return "" }
+    let label = if window.minutes == 0 { fallback.clone() } else { codex_period(window.minutes) }
+    let percent = window.percent
+    let text = "$label · використано $percent%"
+    if window.reset > now {
+        let left = codex_relative(window.reset - now)
+        text.push(" · скидання за $left")
+    } else if window.reset != 0 { text.push(" · період минув") }
+    text
+}
+
+priv fn show_limits(mut out: UiAccount, limits: CodexLimits, now: u64, busy: bool) {
+    out.limits_busy = busy
+    out.limits_primary = codex_window_text(limits.primary, now, "Основний")
+    out.limits_secondary = codex_window_text(limits.secondary, now, "Додатковий")
+    out.limits_ok = !busy && limits.error.is_empty() && limits.updated != 0
+    if busy { out.limits_note = "Оновлюємо через Codex CLI…" }
+    else if !limits.error.is_empty() {
+        out.limits_note = limits.error.clone()
+        if limits.updated != 0 { out.limits_note.push(" Дані з попереднього запиту.") }
+    } else if limits.updated != 0 {
+        if now <= limits.updated || now - limits.updated < 60 { out.limits_note = "Щойно оновлено в Codex CLI." }
+        else { let age = codex_relative(now - limits.updated); out.limits_note = "Оновлено $age тому." }
+    }
+}
+
+priv fn app_limits_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs { Platform, std.sys.Process, std.sys.Random } {
+    if args.len() != 1 { return app_bad_args() }
+    let i = account_index(p, args[0])
+    if i == p.accounts.len() || p.accounts[i].kind != "codex" { return app_error("Ліміти доступні для акаунтів ChatGPT.") }
+    if !p.accounts[i].enabled { return app_error("Спершу ввімкніть акаунт.") }
+    if !p.limits_id.is_empty() || (!p.discover_id.is_empty() && p.discover_account == args[0]) {
+        return app_error("Оновлення вже триває.")
+    }
+    let ticket = app_nonce(16)
+    if ticket.is_empty() || !app_worker("--limits", ticket) { return app_error("Не вдалося почати перевірку лімітів.") }
+    p.limits_id = ticket
+    p.limits_account = args[0].clone()
+    p.limits_since = now
+    app_ok("Оновлюємо ліміти через Codex CLI…")
+}
+
+test "Codex limits expose percentages and reset times only for actual windows" {
+    let sample = std.json.Value.parse(r#"{"rateLimits":{"primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":4600},"secondary":{"usedPercent":64,"windowDurationMins":10080},"credits":{"balance":"redact"}}}"#)?
+    let limits = read_codex_limits(sample)
+    assert limits.primary.known && limits.primary.percent == 0 && limits.secondary.percent == 64
+    limits.updated = 1000
+    let card = UiAccount {}
+    show_limits(mut card, limits, 1000, false)
+    assert card.limits_ok && card.limits_primary == "5 год · використано 0% · скидання за 1 год"
+    assert card.limits_secondary == "7 дн. · використано 64%"
+    assert !std.json.encode(card).contains("redact")
+    limits.error = "Перевірте доступ."
+    show_limits(mut card, limits, 5000, false)
+    assert !card.limits_ok && card.limits_primary.contains("період минув") && card.limits_note.contains("попереднього")
+    let bad = read_codex_limits(std.json.Value.parse(r#"{"rateLimits":{"primary":{"usedPercent":101},"secondary":null}}"#)?)
+    assert !bad.primary.known && !bad.secondary.known
+    let map = read_codex_limits(std.json.Value.parse(r#"{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":14}}}}"#)?)
+    assert map.primary.percent == 14 && !map.secondary.known
+}

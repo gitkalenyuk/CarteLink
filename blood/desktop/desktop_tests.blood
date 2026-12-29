@@ -1,0 +1,695 @@
+namespace cartelink
+
+priv fn desk_test_state() -> UiState {
+    let state = UiState {}
+    state.clients.push(ClientInfo { id: "codex", found: true })
+    state.clients.push(ClientInfo { id: "opencode", found: true })
+    state.clients.push(ClientInfo { id: "gemini" })
+    state.presets.push(UiPreset { id: "office", name: "Офіс", base: "https://example.invalid/v1", model: "example" })
+    state.presets.push(UiPreset { id: "lab", name: "Lab", base: "http://127.0.0.1:8800/v1", model: "local" })
+    move state
+}
+
+priv fn desk_test_connected() -> UiState {
+    let state = desk_test_state()
+    state.running = true
+    state.model = "example"
+    state.clients[0].connected = true
+    state.clients[0].backup = true
+    state.accounts.push(UiAccount { id: "one", name: "Робочий", enabled: true, active: true, kind: "codex", model: "example" })
+    state.accounts.push(UiAccount {
+        id: "two", name: "Офіс", kind: "api", preset: "office", base: "https://example.invalid/v1", model: "example"
+    })
+    move state
+}
+
+priv fn desk_test_body(page: DeskPage) -> ui.Id {
+    ui.Id.root().child("app").child("split").child("flow-${page}").child("content")
+}
+
+priv fn desk_test_click(mut scene: ui.Scene<DeskMsg>, mut s: Desk, id: ui.Id) -> bool {
+    let .Some(box) = scene.rect_of(id) else { return false }
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    scene.input_with(mut s, .Down { x, y }, desk_draw, desk_on)
+    scene.input_with(mut s, .Up { x, y }, desk_draw, desk_on)
+    true
+}
+
+test "desktop asset lookup supports Windows paths with spaces and Cyrillic" {
+    let path = desk_art_path(.Windows, "C:\\Моя тека\\CarteLink.exe", "portal.png")
+    assert path == "C:\\Моя тека\\assets\\portal.png"
+}
+
+test "desktop local setup does not imply an upstream model response" {
+    let state = desk_test_connected()
+    assert !desk_verified(state)
+    state.test_ok = true
+    assert !desk_verified(state)
+    state.accounts[0].status = 200
+    assert desk_verified(state)
+    state.accounts[0].cooldown = 1
+    assert !desk_verified(state)
+    state.accounts[0].cooldown = 0
+    state.accounts[0].status = 429
+    assert !desk_verified(state) && desk_upstream_issue(state)
+}
+
+test "desktop wizard only offers detected programs until the user expands the list" {
+    let s = Desk { state: desk_test_state() }
+    let scene = ui.Scene.new<DeskMsg>(1032.0, 626.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let body = desk_test_body(.Programs)
+    let programs = body.child("programs")
+    assert scene.rect_of(programs.child("gemini")) is .None
+    assert scene.rect_of(programs.child("codex")) is .Some(_)
+    assert scene.rect_of(programs.child("opencode")) is .Some(_)
+    assert desk_test_click(mut scene, mut s, body.child("more").child("all"))
+    assert s.all_apps
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(programs.child("gemini")) is .Some(_)
+    assert desk_test_click(mut scene, mut s, programs.child("opencode"))
+    assert s.page == .Login && s.client == "opencode" && s.job.cmd == ""
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    scene.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Programs
+}
+
+test "desktop login waits for the browser then requests only a preview" {
+    let s = Desk { state: desk_test_state() }
+    desk_update(mut s, .Setup("codex"))
+    desk_update(mut s, .Name("Особистий"))
+    desk_update(mut s, .Run("login"))
+    assert s.job.cmd == "login" && s.job.args[0] == "Особистий"
+    s.job = DeskJob {}
+    let waiting = desk_test_state()
+    waiting.signing_in = true
+    desk_reply(mut s, "login", UiReply { ok: true, snapshot: move waiting })
+    assert s.page == .Waiting
+    desk_update(mut s, .Back)
+    assert s.page == .Waiting
+    let done = desk_test_state()
+    done.login_ok = true
+    done.accounts.push(UiAccount { id: "id", name: "Особистий", active: true })
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move done })
+    assert s.job.cmd == "preview" && s.job.args[0] == "codex"
+}
+
+test "desktop preview requires a fresh revision and explicit confirmation" {
+    let s = Desk { client: "codex", state: desk_test_connected() }
+    desk_update(mut s, .Run("connect"))
+    assert s.job.cmd == "" && s.problem
+    desk_reply(mut s, "preview", UiReply {
+        ok: true, snapshot: desk_test_connected(), revision: "before", detail: "config.toml"
+    })
+    assert s.page == .Preview && s.job.cmd == ""
+    desk_update(mut s, .Go(.Changes))
+    desk_update(mut s, .Back)
+    assert s.page == .Preview && s.revision == "before"
+    desk_update(mut s, .Run("connect"))
+    assert s.job.cmd == "connect" && s.job.args[0] == "codex" && s.job.args[1] == "before"
+    s.job = DeskJob {}
+    desk_reply(mut s, "connect", UiReply { ok: false, snapshot: desk_test_connected(), message: "Файл змінено." })
+    assert s.revision == "" && s.problem && s.page == .Preview
+    desk_update(mut s, .Run("connect"))
+    assert s.job.cmd == ""
+}
+
+test "desktop account and key editing keep secrets out of the navigation stack" {
+    let s = Desk { state: desk_test_state() }
+    desk_update(mut s, .StartAdd)
+    desk_update(mut s, .Go(.Providers))
+    desk_update(mut s, .SelectPreset("office"))
+    assert s.page == .Key && s.name == "Офіс"
+    desk_key_from_clipboard(mut s, "one\ntwo")
+    assert s.problem && s.key == ""
+    desk_key_from_clipboard(mut s, "  sample-value \r\n")
+    assert s.key == "sample-value" && !s.notice.contains("sample-value")
+    desk_update(mut s, .Back)
+    assert s.page == .Providers && s.key == ""
+    desk_update(mut s, .SelectPreset("lab"))
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd == "add-key" && s.job.args[3] == "" && s.job.args[4] == "lab"
+    s.job = DeskJob {}
+    desk_reply(mut s, "add-key", UiReply { ok: true, snapshot: desk_test_connected() })
+    assert s.page == .Accounts && s.job.cmd == ""
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Renew)
+    assert s.page == .Key && s.renew && desk_optional_key(s)
+    desk_update(mut s, .Base("https://changed.invalid/v1"))
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd == "" && s.problem
+    desk_key_from_clipboard(mut s, "sample-value")
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd == "edit-key" && s.job.args[0] == "two" && s.job.args[4] == "sample-value"
+    assert s.job.args[5] == "office" && s.key == ""
+}
+
+test "desktop keyboard and pointer input reach the confidential API key control" {
+    let s = Desk { state: desk_test_state() }
+    desk_update(mut s, .SelectPreset("office"))
+    let scene = ui.Scene.new<DeskMsg>(1032.0, 626.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let id = desk_test_body(.Key).child("fields").child("secret").child("masked")
+    assert desk_test_click(mut scene, mut s, id)
+    assert scene.focused() == id
+    scene.input_with(mut s, .Commit { text: "sample" }, desk_draw, desk_on)
+    assert s.key == "sample"
+    scene.input_with(mut s, .Key { key: .Backspace }, desk_draw, desk_on)
+    assert s.key == "sampl"
+    scene.input_with(mut s, .Key { key: .Char { ch: 118 }, mods: ui.Mods { ctrl: true } }, desk_draw, desk_on)
+    assert s.job.cmd == "paste"
+}
+
+test "desktop a new API destination clears pasted credentials and the previous service shortcut" {
+    let s = Desk { state: desk_test_state() }
+    s.state.presets.push(UiPreset { id: "openai", name: "OpenAI", base: "https://api.openai.com/v1", model: "example" })
+    desk_update(mut s, .SelectPreset("openai"))
+    assert desk_can_open_keys(s)
+    desk_key_from_clipboard(mut s, "demo-key")
+    desk_update(mut s, .Base("https://example.invalid/v1"))
+    assert s.key.is_empty() && s.problem && !desk_can_open_keys(s)
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd == ""
+}
+
+test "desktop provider search filters preset rows without selecting a hidden item" {
+    let s = Desk { state: desk_test_state() }
+    desk_update(mut s, .Go(.Providers))
+    let scene = ui.Scene.new<DeskMsg>(1032.0, 626.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let body = desk_test_body(.Providers)
+    assert desk_test_click(mut scene, mut s, body.child("filter"))
+    scene.input_with(mut s, .Commit { text: "LAB" }, desk_draw, desk_on)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert s.search == "LAB"
+    assert scene.rect_of(body.child("providers").child("office")) is .None
+    assert desk_test_click(mut scene, mut s, body.child("providers").child("lab"))
+    assert s.page == .Key && s.preset == "lab"
+}
+
+test "desktop account routing policies use explicit commands without optimistic success" {
+    let s = Desk {}
+    desk_begin(mut s, desk_test_connected())
+    assert s.page == .Home
+    for id in ["manual", "drain", "round-robin"] {
+        desk_update(mut s, .Policy(id.clone()))
+        assert s.job.cmd == "policy" && s.job.args[0] == id
+        assert s.state.policy == "drain"
+        s.job = DeskJob {}
+    }
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Move("up"))
+    assert s.job.cmd == "move" && s.job.args[0] == "two" && s.job.args[1] == "up"
+    desk_update(mut s, .Select("one"))
+    assert s.job.cmd == "move"
+    s.job = DeskJob {}
+    desk_update(mut s, .Select("two"))
+    assert s.job.cmd == "choose" && s.job.args[0] == "two"
+}
+
+test "desktop paid tests, account deletion and undo each require their own confirmation" {
+    let s = Desk { state: desk_test_connected(), page: .Home }
+    for cmd in ["delete", "test", "undo"] {
+        desk_update(mut s, .Run(cmd.clone()))
+        assert s.job.cmd == ""
+    }
+    desk_update(mut s, .Client("codex"))
+    desk_update(mut s, .Go(.Test))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Run("test"))
+    assert s.job.cmd == "test" && s.job.args[0] == "codex"
+    s.job = DeskJob {}
+    desk_update(mut s, .UndoClient("codex"))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Run("undo"))
+    assert s.job.cmd == "undo" && s.job.args[0] == "codex"
+    s.job = DeskJob {}
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Go(.Delete))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Run("delete"))
+    assert s.job.cmd == "delete" && s.job.args[0] == "two"
+}
+
+test "desktop empty and populated pages in both themes build accessible controls" {
+    for dark in [false, true] {
+        let s = Desk { state: if dark { desk_test_connected() } else { UiState {} } }
+        s.state.dark = dark
+        s.account = "one"
+        s.client = "codex"
+        let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(if dark { .Dark } else { .Light })
+        for page in [DeskPage.Programs, .Login, .Providers, .Authorization, .AuthFields, .Key, .Waiting, .Preview, .Changes, .Ready, .Home,
+                     .Change, .Models, .Accounts, .Account, .Delete, .Policy, .Clients, .Client, .Undo, .Test, .Result,
+                     .Manual, .Guide, .Server, .Theme, .Help, .HelpDetail, .Notice, .Import, .ImportReview,
+                     .PickAccount, .Grant, .Revoke] {
+            s.page = page
+            scene.invalidate()
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+            assert scene.node_count() > 10
+            assert scene.a11y_count() >= 1
+        }
+    }
+}
+
+priv fn desk_test_tab_enter(mut scene: ui.Scene<DeskMsg>, mut s: Desk, target: ui.Id) -> bool {
+    for _i in 0..28 {
+        scene.input_with(mut s, .Key { key: .Tab }, desk_draw, desk_on)
+        if scene.focused() == target && scene.focus_visible() {
+            scene.input_with(mut s, .Key { key: .Enter }, desk_draw, desk_on)
+            return true
+        }
+    }
+    false
+}
+
+test "desktop compact keyboard flow creates a scoped key, copies only on request, and confirms revocation" {
+    let s = Desk { state: desk_test_connected(), page: .Accounts }
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Run("grant-create"))
+    assert s.job.cmd == ""
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let open = desk_scroller(s).child("maintenance").child("grant")
+    assert desk_test_tab_enter(mut scene, mut s, open)
+    assert s.page == .Grant && s.job.cmd == ""
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let controls = desk_scroller(s).child("actions")
+    desk_update(mut s, .Run("grant-copy"))
+    assert s.job.cmd == ""
+    assert desk_test_tab_enter(mut scene, mut s, controls.child("create"))
+    assert s.job.cmd == "grant-create" && s.job.args.len() == 1 && s.job.args[0] == "two"
+    assert !s.state.accounts[1].grant
+    let created = s.state.clone()
+    created.accounts[1].grant = true
+    s.job = DeskJob {}
+    desk_reply(mut s, "grant-create", UiReply { ok: true, snapshot: move created })
+    assert s.job.cmd.is_empty() && s.page == .Grant && s.state.accounts[1].grant
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    desk_update(mut s, .Run("grant-create"))
+    desk_update(mut s, .Run("grant-revoke"))
+    assert s.job.cmd == ""
+    assert desk_test_tab_enter(mut scene, mut s, controls.child("copy"))
+    assert s.job.cmd == "grant-copy" && s.job.args.len() == 1 && s.job.args[0] == "two"
+    s.job = DeskJob {}
+    assert desk_test_tab_enter(mut scene, mut s, controls.child("revoke"))
+    assert s.job.cmd.is_empty() && s.page == .Revoke
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    scene.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Grant && s.job.cmd == "" && s.state.accounts[1].grant
+    desk_update(mut s, .Go(.Revoke))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let revoke = desk_test_body(.Revoke).child("actions").child("confirm")
+    assert desk_test_tab_enter(mut scene, mut s, revoke)
+    assert s.job.cmd == "grant-revoke" && s.job.args.len() == 1 && s.job.args[0] == "two"
+    s.job = DeskJob {}
+    desk_reply(mut s, "grant-revoke", UiReply { ok: true, snapshot: desk_test_connected() })
+    assert s.page == .Grant && !s.state.accounts[1].grant && s.job.cmd == ""
+}
+
+test "desktop manual routing waits for explicit user choice after active account removal" {
+    let s = Desk { state: desk_test_connected(), page: .Accounts }
+    s.state.policy = "manual"
+    desk_update(mut s, .Account("one"))
+    desk_update(mut s, .Go(.Delete))
+    let changed = s.state.clone()
+    let _ = changed.accounts.remove(0)?
+    changed.model = ""
+    desk_reply(mut s, "delete", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .Accounts && desk_active(s.state) is .None && s.job.cmd.is_empty()
+    assert desk_account_note(s.state.accounts[0], s.state.policy) == "Доступний"
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let pick = desk_scroller(s).child("strategy").child("pick")
+    assert desk_test_tab_enter(mut scene, mut s, pick)
+    assert s.page == .PickAccount && s.job.cmd == ""
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let choose = desk_test_body(.PickAccount).child("switch").child("two")
+    assert desk_test_tab_enter(mut scene, mut s, choose)
+    assert s.job.cmd == "choose" && s.job.args[0] == "two" && desk_active(s.state) is .None
+}
+
+test "desktop disabled manual route asks to pick an available account during client setup" {
+    let s = Desk { state: desk_test_connected(), page: .Programs }
+    s.state.policy = "manual"
+    s.state.accounts[0].enabled = false
+    s.state.accounts[0].active = false
+    s.state.model = ""
+    desk_update(mut s, .Setup("opencode"))
+    assert s.page == .PickAccount && s.job.cmd == "" && s.setup
+    desk_update(mut s, .Select("two"))
+    assert s.job.cmd == "choose" && s.job.args[0] == "two"
+    let picked = s.state.clone()
+    picked.accounts[1].active = true
+    picked.model = "example"
+    s.job = DeskJob {}
+    desk_reply(mut s, "choose", UiReply { ok: true, snapshot: move picked })
+    assert s.job.cmd == "preview" && s.job.args[0] == "opencode"
+}
+
+test "desktop compact keyboard navigation can open a help topic, return and refresh" {
+    let s = Desk { state: desk_test_state() }
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    scene.input_with(mut s, .Key { key: .F { n: 1 } }, desk_draw, desk_on)
+    assert s.page == .Help
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let target = desk_scroller(s).child("topics").child("chat")
+    for _i in 0..15 {
+        scene.input_with(mut s, .Key { key: .Tab }, desk_draw, desk_on)
+        if scene.focused() == target { break }
+    }
+    assert scene.focused() == target && scene.focus_visible()
+    scene.input_with(mut s, .Key { key: .Enter }, desk_draw, desk_on)
+    assert s.page == .HelpDetail && s.topic == .ChatGPT
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    scene.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Help
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    scene.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Programs
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    scene.input_with(mut s, .Key { key: .F { n: 5 } }, desk_draw, desk_on)
+    assert s.job.cmd == "state" && s.job.args.is_empty()
+}
+
+test "desktop Page Up and Page Down reach items beyond compact list and wizard viewports" {
+    for page in [DeskPage.Accounts, .Providers, .Manual, .Models, .Changes] {
+        let s = Desk { state: desk_test_state(), page }
+        for i in 0..24 {
+            s.state.accounts.push(UiAccount { id: "a-${i}", name: "Account ${i}", model: "example" })
+            s.state.presets.push(UiPreset { id: "p-${i}", name: "Provider ${i}" })
+            s.state.models.push("model-${i}")
+            s.changes.push("Опис файлу ${i}.\n")
+        }
+        let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Light)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        let id = desk_scroller(s)
+        let _ = desk_scroll_controls(mut scene, mut s)
+        assert s.can_scroll_down && !s.can_scroll_up
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        scene.input_with(mut s, .Key { key: .PageDown }, desk_draw, desk_on)
+        assert s.page_scroll is .Some(true)
+        let _ = desk_scroll_controls(mut scene, mut s)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        assert scene.scroll_of(id) > 0.0
+        let _ = desk_scroll_controls(mut scene, mut s)
+        assert s.can_scroll_up
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        scene.input_with(mut s, .Key { key: .PageUp }, desk_draw, desk_on)
+        let _ = desk_scroll_controls(mut scene, mut s)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+        assert scene.scroll_of(id) <= 1.0 && s.job.cmd == ""
+    }
+}
+
+test "desktop repeated providers get distinct aliases and browser login restores the chosen name" {
+    let s = Desk { state: desk_test_connected() }
+    s.state.accounts[0].name = "ChatGPT"
+    s.state.accounts.push(UiAccount { id: "third", name: "ChatGPT 2" })
+    desk_update(mut s, .StartAdd)
+    assert s.name == "ChatGPT 3"
+    desk_update(mut s, .Name("Свій акаунт"))
+    desk_update(mut s, .Go(.Providers))
+    desk_update(mut s, .SelectPreset("office"))
+    assert s.name == "Офіс 2"
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Browser(true))
+    desk_update(mut s, .Authorization("openrouter"))
+    assert s.name == "OpenRouter"
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Run("login"))
+    assert s.job.cmd == "login" && s.job.args[0] == "Свій акаунт"
+}
+
+test "desktop OAuth forms only submit credentials to their own identity command" {
+    let s = Desk { state: desk_test_state() }
+    desk_update(mut s, .Authorization("gemini-native"))
+    desk_update(mut s, .Go(.AuthFields))
+    desk_update(mut s, .OAuthClient("client-id"))
+    desk_update(mut s, .OAuthProject("project-id"))
+    desk_update(mut s, .SecretText("sample-only"))
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd == "" && s.key == "sample-only"
+    desk_update(mut s, .Run("identity"))
+    assert s.job.cmd == "identity" && s.job.args.len() == 5
+    assert s.job.args[0] == "gemini-native" && s.job.args[2] == "client-id"
+    assert s.job.args[3] == "project-id" && s.job.args[4] == "sample-only"
+    assert s.key == "" && !s.notice.contains("sample-only")
+    s.job = DeskJob {}
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Authorization("openrouter"))
+    desk_update(mut s, .Run("identity"))
+    assert s.job.args.len() == 2 && s.job.args[0] == "openrouter"
+}
+
+test "desktop compact Vertex login requests its own project and portal then renews by account id" {
+    let s = Desk { state: desk_test_state(), page: .Providers, via_browser: true }
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let choices = desk_test_body(.Providers).child("browser-choices")
+    assert scene.rect_of(choices.child("gemini")) is .Some(_)
+    assert desk_test_tab_enter(mut scene, mut s, choices.child("vertex"))
+    assert s.preset == "vertex" && s.page == .Authorization && s.job.cmd == ""
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let consent = desk_test_body(.Authorization)
+    assert scene.rect_of(consent.child("permission")) is .Some(_)
+    assert scene.rect_of(consent.child("billing")) is .Some(_)
+    desk_update(mut s, .Run("identity"))
+    assert s.job.cmd == ""
+    assert desk_test_click(mut scene, mut s, consent.child("setup"))
+    assert s.job.cmd == "portal" && s.job.args.len() == 1 && s.job.args[0] == "vertex-application"
+    s.job = DeskJob {}
+    assert desk_test_click(mut scene, mut s, consent.child("actions").child("settings"))
+    assert s.page == .AuthFields && s.job.cmd == ""
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let form = desk_test_body(.AuthFields)
+    let fields = form.child("fields")
+    assert scene.rect_of(fields.child("project")) is .Some(_)
+    assert scene.rect_of(fields.child("secret").child("masked")) is .Some(_)
+    desk_update(mut s, .Name("Офіс"))
+    desk_update(mut s, .OAuthClient("client-id"))
+    desk_update(mut s, .OAuthProject("project-id"))
+    desk_update(mut s, .SecretText("sample-only"))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, form.child("actions").child("authorize"))
+    assert s.job.cmd == "identity" && s.job.args.len() == 5
+    assert s.job.args[0] == "vertex" && s.job.args[1] == "Офіс" && s.job.args[2] == "client-id"
+    assert s.job.args[3] == "project-id" && s.job.args[4] == "sample-only" && s.key == ""
+    let renew = Desk { state: desk_test_connected(), page: .Accounts }
+    renew.state.accounts[1].kind = "compat"
+    renew.state.accounts[1].oauth_kind = "vertex"
+    assert desk_account_kind(renew.state.accounts[1]) == "Google Cloud · Vertex AI"
+    desk_update(mut renew, .Account("two"))
+    desk_update(mut renew, .Renew)
+    assert renew.page == .Authorization && renew.preset == "vertex" && renew.job.cmd == ""
+    scene.invalidate()
+    let _ = scene.step_with(renew, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(consent.child("permission")) is .Some(_)
+    assert scene.rect_of(consent.child("billing")) is .Some(_)
+    assert desk_test_click(mut scene, mut renew, consent.child("actions").child("authorize"))
+    assert renew.job.cmd == "identity" && renew.job.args.len() == 6 && renew.job.args[0] == "vertex"
+    assert renew.job.args[1] == "Офіс" && renew.job.args[2] == "" && renew.job.args[3] == ""
+    assert renew.job.args[4] == "" && renew.job.args[5] == "two"
+}
+
+test "desktop a failed profile poll preserves pending login and can recover" {
+    let s = Desk { state: desk_test_state(), page: .Waiting, client: "codex", setup: true }
+    s.state.signing_in = true
+    desk_reply(mut s, "state", UiReply { message: "Тимчасово зайнято" })
+    assert s.state.signing_in && s.page == .Waiting && s.sync_failed
+    let done = desk_test_connected()
+    done.login_ok = true
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move done })
+    assert !s.sync_failed && !s.problem && s.job.cmd == "preview"
+}
+
+test "desktop a concurrent account addition cannot turn a failed OAuth login into success" {
+    let s = Desk { state: desk_test_state(), page: .Waiting, client: "codex", setup: true }
+    s.state.signing_in = true
+    let other = desk_test_connected()
+    other.login_note = "Вхід не завершено."
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move other })
+    assert s.job.cmd.is_empty() && s.problem && s.notice == "Вхід не завершено."
+}
+
+test "desktop model search stages a choice and never applies it to a rotated account" {
+    let s = Desk { state: desk_test_connected(), page: .Home }
+    s.state.models = "example|other|third|open/provider-custom".split("|")
+    desk_update(mut s, .Go(.Change))
+    let scene = ui.Scene.new<DeskMsg>(1032.0, 626.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let form = desk_test_body(.Change).child("model")
+    assert desk_test_click(mut scene, mut s, form.child("models"))
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let picker = desk_test_body(.Models)
+    assert desk_test_click(mut scene, mut s, picker.child("lookup").child("filter"))
+    scene.input_with(mut s, .Commit { text: "PROVIDER" }, desk_draw, desk_on)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(picker.child("choices").child("other")) is .None
+    assert desk_test_click(mut scene, mut s, picker.child("choices").child("open/provider-custom"))
+    assert s.page == .Change && s.model == "open/provider-custom" && s.job.cmd == ""
+    desk_update(mut s, .Run("model"))
+    assert s.job.cmd == "model" && s.job.args[0] == "open/provider-custom" && s.job.args[1] == "one"
+    s.job = DeskJob {}
+    s.state.accounts[0].active = false
+    s.state.accounts[1].active = true
+    desk_update(mut s, .Run("model"))
+    assert s.job.cmd == "" && s.problem && s.model_owner == "two"
+}
+
+test "desktop asks for Codex or API models only on explicit request for the current account" {
+    let s = Desk { state: desk_test_connected(), page: .Home }
+    desk_update(mut s, .Go(.Change))
+    desk_update(mut s, .Go(.Models))
+    assert s.job.cmd == "" && desk_can_discover(s.state)
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let id = desk_test_body(.Models).child("lookup").child("discover")
+    assert desk_test_tab_enter(mut scene, mut s, id)
+    assert s.job.cmd == "discover" && s.job.args.len() == 1 && s.job.args[0] == "one"
+    s.job = DeskJob {}
+    desk_update(mut s, .Back)
+    s.state.accounts[0].active = false
+    s.state.accounts[1].active = true
+    desk_model_reset(mut s)
+    desk_update(mut s, .Run("discover"))
+    assert s.job.cmd == "" && desk_can_discover(s.state)
+    desk_update(mut s, .Go(.Models))
+    assert s.job.cmd == ""
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_click(mut scene, mut s, id)
+    assert s.job.cmd == "discover" && s.job.args.len() == 1 && s.job.args[0] == "two"
+    s.job = DeskJob {}
+    s.state.discovering = true
+    desk_update(mut s, .Run("discover"))
+    assert s.job.cmd == ""
+    let done = s.state.clone()
+    done.discovering = false
+    done.discovery_ok = true
+    done.discovery_note = "Список оновлено."
+    done.models.push("loaded-from-service")
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move done })
+    assert s.notice == "Список оновлено." && !s.problem && s.state.models[0] == "loaded-from-service"
+    assert s.job.cmd.is_empty() && s.model == "example"
+}
+
+test "desktop looks up quotas only for the ChatGPT account opened on explicit keyboard request" {
+    let s = Desk { state: desk_test_connected(), page: .Accounts }
+    s.state.accounts[0].active = false
+    s.state.accounts[1].active = true
+    desk_update(mut s, .Run("limits"))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Account("one"))
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let card = desk_scroller(s).child("limits")
+    assert s.job.cmd == "" && !desk_limits_busy(s)
+    assert desk_test_tab_enter(mut scene, mut s, card.child("refresh"))
+    assert s.job.cmd == "limits" && s.job.args.len() == 1 && s.job.args[0] == "one"
+    assert desk_active_id(s.state) == "two"
+    let pending = s.state.clone()
+    pending.accounts[0].limits_busy = true
+    pending.accounts[0].limits_primary = "Попередні дані"
+    s.job = DeskJob {}
+    desk_reply(mut s, "limits", UiReply { ok: true, snapshot: move pending })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_limits_busy(s) && scene.rect_of(card.child("busy")) is .Some(_)
+    assert scene.rect_of(card.child("refresh")) is .None
+    assert scene.rect_of(card.child("summary").child("first")) is .Some(_)
+    desk_update(mut s, .Run("limits"))
+    assert s.job.cmd == ""
+    let done = s.state.clone()
+    done.accounts[0].limits_busy = false
+    done.accounts[0].limits_ok = true
+    done.accounts[0].limits_note = "Ліміти оновлено."
+    done.accounts[0].limits_primary = "5 год · використано 34% · скидання за 2 год"
+    done.accounts[0].limits_secondary = "7 днів · використано 66% · скидання за 4 дні"
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move done })
+    assert s.job.cmd == "" && !s.problem && !desk_limits_busy(s) && s.notice == "Ліміти оновлено."
+    assert desk_active_id(s.state) == "two"
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(card.child("summary").child("first")) is .Some(_)
+    assert scene.rect_of(card.child("summary").child("second")) is .Some(_)
+    assert desk_test_click(mut scene, mut s, card.child("refresh"))
+    assert s.job.cmd == "limits" && s.job.args[0] == "one"
+    s.job = DeskJob {}
+    s.state.accounts[0].limits_busy = true
+    let failed = s.state.clone()
+    failed.accounts[0].limits_busy = false
+    failed.accounts[0].limits_ok = false
+    failed.accounts[0].limits_note = "Не вдалося прочитати ліміти."
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move failed })
+    assert s.problem && s.notice == "Не вдалося прочитати ліміти."
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Account("two"))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(card) is .None
+    desk_update(mut s, .Run("limits"))
+    assert s.job.cmd == "" && desk_active_id(s.state) == "two"
+}
+
+test "desktop migration accepts only local configuration paths and requires a fresh review" {
+    let path = "D:\\Моя тека\\config.JSON"
+    assert desk_import_path("\"${path}\"") == path
+    assert desk_import_path("C:/cfg/config.yml") == "C:/cfg/config.yml"
+    for bad in ["config.yaml", "\\\\server\\config.json", "C:\\..\\config.json", "C:\\config.json:alternate.json",
+                "E:config.yml", "E:\\config.exe", "C:\\*.yaml", "\\\\?\\C:\\config.yaml"] {
+        assert desk_import_path(bad).is_empty()
+    }
+    let s = Desk { state: desk_test_connected(), page: .Accounts }
+    desk_update(mut s, .Run("import"))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Go(.Import))
+    desk_select_import(mut s, path)
+    assert s.import_path == path && s.job.cmd == ""
+    desk_update(mut s, .Run("import"))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Run("import-preview"))
+    assert s.job.cmd == "import-preview" && s.job.args.len() == 1 && s.job.args[0] == path
+    s.job = DeskJob {}
+    desk_reply(mut s, "import-preview", UiReply {
+        ok: true, detail: "Ключів API — 2", revision: "sample-revision", snapshot: desk_test_connected()
+    })
+    assert s.page == .ImportReview && s.import_detail == "Ключів API — 2" && s.job.cmd == ""
+    desk_update(mut s, .Run("import"))
+    assert s.job.cmd == "import" && s.job.args[0] == path && s.job.args[1] == "sample-revision"
+    s.job = DeskJob {}
+    desk_reply(mut s, "import", UiReply { message: "Файл змінено", snapshot: desk_test_connected() })
+    assert s.page == .Import && s.import_revision.is_empty() && s.problem
+    desk_update(mut s, .Run("import"))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Back)
+    assert s.page == .Accounts && s.import_path.is_empty()
+}

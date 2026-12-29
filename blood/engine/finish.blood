@@ -1,0 +1,72 @@
+namespace cartelink
+
+// Tool argument strings can arrive interleaved by index, split in the
+// middle of a JSON escape or in separate chunks from the tool's name.
+// Assemble each call before translating it to its destination event pair.
+priv fn gate_finalize_calls(mut relay: GateRelay) -> bool {
+    for call in mut relay.bridge.calls {
+        if call.name.is_empty() { return false }
+        if call.id.is_empty() { call.id = "call_${relay.bridge.uid}_${call.source}" }
+        if call.args.is_empty() { call.args = "{}" }
+    }
+    true
+}
+
+priv fn gate_end_call(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, i: u64) -> bool needs { GatewayWin } {
+    let index = if relay.bridge.text.is_empty() { i } else { i + 1 }
+    let item = gate_output_call(relay.bridge, relay.bridge.calls[i], i, relay.want, true)
+    if relay.want == "chat" {
+        return gate_chat_delta(fd, halt, mut relay, "\"tool_calls\":[$item]", false)
+    }
+    if relay.want == "anthropic" {
+        let arguments = gate_quote(gate_arguments(relay.bridge.calls[i].args))
+        return gate_emit(fd, halt, mut relay, "content_block_start", "{\"type\":\"content_block_start\",\"index\":$index,\"content_block\":$item}") &&
+            gate_emit(fd, halt, mut relay, "content_block_delta", "{\"type\":\"content_block_delta\",\"index\":$index,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":$arguments}}") &&
+            gate_emit(fd, halt, mut relay, "content_block_stop", "{\"type\":\"content_block_stop\",\"index\":$index}")
+    }
+    let done = gate_output_call(relay.bridge, relay.bridge.calls[i], i, "responses", false)
+    let custom = gate_is_custom(relay.bridge, relay.bridge.calls[i].name)
+    let input = if custom { gate_quote(gate_custom_input(relay.bridge.calls[i].args)) } else { gate_quote(relay.bridge.calls[i].args) }
+    let kind = if custom { "custom_tool_call_input" } else { "function_call_arguments" }
+    let key = if custom { "input" } else { "arguments" }
+    let slot = "\"item_id\":\"fc_${relay.bridge.uid}_$i\",\"output_index\":$index"
+    gate_response_event(fd, halt, mut relay, "response.output_item.added", "\"output_index\":$index,\"item\":$item") &&
+    gate_response_event(fd, halt, mut relay, "response.$kind.delta", "$slot,\"delta\":$input") &&
+    gate_response_event(fd, halt, mut relay, "response.$kind.done", "$slot,\"$key\":$input") &&
+    gate_response_event(fd, halt, mut relay, "response.output_item.done", "\"output_index\":$index,\"item\":$done")
+}
+
+priv fn gate_bridge_end(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay) -> bool needs { GatewayWin } {
+    if relay.completed { return true }
+    if !gate_finalize_calls(mut relay) { return false }
+    if !relay.stream {
+        let output = gate_output_body(relay, false)
+        relay.response = output
+        relay.completed = true
+        return true
+    }
+    if !gate_bridge_start(fd, halt, mut relay) || !gate_end_text(fd, halt, mut relay) { return false }
+    if relay.want == "gemini" {
+        let parts = gate_result_parts(relay.bridge, "gemini", false)
+        if !gate_gemini_delta(fd, halt, mut relay, parts, true) { return false }
+    } else {
+        for i in 0..relay.bridge.calls.len() {
+            if !gate_end_call(fd, halt, mut relay, i) { return false }
+        }
+        let reason = gate_output_reason(relay)
+        if relay.want == "chat" {
+            if !gate_chat_delta(fd, halt, mut relay, "", true) ||
+               !gate_emit(fd, halt, mut relay, "", "[DONE]") { return false }
+        } else if relay.want == "anthropic" {
+            let usage = gate_counts(relay.bridge, "anthropic")
+            let stop = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"$reason\",\"stop_sequence\":null},\"usage\":$usage}"
+            if !gate_emit(fd, halt, mut relay, "message_delta", stop) ||
+               !gate_emit(fd, halt, mut relay, "message_stop", "{\"type\":\"message_stop\"}") { return false }
+        } else {
+            let body = gate_output_body(relay, false)
+            if !gate_response_event(fd, halt, mut relay, "response.$reason", "\"response\":$body") { return false }
+        }
+    }
+    relay.completed = true
+    true
+}

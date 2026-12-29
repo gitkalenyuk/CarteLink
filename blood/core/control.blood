@@ -1,0 +1,180 @@
+namespace cartelink
+
+priv fn app_clients() -> Vec<str> { "codex|opencode|claude|gemini|qwen".split("|") }
+
+priv fn app_snapshot(p: Profile, now: u64) -> UiState needs { Platform, std.sys.Fs, std.sys.Env } {
+    let running = p.active && engine_live(p.generation)
+    let view = UiState {
+        port: p.port,
+        running,
+        starting: p.active && !running && p.starting + 8 > now,
+        policy: p.policy.clone(),
+        theme: p.theme.clone(),
+        dark: p.theme == "dark" || (p.theme == "system" && platform_dark()),
+        reduced_motion: platform_reduce_motion(),
+        signing_in: !p.login.id.is_empty(),
+        login_note: p.login.note.clone(),
+        login_ok: p.login.ok,
+        testing: !p.test_id.is_empty(),
+        test_note: p.test_note.clone(),
+        test_ok: p.test_ok,
+        error: p.engine_error.clone(),
+        presets: app_catalog()
+    }
+    for a in p.accounts {
+        let active = a.id == p.selected
+        let card = identity_snapshot(a, active, now)
+        if a.kind == "codex" { show_limits(mut card, a.limits, now, !p.limits_id.is_empty() && p.limits_account == a.id) }
+        view.accounts.push(card)
+        if active {
+            view.model = a.model.clone()
+            view.models = if a.model_list.is_empty() { app_models(a.preset) } else { a.model_list.clone() }
+            view.discovering = p.discover_account == a.id && !p.discover_id.is_empty()
+            view.discovery_note = a.discovery_note.clone()
+            view.discovery_ok = a.discovery_ok
+            if !view.models.contains(a.model) { view.models.push(a.model.clone()) }
+        }
+    }
+    let home = app_client_home()
+    if !home.is_empty() {
+        let base = app_base(p.port)
+        for id in app_clients() { view.clients.push(client_info(id, home, base, p.key)) }
+    } else { view.error = "Перевірте домашню теку Windows." }
+    view
+}
+
+priv fn app_state_expired(mut p: Profile, now: u64) -> bool needs { Platform } {
+    let changed = false
+    if !p.login.id.is_empty() && p.login.started + 330 < now {
+        p.login = PendingLogin { note: "Час входу сплив. Спробуйте ще раз." }
+        changed = true
+    }
+    if !p.limits_id.is_empty() && p.limits_since + 90 < now {
+        let i = account_index(p, p.limits_account)
+        if i < p.accounts.len() {
+            p.accounts[i].limits.error = "Час очікування минув. Спробуйте ще раз."
+        }
+        p.limits_id = ""
+        p.limits_account = ""
+        changed = true
+    }
+    if !p.discover_id.is_empty() && p.discover_since + 90 < now {
+        let i = account_index(p, p.discover_account)
+        if i < p.accounts.len() {
+            p.accounts[i].discovery_note = "Не вдалося отримати список вчасно."
+            p.accounts[i].discovery_ok = false
+        }
+        p.discover_id = ""
+        p.discover_account = ""
+        changed = true
+    }
+    if !p.test_id.is_empty() && p.test_since + 100 < now {
+        p.test_id = ""
+        p.test_ok = false
+        p.test_note = "Відповідь не надійшла вчасно."
+        changed = true
+    }
+    if p.active && p.starting + 8 <= now && !engine_live(p.generation) {
+        p.active = false
+        p.starting = 0
+        p.engine_error = "Сервер зупинено. Запустіть його знову."
+        changed = true
+    }
+    changed
+}
+
+priv fn client_reply(result: ClientResult) -> UiReply {
+    UiReply { ok: result.ok, message: result.message.clone(), detail: result.detail.clone(), revision: result.revision.clone() }
+}
+
+priv fn app_client_cmd(p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply needs { std.sys.Fs, std.sys.Env, Platform } {
+    if args.is_empty() || !app_clients().contains(args[0]) { return app_bad_args() }
+    let id = args[0]
+    let home = app_client_home()
+    if home.is_empty() { return app_error("Не вдалося знайти домашню теку користувача.") }
+    let base = app_base(p.port)
+    if cmd == "preview" || cmd == "undo" {
+        return client_reply(client_action(cmd, id, home, base, p.key, ""))
+    }
+    if cmd != "connect" || args.len() != 2 || args[1].is_empty() {
+        return app_error("Спершу перегляньте й підтвердьте зміни.")
+    }
+    if !engine_live(p.generation) || !p.active { return app_error("Запустіть сервер і повторіть підключення.") }
+    if next_route(p, "", Vec.new<str>(), now) >= p.accounts.len() {
+        return app_error("Немає доступного акаунта. Додайте або ввімкніть акаунт.")
+    }
+    let draft = client_action("apply", id, home, base, p.key, args[1])
+    if !draft.ok { return client_reply(draft) }
+    let info = client_info(id, home, base, p.key)
+    if info.connected && engine_live(p.generation) {
+        let result = client_action("commit", id, home, base, p.key, draft.revision)
+        if result.ok { return client_reply(result) }
+    }
+    let restored = client_action("rollback", id, home, base, p.key, draft.revision)
+    if !restored.ok { return app_error("Не вдалося завершити перевірку. Файли змінилися. Перегляньте резервну копію і скасуйте зміни.") }
+    app_error("Не вдалося перевірити підключення. Попередні налаштування відновлено.")
+}
+
+priv fn app_test_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    if !p.test_id.is_empty() { return app_error("Перевірка вже триває.") }
+    if args.len() > 1 { return app_bad_args() }
+    if args.len() == 1 && !args[0].is_empty() {
+        if !app_clients().contains(args[0]) { return app_bad_args() }
+        let info = client_info(args[0], app_client_home(), app_base(p.port), p.key)
+        if !info.connected { return app_error("Спершу підключіть програму.") }
+    }
+    if !p.active || !engine_live(p.generation) { return app_error("Запустіть локальний сервер.") }
+    if next_route(p, "", Vec.new<str>(), now) >= p.accounts.len() { return app_error("Немає доступного акаунта.") }
+    let ticket = app_nonce(16)
+    if ticket.is_empty() || !app_worker("--test-model", ticket) { return app_error("Не вдалося почати перевірку.") }
+    p.test_id = ticket
+    p.test_since = now
+    p.test_ok = false
+    p.test_note = "Чекаємо на відповідь моделі…"
+    app_ok("Перевіряємо модель…")
+}
+
+priv fn app_test_load(ticket: str) -> Profile needs { Platform, std.sys.Fs, std.sys.Random } {
+    let h = platform_lock("profile", 8000)
+    if h == 0 { return Profile {} }
+    defer platform_unlock(h)
+    let read = read_profile(false)
+    if !read.error.is_empty() || ticket.is_empty() || ticket != read.config.test_id { return Profile {} }
+    read.config
+}
+
+priv fn app_test_worker(ticket: str) -> u8 needs { Platform, std.sys.Fs, std.sys.Random, GatewayWin } {
+    let p = app_test_load(ticket)
+    if p.test_id.is_empty() { return 1 }
+    let ok = false
+    let note = "Зв’язок із сервером втрачено. Запустіть CarteLink знову."
+    if engine_verify(p).ok {
+        let url = app_base(p.port)
+        let key = p.key
+        let question = r#"{"model":"cartelink-main","input":"Reply only with OK.","store":false,"stream":false}"#
+        let response = http_json("POST", "$url/v1/responses", "Authorization: Bearer $key\r\nContent-Type: application/json\r\n", question)
+        if response.status >= 200 && response.status < 300 {
+            let data = std.json.Value.parse(response.body) ?? std.json.Value.Null
+            ok = app_field(data, "status") == "completed" || (data.is_object() && response.body.contains("\"output_text\""))
+        }
+        note = if ok { "Модель відповіла. Зв’язок працює." } else {
+            match response.status {
+                401 | 403 => "Сервіс відхилив запит. Перевірте акаунт і доступ до моделі.",
+                429 => "Ліміт запитів вичерпано. Додайте акаунт або повторіть пізніше.",
+                400 | 404 => "Перевірте назву моделі, тип API та адресу сервісу.",
+                0 | 408 => "Немає відповіді. Перевірте з’єднання з інтернетом.",
+                _ => "Модель не відповіла. Перевірте стан акаунтів і адресу API."
+            }
+        }
+    }
+    let h = platform_lock("profile", 8000)
+    if h == 0 { return 1 }
+    defer platform_unlock(h)
+    let latest = read_profile(false)
+    if !latest.error.is_empty() || latest.config.test_id != ticket { return 1 }
+    latest.config.test_id = ""
+    latest.config.test_note = note
+    latest.config.test_ok = ok
+    if !save_profile(latest.config) || !ok { return 1 }
+    0
+}

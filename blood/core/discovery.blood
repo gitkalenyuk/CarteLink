@@ -1,0 +1,99 @@
+namespace cartelink
+
+// Discovery is an explicit, credentialed request to the selected provider.
+// It never runs as part of setup, polling or local server verification.
+priv fn app_discovery_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs { Platform, std.sys.Process, std.sys.Random } {
+    if args.len() > 1 { return app_bad_args() }
+    if !args.is_empty() && p.selected != args[0] { return app_error("Акаунт змінився. Перевірте вибір.") }
+    let i = account_index(p, p.selected)
+    if i == p.accounts.len() || !p.accounts[i].enabled { return app_error("Спершу виберіть активний акаунт.") }
+    if p.accounts[i].kind == "codex" && !p.limits_id.is_empty() && p.limits_account == p.selected { return app_error("Зачекайте, поки Codex оновить ліміти.") }
+    if !p.discover_id.is_empty() { return app_error("Оновлення списку вже триває.") }
+    let ticket = app_nonce(16)
+    if ticket.is_empty() || !app_worker("--discover", ticket) { return app_error("Не вдалося почати пошук моделей.") }
+    p.discover_id = ticket
+    p.discover_account = p.selected.clone()
+    p.discover_since = now
+    p.accounts[i].discovery_note = "Запитуємо список у сервісу…"
+    p.accounts[i].discovery_ok = false
+    app_ok("Оновлюємо список моделей…")
+}
+
+priv fn app_store_models(mut p: Profile, ticket: str, account: Identity, models: Vec<str>, error: str) -> bool {
+    if ticket.is_empty() || p.discover_id != ticket || p.discover_account != account.id { return false }
+    p.discover_account = ""
+    p.discover_id = ""
+    let i = account_index(p, account.id)
+    if i == p.accounts.len() { return true }
+    p.accounts[i].discovery_ok = false
+    if p.accounts[i].revision != account.revision || !p.accounts[i].enabled {
+        p.accounts[i].discovery_note = "Акаунт змінився. Оновіть список ще раз."
+        return true
+    }
+    if !error.is_empty() {
+        p.accounts[i].discovery_note = error.clone()
+        return true
+    }
+    let clean = Vec.new<str>()
+    for model in models {
+        if app_model_valid(model) && !clean.contains(model) && model != account.token && model != p.key {
+            clean.push(model.clone())
+        }
+        if clean.len() == 512 { break }
+    }
+    let total = clean.len()
+    if total == 0 {
+        p.accounts[i].discovery_note = "Сервіс не повернув список. Введіть модель вручну."
+        return true
+    }
+    p.accounts[i].model_list = clean
+    p.accounts[i].discovery_note = "Список від сервісу оновлено. Доступно моделей — $total."
+    p.accounts[i].discovery_ok = true
+    true
+}
+
+priv fn app_discovery_worker(ticket: str) -> u8 needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let source = app_read_current()
+    if ticket.is_empty() || source.discover_id != ticket { return 1 }
+    let i = account_index(source, source.discover_account)
+    if i == source.accounts.len() || !source.accounts[i].enabled { return 1 }
+    if source.accounts[i].kind == "codex" { return codex_info_worker(ticket, false) }
+    let account = source.accounts[i].clone()
+    if account.expires != 0 && account.expires < app_now() + 90 && !account.oauth_refresh.is_empty() && source.active {
+        if app_refresh_once(account.id) { account = current_identity(account.id) }
+    }
+    if account.id.is_empty() || !account.enabled { return 1 }
+    let result = gateway_models(account)
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return 1 }
+    defer platform_unlock(lock)
+    let latest = read_profile(false)
+    if !latest.error.is_empty() { return 1 }
+    if !app_store_models(mut latest.config, ticket, account, result.models, result.error) { return 1 }
+    if !save_profile(latest.config) || !result.error.is_empty() { return 1 }
+    0
+}
+
+test "model discovery binds to the account version and keeps the last useful list on failure" {
+    let p = route_fixture("drain")
+    p.discover_id = "ticket"
+    p.discover_account = "a"
+    let original = p.accounts[0].clone()
+    let names = "alpha|beta|alpha|bad\nmodel|cartelink-main|fake".split("|")
+    assert !app_store_models(mut p, "old", original, names, "")
+    assert app_store_models(mut p, "ticket", original, names, "")
+    assert p.accounts[0].model_list.len() == 2 && p.accounts[0].discovery_ok
+    assert p.accounts[0].model == "same"
+    p.discover_id = "two"
+    p.discover_account = "a"
+    p.accounts[0].revision += 1
+    assert app_store_models(mut p, "two", original, "other".split("|"), "")
+    assert !p.accounts[0].discovery_ok && p.accounts[0].model_list.len() == 2
+}
+
+test "older profiles retain default values for additive settings" {
+    let v = std.json.decode<Profile>(r#"{"schema":1,"key":"sample","accounts":[{"id":"a","name":"First","kind":"api"}]}"#)?
+    assert v.port == 8317 && v.accounts[0].model_list.is_empty()
+    assert v.accounts[0].enabled && v.accounts[0].revision == 0
+    assert v.discover_id.is_empty()
+}

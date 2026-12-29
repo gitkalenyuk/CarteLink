@@ -1,0 +1,308 @@
+namespace cartelink
+
+test "OpenCode honors provider restrictions and keeps Undo attached to its original path" {
+    assert !client_opencode_conflict(r#"{"enabled_providers":["other"]}"#)?.is_empty()
+    assert !client_opencode_conflict(r#"{"disabled_providers":["cartelink"]}"#)?.is_empty()
+    assert client_opencode_conflict(r#"{"enabled_providers":["cartelink",]}"#)?.is_empty()
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(client_join(home, ".config"), "opencode")
+        let path = client_join(dir, "opencode.json")
+        let new_path = client_join(dir, "opencode.jsonc")
+        let base = "http://127.0.0.1:8317"
+        let one = client_action("preview", "opencode", home, base, "local", "")
+        let two = client_action("apply", "opencode", home, base, "local", one.revision)
+        assert client_action("commit", "opencode", home, base, "local", two.revision).ok
+        std.sys.Fs.write_atomic(new_path, "{}\n")?
+        let info = client_info("opencode", home, base, "local")
+        assert !info.connected
+        assert info.backup
+        assert info.path == path
+        assert !client_action("preview", "opencode", home, base, "local", "").ok
+        assert client_action("undo", "opencode", home, base, "local", "").ok
+        assert !std.sys.Fs.exists(path)?
+        assert std.sys.Fs.read_text(new_path)? == "{}\n"
+        assert client_path("opencode", home)? == new_path
+        std.sys.Env.Test.set("OPENCODE_CONFIG", client_join(home, "custom.json"))
+        assert client_path("opencode", home)? == client_join(home, "custom.json")
+    }
+}
+
+test "Gemini can undo an interrupted pair but leaves unrelated files intact" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, ".gemini")
+        let path = client_join(dir, ".env")
+        let settings = client_join(dir, "settings.json")
+        let base = "http://127.0.0.1:8317"
+        let preview = client_action("preview", "gemini", home, base, "local", "")
+        let applied = client_action("apply", "gemini", home, base, "local", preview.revision)
+        assert applied.ok
+        // Model a crash after the first rename. The second file is still
+        // in its original (absent) state.
+        std.sys.Fs.remove(settings)?
+        assert !client_action("commit", "gemini", home, base, "local", applied.revision).ok
+        assert client_action("undo", "gemini", home, base, "local", "").ok
+        assert !std.sys.Fs.exists(path)?
+        assert !std.sys.Fs.exists(settings)?
+        assert !std.sys.Fs.exists("$path.cartelink.v2.bak")?
+    }
+}
+
+test "Windows UTF-8 markers, JSON comments and empty arrays are handled safely" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(239u8)
+    bytes.push_byte(187u8)
+    bytes.push_byte(191u8)
+    bytes.push_str("model = \"other\"\r\n")
+    let source = bytes.to_str()?
+    let text = client_merge("codex", source, "http://127.0.0.1:8317", "local")
+    assert text.contains("cartelink-main")
+    let claude = client_claude(r#"{"env":{"ANTHROPIC_API_KEY":"old" /* note, text */, "KEEP":"ok"}}"#, "http://127.0.0.1:8317", "local")?
+    assert claude.contains("\"KEEP\":\"ok\"")
+    for s in ["{,}", "{\"x\":[,]}", "{\"x\":1,,}"] {
+        assert client_merge("opencode", s, "http://127.0.0.1:8317", "local").is_empty()
+    }
+}
+
+test "the manual catalog lists unique names and uses the selected local port" {
+    let ids = client_manual_ids()
+    assert ids.len() == 19
+    let seen = Map.new<str, bool>()
+    for id in ids {
+        assert !seen.contains(id)
+        seen.insert(id.clone(), true)
+        assert !client_manual_name(id).is_empty()
+        let help = client_manual(id, "http://127.0.0.1:38123")
+        assert help.contains("127.0.0.1:38123")
+        assert help.contains("cartelink-main")
+        assert !help.contains("8317")
+    }
+    assert !client_manual("curl", "https://example.test").contains("example.test")
+    assert client_manual("curl", "http://127.0.0.1:38123").contains("$$(Get-Clipboard)")
+}
+
+test "Codex rollback recovers previous route and Undo recovers original bytes" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, "custom")
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Env.Test.set("CODEX_HOME", dir)
+        let path = client_join(dir, "config.toml")
+        let before = "# Profile\r\nmodel='old'\r\n[profiles.side]\r\nmodel='side'\r\n"
+        std.sys.Fs.write_atomic(path, before)?
+        let base = "http://127.0.0.1:8317"
+        let one = client_action("preview", "codex", home, base, "key1", "")
+        assert one.ok
+        assert one.detail.contains(path)
+        let active = client_action("apply", "codex", home, base, "key1", one.revision)
+        assert active.ok
+        assert client_action("commit", "codex", home, base, "key1", active.revision).ok
+        let first = std.sys.Fs.read_text(path)?
+        let two = client_action("preview", "codex", home, base, "key2", "")
+        assert two.ok
+        let pending = client_action("apply", "codex", home, base, "key2", two.revision)
+        assert pending.ok
+        assert !client_action("rollback", "codex", home, base, "key2", active.revision).ok
+        assert client_action("rollback", "codex", home, base, "key2", pending.revision).ok
+        assert std.sys.Fs.read_text(path)? == first
+        assert client_info("codex", home, base, "key1").connected
+        let three = client_action("preview", "codex", home, base, "key3", "")
+        let third = client_action("apply", "codex", home, base, "key3", three.revision)
+        assert client_action("commit", "codex", home, base, "key3", third.revision).ok
+        assert client_action("undo", "codex", home, base, "key3", "").ok
+        assert std.sys.Fs.read_text(path)? == before
+    }
+}
+
+test "Gemini preconditions, rollback and undo include settings.json and .env" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, ".gemini")
+        let path = client_join(dir, ".env")
+        let settings = client_join(dir, "settings.json")
+        let before = "# Comment\r\nOTHER=\"##\"\r\nexport GEMINI_API_KEY = 'old#token' # local\r\n"
+        let config = r#"{"security":{"auth":{"selectedType":"oauth-personal"}},"ui":{"theme":"Dark"}}"#
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, before)?
+        std.sys.Fs.write_atomic(settings, config)?
+        let base = "http://127.0.0.1:8317"
+        let preview = client_action("preview", "gemini", home, base, "local", "")
+        assert preview.ok
+        assert preview.detail.contains(settings)
+        std.sys.Fs.write_atomic(settings, "{}")?
+        assert !client_action("apply", "gemini", home, base, "local", preview.revision).ok
+        assert std.sys.Fs.read_text(path)? == before
+        std.sys.Fs.write_atomic(settings, config)?
+        let applied = client_action("apply", "gemini", home, base, "local", preview.revision)
+        assert applied.ok
+        let txt = std.sys.Fs.read_text(path)?
+        assert txt.contains("OTHER=\"##\"\r\n")
+        assert txt.contains("# local\r\n")
+        assert !txt.contains("old#token")
+        assert txt.contains("GEMINI_API_KEY=local\r\n")
+        assert std.sys.Fs.read_text(settings)?.contains("\"theme\":\"Dark\"")
+        assert client_action("rollback", "gemini", home, base, "local", applied.revision).ok
+        assert std.sys.Fs.read_text(settings)? == config
+        assert std.sys.Fs.read_text(path)? == before
+        let again = client_action("apply", "gemini", home, base, "local", preview.revision)
+        assert client_action("commit", "gemini", home, base, "local", again.revision).ok
+        let linked = std.sys.Fs.read_text(settings)?
+        std.sys.Fs.write_atomic(settings, "{\"changed\":true}")?
+        assert !client_action("undo", "gemini", home, base, "local", "").ok
+        assert std.sys.Fs.read_text(path)? == txt
+        std.sys.Fs.write_atomic(settings, linked)?
+        assert client_action("undo", "gemini", home, base, "local", "").ok
+        assert std.sys.Fs.read_text(settings)? == config
+        assert std.sys.Fs.read_text(path)? == before
+    }
+}
+
+test "Claude preserves unrelated environment and Qwen preserves other models" {
+    let base = "http://127.0.0.1:8317"
+    let claude = client_claude(r#"{"env":{"ANTHROPIC_API_KEY":"old","KEEP":"yes"},"theme":"dark"}"#, base, "local")?
+    assert !claude.contains("ANTHROPIC_API_KEY")
+    assert claude.contains("\"KEEP\":\"yes\"")
+    assert claude.contains("\"theme\":\"dark\"")
+    assert claude.contains("\"ANTHROPIC_AUTH_TOKEN\": \"local\"")
+    let qwen = client_qwen(r#"{"modelProviders":{"openai":[{"id":"other","name":"Other"},{"id":"cartelink-main","envKey":"old"}]}}"#, base, "local")?
+    assert !qwen.contains("\"old\"")
+    assert qwen.contains("\"name\":\"Other\"")
+    assert qwen.contains("\"wireApi\": \"responses\"")
+    assert client_qwen(qwen, base, "local")? == qwen
+}
+
+test "unknown clients, public endpoints and malformed documents are rejected" {
+    let base = "http://127.0.0.1:8317"
+    assert client_local(base, "private-key")
+    for host in ["http://localhost:8317", "http://127.0.0.1:8317/", "http://127.0.0.1:65536", "https://example.test", "http://127.0.0.1:0"] {
+        assert !client_local(host, "key")
+    }
+    for key in ["", "abc\nother=secret", "a#b", "foo bar"] { assert !client_local(base, key) }
+    assert client_merge("unknown", "", base, "local").is_empty()
+    assert client_merge("claude", "{\"env\":false}", base, "local").is_empty()
+    assert client_merge("gemini", "OTHER=\"line1\nline2\"", base, "local").is_empty()
+    assert client_merge("qwen", "{\"modelProviders\":{\"openai\":42}}", base, "local").is_empty()
+}
+
+test "corrupt backup never permits an overwrite" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, ".codex")
+        let path = client_join(dir, "config.toml")
+        let base = "http://127.0.0.1:8317"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, "model='existing'\n")?
+        std.sys.Fs.write_atomic("$path.cartelink.v2.bak", "{\"unexpected\":true}")?
+        assert !client_action("preview", "codex", home, base, "key", "").ok
+        assert !client_action("undo", "codex", home, base, "key", "").ok
+        assert std.sys.Fs.read_text(path)? == "model='existing'\n"
+        assert std.sys.Fs.read_text("$path.cartelink.v2.bak")? == "{\"unexpected\":true}"
+    }
+}
+
+priv fn client_test_home() -> str {
+    if std.path.host_flavor() is .Windows { "C:\\sandbox\\Клієнт 1" } else { "/sandbox/Клієнт 1" }
+}
+
+test "all clients preview without writing, commit and undo on a new profile" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        std.sys.Env.Test.set("CARTELINK_CLIENT_HOME", home)
+        let base = "http://127.0.0.1:8317"
+        let key = "temporary-local-secret"
+        for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+            let path = client_path(id, home)?
+            let backup = "$path.cartelink.v2.bak"
+            let preview = client_action("preview", id, home, base, key, "")
+            assert preview.ok
+            assert preview.revision.len() == 64
+            assert !preview.detail.contains(key)
+            assert preview.detail.contains(path)
+            assert !std.sys.Fs.exists(path)?
+            assert !std.sys.Fs.exists(backup)?
+            assert !client_action("apply", id, home, base, key, "").ok
+            assert !client_action("apply", id, home, base, "different-key", preview.revision).ok
+            let applied = client_action("apply", id, home, base, key, preview.revision)
+            assert applied.ok
+            assert std.sys.Fs.exists(path)?
+            assert std.sys.Fs.exists(backup)?
+            assert !client_action("commit", id, home, base, key, "wrong-receipt").ok
+            assert client_action("commit", id, home, base, key, applied.revision).ok
+            let info = client_info(id, home, base, key)
+            assert info.connected
+            assert info.backup
+            assert !std.sys.Fs.read_text(backup)?.contains(key)
+            assert !client_action("rollback", id, home, base, key, applied.revision).ok
+            assert client_action("undo", id, home, base, key, "").ok
+            assert !std.sys.Fs.exists(path)?
+            assert !std.sys.Fs.exists(backup)?
+        }
+    }
+}
+
+test "OpenCode uses JSONC and rejects out of date previews and undo after external edits" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(client_join(home, ".config"), "opencode")
+        std.sys.Fs.make_dir_all(dir)?
+        let path = client_join(dir, "opencode.jsonc")
+        let before = "// Привіт\n{\"model\":\"old-provider/old\", \"other\":\"secret-value\"}\n"
+        std.sys.Fs.write_atomic(path, before)?
+        std.sys.Env.Test.set("CARTELINK_CLIENT_HOME", home)
+        std.sys.Env.Test.set("OPENCODE_CONFIG", client_join(home, "ignored.json"))
+        let base = "http://127.0.0.1:8317"
+        let key = "private-key"
+        let preview = client_action("preview", "opencode", home, base, key, "")
+        assert preview.ok
+        assert preview.detail.contains(path)
+        assert !preview.detail.contains("secret-value")
+        std.sys.Fs.write_atomic(path, "{}\n")?
+        assert !client_action("apply", "opencode", home, base, key, preview.revision).ok
+        assert std.sys.Fs.read_text(path)? == "{}\n"
+        assert !std.sys.Fs.exists("$path.cartelink.v2.bak")?
+        std.sys.Fs.write_atomic(path, before)?
+        let applied = client_action("apply", "opencode", home, base, key, preview.revision)
+        assert applied.ok
+        assert client_action("commit", "opencode", home, base, key, applied.revision).ok
+        let connected = std.sys.Fs.read_text(path)?
+        let manual = "$connected\n// Other edit\n"
+        std.sys.Fs.write_atomic(path, manual)?
+        assert !client_action("undo", "opencode", home, base, key, "").ok
+        assert std.sys.Fs.read_text(path)? == manual
+        std.sys.Fs.write_atomic(path, connected)?
+        assert client_action("undo", "opencode", home, base, key, "").ok
+        assert std.sys.Fs.read_text(path)? == before
+    }
+}
+
+test "Codex preserves third party TOML and replaces stale auth" {
+    let before = "# test\nmodel = \"other\" # існує\n\n[model_providers.third]\nname=\"third\"\n\n[model_providers.cartelink]\nenv_key=\"SHARED\"\n"
+    let text = client_codex(before, "http://127.0.0.1:8317", "demo-token")?
+    assert text.contains("model = \"cartelink-main\" # існує")
+    assert text.contains("[model_providers.third]\nname=\"third\"")
+    assert !text.contains("SHARED")
+    assert text.contains("http://127.0.0.1:8317/v1")
+    assert text.contains("experimental_bearer_token = \"demo-token\"")
+    assert text.contains("request_max_retries = 0")
+    assert text.contains("stream_max_retries = 0")
+    assert client_merge("codex", "bad TOML", "http://127.0.0.1:8317", "local").is_empty()
+}
+
+test "OpenCode changes only its own provider and model in JSONC" {
+    let before = "// Живий приклад\r\n{\r\n  \"other\": [\"//not a comment\", \"\\\\\\\"/*\",],\r\n  /* 🚀 */ \"provider\": { \"other\": {\"name\":\"Мій\"}, },\r\n  \"model\" : \"third\", // Нотатка\r\n}\r\n"
+    let text = client_opencode(before, "http://127.0.0.1:8317", "demo-token")?
+    assert text.contains("\"other\": [\"//not a comment\", \"\\\\\\\"/*\",],")
+    assert text.contains("/* 🚀 */")
+    assert text.contains("\"other\": {\"name\":\"Мій\"}")
+    assert text.contains("\"model\" : \"cartelink/cartelink-main\", // Нотатка")
+    assert text.contains("\"npm\": \"@ai-sdk/openai\"")
+    assert text.contains("\"apiKey\": \"demo-token\"")
+    assert client_opencode(text, "http://127.0.0.1:8317", "demo-token")? == text
+}
+
+test "OpenCode rejects malformed or ambiguous configuration" {
+    for s in ["{", "[1]", "{\"model\":1, \"model\":2}", "{\"provider\":[]}", "{/* broken", "{}{}"] {
+        assert client_merge("opencode", s, "http://127.0.0.1:8317", "local").is_empty()
+    }
+}

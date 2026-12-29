@@ -1,0 +1,68 @@
+namespace cartelink
+
+// Gemini may return an opaque signature alongside a function call. Other
+// protocols cannot transport it. Retain a small, short-lived, process-local
+// copy for the matching follow-up only, scoped to the same account and model.
+struct GateSignature {
+    account: str = ""
+    revision: u64 = 0
+    model: str = ""
+    call: str = ""
+    tool: str = ""
+    value: str = ""
+    expires: u64 = 0
+}
+
+struct GateSignatures {
+    items: Vec<GateSignature> = Vec.new<GateSignature>()
+    next: u64 = 0
+}
+
+priv fn gate_clear_signatures(move memo: std.sync.Mutex<GateSignatures>) {
+    let _entries = std.sync.Mutex.into_inner(move memo)
+}
+
+priv fn gate_cache_signatures(memo: std.sync.Mutex<GateSignatures>, route: EngineRoute, relay: GateRelay) {
+    if relay.wire != "gemini" || relay.want == "gemini" || !relay.completed || relay.bridge.calls.len() == 0 { return }
+    let expires = std.perf.now_ns() + 1_200_000_000_000
+    memo.with { mut cache =>
+        for call in relay.bridge.calls {
+            if call.id.is_empty() || call.signature.is_empty() || call.signature.len() > 131_072 { continue }
+            let entry = GateSignature {
+                account: route.id.clone(), revision: route.revision, model: route.model.clone(), call: call.id.clone(),
+                tool: call.name.clone(), value: call.signature.clone(), expires
+            }
+            if cache.items.len() < 64 { cache.items.push(move entry) }
+            else { cache.items[cache.next] = move entry }
+            cache.next = (cache.next + 1) % 64
+        }
+    }
+}
+
+priv fn gate_apply_signatures(memo: std.sync.Mutex<GateSignatures>, route: EngineRoute, mut prompt: GatePrompt) {
+    if route.kind != "gemini" || prompt.calls == 0 { return }
+    let now = std.perf.now_ns()
+    memo.with { mut cache =>
+        for saved in mut cache.items {
+            if saved.expires <= now { saved.value = "" }
+        }
+        let remaining = 4_194_304u64
+        for turn in mut prompt.turns {
+            for part in mut turn.parts {
+                if part.kind != "call" { continue }
+                // Visit the ring newest first, including across wraparound.
+                for offset in 0..cache.items.len() {
+                    let i = (cache.next + 63 - offset) % 64
+                    let entry = cache.items[i]
+                    if !entry.value.is_empty() && entry.call == part.id && entry.tool == part.name &&
+                       entry.account == route.id && entry.revision == route.revision && entry.model == route.model &&
+                       entry.value.len() <= remaining {
+                        part.signature = entry.value.clone()
+                        remaining -= entry.value.len()
+                        break
+                    }
+                }
+            }
+        }
+    }
+}

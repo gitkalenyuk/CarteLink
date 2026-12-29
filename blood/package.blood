@@ -1,0 +1,15 @@
+Package {
+    name: "cartelink"
+    version: "4.0.0-alpha.1"
+    entry: "cartelink.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "image", source: .Blood },
+        Dep { name: "toml", source: .Blood },
+        Dep { name: "yaml", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["GetLastError", "GetEnvironmentVariableW", "CreateMutexW", "OpenMutexW", "WaitForSingleObject", "ReleaseMutex", "CloseHandle", "LocalAlloc", "LocalFree", "RtlMoveMemory", "RtlFillMemory", "CryptProtectData", "CryptUnprotectData", "RegGetValueW", "SystemParametersInfoW", "OpenClipboard", "EmptyClipboard", "CloseClipboard", "SetClipboardData", "GetActiveWindow", "GlobalAlloc", "GlobalFree", "GlobalLock", "GlobalUnlock", "CreateProcessW", "GetExitCodeProcess", "OpenProcess", "GetProcessTimes", "GetTickCount64", "FindExecutableW", "SearchPathW", "TerminateProcess", "GetModuleFileNameW", "GetFileAttributesW", "GetCurrentProcessId", "ShellExecuteW", "SetEnvironmentVariableW", "WinHttp*", "setsockopt", "RemoveDirectoryW", "CreatePipe", "SetHandleInformation", "PeekNamedPipe", "ReadFile", "WriteFile", "cartelink_winhttp_callback", "CreateIoCompletionPort", "PostQueuedCompletionStatus", "GetQueuedCompletionStatus", "WSAStartup", "WSACleanup", "WSAPoll", "socket", "ioctlsocket", "bind", "listen", "accept", "recv", "send", "shutdown", "closesocket", "WSAGetLastError", "getsockname", "FindResourceW", "LoadResource", "LockResource", "SizeofResource", "GetOpenFileNameW", "CommDlgExtendedError", "cartelink_tray_window", "GetModuleHandleW", "RegisterClassW", "UnregisterClassW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "RegisterWindowMessageW", "PostMessageW", "PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjectsEx", "Shell_NotifyIconW", "LoadImageW", "LoadIconW", "DestroyIcon", "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "SetForegroundWindow", "GetCursorPos", "SetMenuDefaultItem", "GetConsoleWindow", "RegisterClipboardFormatW"]
+        windows: Link { libs: ["kernel32", "advapi32", "user32", "crypt32", "shell32", "comdlg32", "winhttp", "ws2_32"] }
+    }
+}

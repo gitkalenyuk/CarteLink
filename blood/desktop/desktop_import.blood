@@ -1,0 +1,111 @@
+namespace cartelink
+
+// Only absolute paths on a Windows drive. Reject UNC, device paths, alternate
+// data streams, traversal, globs and non-configuration files before dispatch.
+priv fn desk_import_path(value: str) -> str {
+    let path = value.trim()
+    if path.len() > 1 && path.starts_with("\"") && path.ends_with("\"") {
+        path = path[1..path.len() - 1].clone()
+    }
+    if path.len() < 8 || path.len() > 4096 { return "" }
+    let letter = path.byte(0)
+    if (letter < 65 || letter > 90) && (letter < 97 || letter > 122) { return "" }
+    if path.byte(1) != 58 || (path.byte(2) != 92 && path.byte(2) != 47) { return "" }
+    if !migration_path_ok(path) { return "" }
+    let start = 3u64
+    for i in 3..path.len() {
+        let c = path.byte(i)
+        if c < 32 || c == 58 || c == 42 || c == 63 || c == 34 || c == 60 || c == 62 || c == 124 { return "" }
+        if c == 92 || c == 47 {
+            if i == start || path.byte(i - 1) == 46 || path.byte(i - 1) == 32 { return "" }
+            start = i + 1
+        }
+    }
+    if path.byte(start) == 46 { return "" }
+    move path
+}
+
+priv fn desk_clear_import(mut s: Desk) {
+    s.import_path = ""
+    s.import_revision = ""
+    s.import_detail = ""
+}
+
+priv fn desk_select_import(mut s: Desk, value: str) {
+    if s.page != .Import { return }
+    let path = desk_import_path(value)
+    desk_clear_import(mut s)
+    if path.is_empty() {
+        desk_alert(mut s, "Виберіть локальний файл JSON або YAML. Потрібен повний шлях із літерою диска.", true)
+        return
+    }
+    s.import_path = move path
+    s.notice = ""
+    s.problem = false
+}
+
+priv fn desk_import_cmd(mut s: Desk, cmd: str) {
+    if cmd == "pick-config" {
+        if s.page == .Import { desk_queue(mut s, cmd) }
+        return
+    }
+    if cmd == "import-preview" {
+        if s.page != .Import { return }
+        let path = s.import_path.clone()
+        desk_select_import(mut s, path)
+        if s.import_path.is_empty() { return }
+        desk_queue(mut s, cmd)
+        s.job.args.push(s.import_path.clone())
+        return
+    }
+    if cmd != "import" || s.page != .ImportReview || s.import_revision.is_empty() ||
+       desk_import_path(s.import_path).is_empty() { return }
+    desk_queue(mut s, cmd)
+    s.job.args.push(s.import_path.clone())
+    s.job.args.push(s.import_revision.clone())
+}
+
+fn desk_import_form(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let width = m.column - 16.0
+    desk_title(mut v, p, "Імпорт із CarteLink 3", if m.compact { 27.0 } else { 31.0 })
+    desk_paragraph(mut v, "intro",
+        "Виберіть попередній файл config.json або config.yaml. Спочатку ви побачите, скільки ключів API можна перенести.",
+        p.muted, 15.0, width)
+    let field = desk_field_style(mut v, p)
+    v.col("source", ui.Box { gap: 7.0 }) { mut v =>
+        desk_field_title(mut v, p, "label", "Файл налаштувань на цьому комп’ютері")
+        v.field("path", "Повний шлях до файлу", s.import_path, field) { move value => .ImportPath(move value) }
+    }
+    desk_paragraph(mut v, "privacy",
+        "CarteLink не змінить старий файл. Вхід через браузер потрібно буде повторити окремо.",
+        p.muted, 14.0, width)
+    v.row("actions", ui.Box.row(10.0)) { mut v =>
+        if s.import_path.trim().is_empty() {
+            desk_button(mut v, p, "choose", "Вибрати файл…", .Primary, .Run("pick-config"))
+        } else {
+            desk_button(mut v, p, "preview", "Переглянути  →", .Primary, .Run("import-preview"))
+            desk_button(mut v, p, "choose", "Інший файл…", .Normal, .Run("pick-config"))
+        }
+        desk_back_button(mut v, p)
+    }
+}
+
+fn desk_import_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let available = !s.import_revision.is_empty()
+    desk_title(mut v, p, if available { "Перенести ключі API?" } else { "Результат перевірки" },
+        if m.compact { 26.0 } else { 29.0 })
+    let card = desk_card(mut v, p, false, false)
+    v.col("plan", ui.Box { style: card, pad: ui.Insets.all(15.0) }) { mut v =>
+        // Backend returns aggregate counts, never aliases, paths or key material.
+        desk_paragraph(mut v, "summary", s.import_detail, p.ink, 14.5, m.column - 48.0)
+    }
+    if available {
+        desk_paragraph(mut v, "disabled",
+            "Після перенесення відкрийте кожен акаунт, перевірте адресу й модель. Увімкніть лише потрібні.",
+            p.muted, 15.0, m.column - 16.0)
+    }
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        if available { desk_button(mut v, p, "apply", "Перенести", .Primary, .Run("import")) }
+        desk_back_button(mut v, p)
+    }
+}

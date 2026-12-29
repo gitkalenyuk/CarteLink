@@ -1,0 +1,102 @@
+namespace cartelink
+
+// Windows x64 only. Handles are pointer-width integers.
+@repr(C)
+@derive(Copy)
+struct GateSockAddr {
+    family: u16
+    port: u16
+    ip: u32
+    padding: u64
+}
+
+@repr(C)
+@derive(Copy)
+struct GatePoll {
+    fd: u64
+    events: i16
+    revents: i16
+}
+
+pub shareable extern service GatewayWin {
+    fn startup(version: u16, @ptr mut data: [u64]) -> i32 = "WSAStartup"
+    fn cleanup() -> i32 = "WSACleanup"
+    fn socket(family: i32, kind: i32, protocol: i32) -> u64 = "socket"
+    fn option(fd: u64, level: i32, name: i32, mut value: i32, size: i32) -> i32 = "setsockopt"
+    fn ioctl(fd: u64, ctrl: i32, mut arg: u32) -> i32 = "ioctlsocket"
+    fn bind(fd: u64, addr: GateSockAddr, len: i32) -> i32 = "bind"
+    fn local_address(fd: u64, mut addr: GateSockAddr, mut len: i32) -> i32 = "getsockname"
+    fn listen(fd: u64, backlog: i32) -> i32 = "listen"
+    fn accept(fd: u64, addr: u64, len: u64) -> u64 = "accept"
+    fn recv(fd: u64, @ptr mut buf: [u8], size: i32, flags: i32) -> i32 = "recv"
+    fn send(fd: u64, @ptr buf: [u8], size: i32, flags: i32) -> i32 = "send"
+    fn poll(mut fd: GatePoll, count: u32, timeout: i32) -> i32 = "WSAPoll"
+    fn sock_error() -> i32 = "WSAGetLastError"
+    fn shutdown(fd: u64, how: i32) -> i32 = "shutdown"
+    fn close_socket(fd: u64) -> i32 = "closesocket"
+
+    fn session(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
+    fn timeouts(session: u64, resolve: i32, connect: i32, send: i32, read: i32) -> i32 = "WinHttpSetTimeouts"
+    fn connect(session: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect"
+    fn request(connection: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referer: u64, types: u64, flags: u32) -> u64 = "WinHttpOpenRequest"
+    fn set_option(handle: u64, name: u32, @ptr value: [u8], size: u32) -> i32 = "WinHttpSetOption"
+    fn set_callback(handle: u64, callback: u64, flags: u32, reserved: u64) -> u64 = "WinHttpSetStatusCallback"
+    fn transmit(handle: u64, @ptr headers: [u16], length: u32, @ptr data: [u8], bytes: u32, total: u32, context: u64) -> i32 = "WinHttpSendRequest"
+    fn receive(handle: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse"
+    fn header(handle: u64, what: u32, name: u64, @ptr mut buf: [u16], mut size: u32, index: u64) -> i32 = "WinHttpQueryHeaders"
+    fn header_named(handle: u64, what: u32, @ptr name: [u16], @ptr mut buf: [u16], mut size: u32, index: u64) -> i32 = "WinHttpQueryHeaders"
+    fn available(handle: u64, count: u64) -> i32 = "WinHttpQueryDataAvailable"
+    fn read(handle: u64, @ptr mut buf: [u8], size: u32, read: u64) -> i32 = "WinHttpReadData"
+    fn close(handle: u64) -> i32 = "WinHttpCloseHandle"
+
+    @c_symbol("cartelink_winhttp_callback")
+    fn callback() -> std.ffi.CFn<fn(u64, u64, u32, u64, u32) -> ()>
+    fn new_queue(file: u64, port: u64, key: u64, threads: u32) -> u64 = "CreateIoCompletionPort"
+    fn post(queue: u64, count: u32, key: u64, overlapped: u64) -> i32 = "PostQueuedCompletionStatus"
+    fn take(queue: u64, mut count: u32, mut key: u64, mut overlapped: u64, millis: u32) -> i32 = "GetQueuedCompletionStatus"
+    fn close_queue(queue: u64) -> i32 = "CloseHandle"
+    fn last_error() -> u32 = "GetLastError"
+}
+
+// WinHTTP callbacks run on Windows-managed threads. A dedicated completion
+// port per request lets a worker keep ownership of all Blood values.
+@c_fn("cartelink_winhttp_callback")
+pub fn gate_notify(_handle: u64, queue: u64, status: u32, data: u64, size: u32) {
+    if queue == 0 { return }
+    let count = size
+    // DATA_AVAILABLE points to a DWORD valid only during this callback.
+    // READ_COMPLETE instead gives the exact byte count in size.
+    if status == 0x0004_0000 && data != 0 && size == 4 {
+        provide { std.Unsafe } {
+            count = std.ffi.Ptr.from_raw<u32>(data).read()
+        }
+    }
+    provide { GatewayWin } {
+        let _posted = GatewayWin.post(queue, count, status.to_u64(), 0)
+    }
+}
+
+priv fn gate_keep<T>(_value: T) {}
+
+priv fn gate_socket_ready(fd: u64, requested: i16, millis: i32) -> i32 needs { GatewayWin } {
+    let events = GatePoll { fd, events: requested, revents: 0 }
+    let count = GatewayWin.poll(mut events, 1, millis)
+    if count <= 0 { return count }
+    if (events.revents & 7) != 0 { return -1 }
+    if (events.revents & requested) != 0 { return 1 }
+    0
+}
+
+priv fn gate_cancelled(fd: u64, halt: std.sync.Atomic<bool>) -> bool needs { GatewayWin } {
+    if halt.load(.Acquire) { return true }
+    if fd == 0 { return false }
+    // This gateway serves one request per TCP connection. No more request
+    // bytes are expected, but a peer can cancel while an upstream is idle.
+    let ready = gate_socket_ready(fd, 0x0100, 0)
+    if ready < 0 { return true }
+    if ready > 0 {
+        let one = [0u8; 1]
+        return GatewayWin.recv(fd, mut one, 1, 2) <= 0
+    }
+    false
+}

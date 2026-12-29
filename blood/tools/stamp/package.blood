@@ -1,0 +1,9 @@
+Package {
+    name: "stamp"
+    version: "1.0.0"
+    entry: "stamp.main"
+    ffi: Ffi {
+        symbols: ["BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW"]
+        windows: Link { libs: ["kernel32"] }
+    }
+}

@@ -1,0 +1,215 @@
+namespace cartelink
+
+test "migration never copies existing or other source keys into account metadata" {
+    let src = MigrationSource {}
+    let keys = Vec.new<str>()
+    keys.push("synthetic-key")
+    let models = Vec.new<str>()
+    models.push("private-value")
+    models.push("vendor/other-key")
+    models.push("allowed")
+    src.entries.push(MigrationProvider { wire: "compat", base: "https://service.test/v1",
+        keys: keys.clone(), models: models.clone() })
+    let second = Vec.new<str>()
+    second.push("other-key")
+    src.entries.push(MigrationProvider { wire: "compat", base: "https://domain.test/synthetic-key",
+        keys: move second, models: move models })
+    let profile = Profile { key: "private-value" }
+    let plan = migration_build(profile, move src)
+    assert plan.rows.len() == 1
+    assert plan.rows[0].model == "allowed"
+}
+
+priv fn migration_test_json() -> str {
+    r#"{"schema":3,"apiKey":"cl-fake-local","cliproxy":{"port":38170,"apiKeys":["forbidden-engine-key"],"managementSecret":"forbidden-admin-key"},"scopedKeys":[{"key":"forbidden-client-key"}],"modelBlacklist":["hidden-model"],"providers":[{"id":"openai","label":"DO-NOT-DISPLAY","baseUrl":"https://api.openai.com/v1/","keys":["fake-one","fake-two","fake-one"],"models":["gpt-fixture","hidden-model","gpt-backup"],"format":"openai","enabled":true,"extraHeaders":{}},{"id":"emb","baseUrl":"embedded://cliproxy","keys":["private-oauth-test"],"models":["other"]},{"baseUrl":"https://api.anthropic.com","keys":["claude-test"],"models":["claude-fixture"],"format":"anthropic"},{"baseUrl":"https://generativelanguage.googleapis.com","keys":["gemini-test"],"models":["gemini-fixture"],"format":"gemini"},{"baseUrl":"https://example.test/v1","keys":["chat-test"],"models":["chat-fixture"],"format":"openai"},{"baseUrl":"https://third.example/v1","keys":["cl-fake-local","forbidden-admin-key","forbidden-engine-key","forbidden-client-key","local-application-key","fake-one","***"],"models":["other"]},{"baseUrl":"http://127.0.0.1:38170/v1","keys":["loopback-key"],"models":["bad"]},{"baseUrl":"https://api.example/v1","keys":["no-headers"],"models":["bad"],"extraHeaders":{"X-Secret":"masked"}}]}"#
+}
+
+test "migration JSON previews, confirms and imports disabled compatible identities once" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let home = client_test_home()
+        std.sys.Fs.make_dir_all(home)?
+        let path = client_join(home, "config.json")
+        let fixture = migration_test_json()
+        std.sys.Fs.write_atomic(path, fixture)?
+        let profile = Profile { key: "local-application-key", policy: "manual", selected: "existing", cursor: "existing" }
+        profile.accounts.push(Identity { id: "existing", name: "Original", token: "original-token", kind: "api", model: "original", base: "https://example.test/v1" })
+        let before = std.json.encode(profile)
+        let preview = migration_preview(profile, path)
+        assert preview.ok
+        assert preview.revision.len() == 64
+        assert std.json.encode(profile) == before
+        for secret in ["fake-one", "fake-two", "DO-NOT-DISPLAY", "claude-test", "chat-test", "gemini-test", "example.test", "forbidden"] {
+            assert !std.json.encode(preview).contains(secret)
+        }
+        assert !migration_apply(mut profile, path, "").ok
+        assert !migration_apply(mut profile, path, "wrong-revision").ok
+        std.sys.Fs.write_atomic(path, "$fixture\n")?
+        assert !migration_apply(mut profile, path, preview.revision).ok
+        assert std.json.encode(profile) == before
+        std.sys.Fs.write_atomic(path, fixture)?
+        profile.port = 39009
+        assert !migration_apply(mut profile, path, preview.revision).ok
+        profile.port = 8317
+        let result = migration_apply(mut profile, path, preview.revision)
+        assert result.ok
+        assert profile.accounts.len() == 8
+        assert profile.selected == "existing"
+        assert profile.policy == "manual"
+        assert profile.cursor == "existing"
+        assert profile.accounts[0].token == "original-token"
+        assert profile.accounts[0].enabled
+        assert profile.accounts[1].preset == "openai"
+        assert profile.accounts[1].base == "https://api.openai.com/v1"
+        assert profile.accounts[2].model == "gpt-backup"
+        assert profile.accounts[3].token == "fake-two"
+        assert profile.accounts[5].kind == "anthropic"
+        assert profile.accounts[6].kind == "gemini"
+        assert profile.accounts[7].kind == "compat"
+        let unique = Map.new<str, bool>()
+        for i in 1..profile.accounts.len() {
+            let item = profile.accounts[i]
+            assert !item.enabled
+            assert !item.id.is_empty()
+            assert !unique.contains(item.id)
+            assert item.oauth_kind.is_empty()
+            assert item.managed_auth.is_empty()
+            unique.insert(item.id.clone(), true)
+        }
+        assert !migration_preview(profile, path).ok
+        assert !migration_apply(mut profile, path, preview.revision).ok
+        assert profile.accounts.len() == 8
+        assert std.sys.Fs.read_text(path)? == fixture
+    }
+}
+
+test "migration rejects non-CarteLink input and paths outside explicit config files" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let home = client_test_home()
+        std.sys.Fs.make_dir_all(home)?
+        let profile = Profile {}
+        let path = client_join(home, "config.json")
+        let fixtures = ["{}", "{\"schema\":3,\"providers\":[]}", "{\"schema\":2,\"apiKey\":\"cl-fake\",\"providers\":[]}",
+            "{\"schema\":3,\"apiKey\":\"cl-fake\",\"schema\":3,\"providers\":[]}", "{\"schema\":3,\"apiKey\":\"cl-fake\",\"providers\":[{\"enabled\":true,\"keys\":[\"test\"],\"models\":[\"gpt-fixture\"],\"baseUrl\":\"http://example.test/v1\"}]}"]
+        for fixture in fixtures {
+            std.sys.Fs.write_atomic(path, fixture)?
+            assert !migration_preview(profile, path).ok
+            assert std.sys.Fs.read_text(path)? == fixture
+        }
+        assert !migration_path_ok("config.json")
+        assert !migration_path_ok(client_join(home, "auth.json"))
+        assert !migration_path_ok(client_join(home, "config.toml"))
+        assert !migration_path_ok(client_join(client_join(home, "auths"), "secret.json"))
+        assert !migration_path_ok("\\\\server\\share\\config.json")
+        assert !migration_path_ok(client_join(home, "other:config.json"))
+    }
+}
+
+priv fn migration_test_yaml() -> str {
+    r#"# Managed by CarteLink 3 — synthetic fixture
+host: 127.0.0.1
+port: 38170
+auth-dir: 'C:\fixture\data\cliproxy\auths'
+api-keys:
+- cl-internal-fake
+- extra-local
+remote-management:
+  secret-key: fake-management
+openai-compatibility:
+- name: never-show-user-label
+  base-url: https://compatible.example/v1/
+  api-key-entries:
+  - api-key: fake-api-one
+  - api-key: fake-api-two
+  - api-key: fake-api-two
+  - api-key: extra-local
+  - api-key: fake-management
+  - api-key: blocked-by-proxy
+    proxy-url: http://proxy.example
+  models:
+  - name: actual-model
+    alias: local-alias
+  - name: second-model
+- name: omit
+  base-url: https://other.example/v1
+  headers: { custom: blocked }
+  api-key-entries:
+  - api-key: skip-headers
+  models:
+  - name: ignored
+claude-api-key:
+- api-key: claude-fake
+  models:
+  - name: anthropic-model
+gemini-api-key:
+- api-key: gemini-fake
+xai-api-key:
+- api-key: xai-fake
+  models:
+  - name: xai-model
+codex-api-key:
+- api-key: no-default-chatgpt
+- api-key: explicit-openai
+  base-url: https://api.openai.com/v1
+  models:
+  - name: openai-model
+meta-api-key:
+- api-key: fake-meta
+  models:
+  - name: meta-model
+oauth-tokens:
+- api-key: ignore-this-field
+"#
+}
+
+test "migration accepts only recognized CarteLink 3 YAML static key slots" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let home = client_test_home()
+        std.sys.Fs.make_dir_all(home)?
+        let path = client_join(home, "config.yaml")
+        let fixture = migration_test_yaml()
+        std.sys.Fs.write_atomic(path, fixture)?
+        let profile = Profile {}
+        let preview = migration_preview(profile, path)
+        assert preview.ok
+        for secret in ["fake-api", "extra-local", "fake-management", "compatible.example", "never-show", "ignore-this-field"] {
+            assert !std.json.encode(preview).contains(secret)
+        }
+        let reply = migration_apply(mut profile, path, preview.revision)
+        assert reply.ok
+        assert profile.accounts.len() == 9
+        assert profile.selected.is_empty()
+        assert profile.accounts[0].model == "actual-model"
+        assert profile.accounts[1].model == "second-model"
+        assert profile.accounts[2].token == "fake-api-two"
+        assert profile.accounts[3].kind == "compat"
+        assert profile.accounts[4].base == "https://api.anthropic.com/v1"
+        assert profile.accounts[5].base == "https://generativelanguage.googleapis.com/v1beta"
+        assert !profile.accounts[5].model.is_empty()
+        assert profile.accounts[6].kind == "api"
+        assert profile.accounts[7].token == "explicit-openai"
+        assert profile.accounts[8].base == "https://api.meta.ai/v1"
+        for item in profile.accounts {
+            assert !item.enabled
+            assert item.oauth_kind.is_empty()
+        }
+        assert !migration_preview(profile, path).ok
+        assert std.sys.Fs.read_text(path)? == fixture
+    }
+}
+
+test "migration refuses unrelated engine YAML, tags, anchors, duplicates and multi-document input" {
+    provide { std.sys.MemFs } {
+        let home = client_test_home()
+        std.sys.Fs.make_dir_all(home)?
+        let path = client_join(home, "config.yml")
+        let valid = migration_test_yaml()
+        let foreign = std.text.replace(valid, "cl-internal-fake", "foreign-local")
+        let cases = [foreign.clone(), "$valid\n---\nother: true\n", "$valid\nbogus: !include other.yaml\n",
+            "$valid\nport: 2001\n", "$valid\ncopied: &shared fake\nref: *shared\n", "$valid\nproxy-url: http://proxy.example\n"]
+        for fixture in cases {
+            std.sys.Fs.write_atomic(path, fixture)?
+            assert !migration_preview(Profile {}, path).ok
+            assert std.sys.Fs.read_text(path)? == fixture
+        }
+    }
+}

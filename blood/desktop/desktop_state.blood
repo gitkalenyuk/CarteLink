@@ -1,0 +1,352 @@
+namespace cartelink
+
+// Navigation and pending work are local to the window. Only successful backend
+// replies change the connection, account, model and server state shown to users.
+@derive(Copy, Eq, Show)
+enum DeskPage {
+    Programs, Login, Providers, Authorization, AuthFields, Key, Waiting, Preview, Changes, Ready,
+    Home, Change, Models, PickAccount, Accounts, Account, Grant, Revoke, Delete, Policy, Clients, Client, Manual, Guide,
+    Undo, Test, Result, Server, Theme, Help, HelpDetail, Notice, Import, ImportReview
+}
+
+@derive(Copy, Eq)
+enum DeskTopic { Setup, ChatGPT, Costs, Privacy, Troubleshoot, Update }
+
+@derive(Copy)
+struct DeskArt {
+    portal: ui.ImageId = ui.ImageId.none()
+    account: ui.ImageId = ui.ImageId.none()
+    backup: ui.ImageId = ui.ImageId.none()
+    ready: ui.ImageId = ui.ImageId.none()
+}
+
+struct DeskJob {
+    cmd: str = ""
+    args: Vec<str> = Vec.new<str>()
+}
+
+struct Desk {
+    state: UiState = UiState {}
+    art: DeskArt = DeskArt {}
+    page: DeskPage = .Programs
+    back: Vec<DeskPage> = Vec.new<DeskPage>()
+    topic: DeskTopic = .Setup
+    page_scroll: Option<bool> = .None
+    can_scroll_up: bool = false
+    can_scroll_down: bool = false
+    job: DeskJob = DeskJob {}
+
+    // Program setup is also reachable from the daily screen. A standalone
+    // account addition must return to the list without changing any client.
+    client: str = ""
+    guide: str = ""
+    setup: bool = false
+    all_apps: bool = false
+    revision: str = ""
+    changes: str = ""
+    import_path: str = ""
+    import_revision: str = ""
+    import_detail: str = ""
+
+    account: str = ""
+    renew: bool = false
+    name: str = ""
+    chat_name: str = ""
+    preset: str = ""
+    base: str = ""
+    model: str = ""
+    model_owner: str = ""
+    saved_model: str = ""
+    key: str = ""
+    typing_key: bool = false
+    via_browser: bool = false
+    oauth_client: str = ""
+    oauth_project: str = ""
+    search: str = ""
+    port: str = ""
+
+    notice: str = ""
+    problem: bool = false
+    sync_failed: bool = false
+    notice_polls: u64 = 0
+    pulse: u64 = 0
+}
+
+enum DeskMsg {
+    Go(DeskPage)
+    Topic(DeskTopic)
+    Scroll(bool)
+    Tab(DeskPage)
+    Back
+    Home
+    Programs
+    Apps
+    Setup(str)
+    Client(str)
+    Guide(str)
+    UndoClient(str)
+    StartAdd
+    AddForSetup
+    Renew
+    SelectPreset(str)
+    Authorization(str)
+    Browser(bool)
+    OAuthClient(str)
+    OAuthProject(str)
+    Portal(str)
+    Account(str)
+    Name(str)
+    Base(str)
+    Model(str)
+    PickModel(str)
+    Port(str)
+    ImportPath(str)
+    Search(str)
+    SecretFocus(bool)
+    SecretText(str)
+    SecretErase
+    Paste
+    ClearKey
+    SaveKey
+    Select(str)
+    Move(str)
+    Policy(str)
+    Theme(str)
+    Run(str)
+}
+
+fn desk_client_title(id: str) -> str {
+    if id == "codex" { "Codex CLI" }
+    else if id == "opencode" { "OpenCode" }
+    else if id == "claude" { "Claude Code" }
+    else if id == "gemini" { "Gemini CLI" }
+    else if id == "qwen" { "Qwen Code" }
+    else { id.clone() }
+}
+
+fn desk_client_id(state: UiState, id: str) -> Option<u64> {
+    for i in 0..state.clients.len() {
+        if state.clients[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn desk_account_id(state: UiState, id: str) -> Option<u64> {
+    for i in 0..state.accounts.len() {
+        if state.accounts[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn desk_active(state: UiState) -> Option<u64> {
+    for i in 0..state.accounts.len() {
+        if state.accounts[i].active && state.accounts[i].enabled { return .Some(i) }
+    }
+    .None
+}
+
+fn desk_any_enabled(state: UiState) -> bool {
+    for a in state.accounts { if a.enabled { return true } }
+    false
+}
+
+fn desk_found(state: UiState, id: str) -> bool {
+    let .Some(i) = desk_client_id(state, id) else { return false }
+    state.clients[i].found
+}
+
+fn desk_has_clients(state: UiState) -> bool {
+    for c in state.clients { if c.connected { return true } }
+    false
+}
+
+fn desk_verified(state: UiState) -> bool {
+    let .Some(i) = desk_active(state) else { return false }
+    let a = state.accounts[i]
+    state.running && state.error.is_empty() && desk_has_clients(state) && a.status >= 200 && a.status < 300 &&
+        a.cooldown == 0 && a.error.is_empty() && a.model == state.model
+}
+
+fn desk_upstream_issue(state: UiState) -> bool {
+    let .Some(i) = desk_active(state) else { return false }
+    let a = state.accounts[i]
+    a.cooldown > 0 || !a.error.is_empty() || a.status >= 400
+}
+
+fn desk_active_name(state: UiState) -> str {
+    let .Some(i) = desk_active(state) else { return "Акаунт не вибрано" }
+    state.accounts[i].name.clone()
+}
+
+fn desk_active_id(state: UiState) -> str {
+    let .Some(i) = desk_active(state) else { return "" }
+    state.accounts[i].id.clone()
+}
+
+fn desk_can_discover(state: UiState) -> bool {
+    let .Some(i) = desk_active(state) else { return false }
+    let a = state.accounts[i]
+    !a.id.is_empty() && !a.kind.is_empty() && (a.kind == "codex" || !a.base.is_empty())
+}
+
+fn desk_limits_busy(s: Desk) -> bool {
+    if s.page != .Account { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    s.state.accounts[i].kind == "codex" && s.state.accounts[i].limits_busy
+}
+
+fn desk_model_reset(mut s: Desk) {
+    s.model_owner = desk_active_id(s.state)
+    s.model = s.state.model.clone()
+    s.saved_model = s.model.clone()
+}
+
+// Keep multiple sign-ins with the same provider distinguishable even if the
+// user keeps every suggested account name.
+fn desk_unique_name(state: UiState, base: str) -> str {
+    let used = Vec.new<str>()
+    for a in state.accounts { used.push(a.name.lower()) }
+    let candidate = base.clone()
+    let suffix = 2u64
+    while used.contains(candidate.lower()) {
+        candidate = "${base} ${suffix}"
+        suffix = suffix + 1
+    }
+    move candidate
+}
+
+fn desk_program_names(state: UiState) -> str {
+    let names = Vec.new<str>()
+    for c in state.clients {
+        if c.connected { names.push(desk_client_title(c.id)) }
+    }
+    std.text.join(names, " і ")
+}
+
+fn desk_policy_name(policy: str) -> str {
+    if policy == "drain" { "До ліміту" }
+    else if policy == "round-robin" { "По черзі" }
+    else if policy == "manual" { "Вручну" }
+    else { policy.clone() }
+}
+
+fn desk_local_url(port: u16) -> str { "http://127.0.0.1:${port}/v1" }
+
+fn desk_account_note(a: UiAccount, policy: str) -> str {
+    if !a.enabled { return "Вимкнено" }
+    if a.cooldown >= 60 { return "Пауза · ${(a.cooldown - 1) / 60 + 1} хв" }
+    if a.cooldown > 0 { return "Пауза · ${a.cooldown} с" }
+    if a.error != "" || a.status >= 400 { return "Потрібна увага" }
+    if a.active { "Активний" } else if policy == "manual" { "Доступний" } else { "У черзі" }
+}
+
+fn desk_begin(mut s: Desk, move state: UiState) {
+    s.state = move state
+    if s.state.signing_in {
+        s.page = .Waiting
+    } else if desk_has_clients(s.state) {
+        s.page = .Home
+    }
+}
+
+fn desk_home(mut s: Desk) {
+    desk_clear_import(mut s)
+    s.back.clear()
+    s.client = ""
+    s.setup = false
+    s.renew = false
+    s.key = ""
+    s.typing_key = false
+    s.oauth_client = ""
+    s.oauth_project = ""
+    s.revision = ""
+    s.changes = ""
+    s.all_apps = false
+    s.page = if desk_has_clients(s.state) { .Home } else { .Programs }
+}
+
+fn desk_go(mut s: Desk, to: DeskPage) {
+    if s.page == to { return }
+    if to == .PickAccount && (s.page == .Home || s.page == .Account || s.page == .Accounts || s.page == .Guide) { s.setup = false }
+    if to == .Notice && s.notice.is_empty() {
+        s.notice = desk_footer_text(s)
+        s.problem = !s.state.error.is_empty() || (s.page == .Models && !s.state.discovery_ok)
+    }
+    if s.page == .Key || s.page == .AuthFields {
+        if to != .Notice { s.key = "" }
+        s.typing_key = false
+    }
+    if s.page == .Login { s.chat_name = s.name.clone() }
+    s.back.push(s.page)
+    s.page = to
+    if to == .Change { desk_model_reset(mut s) }
+    if to == .Import { desk_clear_import(mut s) }
+    if to == .Server { s.port = "${s.state.port}" }
+    if to == .Providers || to == .Manual || to == .Models { s.search = "" }
+    if to == .Providers { s.via_browser = false }
+}
+
+fn desk_back(mut s: Desk) {
+    if s.page == .Key || s.page == .AuthFields { s.key = ""; s.typing_key = false }
+    if s.page == .Ready { desk_home(mut s); return }
+    if s.page == .Notice { s.notice = ""; s.problem = false }
+    if s.page == .Waiting && s.state.signing_in { return }
+    if s.page == .Preview { s.revision = ""; s.changes = "" }
+    if s.page == .PickAccount { s.setup = false }
+    if s.page == .Import { desk_clear_import(mut s) }
+    if s.page == .ImportReview { s.import_revision = ""; s.import_detail = "" }
+    if s.back.is_empty() { desk_home(mut s) } else { s.page = s.back.pop() ?? .Programs }
+    if s.page == .Login { s.name = s.chat_name.clone() }
+}
+
+fn desk_alert(mut s: Desk, text: str, problem: bool) {
+    let changed = s.notice != text || s.problem != problem
+    s.notice = text.clone()
+    s.problem = problem
+    s.notice_polls = 0
+    if changed && !text.is_empty() && !s.state.reduced_motion { s.pulse = 8 }
+}
+
+fn desk_queue(mut s: Desk, cmd: str) {
+    s.job = DeskJob { cmd: cmd.clone() }
+    s.notice = ""
+    s.problem = false
+    if !s.state.reduced_motion && (cmd == "connect" || cmd == "login" || cmd == "identity" ||
+        cmd == "test" || cmd == "verify" || cmd == "start" || cmd == "discover" || cmd == "limits") { s.pulse = 8 }
+}
+
+fn desk_preview(mut s: Desk) {
+    s.changes = ""
+    s.revision = ""
+    desk_queue(mut s, "preview")
+    s.job.args.push(s.client.clone())
+}
+
+fn desk_add(mut s: Desk, for_setup: bool) {
+    s.setup = for_setup
+    s.renew = false
+    s.name = desk_unique_name(s.state, "ChatGPT")
+    s.chat_name = s.name.clone()
+    s.key = ""
+    s.search = ""
+    s.preset = ""
+    if s.state.signing_in { desk_go(mut s, .Waiting) } else { desk_go(mut s, .Login) }
+}
+
+fn desk_choose_preset(mut s: Desk, id: str) {
+    desk_go(mut s, .Key)
+    s.renew = false
+    s.preset = id.clone()
+    s.name = ""
+    s.model = ""
+    s.base = ""
+    s.key = ""
+    for item in s.state.presets {
+        if item.id == id {
+            s.name = desk_unique_name(s.state, item.name)
+            s.model = item.model.clone()
+            s.base = item.base.clone()
+            break
+        }
+    }
+}

@@ -1,0 +1,123 @@
+namespace cartelink
+
+priv fn client_assert_sealed(text: str, original: str, token: str) needs { Platform } fails { ClientProblem, std.json.Bad } {
+    assert text.starts_with(CLIENT_VAULT_HEADER)
+    assert !text.contains("original")
+    assert !text.contains(original)
+    assert !text.contains(token)
+    let opened = client_unseal(text)?
+    assert opened.original.text.contains(original)
+}
+
+test "client backup ignores symbolic links even if the linked target is missing" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, ".codex")
+        let path = client_join(dir, "config.toml")
+        let backup = "$path.cartelink.v2.bak"
+        let target = client_join(dir, "outside.txt")
+        let base = "http://127.0.0.1:8317"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.symlink(target, backup)?
+        assert !client_action("preview", "codex", home, base, "key", "").ok
+        assert !std.sys.Fs.exists(target)?
+        assert !std.sys.Fs.exists(path)?
+        std.sys.Fs.write_atomic(target, "linked file")?
+        assert !client_action("preview", "codex", home, base, "key", "").ok
+        assert std.sys.Fs.read_text(target)? == "linked file"
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
+test "client backup protects original credentials and the previous local key throughout a reconnect" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, ".claude")
+        let path = client_join(dir, "settings.json")
+        let backup = "$path.cartelink.v2.bak"
+        let base = "http://127.0.0.1:8317"
+        let previous = "synthetic-old-api-key"
+        let key = "temporary-local-credential"
+        let original = "{\"env\":{\"ANTHROPIC_API_KEY\":\"$previous\"}}\n"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, original)?
+        let first = client_action("preview", "claude", home, base, key, "")
+        assert first.ok && !first.detail.contains(previous) && !first.detail.contains(key)
+        let active = client_action("apply", "claude", home, base, key, first.revision)
+        assert active.ok
+        client_assert_sealed(std.sys.Fs.read_text(backup)?, previous, key)?
+        assert client_action("commit", "claude", home, base, key, active.revision).ok
+        let saved = std.sys.Fs.read_text(backup)?
+        client_assert_sealed(saved, previous, key)?
+        let first_file = std.sys.Fs.read_text(path)?
+        assert first_file.contains(key) && !first_file.contains(previous)
+        let new_key = "temporary-local-new"
+        let change = client_action("preview", "claude", home, base, new_key, "")
+        let pending = client_action("apply", "claude", home, base, new_key, change.revision)
+        assert pending.ok
+        let during = std.sys.Fs.read_text(backup)?
+        client_assert_sealed(during, previous, key)?
+        assert !during.contains(new_key)
+        assert client_unseal(during)?.previous.text == first_file
+        assert client_action("rollback", "claude", home, base, new_key, pending.revision).ok
+        assert std.sys.Fs.read_text(path)? == first_file
+        client_assert_sealed(std.sys.Fs.read_text(backup)?, previous, key)?
+        assert client_action("undo", "claude", home, base, new_key, "").ok
+        assert std.sys.Fs.read_text(path)? == original
+        assert !std.sys.Fs.exists(backup)?
+    }
+}
+
+test "client backup rejects missing, tampered, misplaced and unsealed copies and preserves exact bytes" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let dir = client_join(home, ".codex")
+        let path = client_join(dir, "config.toml")
+        let backup = "$path.cartelink.v2.bak"
+        let base = "http://127.0.0.1:8317"
+        let original = "model = 'previous'\n# synthetic-private-value\n"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, original)?
+        let preview = client_action("preview", "codex", home, base, "key", "")
+        let active = client_action("apply", "codex", home, base, "key", preview.revision)
+        assert active.ok
+        let pending = std.sys.Fs.read_text(backup)?
+        let config = std.sys.Fs.read_text(path)?
+        std.sys.Fs.remove(backup)?
+        for action in ["undo", "commit", "rollback"] {
+            assert !client_action(action, "codex", home, base, "key", active.revision).ok
+            assert std.sys.Fs.read_text(path)? == config
+            assert !std.sys.Fs.exists(backup)?
+        }
+
+        let journal = client_unseal(pending)?
+        let plain = std.json.encode(journal)
+        let different = journal.clone()
+        different.path = client_join(home, "different.toml")
+        let misplaced = client_backup_bytes(different)?
+        let legacy = journal.clone()
+        legacy.version = "CarteLink/2"
+        legacy.checksum = ""
+        legacy.checksum = client_hash(std.json.encode(legacy))
+        let older = std.json.encode(legacy)
+        let wrong_version = client_backup_bytes(legacy)?
+        let altered = std.enc.base64_decode_vec(pending[CLIENT_VAULT_HEADER.len()..pending.len()], .Standard)?
+        altered[altered.len() - 1] = altered[altered.len() - 1] ^ 1
+        let body = std.enc.base64_str(altered.view_of(), .Standard)
+        let tampered = "$CLIENT_VAULT_HEADER$body"
+        for bad in ["", CLIENT_VAULT_HEADER, "$CLIENT_VAULT_HEADER!", plain, older, tampered, misplaced.text, wrong_version.text] {
+            std.sys.Fs.write_atomic(backup, bad)?
+            for action in ["preview", "apply", "commit", "rollback", "undo"] {
+                let rejected = client_action(action, "codex", home, base, "key", active.revision)
+                assert !rejected.ok && !rejected.message.contains("synthetic-private-value")
+                assert std.sys.Fs.read_text(path)? == config
+                assert std.sys.Fs.read_text(backup)? == bad
+            }
+            assert !client_info("codex", home, base, "key").connected
+        }
+        std.sys.Fs.write_atomic(backup, pending)?
+        assert client_action("commit", "codex", home, base, "key", active.revision).ok
+        assert client_action("undo", "codex", home, base, "key", "").ok
+        assert std.sys.Fs.read_text(path)? == original
+    }
+}

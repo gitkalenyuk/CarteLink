@@ -1,0 +1,137 @@
+namespace cartelink
+
+priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, Platform, GatewayWin } {
+    match cmd {
+        "state" => app_ok(""),
+        "add-key" | "edit-key" => app_key_change(mut p, args, cmd == "edit-key"),
+        "login" => login_begin(mut p, args, now),
+        "import-preview" => {
+            if args.len() != 1 { return app_bad_args() }
+            migration_preview(p, args[0])
+        },
+        "import" => {
+            if args.len() != 2 { return app_bad_args() }
+            migration_apply(mut p, args[0], args[1])
+        },
+        "identity" => identity_begin(mut p, args, now),
+        "portal" => identity_portal(args),
+        "manual" => {
+            if args.len() != 1 || !client_manual_ids().contains(args[0]) { return app_bad_args() }
+            UiReply { ok: true, message: client_manual_name(args[0]), detail: client_manual(args[0], app_base(p.port)) }
+        },
+        "cancel-login" => {
+            p.login = PendingLogin { note: "Вхід скасовано." }
+            app_ok("Вхід скасовано.")
+        },
+        "grant-create" | "grant-copy" | "grant-revoke" => app_grant_action(mut p, cmd, args),
+        "rename" | "delete" | "toggle" | "choose" | "move" => app_account_action(mut p, cmd, args, now),
+        "policy" | "theme" | "model" | "port" => {
+            if cmd == "model" && args.len() == 2 {
+                if p.selected != args[1] { return app_error("Активний акаунт змінився. Перевірте його й повторіть вибір моделі.") }
+            } else if args.len() != 1 { return app_bad_args() }
+            app_preference(mut p, cmd, args[0])
+        },
+        "preview" | "connect" | "undo" => app_client_cmd(p, cmd, args, now),
+        "test" => app_test_begin(mut p, args, now),
+        "discover" => app_discovery_begin(mut p, args, now),
+        "limits" => app_limits_begin(mut p, args, now),
+        "start" => engine_start_locked(mut p, now),
+        "stop" => {
+            p.active = false
+            p.starting = 0
+            p.engine_error = ""
+            p.test_id = ""
+            p.test_note = ""
+            p.test_ok = false
+            app_ok("Локальний сервер зупинено.")
+        },
+        "copy-key" => {
+            if platform_clipboard(p.key) { app_ok("Локальний ключ скопійовано. Не передавайте його іншим.") }
+            else { app_error("Не вдалося відкрити буфер обміну. Спробуйте ще раз.") }
+        },
+        _ => app_error("Невідома команда CarteLink.")
+    }
+}
+
+priv fn app_locked(cmd: str, args: Vec<str>, generation: str) -> UiReply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return profile_busy() }
+    defer platform_unlock(lock)
+    let read = read_profile(true)
+    if !read.error.is_empty() {
+        return UiReply { message: read.error.clone(), snapshot: UiState { error: read.error.clone(), dark: platform_dark() } }
+    }
+    let now = app_now()
+    let stale = app_state_expired(mut read.config, now)
+    if !generation.is_empty() && (generation != read.config.generation || !read.config.active) {
+        return UiReply { message: "Сервер змінився. Перевірте налаштування ще раз.", snapshot: app_snapshot(read.config, now) }
+    }
+    let result = app_apply(mut read.config, cmd, args, now)
+    if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" ||
+       cmd == "edit-key" || cmd == "model" || cmd == "policy" || cmd == "login" || cmd == "identity") {
+        read.config.test_id = ""
+        read.config.test_note = ""
+        read.config.test_ok = false
+    }
+    let persist = cmd != "state" && cmd != "preview" && cmd != "connect" && cmd != "undo" &&
+        cmd != "copy-key" && cmd != "grant-copy" && cmd != "manual" && cmd != "portal" && cmd != "import-preview"
+    if (stale || (persist && result.ok)) && !save_profile(read.config) {
+        result = app_serialize_error()
+        let old = read_profile(false)
+        result.snapshot = app_snapshot(old.config, now)
+        return result
+    }
+    result.snapshot = app_snapshot(read.config, now)
+    result
+}
+
+priv fn app_read_current() -> Profile needs { Platform, std.sys.Fs, std.sys.Random } {
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return Profile {} }
+    defer platform_unlock(lock)
+    let read = read_profile(false)
+    if !read.error.is_empty() { return Profile {} }
+    read.config
+}
+
+// No profile lock across an HTTP call. The generation links the checked
+// listener to the subsequent client-config transaction. The revision links
+// the transaction to the exact files the user approved.
+pub fn ui_backend(cmd: str, args: Vec<str>) -> UiReply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    if cmd != "connect" && cmd != "verify" && cmd != "start" {
+        return app_locked(cmd, args, "")
+    }
+    if cmd == "connect" {
+        let preview = app_locked("preview", args, "")
+        if !preview.ok { return preview }
+        if args.len() != 2 || preview.revision != args[1] {
+            return UiReply { message: "Файл змінився. Перегляньте й підтвердьте зміни ще раз.", snapshot: preview.snapshot }
+        }
+        let has_active = false
+        for a in preview.snapshot.accounts { if a.enabled && a.cooldown == 0 { has_active = true } }
+        if !has_active { return UiReply { message: "Додайте або ввімкніть акаунт.", snapshot: preview.snapshot } }
+    }
+    let start = app_locked(if cmd == "verify" { "state" } else { "start" }, Vec.new<str>(), "")
+    if !start.ok { return start }
+    let p = app_read_current()
+    if p.active && !engine_live(p.generation) {
+        let deadline = Platform.ticks() + 3200
+        while Platform.ticks() < deadline {
+            std.sys.Clock.sleep(std.time.millis(40))
+            if engine_live(p.generation) { break }
+            let check = app_read_current()
+            if !check.active || check.generation != p.generation { break }
+        }
+    }
+    let check = engine_verify(p)
+    if check.ok && cmd == "connect" { return app_locked("connect", args, p.generation) }
+    let current = app_locked("state", Vec.new<str>(), "")
+    if !current.ok { return current }
+    check.snapshot = current.snapshot
+    if !check.ok && !check.snapshot.error.is_empty() { check.message = check.snapshot.error.clone() }
+    if check.ok && cmd == "start" { check.message = "Локальний сервер працює." }
+    check
+}

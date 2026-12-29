@@ -1,0 +1,304 @@
+namespace cartelink
+
+// Import only static provider credentials from a single explicitly selected
+// CarteLink 3 configuration. No directory walk, environment substitution,
+// network lookup, auth-cache access or source-file write is part of migration.
+priv struct MigrationSource {
+    yaml_file: bool = false
+    entries: Vec<MigrationProvider> = Vec.new<MigrationProvider>()
+    forbidden: Map<str, bool> = Map.new<str, bool>()
+    blacklist: Map<str, bool> = Map.new<str, bool>()
+    engine_port: u64 = 0
+    embedded: u64 = 0
+    skipped: u64 = 0
+}
+
+priv struct MigrationProvider {
+    wire: str = ""
+    base: str = ""
+    keys: Vec<str> = Vec.new<str>()
+    models: Vec<str> = Vec.new<str>()
+    suggested: bool = false
+}
+
+priv struct MigrationPlan {
+    rows: Vec<Identity> = Vec.new<Identity>()
+    revision: str = ""
+    detail: str = ""
+    error: str = ""
+}
+
+priv fn migration_path_ok(path: str) -> bool {
+    if path.is_empty() || path.len() > 4096 || !app_plain(path, true, false)
+        || !std.path.is_abs_in(std.path.host_flavor(), path) { return false }
+    let lower = std.text.replace(std.text.ascii_lower_str(path), "\\", "/")
+    if lower.starts_with("//") || lower.contains("/../") || lower.contains("/./") { return false }
+    if std.path.host_flavor() is .Windows {
+        if lower.len() < 4 || lower.byte(0) < 97 || lower.byte(0) > 122
+            || lower.byte(1) != 58 || lower.byte(2) != 47 { return false }
+    }
+    // A user-selected config may be a renamed copy. Reject device paths,
+    // alternate data streams and known client/auth locations before any I/O.
+    for i in 0..lower.len() {
+        if lower.byte(i) == 58 && i != 1 { return false }
+    }
+    for name in ["/auths/", "/.codex/", "/.claude/", "/.gemini/", "/.qwen/",
+        "/.config/opencode/", "/auth.json", "/credentials.json", "/tokens.json"] {
+        if lower.contains(name) { return false }
+    }
+    lower.ends_with(".json") || lower.ends_with(".yaml") || lower.ends_with(".yml")
+}
+
+priv fn migration_file(path: str) -> str needs { std.sys.Fs } {
+    if !migration_path_ok(path) { return "" }
+    let stat = std.sys.Fs.lstat(path) ?? return ""
+    if !(stat.kind is .File) || stat.nlink > 1 || stat.len == 0 || stat.len > 8388608 { return "" }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 8388608) ?? return ""
+    let text = bytes.to_str() ?? return ""
+    if text.len() != stat.len { return "" }
+    text
+}
+
+priv fn migration_forbid(mut src: MigrationSource, value: str) {
+    let token = value.trim()
+    if !token.is_empty() { src.forbidden.insert(client_hash(token), true) }
+}
+
+priv fn migration_safe_token(token: str) -> bool {
+    if token.is_empty() || token.len() > 16384 || !app_plain(token, false, true) { return false }
+    let t = std.text.ascii_lower_str(token)
+    if t.starts_with("cl-") || t.starts_with("cg-") || t.starts_with("vg-")
+        || t.starts_with("eyj") || t.starts_with("sk-ant-oat") || t.starts_with("ya29.")
+        || t.contains("...") || t.contains("redacted") || t == "null" || t == "none"
+        || t == "true" || t == "false" || t == "undefined" || t == "your-api-key" || t == "your_key_here" { return false }
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 95
+            || c == 46 || c == 43 || c == 47 || c == 61 || c == 126) { return false }
+    }
+    true
+}
+
+priv fn migration_endpoint(base: str, port: u16, engine: u64) -> bool {
+    if !app_endpoint_issue(base, port, true).is_empty() { return false }
+    let parsed = std.url.parse(base) ?? return false
+    let host = std.text.ascii_lower_str(parsed.host)
+    let actual = parsed.port ?? if parsed.scheme == "https" { 443 } else { 80 }
+    if app_local_host(host) && actual.to_u64() == engine { return false }
+    if host == "chatgpt.com" || host.ends_with(".chatgpt.com") || host == "auth.openai.com"
+        || host == "chat.openai.com" || host == "accounts.google.com" || host == "claude.ai"
+        || host.ends_with(".claude.ai") || host == "oauth2.googleapis.com" { return false }
+    let lower = std.text.ascii_lower_str(base)
+    !lower.contains("/auth/") && !lower.contains("/oauth") && !lower.contains("/backend-api")
+        && !lower.contains("/token/") && !lower.contains("/sk-") && !lower.contains("%")
+}
+
+priv fn migration_preset(wire: str, base: str, catalog: Vec<UiPreset>) -> UiPreset {
+    for item in catalog {
+        if item.base == base && item.kind == wire && !base.is_empty() { return item.clone() }
+    }
+    let fallback = match wire {
+        "api" => "custom",
+        "compat" => "custom-compat",
+        "anthropic" => "anthropic-native",
+        "gemini" => "gemini-native",
+        _ => ""
+    }
+    for item in catalog { if item.id == fallback { return item.clone() } }
+    UiPreset {}
+}
+
+priv fn migration_identity(base: str, model: str, token: str) -> str {
+    client_hash("$base\n$model\n$token")
+}
+
+// Bind approval to the source file AND the existing credentials and routes.
+// Traffic counters and temporary cooldowns can change while a preview is open.
+priv fn migration_revision(p: Profile, path: str, source: str, rows: Vec<Identity>) -> str {
+    let port = p.port
+    let digest = "CarteLink3/static/v1\n$path\n$port\n"
+    digest.push(client_hash(p.key))
+    digest.push(client_hash(source))
+    digest.push(client_hash(std.json.encode(rows)))
+    for item in p.accounts {
+        digest.push(client_hash(item.id))
+        digest.push(migration_identity(item.base, item.model, item.token))
+    }
+    client_hash(digest)
+}
+
+// Unlike secrets, an endpoint or a model ID appears in the account screen.
+// Reject a credential pasted in one of those fields, including a different
+// provider's key used as a URL component.
+priv fn migration_public_metadata(value: str, sensitive: Map<str, bool>) -> bool {
+    if sensitive.contains(client_hash(value)) { return false }
+    for part in std.text.split(value, "/") {
+        if part.is_empty() { continue }
+        let lower = std.text.ascii_lower_str(part)
+        if sensitive.contains(client_hash(part)) || lower.starts_with("sk-") || lower.starts_with("cl-")
+            || lower.starts_with("eyj") || lower.starts_with("ya29.") { return false }
+    }
+    true
+}
+
+priv fn migration_valid_model(model: str) -> bool {
+    if !app_model_valid(model) || model.contains("*") || model.contains("$")
+        || model.contains("://") || model.contains("<") || model.contains(">") { return false }
+    let lower = std.text.ascii_lower_str(model)
+    !lower.starts_with("sk-") && !lower.starts_with("cl-") && !lower.starts_with("eyj")
+}
+
+priv fn migration_build(p: Profile, move src: MigrationSource) -> MigrationPlan {
+    let rows = Vec.new<Identity>()
+    let catalog = app_catalog()
+    let used = Map.new<str, bool>()
+    let destinations = Map.new<str, str>()
+    let duplicates = 0u64
+    let skipped = src.skipped
+    let suggested = 0u64
+    let size = std.json.encode(p).len()
+    let checked = 0u64
+    let groups = 0u64
+    migration_forbid(mut src, p.key)
+    for account in p.accounts {
+        if account.kind == "codex" || !account.oauth_kind.is_empty() || !account.managed_auth.is_empty() {
+            migration_forbid(mut src, account.token)
+            migration_forbid(mut src, account.oauth_refresh)
+            migration_forbid(mut src, account.oauth_secret)
+        }
+        let base = app_endpoint(account.base)
+        used.insert(migration_identity(base, account.model, account.token), true)
+        destinations.insert(client_hash(account.token), move base)
+    }
+    let sensitive = src.forbidden.clone()
+    for account in p.accounts {
+        if !account.token.is_empty() { sensitive.insert(client_hash(account.token), true) }
+    }
+    for entry in src.entries {
+        if entry.keys.len() > 8192 { return MigrationPlan { error: "Забагато ключів в одному записі." } }
+        for token in entry.keys {
+            if !token.is_empty() { sensitive.insert(client_hash(token.trim()), true) }
+        }
+    }
+    for entry in src.entries {
+        let base = app_endpoint(entry.base)
+        if entry.keys.is_empty() || entry.models.is_empty() || !migration_endpoint(base, p.port, src.engine_port)
+            || !migration_public_metadata(base, sensitive) {
+            skipped += 1
+            continue
+        }
+        let preset = migration_preset(entry.wire, base, catalog)
+        if preset.id.is_empty() {
+            skipped += 1
+            continue
+        }
+        // Bound key-by-model expansion independently of the source file size.
+        // Never silently truncate a large import or partially update a profile.
+        if entry.keys.len() > (8192 - checked) / entry.models.len() {
+            return MigrationPlan { error: "Забагато поєднань ключів і моделей." }
+        }
+        checked += entry.keys.len() * entry.models.len()
+        groups += 1
+        let group = groups
+        let title = preset.name
+        let key_order = 0u64
+        for raw_key in entry.keys {
+            key_order += 1
+            let token = raw_key.trim()
+            let signature = client_hash(token)
+            if !migration_safe_token(token) || src.forbidden.contains(signature) || base.contains(token) {
+                skipped += 1
+                continue
+            }
+            // Never send an already known credential to a different endpoint.
+            if destinations.lookup(signature) is .Some(previous) {
+                if previous != base {
+                    skipped += 1
+                    continue
+                }
+            }
+            destinations.insert(signature.clone(), base.clone())
+            for raw_model in entry.models {
+                let model = raw_model.trim()
+                if !migration_valid_model(model) || src.blacklist.contains(std.text.ascii_lower_str(model))
+                    || model.contains(token) || !migration_public_metadata(model, sensitive) {
+                    skipped += 1
+                    continue
+                }
+                let identity = migration_identity(base, model, token)
+                if used.contains(identity) {
+                    duplicates += 1
+                    continue
+                }
+                used.insert(move identity, true)
+                // Never copy untrusted display labels into the account list.
+                let name = "$title · v3 $group.$key_order"
+                let row = Identity { name: move name, kind: entry.wire.clone(), preset: preset.id.clone(),
+                    base: base.clone(), model: move model, token: token.clone(), enabled: false }
+                size += std.json.encode(row).len() + 36
+                if size > 8300000 { return MigrationPlan { error: "Профіль завеликий. Імпорт скасовано." } }
+                if entry.suggested { suggested += 1 }
+                rows.push(move row)
+            }
+        }
+    }
+    let count = rows.len()
+    let embedded = src.embedded
+    let format = if src.yaml_file { "YAML" } else { "JSON" }
+    let detail = "CarteLink 3 · $format · нових записів $count\nПовторів $duplicates · несумісних $skipped\nВходів без API-ключа $embedded\nМоделей з каталогу $suggested\nУсі нові записи будуть вимкнені.\nПочатковий файл не зміниться."
+    MigrationPlan { rows: move rows, detail: move detail }
+}
+
+priv fn migration_plan(p: Profile, file: str) -> MigrationPlan needs { std.sys.Fs } {
+    let raw = migration_file(file)
+    if raw.is_empty() { return MigrationPlan { error: "Виберіть локальний файл JSON або YAML до 8 МіБ." } }
+    let body = client_utf8(raw)
+    let src = if std.text.ascii_lower_str(file).ends_with(".json") {
+        migration_json(body) ?? return MigrationPlan { error: "Потрібен коректний config.json від CarteLink 3." }
+    } else {
+        migration_yaml(body) ?? return MigrationPlan { error: "Потрібен коректний config.yaml від CarteLink 3." }
+    }
+    let plan = migration_build(p, move src)
+    if !plan.rows.is_empty() { plan.revision = migration_revision(p, file, raw, plan.rows) }
+    plan
+}
+
+priv fn migration_nothing(plan: MigrationPlan) -> UiReply {
+    let reason = if plan.error.is_empty() { "Нових сумісних API-ключів немає." } else { plan.error.clone() }
+    UiReply { message: move reason, detail: plan.detail.clone() }
+}
+
+priv fn migration_preview(p: Profile, file: str) -> UiReply needs { std.sys.Fs } {
+    let plan = migration_plan(p, file)
+    if plan.rows.is_empty() { return migration_nothing(plan) }
+    UiReply { ok: true, message: "Перевірте дані перед імпортом.", detail: plan.detail.clone(), revision: plan.revision.clone() }
+}
+
+priv fn migration_apply(mut p: Profile, file: str, revision: str) -> UiReply needs { std.sys.Fs, std.sys.Random } {
+    if revision.is_empty() { return app_error("Спершу перегляньте й підтвердьте імпорт.") }
+    let plan = migration_plan(p, file)
+    if plan.rows.is_empty() { return migration_nothing(plan) }
+    if plan.revision != revision { return app_error("Файл або профіль змінився. Перегляньте ще раз.") }
+    let nonce = app_nonce(32)
+    if nonce.is_empty() { return app_error("Не вдалося створити записи. Змін немає.") }
+    let latest = migration_file(file)
+    if latest.is_empty() || migration_revision(p, file, latest, plan.rows) != revision {
+        return app_error("Вміст файлу змінився. Перегляньте ще раз.")
+    }
+    let count = plan.rows.len()
+    let ids = Map.new<str, bool>()
+    for i in 0..count {
+        let hash = client_hash("$nonce/$revision/$i")
+        let id = hash[0..32].clone()
+        if ids.contains(id) || account_index(p, id) < p.accounts.len() {
+            return app_error("Не вдалося створити записи. Змін немає.")
+        }
+        ids.insert(id.clone(), true)
+        plan.rows[i].id = move id
+    }
+    // The host saves the profile once, under its normal exclusive lock. This
+    // path never activates a route or modifies existing credentials.
+    let detail = plan.detail.clone()
+    for row in move plan.rows { p.accounts.push(move row) }
+    UiReply { ok: true, message: "Додано записів $count. Перевірте їх та увімкніть.", detail: move detail }
+}

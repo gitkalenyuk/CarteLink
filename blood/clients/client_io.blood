@@ -1,0 +1,183 @@
+namespace cartelink
+
+priv struct ClientProblem { message: str }
+
+@derive(std.Json)
+priv struct ClientFile {
+    exists: bool = false
+    text: str = ""
+}
+
+priv fn client_hash(text: str) -> str {
+    let digest = ""
+    std.enc.push_hex(mut digest, std.crypto.sha256(text), 32)
+    digest
+}
+
+priv fn client_stamp(file: ClientFile) -> str {
+    if !file.exists { return "missing" }
+    client_hash(file.text)
+}
+
+priv fn client_same(a: ClientFile, b: ClientFile) -> bool {
+    a.exists == b.exists && a.text == b.text
+}
+
+priv fn client_known(id: str) -> bool {
+    id == "codex" || id == "opencode" || id == "claude" || id == "gemini" || id == "qwen"
+}
+
+priv fn client_detected(id: str, home: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if !client_known(id) { return false }
+    if std.sys.which(id, .AllowScripts) is .Some(_) { return true }
+    // A native installation may already be available in ~/.local/bin even
+    // when the process started before Windows refreshed PATH.
+    if !std.path.is_abs_in(std.path.host_flavor(), home) { return false }
+    let exe = client_join(client_join(client_join(home, ".local"), "bin"), "$id.exe")
+    std.sys.Fs.exists(exe) ?? false
+}
+
+priv fn client_join(dir: str, file: str) -> str {
+    std.path.join_in(std.path.host_flavor(), dir, file)
+}
+
+priv fn client_override(name: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("CARTELINK_CLIENT_HOME") is .Some(_) { return fallback.clone() }
+    std.sys.Env.var_non_empty(name).unwrap_or(fallback.clone())
+}
+
+priv fn client_path(id: str, home: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, ClientProblem } {
+    if !client_known(id) { fail ClientProblem { message: "Невідома програма." } }
+    let flavor = std.path.host_flavor()
+    if !std.path.is_abs_in(flavor, home) {
+        fail ClientProblem { message: "Вкажіть повний шлях до домашньої папки." }
+    }
+    let path = ""
+    if id == "codex" {
+        path = client_join(client_override("CODEX_HOME", client_join(home, ".codex")), "config.toml")
+    } else if id == "opencode" {
+        path = client_override("OPENCODE_CONFIG", "")
+        if path.is_empty() {
+            let config = client_override("XDG_CONFIG_HOME", client_join(home, ".config"))
+            let dir = client_join(config, "opencode")
+            let json = client_join(dir, "opencode.json")
+            let jsonc = client_join(dir, "opencode.jsonc")
+            // Keep Undo attached to the original target even if a new,
+            // higher-priority file appeared or the target was deleted.
+            let json_saved = std.sys.Fs.exists("$json.cartelink.v2.bak")?
+            let jsonc_saved = std.sys.Fs.exists("$jsonc.cartelink.v2.bak")?
+            if json_saved && jsonc_saved {
+                fail ClientProblem { message: "Знайдено дві резервні копії OpenCode. Перевірте налаштування програми." }
+            }
+            path = if jsonc_saved || (!json_saved && std.sys.Fs.exists(jsonc)?) { jsonc.clone() } else { json.clone() }
+        }
+        let ext = std.text.ascii_lower_str(path)
+        if !ext.ends_with(".json") && !ext.ends_with(".jsonc") {
+            fail ClientProblem { message: "Для OpenCode потрібен файл .json або .jsonc." }
+        }
+    } else if id == "claude" {
+        path = client_join(client_override("CLAUDE_CONFIG_DIR", client_join(home, ".claude")), "settings.json")
+    } else if id == "gemini" {
+        path = client_join(client_join(client_override("GEMINI_CLI_HOME", home), ".gemini"), ".env")
+    } else {
+        path = client_join(client_join(home, ".qwen"), "settings.json")
+    }
+    if !std.path.is_abs_in(flavor, path) || path.contains("\n") || path.contains("\r") {
+        fail ClientProblem { message: "Шлях до налаштувань має бути абсолютним." }
+    }
+    std.path.normalize_in(flavor, path)
+}
+
+priv fn client_shadowed(id: str, path: str) -> bool needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if id != "opencode" || !path.ends_with("opencode.json") || !client_override("OPENCODE_CONFIG", "").is_empty() {
+        return false
+    }
+    let companion = path.clone()
+    companion.push("c")
+    std.sys.Fs.exists(companion)?
+}
+
+priv fn client_shadow_warning() -> str {
+    "У папці з’явився opencode.jsonc. Спершу скасуйте зміни в opencode.json, потім підключіть OpenCode ще раз."
+}
+
+priv fn client_local(base: str, key: str) -> bool {
+    let prefix = "http://127.0.0.1:"
+    if !base.starts_with(prefix) || key.is_empty() || key.len() > 2048 { return false }
+    let port = std.text.parse_u64(base[prefix.len()..base.len()]) ?? 0
+    if port < 1 || port > 65535 || base != "$prefix$port" { return false }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57
+            || c == 45 || c == 95 || c == 46 || c == 43 || c == 47 || c == 61 || c == 126) { return false }
+    }
+    true
+}
+
+priv fn client_read(path: str, limit: u64) -> ClientFile needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ClientProblem } {
+    let stat = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => { return ClientFile {} },
+        _ => ?
+    }
+    if !(stat.kind is .File) || stat.nlink > 1 {
+        fail ClientProblem { message: "Потрібен звичайний файл налаштувань без посилань." }
+    }
+    if stat.mode != 0 && (stat.mode & 128u16) == 0 {
+        fail ClientProblem { message: "Файл доступний лише для читання. Перевірте його властивості." }
+    }
+    if stat.len > limit {
+        fail ClientProblem { message: "Файл налаштувань завеликий для безпечної зміни." }
+    }
+    let text = std.sys.Fs.read_regular_bounded_nofollow(path, limit)?.to_str()?
+    if text.len() != stat.len {
+        fail ClientProblem { message: "Файл змінився під час читання. Відкрийте попередній перегляд ще раз." }
+    }
+    ClientFile { exists: true, text: move text }
+}
+
+priv fn client_changed() -> ClientProblem {
+    ClientProblem { message: "Інша програма змінила файл. Не перезаписуємо його. Перевірте налаштування ще раз." }
+}
+
+// The host serializes actions with its profile mutex. Check again at the
+// write boundary to catch edits by the client or a user's editor.
+priv fn client_replace(path: str, old: ClientFile, next: ClientFile, limit: u64)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, ClientProblem } {
+    if next.text.len() > limit {
+        fail ClientProblem { message: "Недостатньо місця в резервній копії для цієї зміни." }
+    }
+    if next.exists && !old.exists {
+        let parent = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+        if parent.is_empty() { fail ClientProblem { message: "Не вдалося визначити папку налаштувань." } }
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    if client_same(old, next) {
+        if !client_same(client_read(path, limit)?, old) { fail client_changed() }
+        return
+    }
+    if next.exists {
+        // Stage in the same directory with owner-only permissions where
+        // supported. Recheck after the potentially slow write, just before
+        // atomic rename, so an edit during staging is never overwritten.
+        let stage = std.sys.AtomicFile.create(path, 384u32)?
+        let unchanged = try {
+            stage.write_all(next.text)?
+            client_same(client_read(path, limit)?, old)
+        } catch {
+            e => {
+                std.sys.AtomicFile.abort(move stage)
+                fail move e
+            }
+        }
+        if !unchanged {
+            std.sys.AtomicFile.abort(move stage)
+            fail client_changed()
+        }
+        std.sys.AtomicFile.commit(move stage)?
+    } else {
+        if !client_same(client_read(path, limit)?, old) { fail client_changed() }
+        std.sys.Fs.remove(path)?
+    }
+    let actual = client_read(path, limit)?
+    if !client_same(actual, next) { fail client_changed() }
+}

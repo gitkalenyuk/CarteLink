@@ -1,0 +1,247 @@
+namespace cartelink
+
+priv fn app_field(v: std.json.Value, key: str) -> str {
+    let value = v.get(key) ?? return ""
+    value.as_str() ?? ""
+}
+
+priv fn app_number(v: std.json.Value, key: str) -> u64 {
+    let value = v.get(key) ?? return 0
+    value.as_u64() ?? 0
+}
+
+// The expiry claim is a scheduling hint only. The provider authenticates the
+// request. No identity or authorization decision depends on decoded claims.
+priv fn codex_expires(token: str) -> u64 {
+    let pieces = token.split(".")
+    if pieces.len() != 3 { return 0 }
+    let bytes = std.enc.base64_decode_vec(pieces[1], .UrlNoPad) ?? return 0
+    let fields = std.json.Value.parse_bytes(bytes.view_of()) ?? return 0
+    app_number(fields, "exp")
+}
+
+priv fn codex_credentials(text: str) -> Identity {
+    if text.len() > 262144 { return Identity {} }
+    let auth = std.json.Value.parse(text) ?? return Identity {}
+    let tokens = auth.get("tokens") ?? return Identity {}
+    let token = app_field(tokens, "access_token")
+    let account_id = app_field(tokens, "account_id")
+    if token.is_empty() || token.len() > 32768 || !app_plain(token, false, true) ||
+       account_id.len() > 512 || !app_plain(account_id, false, true) { return Identity {} }
+    let expires = codex_expires(token)
+    Identity {
+        kind: "codex",
+        preset: "codex",
+        base: "https://chatgpt.com/backend-api/codex",
+        model: "gpt-6.2-sol",
+        token,
+        account_id,
+        managed_auth: text.clone(),
+        expires
+    }
+}
+
+priv fn codex_load(home: str) -> Identity needs { std.sys.Fs } {
+    let file = std.sys.Fs.read_regular_bounded_nofollow(app_join(home, "auth.json"), 262144) ?? return Identity {}
+    let body = file.to_str() ?? return Identity {}
+    codex_credentials(body)
+}
+
+priv fn codex_scratch(ticket: str, stored: str) -> str needs { Platform, std.sys.Fs, std.sys.Clock } {
+    codex_scratch_at(app_home(), ticket, stored)
+}
+
+priv fn codex_scratch_at(root: str, ticket: str, stored: str) -> str needs { Platform, std.sys.Fs, std.sys.Clock } {
+    if ticket.len() != 32 { return "" }
+    for i in 0..ticket.len() { if !std.text.is_ascii_hexdigit(ticket.byte(i)) { return "" } }
+    if !std.path.is_fully_qualified_win(root) { return "" }
+    let home = app_join(root, "CarteLink-rpc-$ticket")
+    if std.sys.Fs.exists(home) ?? true { return "" }
+    try {
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.Fs.write_atomic(app_join(home, ".cartelink-session"), "1")?
+        let config = "cli_auth_credentials_store = \"file\"\n[analytics]\nenabled = false\n"
+        std.sys.Fs.write_atomic(app_join(home, "config.toml"), config)?
+        if !stored.is_empty() { std.sys.Fs.write_atomic(app_join(home, "auth.json"), stored)? }
+        home.clone()
+    } catch { std.sys.IoError { .. } => {
+        let _ = app_clean_scratch(home)
+        ""
+    } }
+}
+
+priv fn login_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs { Platform, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    if !p.login.id.is_empty() { return app_error("Завершіть або скасуйте попередній вхід.") }
+    if args.len() > 2 { return app_bad_args() }
+    let name = if args.len() > 0 { args[0].trim() } else { "" }
+    let replace = if args.len() == 2 { args[1].clone() } else { "" }
+    if !replace.is_empty() {
+        let i = account_index(p, replace)
+        if i >= p.accounts.len() || p.accounts[i].kind != "codex" { return app_bad_id() }
+        if name.is_empty() { name = p.accounts[i].name.clone() }
+    }
+    if name.is_empty() { name = "ChatGPT" }
+    if !app_name_valid(name) { return app_error("Вкажіть коротку назву акаунта.") }
+    if app_codex_binary().is_empty() {
+        return app_error("Для входу в ChatGPT потрібен Codex CLI. Встановіть його або виберіть спосіб «Ключ API».")
+    }
+    let id = app_nonce(16)
+    if id.is_empty() || !app_worker("--sign-in", id) { return app_error("Не вдалося відкрити вхід. Спробуйте ще раз.") }
+    p.login = PendingLogin { id, kind: "codex", name, replace, started: now, note: "Завершіть вхід у браузері." }
+    app_ok("Завершіть вхід у браузері.")
+}
+
+priv fn login_finish(mut p: Profile, ticket: str, new: Identity, problem: str) -> bool {
+    if p.login.id != ticket || ticket.is_empty() { return false }
+    let pending = p.login.clone()
+    p.login = PendingLogin { note: problem.clone() }
+    if !problem.is_empty() { return true }
+    if new.token.is_empty() || new.kind != "codex" {
+        p.login.note = "Вхід не завершено. Спробуйте ще раз або виберіть ключ API."
+        return true
+    }
+    for existing in p.accounts {
+        if existing.kind == "codex" && existing.id != pending.replace &&
+            (existing.token == new.token || (!new.account_id.is_empty() && existing.account_id == new.account_id)) {
+            p.login.note = "Цей акаунт уже додано. Щоб оновити вхід, виберіть його в списку."
+            return true
+        }
+    }
+    if !pending.replace.is_empty() {
+        let index = account_index(p, pending.replace)
+        if index >= p.accounts.len() || p.accounts[index].kind != "codex" ||
+          (!p.accounts[index].account_id.is_empty() && p.accounts[index].account_id != new.account_id) {
+            p.login.note = "Ви ввійшли в інший акаунт. Додайте його окремо або повторіть вхід."
+            return true
+        }
+        p.accounts[index].revision += 1
+        p.accounts[index].token = new.token.clone()
+        p.accounts[index].account_id = new.account_id.clone()
+        p.accounts[index].expires = new.expires
+        p.accounts[index].managed_auth = new.managed_auth.clone()
+        p.accounts[index].cooldown_until = 0
+        p.accounts[index].status = 0
+        p.accounts[index].streak = 0
+    } else {
+        let added = new.clone()
+        added.id = ticket.clone()
+        added.name = pending.name.clone()
+        p.accounts.push(added)
+        if p.selected.is_empty() { app_activate(mut p, ticket) }
+    }
+    p.login = PendingLogin { ok: true, note: "Акаунт ChatGPT готовий." }
+    true
+}
+
+priv fn login_is_current(ticket: str) -> bool needs { Platform, std.sys.Fs, std.sys.Random } {
+    let lock = platform_lock("profile", 5000)
+    if lock == 0 { return false }
+    defer platform_unlock(lock)
+    let loaded = read_profile(false)
+    loaded.error.is_empty() && loaded.config.login.id == ticket
+}
+
+priv fn login_publish(ticket: str, credentials: Identity, problem: str) -> u8 needs { Platform, std.sys.Fs, std.sys.Random } {
+    let lock = platform_lock("profile", 10000)
+    if lock == 0 { return 1 }
+    defer platform_unlock(lock)
+    let loaded = read_profile(false)
+    if !loaded.error.is_empty() { return 1 }
+    if !login_finish(mut loaded.config, ticket, credentials, problem) { return 1 }
+    if !save_profile(loaded.config) || !loaded.config.login.ok { return 1 }
+    0
+}
+
+priv fn login_wait(exe: str, home: str, ticket: str) -> Identity needs { Platform, std.sys.Fs, std.sys.Random } {
+    let child = app_spawn(exe, "login".split("|"), app_home(), app_codex_environment(home), AppStartup {})
+    if child == 0 { return Identity {} }
+    defer app_stop_child(child)
+    let deadline = Platform.ticks() + 300000
+    while Platform.ticks() < deadline {
+        let status = Platform.wait(child, 600)
+        if status == 0 {
+            let code: u32 = 1
+            if Platform.exit_code(child, mut code) != 0 && code == 0 { return codex_load(home) }
+            return Identity {}
+        }
+        if status != 258 || !login_is_current(ticket) { return Identity {} }
+    }
+    Identity {}
+}
+
+priv fn login_worker(ticket: str) -> u8 needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if ticket.is_empty() || !login_is_current(ticket) { return 1 }
+    let exe = app_codex_binary()
+    if exe.is_empty() { return login_publish(ticket, Identity {}, "Не вдалося знайти Codex CLI.") }
+    let home = codex_scratch(ticket, "")
+    if home.is_empty() { return login_publish(ticket, Identity {}, "Не вдалося створити окрему теку для входу.") }
+    let account = login_wait(exe, home, ticket)
+    let clean = app_clean_scratch(home)
+    if !clean { return login_publish(ticket, Identity {}, "Не вдалося очистити тимчасовий профіль Codex. Перевірте доступ до теки CarteLink.") }
+    login_publish(ticket, account, "")
+}
+
+priv fn codex_refresh(current: Identity) -> Identity needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if current.kind != "codex" || current.managed_auth.is_empty() { return Identity {} }
+    codex_refresh_in(current, app_codex_binary(), app_home())
+}
+
+priv fn codex_refresh_in(current: Identity, exe: str, root: str) -> Identity needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if exe.is_empty() { return Identity {} }
+    let home = codex_scratch_at(root, app_nonce(16), current.managed_auth)
+    if home.is_empty() { return Identity {} }
+    let refreshed = codex_account_read(exe, home, true)
+    let account = if refreshed { codex_load(home) } else { Identity {} }
+    if !app_clean_scratch(home) || account.account_id != current.account_id { return Identity {} }
+    account
+}
+
+test "isolated refresh reloads the updated cache, rejects another workspace and cleans its scratch directory" {
+    provide { std.sys.Host, Platform } {
+        assert codex_refresh_in(Identity {}, "", "").token.is_empty()
+        assert codex_scratch_at("relative-path", "01234567890123456789012345678901", "").is_empty()
+        let fixture = platform_env("CARTELINK_FIXTURE_EXE")
+        if !fixture.is_empty() {
+            assert fixture.ends_with("codex-test-fixture.exe") && std.path.is_fully_qualified_win(fixture)
+            let nonce = app_nonce(16)
+            assert nonce.len() == 32
+            let home = app_join(platform_env("TEMP"), "signin-tests-$nonce")
+            assert std.path.is_fully_qualified_win(home) && !std.sys.Fs.exists(home)?
+            std.sys.Fs.make_dir_all(home)?
+            let scenario = app_join(home, "scenario.txt")
+            std.sys.Fs.write_atomic(scenario, "refresh")?
+            let cache = r#"{"tokens":{"account_id":"test-refresh","access_token":"fake-old","refresh_token":"fake-only"}}"#
+            let old = codex_credentials(cache)
+            let updated = codex_refresh_in(old, fixture, home)
+            assert updated.token == "fake-new"
+            assert updated.account_id == old.account_id && updated.managed_auth != cache
+            old.account_id = "different"
+            assert codex_refresh_in(old, fixture, home).token.is_empty()
+            std.sys.Fs.remove(scenario)?
+            for e in std.sys.Fs.list(home)? {
+                assert e.kind == .Dir && app_empty_scratch(app_join(home, e.name))
+            }
+            std.sys.Fs.remove_tree(home)?
+        }
+    }
+}
+
+test "managed login validates tokens and refresh cannot silently replace a different account" {
+    let cache = r#"{"tokens":{"account_id":"test-workspace","access_token":"fake.eyJleHAiOjEyMzR9.signature","refresh_token":"fake"}} "#
+    let account = codex_credentials(cache)
+    assert account.expires == 1234
+    assert account.account_id == "test-workspace"
+    let p = Profile { login: PendingLogin { id: "ticket", name: "Один" } }
+    assert !login_finish(mut p, "stale", account, "")
+    assert login_finish(mut p, "ticket", account, "") && p.login.ok
+    assert p.accounts.len() == 1
+    assert p.accounts[0].name == "Один" && p.selected == "ticket"
+    p.login = PendingLogin { id: "ticket2", name: "Два" }
+    assert login_finish(mut p, "ticket2", account, "") && !p.login.ok
+    p.login = PendingLogin { id: "renew", replace: "ticket" }
+    let other = account.clone()
+    other.account_id = "other"
+    assert login_finish(mut p, "renew", other, "") && !p.login.ok
+    assert p.accounts[0].account_id == "test-workspace"
+    assert codex_credentials(r#"{"tokens":{"access_token":"bad\r\nX:"}}"#).token == ""
+}

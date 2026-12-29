@@ -1,0 +1,452 @@
+namespace cartelink
+
+// Keep secret text out of editable field state, copy/cut, undo and accessibility
+// labels. A focused key control consumes committed text and Backspace directly.
+fn desk_secret_event(move event: ui.InputEvent) -> ui.Reply<DeskMsg> {
+    match move event.kind {
+        .Text { text } => .Send(.SecretText(move text))
+        .Focus => .Send(.SecretFocus(true))
+        .Blur => .Send(.SecretFocus(false))
+        .Key { key, .. } => {
+            if key is .Backspace { return .Send(.SecretErase) }
+            if key is .Delete { return .Send(.ClearKey) }
+            if key is .Char { ch } {
+                if (event.mods.ctrl || event.mods.cmd) && (ch == 86 || ch == 118) { return .Send(.Paste) }
+            }
+            .Pass
+        }
+        _ => .Pass
+    }
+}
+
+fn desk_secret_append(mut s: Desk, value: str) {
+    if s.page != .Key && s.page != .AuthFields { return }
+    if value.len() > 16384 || s.key.len() + value.len() > 16384 {
+        desk_alert(mut s, "Значення задовге. Перевірте, що ви вводите.", true)
+        return
+    }
+    for i in 0..value.len() {
+        if value.byte(i) < 33 || value.byte(i) > 126 {
+            desk_alert(mut s, "Введіть значення без пробілів і переносів рядка.", true)
+            return
+        }
+    }
+    std.text.push(mut s.key, value)
+    s.notice = ""
+    s.problem = false
+}
+
+fn desk_key_from_clipboard(mut s: Desk, value: str) {
+    if s.page != .Key && s.page != .AuthFields { return }
+    s.key = ""
+    if value.len() > 16384 {
+        desk_alert(mut s, "У буфері забагато тексту. Скопіюйте лише потрібне значення.", true)
+        return
+    }
+    let key = std.text.trim(value)
+    if key == "" {
+        desk_alert(mut s, "Скопіюйте значення і спробуйте вставити ще раз.", true)
+        return
+    }
+    for i in 0..key.len() {
+        if key.byte(i) < 33 || key.byte(i) > 126 {
+            desk_alert(mut s, "Скопіюйте значення без пробілів і переносів рядка.", true)
+            return
+        }
+    }
+    s.key = move key
+    desk_alert(mut s, "Значення вставлено. Його вміст приховано.", false)
+}
+
+fn desk_identity(mut s: Desk) {
+    if !identity_supported(s.preset) { return }
+    if s.page != .Authorization && s.page != .AuthFields { return }
+    if !s.renew && s.preset != "openrouter" && s.page != .AuthFields { return }
+    desk_queue(mut s, "identity")
+    s.job.args.push(s.preset.clone())
+    s.job.args.push(s.name.trim())
+    if s.renew {
+        s.job.args.push("")
+        s.job.args.push("")
+        s.job.args.push("")
+        s.job.args.push(s.account.clone())
+    } else if s.preset != "openrouter" {
+        s.job.args.push(s.oauth_client.trim())
+        if identity_google(s.preset) {
+            s.job.args.push(s.oauth_project.trim())
+            s.job.args.push(std.mem.replace(mut s.key, ""))
+        }
+    }
+}
+
+fn desk_optional_key(s: Desk) -> bool {
+    if s.renew {
+        let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+        return std.text.trim(s.base) == s.state.accounts[i].base
+    }
+    let base = s.base.trim().ascii_lower_str()
+    for host in ["localhost", "127.0.0.1", "[::1]"] {
+        for protocol in ["http", "https"] {
+            let prefix = "${protocol}://${host}"
+            if base == prefix || base.starts_with("${prefix}:") || base.starts_with("${prefix}/") {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn desk_save_key(mut s: Desk) {
+    if s.page != .Key { return }
+    if std.text.trim(s.name) == "" || std.text.trim(s.base) == "" || std.text.trim(s.model) == "" {
+        desk_alert(mut s, "Вкажіть назву, адресу API та модель.", true)
+        return
+    }
+    if s.key == "" && !desk_optional_key(s) {
+        desk_alert(mut s, "Спочатку введіть ключ API.", true)
+        return
+    }
+    let editing = s.renew
+    desk_queue(mut s, if editing { "edit-key" } else { "add-key" })
+    if editing { s.job.args.push(s.account.clone()) }
+    s.job.args.push(std.text.trim(s.name))
+    s.job.args.push(std.text.trim(s.base))
+    s.job.args.push(std.text.trim(s.model))
+    // Never keep a second copy in the form, a label, the message tree or undo history.
+    let key = std.mem.replace(mut s.key, "")
+    s.job.args.push(move key)
+    if editing || s.preset != "" { s.job.args.push(s.preset.clone()) }
+}
+
+fn desk_run(mut s: Desk, cmd: str) {
+    if cmd == "grant-create" || cmd == "grant-copy" || cmd == "grant-revoke" {
+        desk_grant_command(mut s, cmd)
+        return
+    }
+    if cmd == "pick-config" || cmd == "import-preview" || cmd == "import" {
+        desk_import_cmd(mut s, cmd)
+        return
+    }
+    if cmd == "preview" { desk_preview(mut s); return }
+    if cmd == "identity" { desk_identity(mut s); return }
+    // The shown account may differ from the one selected by rotation.
+    // Reading its quota never changes the active account or the model.
+    if cmd == "limits" {
+        if s.page != .Account { return }
+        let .Some(i) = desk_account_id(s.state, s.account) else { return }
+        if s.state.accounts[i].kind != "codex" || s.state.accounts[i].limits_busy { return }
+        desk_queue(mut s, cmd)
+        s.job.args.push(s.account.clone())
+        return
+    }
+    if cmd == "model" || cmd == "discover" {
+        if cmd == "model" && s.page != .Change { return }
+        if cmd == "discover" && (s.page != .Models || !desk_can_discover(s.state) || s.state.discovering) { return }
+        if s.model_owner == "" || s.model_owner != desk_active_id(s.state) || s.saved_model != s.state.model {
+            if s.page == .Models { desk_back(mut s) }
+            desk_model_reset(mut s)
+            desk_alert(mut s, "Активний акаунт або модель змінилися. Перевірте вибір.", true)
+            return
+        }
+    }
+    if cmd == "connect" && (s.page != .Preview || s.revision == "") {
+        desk_alert(mut s, "Спочатку перегляньте зміни.", true)
+        return
+    }
+    if (cmd == "test" && s.page != .Test) ||
+       (cmd == "delete" && s.page != .Delete) ||
+       (cmd == "undo" && s.page != .Undo) { return }
+    desk_queue(mut s, cmd)
+    if cmd == "login" {
+        if s.page == .Providers {
+            s.name = if s.chat_name.is_empty() { desk_unique_name(s.state, "ChatGPT") } else { s.chat_name.clone() }
+            s.renew = false
+        }
+        s.preset = "codex"
+        s.job.args.push(std.text.trim(s.name))
+        if s.renew { s.job.args.push(s.account.clone()) }
+    } else if cmd == "rename" || cmd == "toggle" || cmd == "delete" {
+        s.job.args.push(s.account.clone())
+        if cmd == "rename" { s.job.args.push(std.text.trim(s.name)) }
+    } else if cmd == "connect" || cmd == "undo" || cmd == "test" {
+        s.job.args.push(s.client.clone())
+        if cmd == "connect" { s.job.args.push(s.revision.clone()) }
+    } else if cmd == "model" {
+        s.job.args.push(std.text.trim(s.model))
+        s.job.args.push(s.model_owner.clone())
+    } else if cmd == "discover" {
+        s.job.args.push(s.model_owner.clone())
+    } else if cmd == "port" {
+        s.job.args.push(std.text.trim(s.port))
+    }
+}
+
+fn desk_update(mut s: Desk, move msg: DeskMsg) {
+    // Multiple pointer/key events can arrive in the same frame. Keep the first
+    // pending operation until the host delivers its result.
+    if s.job.cmd != "" { return }
+    match move msg {
+        .Go(page) => desk_go(mut s, page)
+        .Topic(topic) => { s.topic = topic; desk_go(mut s, .HelpDetail) }
+        .Scroll(down) => s.page_scroll = .Some(down)
+        .Tab(page) => {
+            if s.page != page {
+                desk_home(mut s)
+                desk_go(mut s, page)
+            }
+        }
+        .Back => desk_back(mut s)
+        .Home => desk_home(mut s)
+        .Programs => {
+            s.all_apps = false
+            desk_go(mut s, .Programs)
+        }
+        .Apps => s.all_apps = !s.all_apps
+        .Client(id) => {
+            s.client = move id
+            desk_go(mut s, .Client)
+        }
+        .Guide(id) => {
+            s.guide = move id
+            desk_go(mut s, .Guide)
+        }
+        .UndoClient(id) => {
+            s.client = move id
+            desk_go(mut s, .Undo)
+        }
+        .Setup(id) => {
+            s.client = move id
+            s.setup = true
+            if desk_active(s.state) is .Some(_) { desk_preview(mut s) }
+            else if desk_any_enabled(s.state) { desk_go(mut s, .PickAccount) }
+            else { desk_add(mut s, true) }
+        }
+        .StartAdd => desk_add(mut s, false)
+        .AddForSetup => {
+            if s.page == .PickAccount && s.setup { desk_add(mut s, true) }
+        }
+        .Renew => {
+            if desk_account_id(s.state, s.account) is .Some(i) {
+                s.setup = false
+                s.renew = true
+                s.key = ""
+                s.name = s.state.accounts[i].name.clone()
+                if s.state.accounts[i].kind == "codex" {
+                    desk_run(mut s, "login")
+                } else if !s.state.accounts[i].oauth_kind.is_empty() {
+                    s.preset = s.state.accounts[i].oauth_kind.clone()
+                    desk_go(mut s, .Authorization)
+                } else {
+                    s.base = s.state.accounts[i].base.clone()
+                    s.model = s.state.accounts[i].model.clone()
+                    s.preset = s.state.accounts[i].preset.clone()
+                    desk_go(mut s, .Key)
+                }
+            }
+        }
+        .SelectPreset(id) => desk_choose_preset(mut s, id)
+        .Authorization(id) => {
+            if identity_supported(id) {
+                s.preset = move id
+                s.name = desk_unique_name(s.state, identity_name(s.preset))
+                s.oauth_client = ""
+                s.oauth_project = ""
+                s.key = ""
+                s.renew = false
+                desk_go(mut s, .Authorization)
+            }
+        }
+        .Browser(enabled) => { s.via_browser = enabled; s.search = "" }
+        .OAuthClient(value) => s.oauth_client = move value
+        .OAuthProject(value) => s.oauth_project = move value
+        .Portal(id) => { desk_queue(mut s, "portal"); s.job.args.push(move id) }
+        .Account(id) => {
+            if desk_account_id(s.state, id) is .Some(i) {
+                s.name = s.state.accounts[i].name.clone()
+                s.account = move id
+                desk_go(mut s, .Account)
+            }
+        }
+        .Name(value) => s.name = move value
+        .Base(value) => {
+            if !s.key.is_empty() && value.trim() != s.base.trim() {
+                s.key = ""
+                desk_alert(mut s, "Адресу змінено. Щоб не передати ключ іншому сервісу, введіть його знову.", true)
+            }
+            s.base = move value
+        }
+        .Model(value) => s.model = move value
+        .PickModel(value) => {
+            if s.page == .Models && s.state.models.contains(value) {
+                s.model = move value
+                desk_back(mut s)
+            }
+        }
+        .Port(value) => s.port = move value
+        .ImportPath(value) => {
+            if s.page == .Import {
+                desk_clear_import(mut s)
+                s.import_path = move value
+            }
+        }
+        .Search(value) => s.search = move value
+        .SecretFocus(active) => s.typing_key = active
+        .SecretText(text) => desk_secret_append(mut s, text)
+        .SecretErase => {
+            let n = s.key.len()
+            if n > 0 { s.key = s.key[0..n - 1].clone() }
+        }
+        .Paste => desk_queue(mut s, "paste")
+        .ClearKey => { s.key = ""; s.notice = ""; s.problem = false }
+        .SaveKey => desk_save_key(mut s)
+        .Select(id) => { desk_queue(mut s, "choose"); s.job.args.push(move id) }
+        .Move(direction) => {
+            desk_queue(mut s, "move")
+            s.job.args.push(s.account.clone())
+            s.job.args.push(move direction)
+        }
+        .Policy(id) => { desk_queue(mut s, "policy"); s.job.args.push(move id) }
+        .Theme(id) => { desk_queue(mut s, "theme"); s.job.args.push(move id) }
+        .Run(cmd) => desk_run(mut s, cmd)
+    }
+}
+
+fn desk_on(mut s: Desk, move msg: DeskMsg, move cmds: ui.Cmds<DeskMsg>) -> ui.Cmds<DeskMsg> {
+    desk_update(mut s, move msg)
+    move cmds
+}
+
+fn desk_after_add(mut s: Desk) {
+    s.key = ""
+    s.back.clear()
+    if s.setup && s.client != "" {
+        s.page = .Programs
+        if desk_active(s.state) is .Some(_) { desk_preview(mut s) }
+        else { desk_go(mut s, .PickAccount) }
+    } else {
+        s.page = .Accounts
+    }
+}
+
+fn desk_finished_login(mut s: Desk) {
+    if s.state.login_ok {
+        if s.state.login_note != "" {
+            let note = s.state.login_note.clone()
+            desk_alert(mut s, note, false)
+        }
+        desk_after_add(mut s)
+    } else {
+        desk_back(mut s)
+        let note = if s.state.login_note == "" { "Вхід не завершено. Спробуйте ще раз." }
+                   else { s.state.login_note.clone() }
+        desk_alert(mut s, note, true)
+    }
+}
+
+fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    let signing_in = s.state.signing_in
+    let testing = s.state.testing
+    let discovering = s.state.discovering
+    let limits = desk_limits_busy(s)
+    if cmd == "import" && !reply.ok && s.page == .ImportReview { desk_back(mut s) }
+    // Busy and unreadable profiles do not contain a complete snapshot.
+    // Keep progress while suppressing any previously healthy status.
+    if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() {
+        s.sync_failed = true
+        s.state.error = reply.message.clone()
+        if cmd == "connect" { s.revision = "" }
+        desk_alert(mut s, reply.message, true)
+        return
+    }
+    if s.sync_failed { s.notice = ""; s.problem = false; s.sync_failed = false }
+    s.state = move reply.snapshot
+    if cmd == "state" {
+        if !reply.ok {
+            desk_alert(mut s, reply.message, true)
+        } else if s.page == .Waiting && signing_in && !s.state.signing_in {
+            desk_finished_login(mut s)
+        } else if (s.page == .Change || s.page == .Models) &&
+            (s.model_owner != desk_active_id(s.state) || s.saved_model != s.state.model) {
+            if s.page == .Models { desk_back(mut s) }
+            desk_model_reset(mut s)
+            desk_alert(mut s, "Активний акаунт або модель змінилися. Перевірте вибір.", true)
+        } else if testing && !s.state.testing && !s.state.test_note.is_empty() && s.page != .Notice {
+            let note = s.state.test_note.clone()
+            let problem = !s.state.test_ok
+            desk_alert(mut s, note, problem)
+        } else if discovering && !s.state.discovering && !s.state.discovery_note.is_empty() &&
+                  (s.page == .Models || s.page == .Change) {
+            let note = s.state.discovery_note.clone()
+            let problem = !s.state.discovery_ok
+            desk_alert(mut s, note, problem)
+        } else if limits && !desk_limits_busy(s) {
+            if desk_account_id(s.state, s.account) is .Some(i) {
+                let note = s.state.accounts[i].limits_note.clone()
+                let problem = !s.state.accounts[i].limits_ok
+                if !note.is_empty() { desk_alert(mut s, note, problem) }
+            }
+        } else if !s.problem && !s.notice.is_empty() && s.page != .Notice {
+            s.notice_polls = s.notice_polls + 1
+            if s.notice_polls >= 3 { s.notice = "" }
+        }
+        return
+    }
+    if !reply.ok {
+        desk_alert(mut s, reply.message, true)
+        if cmd == "import-preview" && !reply.detail.is_empty() {
+            s.import_detail = move reply.detail
+            s.import_revision = ""
+            desk_go(mut s, .ImportReview)
+        }
+        if cmd == "connect" { s.revision = "" }
+        return
+    }
+    desk_alert(mut s, reply.message, false)
+    if cmd == "import-preview" {
+        s.import_detail = if reply.detail.is_empty() { reply.message.clone() } else { move reply.detail }
+        s.import_revision = move reply.revision
+        desk_go(mut s, .ImportReview)
+    } else if cmd == "import" {
+        desk_clear_import(mut s)
+        s.back.clear()
+        s.page = .Accounts
+    } else if cmd == "preview" {
+        s.changes = move reply.detail
+        s.revision = move reply.revision
+        desk_go(mut s, .Preview)
+    } else if cmd == "connect" {
+        s.revision = ""
+        s.changes = ""
+        s.back.clear()
+        s.page = .Ready
+    } else if cmd == "undo" {
+        desk_home(mut s)
+    } else if cmd == "test" {
+        s.page = .Result
+    } else if cmd == "add-key" || cmd == "edit-key" {
+        desk_after_add(mut s)
+    } else if cmd == "login" || cmd == "identity" {
+        if s.state.signing_in { desk_go(mut s, .Waiting) } else { desk_finished_login(mut s) }
+    } else if cmd == "cancel-login" {
+        desk_back(mut s)
+    } else if cmd == "delete" {
+        s.page = .Accounts
+        s.back.clear()
+        s.account = ""
+    } else if cmd == "choose" {
+        desk_model_reset(mut s)
+        if s.page == .PickAccount {
+            if s.setup && !s.client.is_empty() { desk_preview(mut s) }
+            else if !s.back.is_empty() && s.back[s.back.len() - 1] == .Guide { desk_back(mut s) }
+            else { desk_home(mut s) }
+        }
+    } else if cmd == "grant-revoke" {
+        desk_back(mut s)
+    } else if cmd == "model" {
+        desk_back(mut s)
+    } else if cmd == "theme" {
+        desk_back(mut s)
+    } else if cmd == "port" {
+        s.port = "${s.state.port}"
+    }
+}

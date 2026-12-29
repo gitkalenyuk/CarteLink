@@ -1,2 +1,11 @@
-*.sh text eol=lf
-*.go text eol=lf
+*.blood text eol=lf
+*.ps1 text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.woff2 binary
+*.ico binary
+*.webp binary
+*.png binary
+*.svg text
+/preview/** linguist-documentation
+/docs/** linguist-documentation

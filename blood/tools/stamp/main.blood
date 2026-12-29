@@ -1,0 +1,48 @@
+namespace stamp
+
+// Copy ordinal Win32 resources from llvm-rc's .res file into the freshly
+// linked binary. Packaging only, never distributed as a runtime dependency.
+extern service Resources {
+    fn begin(@ptr path: [u16], replace: i32) -> u64 = "BeginUpdateResourceW"
+    fn update(handle: u64, kind: u64, name: u64, language: u16, @ptr data: [u8], length: u32) -> i32 = "UpdateResourceW"
+    fn end(handle: u64, discard: i32) -> i32 = "EndUpdateResourceW"
+}
+
+priv fn install(handle: u64, data: [u8]) -> bool needs { Resources } {
+    let pos = 0u64
+    let records = 0u64
+    while pos < data.len() {
+        if data.len() - pos < 32 { return false }
+        let size = std.bytes.load_u32_le(data, pos)
+        let header = std.bytes.load_u32_le(data, pos + 4).to_u64()
+        if header != 32 || std.bytes.load_u16_le(data, pos + 8) != 65535 ||
+            std.bytes.load_u16_le(data, pos + 12) != 65535 { return false }
+        let kind = std.bytes.load_u16_le(data, pos + 10).to_u64()
+        let id = std.bytes.load_u16_le(data, pos + 14).to_u64()
+        let lang = std.bytes.load_u16_le(data, pos + 22)
+        let start = pos + header
+        let end = start + size.to_u64()
+        if end > data.len() { return false }
+        if size > 0 {
+            if Resources.update(handle, kind, id, lang, data[start..end], size) == 0 { return false }
+            records += 1
+        }
+        pos = ((end + 3) / 4) * 4
+    }
+    records >= 3
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Resources } {
+        let args = std.os.args()
+        if args.len() != 2 || !args[0].ascii_lower_str().ends_with(".exe") ||
+           !args[1].ascii_lower_str().ends_with(".res") { return 64 }
+        let bytes = std.sys.Fs.read(args[1]) ?? return 66
+        let exe = std.sys.utf8_to_utf16_nul(args[0])
+        let handle = Resources.begin(exe.view_of(), 0)
+        if handle == 0 { return 73 }
+        let ok = install(handle, bytes.view_of())
+        if Resources.end(handle, if ok { 0 } else { 1 }) == 0 || !ok { return 74 }
+        0
+    }
+}

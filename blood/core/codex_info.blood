@@ -1,0 +1,160 @@
+namespace cartelink
+
+priv struct CodexDetails {
+    error: str = ""
+    models: Vec<str> = Vec.new<str>()
+    limits: CodexLimits = CodexLimits {}
+    credentials: Identity = Identity {}
+}
+
+priv fn codex_collect_models(mut names: Vec<str>, page: std.json.Value, account: Identity) -> bool {
+    let rows = page.get("data") ?? return false
+    if !rows.is_array() || rows.len() > 1024 { return false }
+    for i in 0..rows.len() {
+        let row = rows.at(i) ?? continue
+        let hidden = row.get("hidden") ?? .Null
+        if hidden.as_bool() ?? false { continue }
+        let name = app_field(row, "model")
+        if name.is_empty() { name = app_field(row, "id") }
+        if !app_model_valid(name) || !gate_model_safe(name, account) || names.contains(name) { continue }
+        names.push(name.clone())
+        if names.len() == 512 { break }
+    }
+    true
+}
+
+priv fn codex_info_query(rpc: AppPipes, account: Identity, quota: bool) -> CodexDetails needs { Platform, std.sys.Clock } {
+    let failed = CodexDetails { error: "Codex CLI не відповів. Перевірте вхід." }
+    if !rpc_initialize(rpc) { return failed }
+    if account.expires != 0 && account.expires <= app_now() + 90 {
+        let refresh = r#"{"id":2,"method":"account/read","params":{"refreshToken":true}}"#
+        if !rpc_result(rpc, refresh, 2, 20000).is_object() { return failed }
+    }
+    if quota {
+        let query = r#"{"id":3,"method":"account/rateLimits/read"}"#
+        let limits = read_codex_limits(rpc_result(rpc, query, 3, 30000))
+        if !limits.primary.known && !limits.secondary.known {
+            return CodexDetails { error: "Codex CLI не повернув ліміти." }
+        }
+        limits.updated = app_now()
+        return CodexDetails { limits }
+    }
+    let names = Vec.new<str>()
+    let cursor = "null"
+    let deadline = Platform.ticks() + 35000
+    for id in 3..11 {
+        let now = Platform.ticks()
+        if now >= deadline { return failed }
+        let query = "{\"id\":$id,\"method\":\"model/list\",\"params\":{\"limit\":100,\"includeHidden\":false,\"cursor\":$cursor}}"
+        let page = rpc_result(rpc, query, id, deadline - now)
+        if !codex_collect_models(mut names, page, account) { return failed }
+        let next = app_field(page, "nextCursor")
+        if next.is_empty() || names.len() >= 512 { break }
+        if next.len() > 2048 || gate_quote(next) == cursor { return failed }
+        cursor = gate_quote(next)
+    }
+    CodexDetails { models: names }
+}
+
+priv fn codex_info_fetch(account: Identity, quota: bool) -> CodexDetails needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let exe = app_codex_binary()
+    if exe.is_empty() { return CodexDetails { error: "Встановіть Codex CLI." } }
+    let home = codex_scratch(app_nonce(16), account.managed_auth)
+    if home.is_empty() { return CodexDetails { error: "Немає доступу до тимчасової теки." } }
+    let rpc = rpc_open(exe, home)
+    let details = CodexDetails { error: "Не вдалося запустити Codex CLI." }
+    if rpc.child != 0 {
+        details = codex_info_query(rpc, account, quota)
+        rpc_close(rpc)
+        details.credentials = codex_load(home)
+    }
+    if !app_clean_scratch(home) {
+        return CodexDetails { error: "Перевірте доступ до тимчасової теки." }
+    }
+    if rpc.child != 0 && (details.credentials.token.is_empty() || details.credentials.account_id != account.account_id) {
+        return CodexDetails { error: "Перевірте вхід у цей акаунт." }
+    }
+    details
+}
+
+priv fn codex_ticket_owner(p: Profile, ticket: str, quota: bool) -> str {
+    if ticket.is_empty() { return "" }
+    if quota && ticket == p.limits_id { return p.limits_account.clone() }
+    if !quota && ticket == p.discover_id { return p.discover_account.clone() }
+    ""
+}
+
+// If the CLI rotated a session during a lookup, keep the rotated cache only
+// when both the account and its previous token still match this operation.
+priv fn codex_store_details(mut p: Profile, ticket: str, quota: bool, old: Identity, result: CodexDetails) -> bool {
+    let owner = codex_ticket_owner(p, ticket, quota)
+    if owner.is_empty() || owner != old.id { return false }
+    let i = account_index(p, owner)
+    if i == p.accounts.len() || p.accounts[i].kind != "codex" { return false }
+    let problem = result.error.clone()
+    let fresh = result.credentials
+    let changed = !p.accounts[i].enabled || p.accounts[i].revision != old.revision || p.accounts[i].token != old.token
+    if changed { problem = "Акаунт змінився. Спробуйте ще раз." }
+    if !fresh.token.is_empty() && fresh.account_id == p.accounts[i].account_id && p.accounts[i].token == old.token &&
+        p.accounts[i].managed_auth == old.managed_auth && fresh.managed_auth != old.managed_auth {
+        if fresh.token != old.token { p.accounts[i].revision += 1 }
+        p.accounts[i].managed_auth = fresh.managed_auth.clone()
+        p.accounts[i].token = fresh.token.clone()
+        p.accounts[i].expires = fresh.expires
+    }
+    if !quota {
+        let current = p.accounts[i].clone()
+        return app_store_models(mut p, ticket, current, result.models, problem)
+    }
+    p.limits_id = ""
+    p.limits_account = ""
+    if problem.is_empty() {
+        p.accounts[i].limits = result.limits.clone()
+    } else { p.accounts[i].limits.error = problem }
+    true
+}
+
+priv fn codex_info_worker(ticket: str, quota: bool) -> u8 needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let owner = codex_ticket_owner(app_read_current(), ticket, quota)
+    if owner.is_empty() { return 1 }
+    let gate = platform_lock("renew.$owner", 7000)
+    defer { if gate != 0 { platform_unlock(gate) } }
+    let source = app_read_current()
+    if codex_ticket_owner(source, ticket, quota) != owner { return 1 }
+    let i = account_index(source, owner)
+    if i >= source.accounts.len() || source.accounts[i].kind != "codex" { return 1 }
+    let account = source.accounts[i]
+    let result = if gate == 0 || !account.enabled {
+        CodexDetails { error: "Акаунт зайнятий або вимкнений." }
+    } else { codex_info_fetch(account, quota) }
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return 1 }
+    defer platform_unlock(lock)
+    let state = read_profile(false)
+    if !state.error.is_empty() || !codex_store_details(mut state.config, ticket, quota, account, result) { return 1 }
+    if save_profile(state.config) && result.error.is_empty() { return 0 }
+    1
+}
+
+test "Codex picker drops hidden, duplicate, malformed and secret-bearing entries" {
+    let page = std.json.Value.parse(r#"{"data":[{"id":"one","model":"a"},{"id":"a"},{"id":"hidden","hidden":true},{"id":"bad\nname"},{"id":"secretkey-1234567"},{"id":"b"}]}"#)?
+    let names = Vec.new<str>()
+    assert codex_collect_models(mut names, page, Identity { token: "secretkey-1234567" })
+    assert names.len() == 2 && names[0] == "a" && names[1] == "b"
+}
+
+test "Codex usage reply cannot overwrite a more recent login or revive a cancelled ticket" {
+    let p = Profile { limits_id: "one", limits_account: "c" }
+    let old = Identity { kind: "codex", id: "c", token: "old", managed_auth: "auth" }
+    p.accounts.push(old.clone())
+    let info = CodexDetails { limits: CodexLimits { updated: 500 }, credentials: Identity { token: "new", managed_auth: "rotated" } }
+    assert !codex_store_details(mut p, "two", true, old, info)
+    assert codex_store_details(mut p, "one", true, old, info)
+    assert p.accounts[0].token == "new" && p.accounts[0].limits.updated == 500 && p.accounts[0].revision == 1
+    assert !codex_store_details(mut p, "one", true, old, info)
+    p.limits_id = "three"
+    p.limits_account = "c"
+    p.accounts[0].token = "login"
+    assert codex_store_details(mut p, "three", true, old, info)
+    assert p.accounts[0].token == "login" && !p.accounts[0].limits.error.is_empty()
+}

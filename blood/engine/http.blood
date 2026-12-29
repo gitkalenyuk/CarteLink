@@ -1,0 +1,265 @@
+namespace cartelink
+
+struct GateRequest {
+    status: u64 = 400
+    path: str = ""
+    query: str = ""
+    grant_id: str = ""
+    method: str = ""
+    length: u64 = 0
+    chunked: bool = false
+    expect: bool = false
+    body: str = ""
+    session: str = ""
+    thread: str = ""
+    version: str = ""
+    beta: str = ""
+}
+
+// Use the same hard deadline across partial reads. A connection is allowed
+// exactly one request, with strict framing and no protocol upgrades.
+priv fn gate_take(fd: u64, halt: std.sync.Atomic<bool>, started: u64, mut data: std.bytes.Bytes, max: u64) -> bool needs { GatewayWin } {
+    if max == 0 { return false }
+    let n = std.num.min(max, GATE_READ)
+    let offset = data.len()
+    while !halt.load(.Acquire) && std.perf.now_ns() - started < 20_000_000_000 {
+        let ready = gate_socket_ready(fd, 0x0100, 150)
+        if ready < 0 { return false }
+        if ready == 0 { continue }
+        data.resize(offset + n, 0)
+        let count = GatewayWin.recv(fd, mut data.slice_mut(offset, offset + n), n.to_i32(), 0)
+        if count <= 0 {
+            data.truncate(offset)
+            if count == -1 && GatewayWin.sock_error() == 10035 { continue }
+            return false
+        }
+        data.truncate(offset + count.to_u64())
+        return true
+    }
+    false
+}
+
+priv fn gate_send(fd: u64, halt: std.sync.Atomic<bool>, data: [u8]) -> bool needs { GatewayWin } {
+    let at = 0u64
+    let started = std.perf.now_ns()
+    while at < data.len() && !halt.load(.Acquire) {
+        if std.perf.now_ns() - started > 20_000_000_000 { return false }
+        let count = GatewayWin.send(fd, data[at..], (data.len() - at).to_i32(), 0)
+        if count > 0 {
+            at += count.to_u64()
+            continue
+        }
+        if count == -1 && GatewayWin.sock_error() == 10035 && gate_socket_ready(fd, 0x0010, 150) >= 0 { continue }
+        return false
+    }
+    at == data.len()
+}
+
+priv fn gate_status_text(code: u64) -> str {
+    match code {
+        200 => "OK"
+        201 => "Created"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        408 => "Request Timeout"
+        411 => "Length Required"
+        413 => "Content Too Large"
+        415 => "Unsupported Media Type"
+        417 => "Expectation Failed"
+        422 => "Unprocessable Content"
+        429 => "Too Many Requests"
+        431 => "Request Header Fields Too Large"
+        502 => "Bad Gateway"
+        503 => "Service Unavailable"
+        504 => "Gateway Timeout"
+        _ => "Error"
+    }
+}
+
+priv fn gate_json(fd: u64, halt: std.sync.Atomic<bool>, status: u64, body: str, retry_after: u64) -> bool needs { GatewayWin } {
+    let start = "HTTP/1.1 $status ${gate_status_text(status)}\r\n"
+    start.push("Content-Type: application/json; charset=utf-8\r\n")
+    start.push("Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n")
+    if retry_after > 0 { start.push("Retry-After: $retry_after\r\n") }
+    start.push("Content-Length: ${body.len()}\r\n\r\n")
+    gate_send(fd, halt, start) && gate_send(fd, halt, body)
+}
+
+priv fn gate_failure(fd: u64, halt: std.sync.Atomic<bool>, status: u64, message: str, retry_after: u64) needs { GatewayWin } {
+    let body = "{\"error\":{\"type\":\"cartelink_error\",\"message\":${std.json.encode(message)},\"code\":$status}}"
+    let _sent = gate_json(fd, halt, status, body, retry_after)
+}
+
+// A local credential is consumed at this boundary. Only an opaque grant id
+// travels to the account selector. An empty id is reserved for the master key.
+priv fn gate_grant_id(key: str, settings: EngineSettings) -> Option<str> {
+    if key.is_empty() || settings.key.is_empty() { return .None }
+    let matched = std.crypto.ct_eq(key, settings.key)
+    let id = ""
+    for grant in settings.grants {
+        if std.crypto.ct_eq(key, grant.key) {
+            if matched || grant.id.is_empty() { return .None }
+            id = grant.id.clone()
+            matched = true
+        }
+    }
+    if matched { return .Some(id) }
+    .None
+}
+
+priv fn gate_contains_key(value: str, settings: EngineSettings) -> bool {
+    if value.is_empty() { return false }
+    if !settings.key.is_empty() && value.contains(settings.key) { return true }
+    for grant in settings.grants {
+        if !grant.key.is_empty() && value.contains(grant.key) { return true }
+    }
+    false
+}
+
+priv fn gate_parse_head(head: str, settings: EngineSettings) -> GateRequest {
+    let lines = head.split("\r\n")
+    if lines.len() < 2 || lines.len() > 128 || lines[0].len() > 4096 { return GateRequest {} }
+    let start = lines[0].split(" ")
+    if start.len() != 3 || start[2] != "HTTP/1.1" || !start[1].starts_with("/") ||
+       !gate_ascii(start[1], false) || start[1].contains("#") { return GateRequest {} }
+    let request = GateRequest { method: start[0].clone() }
+    if request.method != "GET" && request.method != "POST" { return GateRequest { status: 405 } }
+    let target = start[1].splitn("?", 2)
+    request.path = target[0].clone()
+    if target.len() == 2 { request.query = target[1].clone() }
+    let host = false
+    let authenticated = false
+    let length = false
+    let json = false
+    for i in 1..lines.len() {
+        let pair = lines[i].split_once(":") ?? return GateRequest {}
+        if !gate_header_name(pair.before) || !gate_ascii(pair.after, true) { return GateRequest {} }
+        let name = pair.before.ascii_lower_str()
+        let value = pair.after.trim()
+        // Node's fetch sends Sec-Fetch-Mode even for a native CLI. A browser
+        // also adds Origin or Sec-Fetch-Site on a cross-site request.
+        if name == "origin" || name == "sec-fetch-site" || name == "upgrade" || name == "proxy-authorization" {
+            return GateRequest { status: 403 }
+        }
+        if name == "host" {
+            if host || (value != "127.0.0.1:${settings.port}" && !value.eq_ignore_ascii_case("localhost:${settings.port}")) {
+                return GateRequest { status: 403 }
+            }
+            host = true
+        } else if name == "authorization" || name == "x-api-key" || name == "x-goog-api-key" {
+            let key = value.clone()
+            if name == "authorization" {
+                let auth = value.split_once(" ") ?? return GateRequest { status: 401 }
+                if !auth.before.eq_ignore_ascii_case("Bearer") { return GateRequest { status: 401 } }
+                key = auth.after.trim()
+            }
+            let id = gate_grant_id(key, settings) ?? return GateRequest { status: 401 }
+            if authenticated && id != request.grant_id { return GateRequest { status: 401 } }
+            request.grant_id = move id
+            authenticated = true
+        } else if name == "content-length" {
+            if length || request.chunked { return GateRequest {} }
+            if value.is_empty() || value.find_byte_from(0, { b => !std.text.is_ascii_digit(b) }) is .Some(_) {
+                return GateRequest {}
+            }
+            request.length = std.num.parse_u64(value) ?? return GateRequest {}
+            if request.length > GATE_MAX_BODY { return GateRequest { status: 413 } }
+            length = true
+        } else if name == "transfer-encoding" {
+            if length || request.chunked || !value.eq_ignore_ascii_case("chunked") { return GateRequest {} }
+            request.chunked = true
+        } else if name == "content-type" {
+            if json || !value.splitn(";", 2)[0].trim().eq_ignore_ascii_case("application/json") {
+                return GateRequest { status: 415 }
+            }
+            json = true
+        } else if name == "content-encoding" && !value.eq_ignore_ascii_case("identity") {
+            return GateRequest { status: 415 }
+        } else if name == "expect" {
+            if !value.eq_ignore_ascii_case("100-continue") { return GateRequest { status: 417 } }
+            request.expect = true
+        } else if (name == "session_id" || name == "session-id") && value.len() <= 128 && !gate_contains_key(value, settings) {
+            request.session = value.clone()
+        } else if name == "thread-id" && value.len() <= 128 && !gate_contains_key(value, settings) {
+            request.thread = value.clone()
+        } else if name == "anthropic-version" && value.len() <= 32 && !gate_contains_key(value, settings) {
+            request.version = value.clone()
+        } else if name == "anthropic-beta" && value.len() <= 2048 && !gate_contains_key(value, settings) {
+            request.beta = value.clone()
+        }
+    }
+    if !host { return GateRequest { status: 403 } }
+    if request.path.starts_with("/v1beta/") {
+        let key = std.url.query_param(request.query, "key") ?? ""
+        if !key.is_empty() {
+            let id = gate_grant_id(key, settings) ?? return GateRequest { status: 401 }
+            if authenticated && id != request.grant_id { return GateRequest { status: 401 } }
+            request.grant_id = move id
+            authenticated = true
+        }
+    }
+    request.query = if (std.url.query_param(request.query, "beta") ?? "") == "true" { "beta=true" } else { "" }
+    if !authenticated && !(request.method == "GET" && request.path == "/healthz") {
+        return GateRequest { status: 401 }
+    }
+    if request.method == "POST" && !length && !request.chunked { return GateRequest { status: 411 } }
+    if request.method == "GET" && (request.length != 0 || request.chunked || request.expect) { return GateRequest {} }
+    request.status = 200
+    request
+}
+
+priv fn gate_chunked(fd: u64, halt: std.sync.Atomic<bool>, started: u64, mut bytes: std.bytes.Bytes, offset: u64, mut request: GateRequest) -> u64 needs { GatewayWin } {
+    let at = offset
+    let body = std.bytes.Bytes.new()
+    for _index in 0..8192 {
+        let end = std.bytes.find(bytes, at, bytes.len(), "\r\n")
+        while end == bytes.len() {
+            if bytes.len() - at > 16 { return 400 }
+            if !gate_take(fd, halt, started, mut bytes, GATE_READ) { return 408 }
+            end = std.bytes.find(bytes, at, bytes.len(), "\r\n")
+        }
+        if end == at || end - at > 16 { return 400 }
+        let cursor = 0u64
+        let n = std.bytes.parse_u64(bytes.view_range(at, end), 16, mut cursor) ?? return 400
+        if cursor != end - at { return 400 }
+        if n > GATE_MAX_BODY - body.len() { return 413 }
+        at = end + 2
+        let next = at + n + 2
+        while bytes.len() < next {
+            if !gate_take(fd, halt, started, mut bytes, next - bytes.len()) { return 408 }
+        }
+        if (bytes.view_range(at + n, next).to_str() ?? "") != "\r\n" { return 400 }
+        if n == 0 {
+            if next != bytes.len() { return 400 }
+            request.body = body.into_str() ?? return 400
+            return 200
+        }
+        body.push_bytes(bytes.view_range(at, at + n))
+        at = next
+    }
+    413
+}
+
+priv fn gate_read_body(move peer: GatePeer, halt: std.sync.Atomic<bool>) -> GateRequest needs { GatewayWin } {
+    let fd = peer.fd
+    let started = peer.started
+    let offset = peer.offset
+    let bytes = move peer.bytes
+    let request = move peer.request
+    if request.expect && !gate_send(fd, halt, "HTTP/1.1 100 Continue\r\n\r\n") { return GateRequest { status: 408 } }
+    if request.chunked {
+        let status = gate_chunked(fd, halt, started, mut bytes, offset, mut request)
+        request.status = status
+        return request
+    }
+    let total = offset + request.length
+    if bytes.len() > total { return GateRequest {} }
+    while bytes.len() < total {
+        if !gate_take(fd, halt, started, mut bytes, total - bytes.len()) { return GateRequest { status: 408 } }
+    }
+    request.body = bytes.to_str_range(offset, total) ?? return GateRequest {}
+    request
+}

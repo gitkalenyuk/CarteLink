@@ -1,0 +1,7 @@
+# This generated offline copy is reproducible with node qa/pack.cjs.
+/CarteLink.html
+# Original, required illustration sources for this prototype.
+!assets/portal.png
+!assets/account.png
+!assets/backup.png
+!assets/ready.png

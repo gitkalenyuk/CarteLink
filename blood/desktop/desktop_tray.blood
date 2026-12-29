@@ -1,0 +1,169 @@
+namespace cartelink
+
+// Only the desktop hands a running engine to the notification area. Keep
+// GUI presence independent of the engine, which may instead be CLI-owned.
+priv fn tray_scope(home: str) -> str {
+    let path = std.text.replace(home.lower(), "/", "\\")
+    while path.len() > 3 && path.ends_with("\\") { path = path[0..path.len() - 1].clone() }
+    client_hash(path)
+}
+
+priv fn tray_valid_generation(value: str) -> bool {
+    if value.len() != 32 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn tray_generation() -> str needs { Platform, std.sys.Fs, std.sys.Random } {
+    let p = app_read_current()
+    if p.active { p.generation.clone() } else { "" }
+}
+
+priv fn tray_presence(scope: str) -> Vec<u16> {
+    std.sys.utf8_to_utf16_nul("Local\\CarteLink.Blood.desktop.${scope}")
+}
+
+priv fn tray_window_opened() -> u64 needs { Platform } {
+    let home = app_home()
+    if home.is_empty() { return 0 }
+    let marker = tray_presence(tray_scope(home))
+    // Each GUI process owns one handle. The last close removes the marker.
+    Platform.mutex_create(0, 0, marker.view_of())
+}
+
+priv fn tray_window_present(scope: str) -> bool needs { Platform } {
+    let marker = tray_presence(scope)
+    let handle = Platform.open_mutex(0x00100000, 0, marker.view_of())
+    if handle == 0 { return false }
+    app_close(handle)
+    true
+}
+
+priv fn tray_window_closed(marker: u64, running: bool)
+    needs { Platform, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    app_close(marker)
+    if !running || marker == 0 { return }
+    let home = app_home()
+    if home.is_empty() || tray_window_present(tray_scope(home)) { return }
+    let generation = tray_generation()
+    if !tray_valid_generation(generation) { return }
+    let _ = app_worker("--tray", generation)
+}
+
+priv fn tray_launch(exe: str) -> bool needs { Platform } {
+    let cwd = std.path.parent_in(.Windows, exe) ?? return false
+    let child = app_spawn(exe, Vec.new<str>(), cwd, Vec.new<u16>(), AppStartup {})
+    if child == 0 { return false }
+    app_close(child)
+    true
+}
+
+priv fn tray_problem(mut data: TrayIcon, text: str) needs { TrayWin } {
+    tray_tip(mut data, text)
+    let _ = TrayWin.notify(1, data)
+}
+
+priv fn tray_pump(window: u64, icon: u64, exe: str, scope: str, generation: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, TrayWin } {
+    let event = std.sys.utf8_to_utf16_nul("TaskbarCreated")
+    let restart = TrayWin.broadcast_id(event.view_of())
+    let data = TrayIcon { hwnd: window, icon }
+    tray_tip(mut data, "CarteLink · локальний сервер працює")
+    defer { let _ = TrayWin.notify(2, data) }
+    let visible = false
+    let misses = 0u64
+    let retry = 0u64
+    let open_until = 0u64
+    let next_check = 0u64
+    loop {
+        let now = Platform.ticks()
+        if now >= next_check {
+            if !engine_live(generation) || tray_window_present(scope) { return 0 }
+            next_check = now + 900
+        }
+        if !visible && now >= retry {
+            visible = tray_add(data)
+            if !visible {
+                misses += 1
+                if misses >= 12 { return 1 }
+                retry = now + 1000
+            } else { misses = 0 }
+        }
+        let msg = TrayMessage {}
+        for _i in 0..32 {
+            if TrayWin.peek(mut msg, 0, 0, 0, 1) == 0 { break }
+            if msg.code == 0x0012 { return 0 }
+            if msg.hwnd == window && msg.code == TRAY_CLOSING { return 0 }
+            if msg.hwnd == window && msg.code == TRAY_BROADCAST && restart != 0 && msg.wparam == restart.to_u64() {
+                visible = false
+                retry = 0
+                continue
+            }
+            if msg.hwnd == window && (msg.code == TRAY_OPEN || msg.code == TRAY_MENU) {
+                if tray_window_present(scope) || !engine_live(generation) { return 0 }
+                let choice = if msg.code == TRAY_OPEN { 1i32 } else { tray_popup(window) }
+                if choice == 1 && Platform.ticks() >= open_until {
+                    if tray_launch(exe) {
+                        // Wait for the new window marker instead of dropping
+                        // the tray immediately if the GUI cannot initialize.
+                        open_until = Platform.ticks() + 5000
+                    } else { tray_problem(mut data, "Не вдалося відкрити CarteLink. Запустіть програму вручну.") }
+                } else if choice == 2 {
+                    // The generation check and stop are atomic under the
+                    // profile mutex. A stale helper cannot stop a new engine.
+                    let result = app_locked("stop", Vec.new<str>(), generation)
+                    if result.ok || !engine_live(generation) { return 0 }
+                    tray_problem(mut data, "Сервер не зупинено. Відкрийте CarteLink і перевірте стан.")
+                } else if choice == 0 {
+                    let _ = TrayWin.notify(3, data)
+                }
+                continue
+            }
+            let _ = TrayWin.translate(msg)
+            let _ = TrayWin.dispatch(msg)
+        }
+        // QS_ALLINPUT | MWMO_INPUTAVAILABLE. No permanent busy polling.
+        if TrayWin.wait(0, 0, 900, 0x04ff, 4) == std.u32.MAX { return 1 }
+    }
+}
+
+priv fn tray_main(generation: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, TrayWin } {
+    if !tray_valid_generation(generation) { return 1 }
+    let exe = std.sys.Process.self_path() ?? return 1
+    if exe.ascii_lower_str().ends_with("-cli.exe") { return 1 }
+    let home = app_home()
+    if home.is_empty() { return 1 }
+    let scope = tray_scope(home)
+    let guard = platform_lock("tray.${scope}", 2200)
+    if guard == 0 { return 0 }
+    defer platform_unlock(guard)
+    if tray_window_present(scope) || tray_generation() != generation { return 0 }
+    // A user can close the window during startup. Bound the handoff wait.
+    for _i in 0..40 {
+        if engine_live(generation) { break }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    if !engine_live(generation) || tray_window_present(scope) || tray_generation() != generation { return 0 }
+    let module = TrayWin.module(0)
+    if module == 0 { return 1 }
+    let name = std.sys.utf8_to_utf16_nul("CarteLink.Blood.Notification")
+    let address = desk_wide_buffer(name)
+    if address == 0 { return 1 }
+    defer { let _ = Platform.free(address) }
+    let class = TrayClass { module, name: address, callback: TrayWin.callback().raw() }
+    if TrayWin.register(class) == 0 { return 1 }
+    defer { let _ = TrayWin.unregister(name.view_of(), module) }
+    let title = std.sys.utf8_to_utf16_nul("CarteLink")
+    let window = TrayWin.create(0, name.view_of(), title.view_of(), 0x80000000, 0, 0, 0, 0, 0, 0, module, 0)
+    if window == 0 { return 1 }
+    defer { let _ = TrayWin.destroy(window) }
+    let custom = TrayWin.image(module, 1, 1, 0, 0, 0x40)
+    defer { if custom != 0 { let _ = TrayWin.release_icon(custom) } }
+    let icon = if custom == 0 { TrayWin.system_icon(0, 32512) } else { custom }
+    if icon == 0 { return 1 }
+    tray_pump(window, icon, exe, scope, generation)
+}

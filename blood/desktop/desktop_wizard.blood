@@ -1,0 +1,292 @@
+namespace cartelink
+
+fn desk_step(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, step: u64, index: u64, title: str) {
+    let current = step == index
+    let done = step > index
+    let bg = if current { p.action } else if done { p.tint } else { p.paper }
+    let ink = if current { ui.Color.from_rgb(0x301704, 1.0) } else if done { p.link } else { p.muted }
+    let style = v.style(ui.Style {
+        bg: .Some(bg), border_w: if done || current { 0.0 } else { 1.0 }, border: .Some(p.rule), radius: 12.0
+    })
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: 7.0 }) { mut v =>
+        v.row("number", ui.Box {
+            w: .Fixed(24.0), h: .Fixed(24.0), style, align: .Center, justify: .Center
+        }) { mut v =>
+            if done { desk_icon(mut v, "check", .Check, ink) }
+            else { desk_label(mut v, "index", "${index}", ink, 12.0, ui.FACE_BOLD) }
+        }
+        desk_label(mut v, "name", title, if current { p.link } else { p.muted }, 13.5,
+            if current { ui.FACE_BOLD } else { ui.FACE_MEDIUM })
+    }
+}
+
+fn desk_steps(mut v: ui.View<DeskMsg>, p: DeskPaint, step: u64) {
+    let line = v.style(ui.Style { bg: .Some(p.rule) })
+    v.row("steps", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+        desk_step(mut v, p, "app", step, 1, "Програма")
+        v.rect("first", ui.Box { h: .Fixed(1.0), w: .Fixed(26.0), style: line })
+        desk_step(mut v, p, "account", step, 2, "Акаунт")
+        v.rect("second", ui.Box { h: .Fixed(1.0), w: .Fixed(26.0), style: line })
+        desk_step(mut v, p, "check", step, 3, "Перевірка")
+    }
+}
+
+fn desk_client_maker(id: str) -> str {
+    if id == "codex" { "OpenAI" } else if id == "opencode" { "Anomaly" }
+    else if id == "claude" { "Anthropic" } else if id == "gemini" { "Google" }
+    else if id == "qwen" { "Alibaba" } else { "CLI" }
+}
+
+fn desk_app_card(mut v: ui.View<DeskMsg>, p: DeskPaint, c: ClientInfo, manage: bool) {
+    let name = desk_client_title(c.id)
+    let style = desk_card(mut v, p, true, false)
+    let subtitle = if !c.found { "Не знайдено" }
+                   else if c.connected { "Підключено" } else { desk_client_maker(c.id) }
+    let icon: DeskIcon = if c.id == "opencode" { .Open } else { .Terminal }
+    v.row(c.id, ui.Box {
+        h: .Fixed(if manage && v.height() < 588.0 { 53.0 } else { 66.0 }),
+        align: .Center, gap: 13.0, style, pad: ui.Insets.xy(16.0, 0.0)
+    }) { mut v =>
+        desk_icon_tile(mut v, "icon", icon, p.ink, p.soft, 38.0)
+        v.col("labels", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            desk_label(mut v, "client", name, p.ink, 17.0, ui.FACE_SEMIBOLD)
+            desk_label(mut v, "maker", subtitle, if c.connected { p.good } else { p.muted }, 13.0, ui.FACE_REGULAR)
+        }
+        if manage && c.backup { desk_badge(mut v, "backup", "Є копія", p.good, p.good_bg) }
+        desk_icon_tile(mut v, "next", .Arrow, p.muted, p.soft, 29.0)
+    }
+    let msg: DeskMsg = if manage || !c.found || c.connected { .Client(c.id.clone()) } else { .Setup(c.id.clone()) }
+    v.on_click(move msg)
+    v.describe_label("${name}. ${subtitle}")
+}
+
+fn desk_programs(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let found = 0u64
+    for c in s.state.clients { if c.found { found = found + 1 } }
+    let short = m.compact || found > 2 || s.all_apps
+    desk_steps(mut v, p, 1)
+    if !short { v.spacer("air", .Fixed(1.0), .Fixed(6.0)) }
+    if s.all_apps {
+        v.row("all-title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_title(mut v, p, "Усі програми", 29.0)
+            desk_button(mut v, p, "detected", "Лише знайдені", .Link, .Apps)
+        }
+    } else if short { desk_title(mut v, p, "Виберіть програму", 30.0) }
+    else {
+        v.col("question", ui.Box {}) { mut v =>
+            desk_title(mut v, p, "Яку програму", 41.0)
+            desk_label(mut v, "verb", "підключимо?", p.ink, 41.0, ui.FACE_BOLD)
+        }
+    }
+    if found == 0 && !s.all_apps {
+        desk_paragraph(mut v, "empty",
+            "Не знайдено підтримуваних програм. Якщо ви вже встановили програму, оновіть список або перевірте, чи вона доступна в терміналі.",
+            p.muted, 16.0, m.column - 20.0)
+        v.row("detect", ui.Box.row(9.0)) { mut v =>
+            desk_button(mut v, p, "refresh", "Оновити список", .Primary, .Run("state"))
+            desk_button(mut v, p, "standalone", "Додати акаунт", .Normal, .StartAdd)
+        }
+    } else {
+        let text = if s.all_apps { "Програми з автоматичним налаштуванням." }
+                   else if found == 1 { "На цьому комп’ютері є одна сумісна програма." }
+                   else if found < 5 { "Знайдено ${found} програми на цьому комп’ютері." }
+                   else { "Знайдено ${found} програм на цьому комп’ютері." }
+        if s.all_apps {
+            desk_button(mut v, p, "manual", "Інші програми · підключити вручну  →", .Link, .Go(.Manual))
+        }
+        desk_label(mut v, "intro", text, p.muted, 15.0, ui.FACE_REGULAR)
+        v.col("programs", ui.Box { gap: 10.0 }) { mut v =>
+            for c in s.state.clients {
+                if c.found || s.all_apps { desk_app_card(mut v, p, c, false) }
+            }
+        }
+    }
+    v.row("more", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        if !s.all_apps {
+            desk_button(mut v, p, "all", "Усі програми", .Link, .Apps)
+        }
+        if !s.back.is_empty() { desk_back_button(mut v, p) }
+        else if found > 0 { desk_button(mut v, p, "refresh", "Оновити список", .Quiet, .Run("state")) }
+        else if !s.all_apps { desk_button(mut v, p, "manual", "Підключити вручну", .Link, .Go(.Manual)) }
+    }
+}
+
+fn desk_recommend(s: Desk) -> str {
+    if s.setup {
+        if s.client == "claude" { return "anthropic-native" }
+        if s.client == "gemini" { return "gemini-native" }
+        if s.client == "qwen" { return "qwen" }
+    }
+    if desk_found(s.state, "codex") { "codex" } else { "openai" }
+}
+
+fn desk_login(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let id = desk_recommend(s)
+    let chat = id == "codex"
+    let provider = if chat { "ChatGPT" } else { "OpenAI" }
+    for preset in s.state.presets { if preset.id == id { provider = preset.name.clone() } }
+    if s.setup { desk_steps(mut v, p, 2) }
+    desk_title(mut v, p, if s.setup { "Як бажаєте увійти?" } else { "Додати акаунт" }, 32.0)
+    let note = if chat && m.compact {
+        "Вхід через Codex CLI експериментальний."
+    } else if chat {
+        "Вхід через Codex CLI експериментальний. Сторінка ChatGPT відкриється в браузері."
+    } else if !desk_found(s.state, "codex") && id == "openai" {
+        "Для входу через ChatGPT встановіть Codex CLI. Також можна використати ключ API."
+    } else {
+        "Можна скористатися ключем API. Інші сервіси доступні в меню «Інші способи»."
+    }
+    desk_paragraph(mut v, "explain", note, p.muted, 15.5, m.column - 19.0)
+    let style = desk_card(mut v, p, false, false)
+    let field = desk_field_style(mut v, p)
+    v.col("login", ui.Box {
+        style, pad: ui.Insets.all(if m.compact { 12.0 } else { 17.0 }), gap: if m.compact { 8.0 } else { 12.0 }
+    }) { mut v =>
+        v.row("provider", ui.Box.row(10.0)) { mut v =>
+            desk_icon_tile(mut v, "icon", if chat { .Account } else { .Key }, p.link, p.tint, 36.0)
+            desk_line(mut v, "title", provider, p.ink, 17.0, ui.FACE_SEMIBOLD, m.column - 194.0)
+            v.space()
+            desk_badge(mut v, "tag", "Радимо", p.good, p.good_bg)
+        }
+        if chat {
+            v.col("account", ui.Box { gap: 5.0 }) { mut v =>
+                desk_field_title(mut v, p, "title", "Назва акаунта")
+                v.field("name", "Назва акаунта", s.name, field) { move value => .Name(move value) }
+            }
+            desk_button(mut v, p, "start", "Увійти через ChatGPT  →", .Primary, .Run("login"))
+        } else {
+            desk_button(mut v, p, "api", "Додати ключ API  →", .Primary, .SelectPreset(id.clone()))
+        }
+    }
+    v.row("choices", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_back_button(mut v, p)
+        desk_button(mut v, p, "other", "Інші способи  →", .Link, .Go(.Providers))
+    }
+}
+
+fn desk_waiting(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    if s.setup { desk_steps(mut v, p, 2) }
+    desk_title(mut v, p, "Завершіть вхід", 34.0)
+    desk_paragraph(mut v, "browser",
+        "Увійдіть у потрібний акаунт у браузері. CarteLink перевірить результат автоматично.",
+        p.muted, 16.0, m.column - 16.0)
+    if s.sync_failed {
+        desk_paragraph(mut v, "error", s.state.error, p.danger, 14.0, m.column - 16.0)
+    } else if s.preset == "openrouter" {
+        desk_paragraph(mut v, "note", "Якщо ви відхилили дозвіл в OpenRouter, скасуйте вхід і тут.",
+            p.link, 14.0, m.column - 16.0)
+    } else if s.state.login_note != "" {
+        desk_paragraph(mut v, "note", s.state.login_note, p.link, 14.0, m.column - 16.0)
+    }
+    desk_button(mut v, p, "cancel", "Скасувати вхід", .Normal, .Run("cancel-login"))
+}
+
+fn desk_providers(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    v.row("head", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Виберіть сервіс", 31.0)
+        desk_back_button(mut v, p)
+    }
+    v.row("method", ui.Box.row(8.0)) { mut v =>
+        desk_button(mut v, p, "api", "Ключ API", if s.via_browser { .Normal } else { .Selected }, .Browser(false))
+        v.describe_radio(!s.via_browser)
+        desk_button(mut v, p, "login", "Вхід у браузері", if s.via_browser { .Selected } else { .Normal }, .Browser(true))
+        v.describe_radio(s.via_browser)
+    }
+    if s.via_browser {
+        desk_browsers(s, mut v, p, m)
+        return
+    }
+    let field = desk_field_style(mut v, p)
+    v.field("filter", "Пошук за назвою чи адресою API", s.search, field) { move value => .Search(move value) }
+    let query = std.text.lower(std.text.trim(s.search))
+    let matched = 0u64
+    let rows = desk_max(132.0, m.height - if m.compact { 166.0 } else { 183.0 })
+    v.scroll("providers", ui.Box { gap: 7.0, h: .Fixed(rows), pad: ui.Insets.xy(1.0, 1.0) }) { mut v =>
+        for item in s.state.presets {
+            if query == "" || item.name.lower().contains(query) || item.base.contains(query) || item.id.contains(query) {
+                matched = matched + 1
+                let style = desk_card(mut v, p, true, false)
+                v.row(item.id, ui.Box {
+                    h: .Fixed(48.0), style, pad: ui.Insets.xy(14.0, 0.0), gap: 10.0, align: .Center
+                }) { mut v =>
+                    desk_icon(mut v, "key", .Key, p.link)
+                    desk_line(mut v, "name", item.name, p.ink, 15.0, ui.FACE_SEMIBOLD, m.column - 125.0)
+                    v.space()
+                    desk_icon(mut v, "arrow", .Arrow, p.muted)
+                }
+                v.on_click(.SelectPreset(item.id.clone()))
+                v.describe_label(item.name)
+            }
+        }
+        if matched == 0 {
+            desk_paragraph(mut v, "empty", "Не знайшли сервіс? Спробуйте іншу назву або вкажіть власну адресу.", p.muted, 15.0, m.column - 16.0)
+            desk_button(mut v, p, "custom", "Свій API", .Normal, .SelectPreset("custom"))
+        }
+    }
+}
+
+fn desk_secret(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    let style = v.style(ui.Style {
+        bg: .Some(p.card), border: .Some(if s.typing_key { p.action } else { p.rule }), border_w: 1.0,
+        hover_border: .Some(p.action), radius: 10.0
+    })
+    let oauth = s.page == .AuthFields
+    let label = if s.key != "" { "••••••••   ${s.key.len()}" } else if oauth { "Якщо видано" } else if s.renew && desk_optional_key(s) {
+        "Залишити попередній"
+    } else if desk_optional_key(s) { "Необов’язково" } else { "Введіть ключ" }
+    v.row("secret", ui.Box.row(8.0)) { mut v =>
+        v.row("masked", ui.Box {
+            h: .Fixed(40.0), w: .Fill, align: .Center, gap: 8.0, style, pad: ui.Insets.xy(10.0, 0.0)
+        }) { mut v =>
+            desk_icon(mut v, "lock", .Lock, p.muted)
+            desk_label(mut v, "mask", label, if s.key != "" { p.ink } else { p.muted }, 14.0, ui.FACE_REGULAR)
+            if s.typing_key {
+                let caret = v.style(ui.Style { bg: .Some(p.link) })
+                v.rect("cursor", ui.Box { w: .Fixed(1.5), h: .Fixed(17.0), style: caret })
+            }
+        }
+        v.on_click(.SecretFocus(true))
+        v.describe_label(if oauth { "Секрет клієнта OAuth. Введіть значення або натисніть Control V." }
+            else { "Поле для ключа API. Введіть ключ або натисніть Control V." })
+        v.on_input(desk_secret_event)
+        if s.key == "" { desk_button(mut v, p, "paste", if oauth { "Вставити" } else { "Вставити ключ" }, .Normal, .Paste) }
+        else { desk_button(mut v, p, "clear", "Очистити", .Normal, .ClearKey) }
+    }
+}
+
+fn desk_can_open_keys(s: Desk) -> bool {
+    if identity_portal_url(s.preset).is_empty() { return false }
+    for item in s.state.presets {
+        if item.id == s.preset { return !item.base.is_empty() && item.base == s.base.trim() }
+    }
+    false
+}
+
+fn desk_key(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, if s.renew { "Оновити ключ" } else { "Додати ключ API" }, 28.0)
+        if desk_can_open_keys(s) {
+            desk_button(mut v, p, "portal", "Отримати ключ ↗", .Link, .Portal(s.preset.clone()))
+        }
+    }
+    let field = desk_field_style(mut v, p)
+    v.col("fields", ui.Box { gap: if m.compact { 3.0 } else { 6.0 } }) { mut v =>
+        desk_field_title(mut v, p, "alias", "Назва акаунта")
+        v.field("name", "Наприклад, Робочий", s.name, field) { move value => .Name(move value) }
+        desk_field_title(mut v, p, "endpoint", "Адреса API")
+        v.field("base", "https://api.openai.com/v1", s.base, field) { move value => .Base(move value) }
+        desk_field_title(mut v, p, "model-label", "Модель")
+        v.field("model", "Назва моделі", s.model, field) { move value => .Model(move value) }
+        desk_field_title(mut v, p, "key-label", "Ключ API")
+        desk_secret(s, mut v, p)
+    }
+    let hint = if s.renew && !desk_optional_key(s) { "Для нової адреси потрібно ввести новий ключ." }
+               else { "Вводьте ключ лише для сервісу, якому довіряєте." }
+    if !m.compact || (s.renew && !desk_optional_key(s)) {
+        desk_paragraph(mut v, "privacy", hint, p.muted, 13.5, m.column - 14.0)
+    }
+    v.row("actions", ui.Box.row(10.0)) { mut v =>
+        desk_button(mut v, p, "save", if s.renew { "Зберегти зміни" } else { "Додати акаунт" }, .Primary, .SaveKey)
+        desk_back_button(mut v, p)
+    }
+}

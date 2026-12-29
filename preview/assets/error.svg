@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="still" width="640" height="460" viewBox="0 0 640 460" fill="none">
+<title>З’єднання перервано</title>
+<defs>
+  <linearGradient id="orange" x2="0" y2="1">
+    <stop stop-color="#ff8a24"/><stop offset=".19" stop-color="#ffad58"/><stop offset=".35" stop-color="#ff831c"/><stop offset=".68" stop-color="#ee6104"/><stop offset=".94" stop-color="#b83a02"/><stop offset="1" stop-color="#de600f"/>
+  </linearGradient>
+  <linearGradient id="ivory" x2="0" y2="1">
+    <stop stop-color="#ffecd2"/><stop offset=".22" stop-color="#fffdf3"/><stop offset=".56" stop-color="#f8e3cc"/><stop offset=".95" stop-color="#b99779"/><stop offset="1" stop-color="#e7cbaf"/>
+  </linearGradient>
+  <linearGradient id="metal" x2="0" y2="1">
+    <stop stop-color="#a39481"/><stop offset=".14" stop-color="#e6dcca"/><stop offset=".23" stop-color="#fffff8"/><stop offset=".48" stop-color="#b4a799"/><stop offset=".89" stop-color="#776350"/><stop offset="1" stop-color="#c1b09d"/>
+  </linearGradient>
+  <linearGradient id="dark" x2="0" y2="1">
+    <stop stop-color="#312e28"/><stop offset=".19" stop-color="#716a5e"/><stop offset=".5" stop-color="#36332f"/><stop offset=".87" stop-color="#171611"/><stop offset="1" stop-color="#494238"/>
+  </linearGradient>
+  <linearGradient id="wire" x2="0" y2="1">
+    <stop stop-color="#e4cfb4"/><stop offset=".27" stop-color="#fffcf0"/><stop offset=".57" stop-color="#f5e1c4"/><stop offset="1" stop-color="#ba9876"/>
+  </linearGradient>
+  <pattern id="twist" width="6" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(32)">
+    <path d="M1 0V8" stroke="#674827" opacity=".14" stroke-width="1.7"/><path d="M3 0V8" stroke="#fff9ee" opacity=".48"/>
+  </pattern>
+  <pattern id="braid" width="7" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(-32)">
+    <path d="M1 0V8" stroke="#563412" opacity=".13" stroke-width="1.7"/><path d="M4 0V8" stroke="#fff9ee" opacity=".4"/>
+  </pattern>
+  <filter id="soft" x="-60%" width="220%" y="-250%" height="600%"><feGaussianBlur stdDeviation="13"/></filter>
+  <g id="tail">
+    <rect x="-130" y="214" width="300" height="44" fill="url(#wire)"/>
+    <rect x="-130" y="214" width="300" height="44" fill="url(#twist)"/>
+    <rect x="-130" y="214" width="300" height="44" fill="url(#braid)"/>
+    <rect x="114" y="200" width="90" height="72" rx="14" fill="url(#dark)"/>
+    <path d="M127 201V271M139 201V271M151 201V271" stroke="#110c06" stroke-width="4" opacity=".39"/>
+    <rect x="159" y="191" width="39" height="90" rx="10" fill="url(#metal)"/>
+  </g>
+</defs>
+<style>
+  #still:target * { animation:none!important }
+  #a { transform:translateX(-94px) }
+  #b { transform:translateX(94px) }
+  @media (prefers-reduced-motion:no-preference) {
+    #a { animation: a .52s cubic-bezier(.36,.08,.28,1) .08s both }
+    #b { animation: b .52s cubic-bezier(.36,.08,.28,1) .08s both }
+    #signal { animation: signal .47s ease-out .32s both;transform-box:fill-box;transform-origin:center }
+    #lamp { animation: lamp .28s linear .09s both }
+  }
+  @keyframes a { 0%{ transform:translateX(0px) } 78%{ transform:translateX(-99px) } 100%{ transform:translateX(-94px) } }
+  @keyframes b { 0%{ transform:translateX(0px) } 78%{ transform:translateX(99px) } 100%{ transform:translateX(94px) } }
+  @keyframes signal { 0%{ opacity:0;transform:scale(.62) } 60%{ opacity:1;transform:scale(1.06) } 100%{ opacity:1;transform:scale(1) } }
+  @keyframes lamp { from { fill:#61594d } to { fill:#ff6436 } }
+</style>
+<g id="a">
+  <ellipse cx="227" cy="330" rx="102" ry="12" fill="#75380e" opacity=".23" filter="url(#soft)"/>
+  <use href="#tail"/>
+  <rect x="291" y="194" width="86" height="84" rx="9" fill="url(#metal)" stroke="#816c55" stroke-width="1.5"/>
+  <rect x="339" y="210" width="15" height="13" rx="3" fill="url(#dark)"/>
+  <rect x="339" y="249" width="15" height="13" rx="3" fill="url(#dark)"/>
+  <rect x="178" y="173" width="141" height="126" rx="25" fill="url(#orange)" stroke="#be5618"/>
+  <rect x="302" y="174" width="19" height="124" rx="6" fill="url(#metal)"/>
+  <rect x="195" y="181" width="102" height="7" rx="3.5" fill="#fff3cd" opacity=".49"/>
+  <path d="M216 254v-26a21 21 0 0 1 42 0v26m-27-22v22m12-22v22m-35 0h58" stroke="#ffd99e" stroke-width="6" stroke-linecap="round"/>
+</g>
+<g id="b">
+  <ellipse cx="410" cy="330" rx="102" ry="12" fill="#75380e" opacity=".23" filter="url(#soft)"/>
+  <use href="#tail" transform="translate(640 0) scale(-1 1)"/>
+  <rect x="319" y="167" width="149" height="138" rx="26" fill="url(#ivory)" stroke="#b8997c"/>
+  <rect x="317" y="167" width="22" height="138" rx="9" fill="url(#dark)"/>
+  <rect x="335" y="167" width="13" height="138" rx="5" fill="url(#orange)"/>
+  <rect x="358" y="175" width="93" height="7" rx="4" fill="white" opacity=".74"/>
+  <rect x="375" y="217" width="58" height="38" rx="19" fill="url(#metal)"/>
+  <rect x="378" y="220" width="52" height="32" rx="16" fill="#292923"/>
+  <circle id="lamp" cx="404" cy="236" r="10.5" fill="#ff6436"/>
+  <ellipse cx="401" cy="233" rx="4" ry="2.5" fill="#fff" opacity=".8"/>
+</g>
+<g id="signal"><circle cx="345" cy="236" r="43" fill="#fff6e8" stroke="#d64c0d" stroke-width="5"/><path stroke="#b83f0d" stroke-width="9" stroke-linecap="round" d="M345 215v23m0 16v1"/></g>
+</svg>

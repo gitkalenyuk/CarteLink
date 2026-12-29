@@ -1,0 +1,185 @@
+namespace cartelink
+
+priv fn identity_test_google() -> PendingLogin {
+    PendingLogin {
+        kind: "gemini-native", name: "Власний проєкт", id: "ticket",
+        oauth_client: "test-example.apps.googleusercontent.com",
+        oauth_project: "my-project", oauth_secret: "example-only"
+    }
+}
+
+test "identity authorization uses the RFC 7636 appendix B S256 vector and no confidential URL parameters" {
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    let challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    assert identity_challenge(verifier) == challenge
+    let state = "12345678901234567890123456789012"
+    let google = identity_test_google()
+    let url = identity_authorize(google, 49444, verifier, state)
+    assert url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?")
+    assert url.contains(challenge) && url.contains("code_challenge_method=S256")
+    assert url.contains("state=$state") && !url.contains(google.oauth_secret) && !url.contains(verifier)
+    let query = (url.split_once("?")?).after
+    assert std.url.query_param(query, "redirect_uri")? == "http://127.0.0.1:49444/"
+    let body = identity_exchange_body(google, 49444, verifier, "value/with+chars")
+    assert std.url.query_param(body, "code")? == "value/with+chars"
+    assert std.url.query_param(body, "client_secret")? == "example-only"
+    assert std.url.query_param(body, "code_verifier")? == verifier
+}
+
+test "identity OpenRouter and Hugging Face have fixed, independent authorization endpoints" {
+    let state = "12345678901234567890123456789012"
+    let verifier = "abcdefghijklmnop0123456789-abcdefghijklmnop0123456789"
+    let open = PendingLogin { kind: "openrouter", name: "One" }
+    let url = identity_authorize(open, 55431, verifier, state)
+    assert url.starts_with("https://openrouter.ai/auth?")
+    assert std.url.query_param(url.split_once("?")?.after, "callback_url")? == "http://localhost:55431/callback"
+    let exchange = std.json.Value.parse(identity_exchange_body(open, 55431, verifier, "example"))?
+    assert app_field(exchange, "code") == "example"
+    assert app_field(exchange, "code_verifier") == verifier
+    assert app_field(exchange, "code_challenge_method") == "S256"
+    let hf = PendingLogin { kind: "huggingface", name: "Two", oauth_client: "demo-client" }
+    let hf_url = identity_authorize(hf, 50512, verifier, state)
+    assert hf_url.starts_with("https://huggingface.co/oauth/authorize?")
+    assert hf_url.contains("scope=inference-api") && !hf_url.contains("client_secret")
+    assert identity_redirect(hf.kind, 50512) == "http://127.0.0.1:50512/callback"
+    assert identity_exchange_url("https://example.invalid") == ""
+}
+
+test "identity callbacks require the expected host path and unique state and code" {
+    let state = "12345678901234567890123456789012"
+    let start = "GET /callback?state=$state&code="
+    let end = " HTTP/1.1\r\nHost: localhost:53214\r\n\r\n"
+    let good = identity_parse_callback("${start}valid%2Fvalue${end}", "openrouter", 53214, state)
+    assert good.code == "valid/value" && !good.denied
+    let denied = identity_parse_callback("GET /callback?state=$state&error=access_denied${end}", "openrouter", 53214, state)
+    assert denied.denied && denied.code == ""
+    for head in [
+        "${start}one&code=two${end}", "${start}one&state=$state${end}",
+        "${start}one&error=denied${end}", "${start}one${end}trailing",
+        "GET /wrong?state=$state&code=one${end}", "GET /callback?state=wrong&code=one${end}",
+        "GET /callback?code=one${end}", "${start}one HTTP/1.1\r\nHost: localhost:55444\r\n\r\n",
+        "${start}one HTTP/1.1\r\nHost: localhost:53214\r\nHost: other\r\n\r\n",
+        "${start}one%0Avalue${end}", "POST /callback?state=$state&code=one${end}"
+    ] {
+        let rejected = identity_parse_callback(head, "openrouter", 53214, state)
+        assert rejected.code == "" && !rejected.denied
+    }
+}
+
+test "identity Vertex AI OAuth is restricted to the approved Google project and endpoint" {
+    let login = identity_test_google()
+    login.kind = "vertex"
+    let rejected = login.clone()
+    rejected.oauth_project = "other-project/../other"
+    assert !identity_issue(rejected).is_empty() && identity_source(rejected).id.is_empty()
+    assert identity_exchange_url(login.kind) == "https://oauth2.googleapis.com/token"
+    assert identity_redirect(login.kind, 57432) == "http://127.0.0.1:57432/"
+    assert identity_authorize(login, 57432, "short", "short").is_empty()
+    let verifier = "0123456789abcdef0123456789abcdef0123456789abcdef"
+    let state = "test-state-0123456789abcdef0123456789abcdef"
+    assert identity_authorize(login, 57432, verifier, state).contains("cloud-platform")
+    let reply = HttpReply { status: 200, body: r#"{"access_token":"sample","expires_in":3600,"refresh_token":"renewal"}"# }
+    let account = identity_tokens(login, reply, 10)
+    assert account.base == "https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/endpoints/openapi"
+    assert account.kind == "compat" && account.preset == "vertex"
+    let p = Profile { login: login.clone() }
+    let wrong = account.clone()
+    wrong.base = "https://other.invalid"
+    assert identity_complete(mut p, "ticket", wrong, "")
+    assert !p.login.ok && p.accounts.is_empty()
+    p.login = login
+    assert identity_complete(mut p, "ticket", account, "") && p.login.ok
+    assert p.accounts[0].model == "google/gemini-3.5-flash"
+}
+
+test "identity provider tokens remain bound to the approved service and are never exposed in a login note" {
+    let login = identity_test_google()
+    let reply = HttpReply { status: 200, body: "{\"access_token\":\"sample\",\"expires_in\":3600,\"token_type\":\"Bearer\",\"refresh_token\":\"renewal\"}" }
+    let account = identity_tokens(login, reply, 1000)
+    assert account.expires == 4600 && account.token == "sample" && account.oauth_refresh == "renewal"
+    assert account.base == "https://generativelanguage.googleapis.com/v1beta"
+    let p = Profile { login }
+    assert !identity_complete(mut p, "another", account, "")
+    assert p.accounts.is_empty()
+    assert identity_complete(mut p, "ticket", account, "")
+    assert p.login.ok && p.login.oauth_secret == ""
+    assert !p.login.note.contains("sample") && !p.login.note.contains("renewal")
+    assert p.accounts.len() == 1 && p.selected == "ticket"
+    assert !identity_complete(mut p, "ticket", account, "")
+}
+
+test "identity renewal preserves the selected account model and order" {
+    let login = identity_test_google()
+    let p = Profile { selected: "original" }
+    let token = HttpReply { status: 200, body: "{\"access_token\":\"old\",\"expires_in\":3600}" }
+    let current = identity_tokens(login, token, 100)
+    current.model = "account-model"
+    current.id = "original"
+    current.requests = 19
+    p.accounts.push(move current)
+    let form = "gemini-native|Work||||original".split("|")
+    p.login = identity_request(p, form, 200)
+    p.login.id = "fresh"
+    assert p.login.replace == "original" && p.login.oauth_secret == "example-only"
+    let next = identity_tokens(p.login, HttpReply { status: 200, body: "{\"access_token\":\"new\",\"expires_in\":3200}" }, 200)
+    assert identity_complete(mut p, "fresh", next, "")
+    assert p.accounts.len() == 1 && p.accounts[0].token == "new" && p.accounts[0].model == "account-model"
+    assert p.selected == "original" && p.accounts[0].requests == 19 && p.accounts[0].revision == 1
+}
+
+test "identity no portal accepts external inputs or unapproved schemes" {
+    for id in ["https://example.invalid", "file:///test", "custom", "codex", "github-models", ""] {
+        assert identity_portal_url(id) == ""
+    }
+    assert identity_portal_url("openai") == "https://platform.openai.com/api-keys"
+    for id in ["qwen", "opencode-gpt", "opencode-claude", "opencode-go", "opencode-zen", "moonshot", "xai"] {
+        assert identity_portal_url(id).starts_with("https://")
+        assert !app_preset(id).id.is_empty()
+    }
+    assert !identity_project("test\r\nHeader") && !identity_project("a/b/c")
+    assert identity_project("test-proj") && identity_project("123456789012")
+    assert identity_issue(PendingLogin { kind: "huggingface", name: "HF", oauth_client: "bad&url" }) != ""
+}
+
+test "identity provider failures or malformed tokens do not become account credentials" {
+    let login = identity_test_google()
+    for data in [
+        "{}", "{\"access_token\":\"test\"}", "{\"access_token\":\"a\\nb\",\"expires_in\":3600}",
+        "{\"access_token\":\"test\",\"expires_in\":0}", "{\"access_token\":\"test\",\"expires_in\":900,\"token_type\":\"other\"}"
+    ] {
+        assert identity_tokens(login, HttpReply { status: 200, body: data.clone() }, 10).token.is_empty()
+    }
+    let open = PendingLogin { kind: "openrouter", name: "Test" }
+    let data = "{\"key\":\"sample\"}"
+    assert identity_tokens(open, HttpReply { status: 200, body: data.clone() }, 10).token == "sample"
+    assert identity_tokens(open, HttpReply { status: 201, body: data.clone() }, 10).token == "sample"
+    assert identity_tokens(open, HttpReply { status: 401, body: data.clone() }, 10).token.is_empty()
+}
+
+test "identity browser redirect listener handles a real loopback request without reflecting its code" {
+    provide { std.sys.Host, GatewayWin } {
+        let wsa = [0u64; 64]
+        assert GatewayWin.startup(0x0202, mut wsa) == 0
+        defer gate_clean_wsa()
+        let listener = GatewayWin.socket(2, 1, 6)
+        assert listener != std.u64.MAX
+        defer gate_drop_socket(listener)
+        let port = identity_open_port(listener)
+        assert port != 0
+        let caller = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move caller)
+        let state = "12345678901234567890123456789012"
+        let message = "GET /callback?code=complete&state=${state} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n"
+        std.sys.Net.send(caller, message)?
+        assert gate_socket_ready(listener, 0x0100, 1000) > 0
+        let conn = GatewayWin.accept(listener, 0, 0)
+        assert conn != std.u64.MAX
+        let got = identity_handle_callback(conn, "openrouter", port, state)
+        assert got.code == "complete"
+        let bytes = std.bytes.Bytes.new()
+        assert std.sys.Net.recv_upto(caller, mut bytes, 4096)? > 0
+        let reply = bytes.into_str()?
+        assert reply.starts_with("HTTP/1.1 200 OK")
+        assert !reply.contains(state) && !reply.contains("complete")
+    }
+}

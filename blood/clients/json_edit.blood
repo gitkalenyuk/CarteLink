@@ -1,0 +1,169 @@
+namespace cartelink
+
+// Keep the original text for output. Only the parser sees this byte-for-byte
+// aligned JSON view, so JSONC comments, UTF-8 and local indentation survive.
+priv fn client_json_view(text: str) -> str fails { std.Malformed } {
+    if !text.contains("/") && !text.contains(",") { return text.clone() }
+    let bytes = std.bytes.Bytes.with_capacity(text.len())
+    let quoted = false
+    let escaped = false
+    let line = false
+    let block = false
+    let skip = false
+    let comma = false
+    let margin = 0u64
+    let previous = 0u8
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let next = if i + 1 < text.len() { text.byte(i + 1) } else { 0u8 }
+        if skip {
+            skip = false
+            margin += 1
+            continue
+        }
+        if line && (c == 10 || c == 13) { line = false }
+        if line || block {
+            if block && c == 42 && next == 47 {
+                block = false
+                skip = true
+            }
+            margin += 1
+            continue
+        }
+        if quoted {
+            bytes.push_byte(c)
+            if escaped { escaped = false }
+            else if c == 92 { escaped = true }
+            else if c == 34 { quoted = false }
+            continue
+        }
+        if c == 47 && (next == 47 || next == 42) {
+            line = next == 47
+            block = !line
+            skip = true
+            margin += 1
+            continue
+        }
+        if c == 9 || c == 10 || c == 13 || c == 32 {
+            margin += 1
+            continue
+        }
+        if comma {
+            bytes.push_byte(if c == 125 || c == 93 { 32u8 } else { 44u8 })
+            comma = false
+        }
+        for j in 0..margin { bytes.push_byte(32u8) }
+        margin = 0
+        if c == 44 {
+            if previous == 0 || previous == 123 || previous == 91 || previous == 44 || previous == 58 {
+                fail std.Malformed { at: i }
+            }
+            comma = true
+            previous = c
+            continue
+        }
+        previous = c
+        if c == 34 { quoted = true }
+        bytes.push_byte(c)
+    }
+    if block || quoted || comma { fail std.Malformed { at: text.len() } }
+    for j in 0..margin { bytes.push_byte(32u8) }
+    bytes.to_str()?
+}
+
+@derive(Copy)
+priv struct ClientJsonSlot {
+    found: bool = false
+    empty: bool = true
+    start: u64 = 0
+    end: u64 = 0
+    opening: u64 = 0
+    previous: u64 = 0
+}
+
+// Cursor values start at offset zero in their own view. The containing
+// cursor stops just past each value, even with spaces around the colon.
+priv fn client_json_slot(clean: str, key: str) -> ClientJsonSlot fails { std.Malformed, std.json.Bad } {
+    let c = std.json.Cursor.new(clean)
+    if !(c.kind()? is .Object) { fail std.Malformed { at: 0 } }
+    let open = clean.find("{") ?? clean.len()
+    let slot = ClientJsonSlot { opening: open }
+    let seen = Map.new<str, bool>()
+    for i in 0..=clean.len() {
+        let previous = c.offset()
+        let .Some(field) = c.next_field()? else { break }
+        let name = field.key_str()?
+        if seen.contains(name) { fail std.Malformed { at: previous } }
+        if name == key {
+            slot.found = true
+            slot.previous = previous
+            slot.end = c.offset()
+            slot.start = slot.end - field.value.raw()?.len
+        }
+        seen.insert(move name, true)
+        slot.empty = false
+    }
+    if !c.at_end() || open >= clean.len() { fail std.Malformed { at: c.offset() } }
+    slot
+}
+
+priv fn client_json_get(source: str, key: str, fallback: str) -> str fails { std.Malformed, std.json.Bad } {
+    let clean = client_json_view(source)?
+    let slot = client_json_slot(clean, key)?
+    if slot.found { source[slot.start..slot.end].clone() } else { fallback.clone() }
+}
+
+priv fn client_json_set(source: str, key: str, raw: str) -> str fails { std.Malformed, std.json.Bad } {
+    let clean = client_json_view(source)?
+    let slot = client_json_slot(clean, key)?
+    if slot.found {
+        let head = source[0..slot.start]
+        let rest = source[slot.end..source.len()]
+        return "$head$raw$rest"
+    }
+    let newline = if source.contains("\r\n") { "\r\n" } else { "\n" }
+    let head = source[0..slot.opening + 1]
+    let tail = source[slot.opening + 1..source.len()]
+    let name = std.json.encode(key)
+    let comma = if slot.empty { "" } else { "," }
+    let end = if tail.starts_with("\n") || tail.starts_with("\r") { "" } else { newline.clone() }
+    "$head$newline  $name: $raw$comma$end$tail"
+}
+
+priv fn client_json_put(source: str, key: str, value: str) -> str fails { std.Malformed, std.json.Bad } {
+    client_json_set(source, key, std.json.encode(value))?
+}
+
+priv fn client_json_delete(source: str, key: str) -> str fails { std.Malformed, std.json.Bad } {
+    let clean = client_json_view(source)?
+    let slot = client_json_slot(clean, key)?
+    if !slot.found { return source.clone() }
+    let left = slot.previous
+    let right = slot.end
+    if left == 0 {
+        left = clean.find_from("\"", slot.opening + 1) ?? slot.start
+        let comma = clean.find_from(",", slot.end) ?? source.len()
+        let close = clean.find_from("}", slot.end) ?? source.len()
+        if comma < close { right = comma + 1 }
+        else if source[slot.end..close].contains(",") { right = close }
+    }
+    let head = source[0..left]
+    let tail = source[right..source.len()]
+    "$head$tail"
+}
+
+// New files get conventional indentation. Preserve the user's exact text,
+// including comments, when a reconnect would make no semantic change.
+priv fn client_json_final(source: str, edited: str) -> str fails { std.Malformed, std.json.Bad } {
+    let clean = client_json_view(edited)?
+    let parsed = std.json.Value.parse(clean)?
+    if !parsed.is_object() { fail std.Malformed { at: 0 } }
+    let before = std.text.trim(source)
+    if before.is_empty() || before == "{}" {
+        let pretty = std.json.format_pretty(clean)?
+        return "$pretty\n"
+    }
+    let original = std.json.Value.parse(client_json_view(source)?)?
+    if original.encode() == parsed.encode() { return source.clone() }
+    edited.clone()
+}

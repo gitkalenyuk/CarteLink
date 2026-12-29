@@ -1,0 +1,177 @@
+namespace cartelink
+
+// A standalone, headless documentation renderer. render.ps1 includes this
+// entry point instead of the application's main.blood. No user profile,
+// client files, account secrets, provider, or local server are accessed.
+priv fn public_wizard(dark: bool, art: DeskArt) -> Desk {
+    let s = Desk {
+        state: UiState { dark }, art,
+        name: "Особистий", client: "codex", setup: true
+    }
+    s.state.clients.push(ClientInfo { id: "codex", found: true })
+    s.state.clients.push(ClientInfo { id: "opencode", found: true })
+    s.state.clients.push(ClientInfo { id: "claude" })
+    s.state.clients.push(ClientInfo { id: "gemini" })
+    s.state.clients.push(ClientInfo { id: "qwen" })
+    move s
+}
+
+priv fn public_accounts(mut s: Desk) {
+    s.state.model = "gpt-6.2-sol"
+    s.state.accounts.push(UiAccount {
+        id: "personal", name: "Особистий", model: "gpt-6.2-sol", active: true, kind: "codex"
+    })
+    s.state.accounts.push(UiAccount {
+        id: "work", name: "Робочий", model: "gpt-6.2-sol", kind: "api", preset: "openai",
+        base: "https://api.openai.com/v1"
+    })
+    s.state.accounts.push(UiAccount {
+        id: "spare", name: "Резервний", model: "gpt-6.2-sol", kind: "codex"
+    })
+    s.revision = "preview"
+}
+
+priv fn public_frame(mut surface: ui.Window, mut s: Desk, page: DeskPage, label: str) -> bool needs { ui.WindowHost } {
+    let compact = label.starts_with("compact-")
+    let scene = ui.Scene.new<DeskMsg>(if compact { 738.0 } else { 1120.0 }, if compact { 488.0 } else { 700.0 })
+    scene.prefer(.Instant)
+    s.page = page
+    let kind = scene.step_host_with(s, mut surface, desk_draw)
+    let _ = surface.present_offscreen(mut scene, kind, true)
+    if desk_scroll_controls(mut scene, mut s) {
+        let next = scene.step_host_with(s, mut surface, desk_draw)
+        let _ = surface.present_offscreen(mut scene, next, true)
+    }
+    let theme = if s.state.dark { "dark" } else { "light" }
+    surface.screenshot("${theme}-${label}.png")
+}
+
+priv fn public_series(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let win = ui.Window.open(1120.0, 700.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+    if !win.is_open() { return 2 }
+    defer win.close()
+    let art = desk_assets(mut win)
+    defer desk_release(mut win, art)
+    if art.portal.is_none() || art.account.is_none() || art.backup.is_none() || art.ready.is_none() { return 3 }
+    let s = public_wizard(dark, art)
+    if !public_frame(mut win, mut s, .Programs, "first") { return 4 }
+    if !public_frame(mut win, mut s, .Login, "login") { return 5 }
+    public_accounts(mut s)
+    if !public_frame(mut win, mut s, .Preview, "preview") { return 6 }
+    s.state.running = true
+    s.state.clients[0].connected = true
+    s.state.clients[0].backup = true
+    s.state.accounts[0].status = 200
+    s.state.accounts[0].requests = 1
+    s.setup = false
+    if !public_frame(mut win, mut s, .Home, "home") { return 7 }
+    if !public_frame(mut win, mut s, .Accounts, "accounts") { return 8 }
+    if !public_frame(mut win, mut s, .Policy, "policy") { return 9 }
+    0
+}
+
+priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+    if !win.is_open() { return 12 }
+    defer win.close()
+    let art = desk_assets(mut win)
+    defer desk_release(mut win, art)
+    if art.portal.is_none() || art.account.is_none() || art.backup.is_none() || art.ready.is_none() { return 13 }
+    let s = public_wizard(dark, art)
+    s.state.presets = app_catalog()
+    s.state.clients[0].found = false
+    s.state.clients[1].found = false
+    if !public_frame(mut win, mut s, .Programs, "compact-empty") { return 14 }
+    s.state.clients[0].found = true
+    s.state.clients[1].found = true
+    if !public_frame(mut win, mut s, .Providers, "compact-providers") { return 15 }
+    s.via_browser = true
+    if !public_frame(mut win, mut s, .Providers, "compact-browser") { return 16 }
+    desk_choose_preset(mut s, "openai")
+    s.notice = "Спочатку введіть ключ API."
+    s.problem = true
+    if !public_frame(mut win, mut s, .Key, "compact-key") { return 17 }
+    s.notice = ""
+    s.problem = false
+    public_accounts(mut s)
+    s.state.running = true
+    s.state.clients[0].connected = true
+    s.state.clients[0].backup = true
+    s.setup = false
+    if !public_frame(mut win, mut s, .Home, "compact-local") { return 18 }
+    if !public_frame(mut win, mut s, .Clients, "compact-clients") { return 19 }
+    s.state.accounts[0].active = false
+    s.state.accounts[0].status = 429
+    s.state.accounts[0].cooldown = 120
+    s.state.accounts[1].active = true
+    s.state.accounts[2].enabled = false
+    if !public_frame(mut win, mut s, .Accounts, "compact-accounts") { return 20 }
+    s.state.models = app_models("openai")
+    desk_model_reset(mut s)
+    if !public_frame(mut win, mut s, .Models, "compact-models") { return 21 }
+    s.state.discovery_note = "Сервіс не повернув список. Введіть модель вручну."
+    if !public_frame(mut win, mut s, .Models, "compact-discovery-error") { return 22 }
+    if !public_frame(mut win, mut s, .Test, "compact-test") { return 23 }
+    if !public_frame(mut win, mut s, .Help, "compact-help") { return 24 }
+    s.topic = .Update
+    if !public_frame(mut win, mut s, .HelpDetail, "compact-update") { return 25 }
+    s.state.discovery_note = ""
+    s.account = "work"
+    s.name = s.state.accounts[1].name.clone()
+    if !public_frame(mut win, mut s, .Account, "compact-account") { return 26 }
+    if !public_frame(mut win, mut s, .Grant, "compact-grant-create") { return 27 }
+    s.state.accounts[1].grant = true
+    if !public_frame(mut win, mut s, .Grant, "compact-grant-copy") { return 28 }
+    if !public_frame(mut win, mut s, .Revoke, "compact-grant-revoke") { return 29 }
+    s.state.accounts[1].active = false
+    s.state.policy = "manual"
+    s.state.model = ""
+    if !public_frame(mut win, mut s, .PickAccount, "compact-manual") { return 30 }
+    s.account = "personal"
+    s.name = s.state.accounts[0].name.clone()
+    s.state.accounts[0].status = 0
+    s.state.accounts[0].cooldown = 0
+    s.state.accounts[0].limits_ok = true
+    s.state.accounts[0].limits_note = "Щойно оновлено в Codex CLI."
+    s.state.accounts[0].limits_primary = "5 год · використано 34% · скидання за 2 год"
+    s.state.accounts[0].limits_secondary = "7 дн. · використано 100% · скидання за 6 дн."
+    if !public_frame(mut win, mut s, .Account, "compact-codex-limits") { return 31 }
+    s.state.accounts[0].limits_busy = true
+    if !public_frame(mut win, mut s, .Account, "compact-codex-busy") { return 32 }
+    s.state.accounts[0].limits_busy = false
+    s.state.accounts[0].limits_ok = false
+    s.state.accounts[0].limits_note = "Не вдалося запустити Codex CLI. Дані з попереднього запиту."
+    s.state.accounts[0].limits_secondary = "Додатковий · використано 100% · період минув"
+    s.notice = s.state.accounts[0].limits_note.clone()
+    s.problem = true
+    if !public_frame(mut win, mut s, .Account, "compact-codex-error") { return 33 }
+    s.notice = ""
+    s.problem = false
+    s.state.accounts[0].active = true
+    s.state.model = s.state.accounts[0].model.clone()
+    s.state.models = app_models("codex")
+    desk_model_reset(mut s)
+    if !public_frame(mut win, mut s, .Models, "compact-codex-models") { return 34 }
+    s.preset = "vertex"
+    s.name = identity_name(s.preset)
+    if !public_frame(mut win, mut s, .Authorization, "compact-vertex-consent") { return 35 }
+    if !public_frame(mut win, mut s, .AuthFields, "compact-vertex-fields") { return 36 }
+    s.renew = true
+    s.name = "Робочий"
+    if !public_frame(mut win, mut s, .Authorization, "compact-vertex-renew") { return 37 }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Platform, ui.WindowHost } {
+        let args = std.os.args()
+        if args.contains("--compact") {
+            let first = public_compact(false)
+            if first != 0 { return first }
+            return public_compact(true)
+        }
+        let light = public_series(false)
+        if light != 0 { return light }
+        public_series(true)
+    }
+}

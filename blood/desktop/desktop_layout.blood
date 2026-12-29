@@ -1,0 +1,199 @@
+namespace cartelink
+
+fn desk_settings_page(page: DeskPage) -> bool {
+    match page {
+        .Accounts | .Account | .Grant | .Clients | .Client | .Manual | .Guide | .Policy | .Server | .Theme | .Help | .HelpDetail => true
+        _ => false
+    }
+}
+
+fn desk_theme_label(theme: str) -> str {
+    if theme == "light" { "Світла тема" } else if theme == "dark" { "Темна тема" } else { "Як у системі" }
+}
+
+fn desk_top_action(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, icon: DeskIcon, text: str, move msg: DeskMsg) {
+    let style = v.style(ui.Style { hover_bg: .Some(p.soft), pressed_bg: .Some(p.tint), radius: 10.0 })
+    v.row(key, ui.Box {
+        w: .Hug, h: .Fixed(38.0), align: .Center, gap: 7.0, pad: ui.Insets.xy(9.0, 0.0), style
+    }) { mut v =>
+        desk_icon(mut v, "icon", icon, p.muted)
+        desk_label(mut v, "label", text, p.muted, 14.0, ui.FACE_SEMIBOLD)
+    }
+    v.on_click(move msg)
+    v.describe_label(text)
+}
+
+fn desk_header(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    v.row("top", ui.Box { h: .Fixed(42.0), align: .Center, gap: 10.0 }) { mut v =>
+        desk_mark(mut v)
+        desk_label(mut v, "brand", "CarteLink", p.ink, 21.0, ui.FACE_BOLD)
+        v.space()
+        if desk_settings_page(s.page) {
+            desk_button(mut v, p, "close", "Готово", .Normal, .Home)
+        } else if s.page != .Waiting && s.page != .Key && s.page != .AuthFields && s.page != .Notice {
+            desk_top_action(mut v, p, "theme", .Screen, desk_theme_label(s.state.theme), .Go(.Theme))
+            let style = v.style(ui.Style { bg: .Some(p.rule) })
+            v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fixed(17.0), style })
+            desk_top_action(mut v, p, "help", .Help, "Допомога", .Go(.Help))
+        }
+    }
+}
+
+fn desk_loading_label(cmd: str) -> str {
+    if cmd == "connect" { "Зберігаю копію та перевіряю зв’язок…" }
+    else if cmd == "pick-config" { "Виберіть файл налаштувань…" }
+    else if cmd == "import-preview" { "Перевіряю попередні налаштування…" }
+    else if cmd == "import" { "Зберігаю вимкнені акаунти…" }
+    else if cmd == "discover" { "Запитую список моделей…" }
+    else if cmd == "limits" { "Запитую ліміти ChatGPT…" }
+    else if cmd == "grant-create" { "Створюю окремий ключ…" }
+    else if cmd == "grant-revoke" { "Відкликаю окремий ключ…" }
+    else if cmd == "grant-copy" || cmd == "copy-key" { "Копіюю локальний ключ…" }
+    else if cmd == "preview" { "Перевіряю налаштування програми…" }
+    else if cmd == "login" || cmd == "identity" || cmd == "portal" { "Відкриваю сторінку в браузері…" }
+    else if cmd == "undo" { "Повертаю попередні налаштування…" }
+    else if cmd == "test" || cmd == "verify" { "Перевіряю зв’язок…" }
+    else if cmd == "start" { "Запускаю сервер…" }
+    else if cmd == "stop" { "Зупиняю сервер…" }
+    else { "Застосовую зміни…" }
+}
+
+fn desk_footer_text(s: Desk) -> str {
+    if s.job.cmd != "" { return desk_loading_label(s.job.cmd) }
+    if s.notice != "" { return s.notice.clone() }
+    if s.state.error != "" { return s.state.error.clone() }
+    if s.state.signing_in { return "Очікую на вхід у браузері." }
+    if s.state.testing { return "Очікую на відповідь моделі." }
+    if s.state.discovering { return "Очікую на список моделей від сервісу." }
+    if desk_limits_busy(s) { return "Очікую на ліміти ChatGPT від Codex CLI." }
+    if s.page == .Models && !s.state.discovery_note.is_empty() { return s.state.discovery_note.clone() }
+    if s.state.starting { return "Запускаю локальний сервер…" }
+    if s.state.running { return "Сервер на порту ${s.state.port} працюватиме й після закриття вікна." }
+    "Налаштування зберігаються на цьому комп’ютері."
+}
+
+fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let rule = v.style(ui.Style { bg: .Some(p.rule) })
+    let text = desk_footer_text(s)
+    let discovery_failed = s.page == .Models && !s.state.discovering && !s.state.discovery_ok && !s.state.discovery_note.is_empty()
+    let problem = s.problem || (s.notice == "" && (s.state.error != "" || discovery_failed))
+    let busy = s.job.cmd != "" || s.state.testing || s.state.starting || s.state.discovering || desk_limits_busy(s)
+    let color = if problem { p.danger } else if busy { p.link } else if s.notice != "" { p.good } else { p.muted }
+    let interactive = s.page != .Waiting && (problem || s.notice.len() > 100)
+    let tools = s.page == .Programs || desk_settings_page(s.page) || s.page == .Home
+    let scrolling = s.can_scroll_up || s.can_scroll_down
+    let reserved = 40.0 + if tools { 94.0 } else { 0.0 } + if scrolling { 86.0 } else { 0.0 } +
+        if interactive && s.page != .Notice { 96.0 } else { 0.0 }
+    let icon: DeskIcon = if problem { .Warning } else if busy { .Loop } else if s.notice != "" { .Check } else { .Lock }
+    v.col("foot", ui.Box { h: .Fixed(36.0), gap: 3.0 }) { mut v =>
+        v.rect("rule", ui.Box { h: .Fixed(1.0), style: rule })
+        v.row("status", ui.Box { h: .Fixed(32.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+            let hover = v.style(ui.Style { hover_bg: .Some(if interactive { p.soft } else { p.paper }), radius: 8.0 })
+            v.row("notice", ui.Box { w: .Hug, h: .Fixed(31.0), align: .Center, gap: 8.0, style: hover }) { mut v =>
+                desk_icon(mut v, "icon", icon, color)
+                desk_line(mut v, "message", text, color, 13.0, ui.FACE_REGULAR, m.width - reserved)
+                v.describe_live_polite()
+                if interactive && s.page != .Notice {
+                    desk_label(mut v, "more", "Докладніше", color, 13.0, ui.FACE_SEMIBOLD)
+                }
+            }
+            if interactive && s.page != .Notice {
+                v.on_click(.Go(.Notice))
+                v.describe_label(text)
+            }
+            if tools || scrolling {
+                v.row("actions", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 5.0 }) { mut v =>
+                    if s.can_scroll_up {
+                        desk_button(mut v, p, "up", "↑", .Quiet, .Scroll(false))
+                        v.describe_label("Прокрутити вгору, Page Up")
+                    }
+                    if s.can_scroll_down {
+                        desk_button(mut v, p, "down", "↓", .Quiet, .Scroll(true))
+                        v.describe_label("Прокрутити вниз, Page Down")
+                    }
+                    if s.page == .Programs {
+                        desk_button(mut v, p, "settings", "•••  Ще", .Quiet, .Go(.Accounts))
+                    } else if tools {
+                        desk_button(mut v, p, "refresh", "Оновити", .Quiet, .Run("state"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, current: DeskPage, key: str,
+                 icon: DeskIcon, title: str, to: DeskPage) {
+    let chosen = current == to || ((current == .Account || current == .Grant) && to == .Accounts) ||
+                 (current == .HelpDetail && to == .Help) ||
+                 ((current == .Client || current == .Manual || current == .Guide) && to == .Clients)
+    let color = if chosen { p.link } else { p.muted }
+    let style = v.style(ui.Style {
+        bg: .Some(if chosen { p.tint } else { p.paper }), hover_bg: .Some(p.soft), pressed_bg: .Some(p.tint), radius: 11.0
+    })
+    v.row(key, ui.Box { h: .Fixed(44.0), pad: ui.Insets.xy(13.0, 0.0), gap: 11.0, align: .Center, style }) { mut v =>
+        desk_icon(mut v, "icon", icon, color)
+        desk_label(mut v, "title", title, if chosen { p.link } else { p.ink }, 15.0, ui.FACE_SEMIBOLD)
+    }
+    v.on_click(.Tab(to))
+    v.describe_label(title)
+    v.describe_radio(chosen)
+}
+
+fn desk_sidebar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, w: f32) {
+    v.col("navigation", ui.Box { w: .Fixed(w), h: .Fill, gap: 6.0 }) { mut v =>
+        desk_label(mut v, "heading", "Налаштування", p.muted, 14.0, ui.FACE_SEMIBOLD)
+        v.spacer("gap", .Fixed(1.0), .Fixed(4.0))
+        desk_nav_item(mut v, p, s.page, "accounts", .Account, "Акаунти", .Accounts)
+        desk_nav_item(mut v, p, s.page, "strategy", .Loop, "Перемикання", .Policy)
+        desk_nav_item(mut v, p, s.page, "programs", .Terminal, "Програми", .Clients)
+        desk_nav_item(mut v, p, s.page, "server", .Server, "Сервер", .Server)
+        desk_nav_item(mut v, p, s.page, "theme", .Screen, "Вигляд", .Theme)
+        desk_nav_item(mut v, p, s.page, "help", .Help, "Допомога", .Help)
+        v.space()
+        desk_back_button(mut v, p)
+    }
+}
+
+fn desk_draw(s: Desk, mut v: ui.View<DeskMsg>) {
+    let w = v.width()
+    let h = v.height()
+    let m = desk_size(w, h)
+    let p = desk_paint(s.state.dark)
+    let paper = v.style(ui.Style { bg: .Some(p.paper) })
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.key(.PageDown, ui.Mods {}, .Scroll(true))
+    v.key(.PageUp, ui.Mods {}, .Scroll(false))
+    if s.page != .Waiting && s.page != .AuthFields && s.page != .Key && s.page != .Notice && s.page != .HelpDetail {
+        v.key(.F { n: 1 }, ui.Mods {}, .Go(.Help))
+    }
+    if desk_settings_page(s.page) || s.page == .Programs || s.page == .Home {
+        v.key(.F { n: 5 }, ui.Mods {}, .Run("state"))
+    }
+    v.col("app", ui.Box { h: .Fill, gap: m.gap, style: paper, pad: ui.Insets.xy(m.px, m.py) }) { mut v =>
+        desk_header(s, mut v, p)
+        if desk_settings_page(s.page) {
+            let nav_w = if m.compact { 183.0 } else { 212.0 }
+            let gap = if m.compact { 22.0 } else { 42.0 }
+            let inner = m.width - nav_w - gap
+            v.row("settings", ui.Box { h: .Fill, gap }) { mut v =>
+                desk_sidebar(s, mut v, p, nav_w)
+                desk_settings(s, mut v, p, inner)
+            }
+        } else {
+            v.row("split", ui.Box { h: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.scroll("flow-${s.page}", ui.Box { w: .Fixed(m.column), h: .Fill }) { mut v =>
+                    v.col("content", ui.Box {
+                        min_h: m.height - 2.0, gap: if m.compact { 11.0 } else { 16.0 }, justify: .Center,
+                        pad: ui.Insets.xy(3.0, 1.0)
+                    }) { mut v =>
+                        desk_panel(s, mut v, p, m)
+                    }
+                }
+                if m.art > 0.0 { desk_illustration(s, mut v, p, m) }
+            }
+        }
+        desk_footer(s, mut v, p, m)
+    }
+    v.describe_locale("uk-UA")
+}

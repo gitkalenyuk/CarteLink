@@ -1,0 +1,86 @@
+namespace cartelink
+
+// Only an opaque account identifier crosses the UI boundary. Clipboard
+// access and local key generation belong to the backend under its lock.
+priv fn desk_grant_command(mut s: Desk, cmd: str) {
+    let .Some(i) = desk_account_id(s.state, s.account) else {
+        desk_alert(mut s, "Акаунт змінився. Поверніться до списку.", true)
+        return
+    }
+    let grant = s.state.accounts[i].grant
+    if cmd == "grant-revoke" {
+        if s.page != .Revoke || !grant { return }
+    } else {
+        if s.page != .Grant { return }
+        if cmd == "grant-create" && grant { return }
+        if cmd == "grant-copy" && !grant { return }
+    }
+    desk_queue(mut s, cmd)
+    s.job.args.push(s.account.clone())
+}
+
+priv fn desk_grant(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let .Some(i) = desk_account_id(s.state, s.account) else {
+        desk_title(mut v, p, "Акаунт недоступний", 28.0)
+        desk_button(mut v, p, "accounts", "До списку акаунтів", .Normal, .Tab(.Accounts))
+        return
+    }
+    let a = s.state.accounts[i]
+    v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Окремий ключ", 28.0)
+        if a.grant { desk_badge(mut v, "exists", "Створено", p.good, p.good_bg) }
+        else { desk_badge(mut v, "missing", "Ще немає", p.muted, p.soft) }
+    }
+    desk_line(mut v, "owner", a.name, p.ink, 17.0, ui.FACE_SEMIBOLD, width - 18.0)
+    desk_paragraph(mut v, "note",
+        "Для ручного підключення програми. З цим ключем запити підуть лише через цей акаунт. Інші акаунти недоступні навіть за автоматичного перемикання.",
+        p.muted, 14.5, width - 18.0)
+    let card = desk_card(mut v, p, false, false)
+    v.col("route", ui.Box { style: card, gap: 5.0, pad: ui.Insets.xy(14.0, 9.0) }) { mut v =>
+        v.row("address", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "url", desk_local_url(s.state.port), p.ink, 15.5, ui.FACE_SEMIBOLD)
+            desk_button(mut v, p, "copy", "Копіювати адресу", .Link, .Run("copy-url"))
+        }
+        desk_label(mut v, "model", "Модель   cartelink-main", p.ink, 15.0, ui.FACE_REGULAR)
+    }
+    if !a.enabled {
+        desk_paragraph(mut v, "disabled", "Акаунт вимкнено. Для запитів увімкніть його у списку акаунтів.",
+            p.link, 14.0, width - 18.0)
+    } else if !s.state.running && !s.state.starting {
+        desk_button(mut v, p, "server", "Запустити сервер", .Normal, .Run("start"))
+    }
+    let hint = if a.grant { "Після відкликання ключа всі програми, які його використовують, втратять доступ." }
+               else { "Створений ключ можна буде скопіювати окремою кнопкою. Зберігайте його в таємниці." }
+    desk_paragraph(mut v, "privacy", hint, p.muted, 14.0, width - 18.0)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        if a.grant {
+            desk_button(mut v, p, "copy", "Скопіювати ключ", .Primary, .Run("grant-copy"))
+            desk_button(mut v, p, "revoke", "Відкликати", .Danger, .Go(.Revoke))
+        } else {
+            desk_button(mut v, p, "create", "Створити ключ", .Primary, .Run("grant-create"))
+        }
+    }
+}
+
+priv fn desk_revoke(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    let .Some(i) = desk_account_id(s.state, s.account) else {
+        desk_title(mut v, p, "Акаунт недоступний", 28.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    let a = s.state.accounts[i]
+    if !a.grant {
+        desk_title(mut v, p, "Ключ уже відкликано", 28.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    desk_title(mut v, p, "Відкликати ключ?", 30.0)
+    desk_line(mut v, "owner", a.name, p.ink, 17.0, ui.FACE_SEMIBOLD, m.column - 18.0)
+    desk_paragraph(mut v, "explain",
+        "Програми, які використовують цей окремий ключ, втратять доступ. Акаунт і решта ключів залишаться у CarteLink.",
+        p.muted, 16.0, m.column - 18.0)
+    v.row("actions", ui.Box.row(10.0)) { mut v =>
+        desk_button(mut v, p, "confirm", "Відкликати ключ", .Danger, .Run("grant-revoke"))
+        desk_back_button(mut v, p)
+    }
+}

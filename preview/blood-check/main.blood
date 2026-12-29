@@ -1,0 +1,113 @@
+namespace cartelink_probe
+
+// The wildcard branch of src/routing.rs at CarteLink 7e51465.
+// Exact names are resolved separately. A '*' can also absorb slashes.
+pub fn wildcard_match(pattern: str, name: str) -> bool {
+    if !pattern.contains("*") { return false }
+    let parts = pattern.split("*")
+    let last = parts.len() - 1
+    if !name.starts_with(parts[0]) || !name.ends_with(parts[last]) {
+        return false
+    }
+    let pos = parts[0].len()
+    for i in 1..last {
+        let part = parts[i]
+        if !part.is_empty() {
+            let hit = name.find_from(part, pos) ?? name.len()
+            if hit == name.len() { return false }
+            pos = hit + part.len()
+        }
+    }
+    // The final suffix must not reuse bytes already consumed by a prefix.
+    pos <= name.len() - parts[last].len()
+}
+
+// Input rows are pattern<TAB>name. Output is one compact result per row.
+fn evaluate(rows: str) -> str {
+    let out = ""
+    for row in rows.lines() {
+        let fields = row.split("\t")
+        if fields.len() != 2 {
+            out.push("?\n")
+        } else if wildcard_match(fields[0], fields[1]) {
+            out.push("1\n")
+        } else {
+            out.push("0\n")
+        }
+    }
+    out
+}
+
+// Only existence checks. Never open a client's files or launch a third-party app.
+fn detect(rows: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = ""
+    for row in rows.lines() {
+        let fields = row.split("\t")
+        if fields.len() == 2 && !fields[1].is_empty() && std.sys.Fs.exists(fields[1])? {
+            out.push(fields[0])
+            out.push("\n")
+        }
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "--stream-probe" {
+            stream_probe()?
+        } else if args.len() == 1 && (args[0] == "--vectors" || args[0] == "--detect") {
+            let rows = std.sys.Stdio.read_all_bytes(8388608)?.to_str()?
+            let output = if args[0] == "--detect" { detect(rows)? } else { evaluate(rows) }
+            std.sys.Stdio.write_out(output)?
+        } else {
+            let ok = wildcard_match("openrouter/*", "openrouter/meta/llama")
+                && !wildcard_match("ab*ba", "aba")
+            if ok {
+                std.sys.Stdio.write_out("CarteLink / Blood: перевірку пройдено\n")?
+            } else {
+                std.sys.Stdio.write_out("FAIL\n")?
+            }
+        }
+    }
+}
+
+test "plain key is not a pattern" {
+    assert !wildcard_match("mini", "gemini-pro")
+    assert !wildcard_match("mini", "mini")
+}
+
+test "prefix and nested provider path" {
+    assert wildcard_match("gpt-5*", "gpt-5-mini")
+    assert wildcard_match("openrouter/*", "openrouter/meta/llama")
+    assert !wildcard_match("gpt-*", "xgpt-4")
+}
+
+test "suffix cannot reuse the prefix" {
+    assert !wildcard_match("ab*ba", "aba")
+    assert !wildcard_match("a*bc", "ab")
+    assert wildcard_match("ab*ba", "abba")
+}
+
+test "ordered disjoint middle segments" {
+    assert wildcard_match("a*b*c*d", "aXbYcZd")
+    assert !wildcard_match("a*b*c*d", "acbd")
+    assert !wildcard_match("a*ab*bc", "aabc")
+}
+
+test "empty matches and repeated stars" {
+    assert wildcard_match("*", "")
+    assert wildcard_match("**", "x")
+    assert wildcard_match("gpt**", "gpt")
+    assert wildcard_match("*-mini", "gpt-mini")
+    assert !wildcard_match("*-mini", "gpt-minimal")
+}
+
+test "unicode letters and multibyte offsets" {
+    assert wildcard_match("модель*ім’я*✔", "модель / ім’я 5 ✔")
+    assert !wildcard_match("*ї*ї", "ї")
+}
+
+test "tab separated test rows" {
+    assert evaluate("a*\ta1\nab*ba\taba\n*\t\n") == "1\n0\n1\n"
+}

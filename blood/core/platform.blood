@@ -1,0 +1,204 @@
+namespace cartelink
+
+// All imports here use the x64 Windows ABI. Pointers stay inside this file.
+// DPAPI's two buffers belong to LocalAlloc and must both be released by LocalFree.
+@repr(C)
+@derive(Copy)
+priv struct PlatformBlob {
+    count: u32 = 0
+    data: u64 = 0
+}
+
+pub shareable extern service Platform {
+    fn spawn(@ptr exe: [u16], @ptr mut command: [u16], process_access: u64, thread_access: u64, inherit: i32, flags: u32, @ptr env: Option<[u16]>, @ptr cwd: [u16], startup: AppStartup, mut result: AppProcess) -> i32 = "CreateProcessW"
+    fn exit_code(handle: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    fn terminate(handle: u64, code: u32) -> i32 = "TerminateProcess"
+    fn pipe(mut reader: u64, mut writer: u64, attrs: AppSecurity, size: u32) -> i32 = "CreatePipe"
+    fn handle_flags(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation"
+    fn pipe_check(handle: u64, dest: u64, size: u32, count: u64, mut available: u32, left: u64) -> i32 = "PeekNamedPipe"
+    fn pipe_read(handle: u64, @ptr mut data: [u8], size: u32, mut count: u32, overlapped: u64) -> i32 = "ReadFile"
+    fn pipe_write(handle: u64, @ptr data: [u8], size: u32, mut count: u32, overlapped: u64) -> i32 = "WriteFile"
+    fn ticks() -> u64 = "GetTickCount64"
+    fn pick_config(@ptr mut options: [u64]) -> i32 = "GetOpenFileNameW"
+    fn dialog_error() -> u32 = "CommDlgExtendedError"
+    fn read_wide(@ptr mut out: [u16], address: u64, length: u64) = "RtlMoveMemory"
+    fn resource_find(module: u64, name: u64, kind: u64) -> u64 = "FindResourceW"
+    fn resource_size(module: u64, resource: u64) -> u32 = "SizeofResource"
+    fn resource_load(module: u64, resource: u64) -> u64 = "LoadResource"
+    fn resource_data(handle: u64) -> u64 = "LockResource"
+    fn browse(hwnd: u64, @ptr operation: [u16], @ptr url: [u16], parameters: u64, directory: u64, show: i32) -> i64 = "ShellExecuteW"
+    fn open_mutex(access: u32, inherit: i32, @ptr name: [u16]) -> u64 = "OpenMutexW"
+    fn remove_folder(@ptr path: [u16]) -> i32 = "RemoveDirectoryW"
+    fn last_error() -> u32 = "GetLastError"
+    fn env_read(@ptr key: [u16], @ptr mut out: [u16], capacity: u32) -> u32 = "GetEnvironmentVariableW"
+    fn mutex_create(permissions: u64, owner: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn wait(handle: u64, timeout: u32) -> u32 = "WaitForSingleObject"
+    fn unlock(handle: u64) -> i32 = "ReleaseMutex"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn allocate(flags: u32, length: u64) -> u64 = "LocalAlloc"
+    fn free(address: u64) -> u64 = "LocalFree"
+    fn copy_in(address: u64, @ptr data: [u8], length: u64) = "RtlMoveMemory"
+    fn copy_out(@ptr mut out: [u8], address: u64, length: u64) = "RtlMoveMemory"
+    fn clear(address: u64, length: u64, fill: u8) = "RtlFillMemory"
+    fn protect(input: PlatformBlob, description: u64, salt: u64, reserved: u64, prompt: u64, flags: u32, mut result: PlatformBlob) -> i32 = "CryptProtectData"
+    fn unprotect(input: PlatformBlob, description: u64, salt: u64, reserved: u64, prompt: u64, flags: u32, mut result: PlatformBlob) -> i32 = "CryptUnprotectData"
+    fn reg_get(root: u64, @ptr path: [u16], @ptr name: [u16], flags: u32, ty: u64, mut value: u32, mut bytes: u32) -> i32 = "RegGetValueW"
+    fn sys_param(action: u32, size: u32, mut value: i32, flags: u32) -> i32 = "SystemParametersInfoW"
+    fn clipboard_open(hwnd: u64) -> i32 = "OpenClipboard"
+    fn clipboard_empty() -> i32 = "EmptyClipboard"
+    fn clipboard_close() -> i32 = "CloseClipboard"
+    fn clipboard_set(format: u32, data: u64) -> u64 = "SetClipboardData"
+    fn active_window() -> u64 = "GetActiveWindow"
+    fn console_window() -> u64 = "GetConsoleWindow"
+    fn clipboard_format(@ptr name: [u16]) -> u32 = "RegisterClipboardFormatW"
+    fn global_alloc(flags: u32, length: u64) -> u64 = "GlobalAlloc"
+    fn global_free(handle: u64) -> u64 = "GlobalFree"
+    fn global_lock(handle: u64) -> u64 = "GlobalLock"
+    fn global_unlock(handle: u64) -> i32 = "GlobalUnlock"
+    fn copy_wide(address: u64, @ptr data: [u16], length: u64) = "RtlMoveMemory"
+}
+
+priv fn platform_art(file: str) -> Vec<u8> needs { Platform } {
+    let name: u64 = match file {
+        "portal.png" => 101,
+        "account.png" => 102,
+        "backup.png" => 103,
+        "ready.png" => 104,
+        _ => { return Vec.new<u8>() }
+    }
+    let entry = Platform.resource_find(0, name, 10)
+    if entry == 0 { return Vec.new<u8>() }
+    let size = Platform.resource_size(0, entry).to_u64()
+    if size == 0 || size > 8388608 { return Vec.new<u8>() }
+    let handle = Platform.resource_load(0, entry)
+    if handle == 0 { return Vec.new<u8>() }
+    let address = Platform.resource_data(handle)
+    if address == 0 { return Vec.new<u8>() }
+    let bytes = Vec.zeroed_u8(size)
+    Platform.copy_out(mut bytes.view_of_mut(), address, size)
+    bytes
+}
+
+priv fn platform_env(name: str) -> str needs { Platform } {
+    let key = std.sys.utf8_to_utf16_nul(name)
+    let data = Vec.filled<u16>(32768, 0)
+    let n = Platform.env_read(key.view_of(), mut data.view_of_mut(), 32768).to_u64()
+    if n == 0 || n >= 32768 { return "" }
+    std.sys.utf16_slice_to_utf8(data.view_of()[0..n]) ?? ""
+}
+
+priv fn platform_lock(name: str, timeout: u32) -> u64 needs { Platform } {
+    let wide = std.sys.utf8_to_utf16_nul("Local\\CarteLink.Blood.$name")
+    let h = Platform.mutex_create(0, 0, wide.view_of())
+    if h == 0 { return 0 }
+    let status = Platform.wait(h, timeout)
+    // An abandoned mutex is owned by us. The profile is replaced atomically.
+    if status == 0 || status == 128 { return h }
+    let _ = Platform.close(h)
+    0
+}
+
+priv fn platform_unlock(h: u64) needs { Platform } {
+    let _ = Platform.unlock(h)
+    let _ = Platform.close(h)
+}
+
+priv fn free_blob(b: PlatformBlob) needs { Platform } {
+    Platform.clear(b.data, b.count.to_u64(), 0)
+    let _ = Platform.free(b.data)
+}
+
+priv fn platform_vault(data: [u8], seal: bool) -> Vec<u8> needs { Platform } {
+    if data.len() == 0 || data.len() > 16777216 { return Vec.new<u8>() }
+    let address = Platform.allocate(0, data.len())
+    if address == 0 { return Vec.new<u8>() }
+    let input = PlatformBlob { count: data.len().to_u32(), data: address }
+    defer free_blob(input)
+    Platform.copy_in(address, data, data.len())
+    let out = PlatformBlob {}
+    // CRYPTPROTECT_UI_FORBIDDEN only. Do not set LOCAL_MACHINE.
+    let ok = if seal {
+        Platform.protect(input, 0, 0, 0, 0, 1, mut out)
+    } else {
+        Platform.unprotect(input, 0, 0, 0, 0, 1, mut out)
+    }
+    if ok == 0 || out.data == 0 { return Vec.new<u8>() }
+    defer free_blob(out)
+    if out.count == 0 || out.count > 16777216 { return Vec.new<u8>() }
+    let bytes = Vec.zeroed_u8(out.count.to_u64())
+    Platform.copy_out(mut bytes.view_of_mut(), out.data, out.count.to_u64())
+    bytes
+}
+
+priv fn platform_dark() -> bool needs { Platform } {
+    let key = std.sys.utf8_to_utf16_nul("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+    let pref = std.sys.utf8_to_utf16_nul("AppsUseLightTheme")
+    let light: u32 = 1
+    let size: u32 = 4
+    let status = Platform.reg_get(0xffffffff80000001, key.view_of(), pref.view_of(), 16, 0, mut light, mut size)
+    status == 0 && light == 0
+}
+
+priv fn platform_reduce_motion() -> bool needs { Platform } {
+    let enabled: i32 = 1
+    Platform.sys_param(0x1042, 0, mut enabled, 0) != 0 && enabled == 0
+}
+
+priv fn platform_clipboard(text: str) -> bool needs { Platform } {
+    if text.is_empty() { return false }
+    let marker = std.sys.utf8_to_utf16_nul("ExcludeClipboardContentFromMonitorProcessing")
+    let private_format = Platform.clipboard_format(marker.view_of())
+    if private_format == 0 { return false }
+    let owner = Platform.active_window()
+    if owner == 0 { owner = Platform.console_window() }
+    if owner == 0 || Platform.clipboard_open(owner) == 0 { return false }
+    defer { let _ = Platform.clipboard_close() }
+    let data = std.sys.utf8_to_utf16_nul(text)
+    let bytes = 2 * data.len()
+    let handle = Platform.global_alloc(2, bytes)
+    if handle == 0 { return false }
+    let address = Platform.global_lock(handle)
+    if address == 0 {
+        let _ = Platform.global_free(handle)
+        return false
+    }
+    Platform.copy_wide(address, data.view_of(), bytes)
+    let _ = Platform.global_unlock(handle)
+    // Ask Windows not to retain this key in history or sync it to other devices.
+    // Transfer the opt-out marker first. Never publish the key without it.
+    let marker_data = Platform.global_alloc(0x42, 4)
+    if marker_data == 0 || Platform.clipboard_empty() == 0 || Platform.clipboard_set(private_format, marker_data) == 0 {
+        if marker_data != 0 { let _ = Platform.global_free(marker_data) }
+        let _ = Platform.global_free(handle)
+        return false
+    }
+    if Platform.clipboard_set(13, handle) == 0 {
+        let _ = Platform.global_free(handle)
+        return false
+    }
+    // Clipboard now owns the allocation.
+    true
+}
+
+test "Windows profile encryption rejects tampering and roundtrips Unicode" {
+    provide { Platform } {
+        let message = "CarteLink 👋 Перевірка 123"
+        let sealed = platform_vault(message, true)
+        assert sealed.len() > message.len()
+        let plain = platform_vault(sealed.view_of(), false)
+        assert plain.to_str()? == message
+        sealed[sealed.len() - 1] = sealed[sealed.len() - 1] ^ 1
+        assert platform_vault(sealed.view_of(), false).len() == 0
+    }
+}
+
+test "Win32 environment, preferences and lease" {
+    provide { Platform } {
+        assert !platform_env("SYSTEMROOT").is_empty()
+        let _ = platform_dark()
+        let _ = platform_reduce_motion()
+        let lock = platform_lock("test", 2000)
+        assert lock != 0
+        platform_unlock(lock)
+    }
+}

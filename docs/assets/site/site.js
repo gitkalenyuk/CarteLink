@@ -1,0 +1,169 @@
+
+'use strict'
+const get = selector => document.querySelector(selector)
+const all = selector => Array.from(document.querySelectorAll(selector))
+
+function installNavigation() {
+  const button = get('.menu')
+  const nav = get('#nav')
+  const showMenu = open => {
+    nav.dataset.open = String(open)
+    button.setAttribute('aria-expanded', String(open))
+    button.setAttribute('aria-label', open ? 'Закрити меню' : 'Відкрити меню')
+  }
+  button.addEventListener('click', () => showMenu(nav.dataset.open !== 'true'))
+  nav.addEventListener('click', () => showMenu(false))
+  document.addEventListener('click', event => {
+    if (!button.contains(event.target) && !nav.contains(event.target)) showMenu(false)
+  })
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && nav.dataset.open === 'true') {
+      showMenu(false)
+      button.focus()
+    }
+  })
+  const copy = get('.copy')
+  copy.addEventListener('click', async () => {
+    const command = get('.command code')
+    try {
+      await navigator.clipboard.writeText(command.textContent)
+      get('.copied').textContent = 'Команду скопійовано.'
+    } catch {
+      const selection = getSelection()
+      selection.selectAllChildren(command)
+      get('.copied').textContent = 'Команду виділено. Натисніть Ctrl+C.'
+    }
+  })
+  // No v4 release is published. Only the local, packaged preview links to
+  // a local bundle. The public page always goes to the real releases page.
+  if (location.protocol === 'file:' && document.documentElement.hasAttribute('data-bundle')) {
+    all('[data-download]').forEach(link => {
+      link.setAttribute('href','./CarteLink-Windows-x64.zip')
+      link.setAttribute('download','CarteLink-Windows-x64.zip')
+      link.querySelector('span').textContent = 'Завантажити для Windows'
+    })
+    get('#distribution').textContent = 'Локальна збірка 4.0.0-alpha.1 · ZIP · x64'
+  }
+}
+
+function installShowcase() {
+  const system = matchMedia('(prefers-color-scheme: dark)')
+  let preference = 'system'
+  try { preference = localStorage.getItem('cartelink-tone') || 'system' } catch {}
+  if (!['light', 'dark', 'system'].includes(preference)) preference = 'system'
+  const screens = {
+    first: 'Виберіть одну зі знайдених програм або відкрийте весь список.',
+    login: 'Увійдіть у рекомендований сервіс або виберіть «Інші способи» й додайте свій ключ API.',
+    preview: 'Перегляньте файли, які змінить CarteLink. Налаштування застосовуються після підтвердження.',
+    home: 'Перевірте стан локального зв’язку. Кнопка «Змінити» відкриває вибір моделі.',
+    accounts: 'Додавайте акаунти, змінюйте їхню чергу й вимикайте ті, які зараз не потрібні.'
+  }
+  const screen = get('#screen')
+  const theme = get('.theme')
+  let current = 'first'
+  const buttons = all('[data-screen]')
+  function draw() {
+    const tone = preference === 'system' ? (system.matches ? 'dark' : 'light') : preference
+    document.documentElement.dataset.tone = tone
+    get('meta[name=theme-color]').setAttribute('content', tone === 'dark' ? '#191918' : '#faf9f6')
+    const next = {system:'light',light:'dark',dark:'system'}[preference]
+    const label = {system:'системну тему',light:'світлу тему',dark:'темну тему'}[next]
+    theme.title = 'Увімкнути ' + label
+    theme.setAttribute('aria-label',theme.title)
+    theme.querySelector('use').setAttribute('href',{system:'#theme',light:'#sun',dark:'#moon'}[preference])
+    buttons.forEach(b => b.setAttribute('aria-pressed',String(b.dataset.screen === current)))
+    screen.src = `assets/screens/${tone}-${current}.png`
+    screen.alt = `CarteLink. ${buttons.find(b => b.dataset.screen === current).textContent}. ${screens[current]}`
+    get('#step-index').textContent = '0' + (Object.keys(screens).indexOf(current) + 1) + ' / 05'
+    get('#step-info').textContent = screens[current]
+  }
+  buttons.forEach(b => b.addEventListener('click',() => {
+    current = b.dataset.screen
+    draw()
+  }))
+  theme.addEventListener('click', () => {
+    preference = {system:'light',light:'dark',dark:'system'}[preference]
+    try { localStorage.setItem('cartelink-tone',preference) } catch {}
+    draw()
+  })
+  system.addEventListener('change',draw)
+  draw()
+}
+
+function installSwitchboard() {
+  const names = ['Особистий','Робочий','Резервний']
+  const choices = all('[data-mode]')
+  const send = get('.send')
+  let mode = 'drain', left, selected, sent
+  const meters = names.map((name, i) => {
+    const meter = document.createElement('button')
+    meter.type = 'button'
+    meter.className = 'meter'
+    // All values below are static fixtures. No credentials enter this demo.
+    meter.innerHTML = `<span class="monogram" aria-hidden="true">${name[0]}</span><span>${name}</span><span class="ticks" aria-hidden="true">${'<i></i>'.repeat(5)}</span><span class="quota"></span>`
+    meter.addEventListener('click', () => {
+      if (mode === 'manual' && left[i] > 0) {
+        selected = i
+        paint(`Запити отримуватиме акаунт «${name}».`)
+      }
+    })
+    get('#meters').append(meter)
+    return meter
+  })
+  function paint(message) {
+    meters.forEach((meter, i) => {
+      const active = selected === i && left[i] > 0
+      meter.setAttribute('aria-pressed', String(active))
+      meter.setAttribute('aria-description', `Залишилося ${left[i]} з 5 запитів.${active ? ' Вибрано.' : ''}`)
+      meter.disabled = mode !== 'manual' || left[i] === 0
+      meter.dataset.empty = String(!left[i])
+      meter.querySelector('.quota').textContent = `${left[i]}/5`
+      meter.querySelectorAll('.ticks i').forEach((tick,k) => tick.classList.toggle('full',k < left[i]))
+    })
+    get('#counter').textContent = `Надіслано ${sent}`
+    get('#result').textContent = message
+    send.disabled = !left[selected] && left.some(Boolean)
+    send.querySelector('span').textContent = left.some(Boolean) ? 'Надіслати запит' : 'Спробувати ще раз'
+  }
+  function reset() {
+    left = [2,5,4]
+    sent = 0
+    selected = 0
+    choices.forEach(button => {
+      const current = button.dataset.mode === mode
+      button.setAttribute('aria-pressed', String(current))
+      if (current) get('#mode-name').textContent = button.querySelector('strong').textContent
+    })
+    paint(mode === 'manual' ? 'Натисніть на акаунт, щоб закріпити його.' : 'Першим відповість особистий акаунт.')
+  }
+  send.addEventListener('click', () => {
+    if (!left.some(Boolean)) return reset()
+    if (left[selected] === 0) return
+    const used = selected
+    left[used]--
+    sent++
+    if (mode === 'round' || (mode === 'drain' && !left[used])) {
+      for (let i=1; i<=left.length; i++) {
+        const candidate = (used+i)%left.length
+        if (left[candidate]) { selected = candidate; break }
+      }
+    }
+    const meter = meters[used]
+    meter.classList.remove('hit')
+    void meter.offsetWidth
+    meter.classList.add('hit')
+    const message = !left.some(Boolean) ? 'Запити закінчилися на всіх трьох акаунтах.' :
+      !left[used] && mode === 'manual' ? 'Ліміт вичерпано. Виберіть інший акаунт вручну.' :
+      !left[used] ? `«${names[used]}» досяг ліміту. Далі працює «${names[selected]}».` :
+      mode === 'round' ? `Відповів «${names[used]}». Наступний — «${names[selected]}».` :
+      `Запит №${sent} обробив акаунт «${names[used]}».`
+    paint(message)
+  })
+  get('.reset').addEventListener('click',reset)
+  choices.forEach(button => button.addEventListener('click',() => {mode = button.dataset.mode;reset()}))
+  reset()
+}
+
+installNavigation()
+installShowcase()
+installSwitchboard()

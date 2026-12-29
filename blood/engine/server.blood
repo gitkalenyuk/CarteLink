@@ -1,0 +1,249 @@
+namespace cartelink
+
+priv fn gate_clean_wsa() needs { GatewayWin } {
+    let _done = GatewayWin.cleanup()
+}
+
+priv fn gate_drop_socket(fd: u64) needs { GatewayWin } {
+    let _closed = GatewayWin.close_socket(fd)
+}
+
+priv fn gate_nonblocking(fd: u64) -> bool needs { GatewayWin } {
+    let on = 1u32
+    GatewayWin.ioctl(fd, 0x8004_667eu32.to_i32(), mut on) == 0
+}
+
+struct GatePeer {
+    fd: u64
+    started: u64
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    offset: u64 = 0
+    ready: u64 = 0
+    request: GateRequest = GateRequest {}
+}
+
+priv fn gate_finish_socket(fd: u64) needs { GatewayWin } {
+    let _shutdown = GatewayWin.shutdown(fd, 1)
+    gate_drop_socket(fd)
+}
+
+priv fn gate_busy(fd: u64, halt: std.sync.Atomic<bool>) needs { GatewayWin } {
+    gate_failure(fd, halt, 503, "CarteLink is handling other requests. Retry in a moment.", 1)
+    gate_finish_socket(fd)
+}
+
+priv fn gate_accept(listener: u64, halt: std.sync.Atomic<bool>, mut peers: Vec<GatePeer>) needs { GatewayWin } {
+    let fd = GatewayWin.accept(listener, 0, 0)
+    if fd == std.u64.MAX { return }
+    if !gate_nonblocking(fd) {
+        gate_drop_socket(fd)
+        return
+    }
+    let one = 1i32
+    let _nodelay = GatewayWin.option(fd, 6, 1, mut one, 4)
+    if peers.len() >= 48 {
+        gate_busy(fd, halt)
+        return
+    }
+    peers.push(GatePeer { fd, started: std.perf.now_ns() })
+}
+
+// Return -1 when finished, 0 while headers are incomplete and 1 for an
+// authenticated POST. No blocking read can delay other local clients.
+priv fn gate_front(mut peer: GatePeer, halt: std.sync.Atomic<bool>, mut access: GateAccess) -> i32 needs { std.sys.Fs, std.sys.Random, Platform, GatewayWin } {
+    if peer.offset != 0 { return 1 }
+    let fd = peer.fd
+    if std.perf.now_ns() - peer.started > 8_000_000_000 {
+        gate_failure(fd, halt, 408, gate_status_text(408), 0)
+        return -1
+    }
+    let waiting = gate_socket_ready(fd, 0x0100, 0)
+    if waiting <= 0 { return waiting }
+    let before = peer.bytes.len()
+    let n = std.num.min(GATE_READ, GATE_MAX_HEAD - before)
+    peer.bytes.resize(before + n, 0)
+    let count = GatewayWin.recv(fd, mut peer.bytes.slice_mut(before, before + n), n.to_i32(), 0)
+    if count <= 0 { return -1 }
+    peer.bytes.truncate(before + count.to_u64())
+    let from = if before < 3 { 0u64 } else { before - 3 }
+    let end = std.bytes.find(peer.bytes, from, peer.bytes.len(), "\r\n\r\n")
+    if end == peer.bytes.len() {
+        if end < GATE_MAX_HEAD { return 0 }
+        gate_failure(fd, halt, 431, gate_status_text(431), 0)
+        return -1
+    }
+    let head = peer.bytes.to_str_range(0, end) ?? ""
+    let req = gate_parse_head(head, access.snapshot)
+    // A user may create a key while the server is running. Bound the number
+    // of profile reads that invalid credentials can trigger.
+    if req.status == 401 && std.perf.now_ns() - access.denied > 100_000_000 {
+        access.denied = std.perf.now_ns()
+        let current = engine_settings()
+        if gate_same_instance(current, access.snapshot) {
+            access.snapshot = move current
+            req = gate_parse_head(head, access.snapshot)
+        }
+    }
+    if req.status != 200 {
+        gate_failure(fd, halt, req.status, gate_status_text(req.status), 0)
+        return -1
+    }
+    if req.method == "GET" {
+        if end + 4 != peer.bytes.len() {
+            gate_failure(fd, halt, 400, gate_status_text(400), 0)
+        } else if req.path == "/healthz" {
+            let reply = "{\"generation\":${std.json.encode(access.snapshot.generation)},\"ok\":true}"
+            let _sent = gate_json(fd, halt, 200, reply, 0)
+        } else {
+            let current = engine_settings()
+            if !gate_same_instance(current, access.snapshot) {
+                gate_failure(fd, halt, 503, "CarteLink is restarting.", 0)
+            } else {
+                access.snapshot = move current
+                gate_models(fd, halt, req.path, access.snapshot, req.grant_id)
+            }
+        }
+        return -1
+    }
+    peer.request = move req
+    peer.offset = end + 4
+    peer.ready = std.perf.now_ns()
+    1
+}
+
+priv fn gate_handle(move peer: GatePeer, halt: std.sync.Atomic<bool>, settings: EngineSettings, memo: std.sync.Mutex<GateSignatures>, mut sessions: GateSessions) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    let fd = peer.fd
+    defer gate_finish_socket(fd)
+    if halt.load(.Acquire) { return }
+    let request = gate_read_body(move peer, halt)
+    if request.status != 200 {
+        gate_failure(fd, halt, request.status, gate_status_text(request.status), 0)
+    } else {
+        let current = engine_settings()
+        if !gate_same_instance(current, settings) {
+            gate_failure(fd, halt, 503, "CarteLink is restarting.", 0)
+            return
+        }
+        gate_dispatch(fd, halt, request, current, memo, mut sessions)
+    }
+}
+
+priv fn gate_worker(jobs: std.sync.Channel<GatePeer>, slots: std.sync.Semaphore, halt: std.sync.Atomic<bool>, settings: EngineSettings, memo: std.sync.Mutex<GateSignatures>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    let sessions = GateSessions {}
+    loop {
+        let peer = jobs.recv() ?? break
+        gate_handle(move peer, halt, settings, memo, mut sessions)
+        slots.release(1)
+    }
+    gate_close_sessions(move sessions)
+}
+
+struct GateAccess {
+    snapshot: EngineSettings
+    denied: u64 = 0
+}
+
+priv fn gate_same_instance(current: EngineSettings, previous: EngineSettings) -> bool {
+    current.active && current.generation == previous.generation && current.port == previous.port &&
+    std.crypto.ct_eq(current.key, previous.key)
+}
+
+// The listener owns incomplete headers and control requests. Only requests
+// with authenticated headers can hold a provider slot. Overload waits are
+// short so a hung provider cannot starve health checks or flood the queue.
+priv fn gate_serve(listener: u64, jobs: std.sync.Channel<GatePeer>, slots: std.sync.Semaphore, halt: std.sync.Atomic<bool>, settings: EngineSettings) -> u8 needs { std.sys.Fs, std.sys.Random, Platform, GatewayWin } {
+    let peers = Vec.new<GatePeer>()
+    let access = GateAccess { snapshot: settings.clone() }
+    let checked = std.perf.now_ns()
+    let result = 0u8
+    while !halt.load(.Acquire) {
+        if std.perf.now_ns() - checked > 800_000_000 {
+            let current = engine_settings()
+            if !gate_same_instance(current, settings) { break }
+            access.snapshot = move current
+            checked = std.perf.now_ns()
+        }
+        let ready = gate_socket_ready(listener, 0x0100, if peers.len() == 0 { 100 } else { 8 })
+        if ready < 0 {
+            result = 71
+            break
+        }
+        if ready > 0 { gate_accept(listener, halt, mut peers) }
+        let left = Vec.new<GatePeer>()
+        for item in move peers {
+            let peer = move item
+            let fd = peer.fd
+            let state = gate_front(mut peer, halt, mut access)
+            if state < 0 {
+                gate_finish_socket(fd)
+            } else if state == 1 && slots.try_acquire_one() {
+                if jobs.try_send(move peer) is .Err(_) {
+                    slots.release(1)
+                    gate_busy(fd, halt)
+                }
+            } else if state == 1 && std.perf.now_ns() - peer.ready > 2_000_000_000 {
+                gate_busy(fd, halt)
+            } else {
+                left.push(move peer)
+            }
+        }
+        peers = move left
+    }
+    for peer in peers { gate_drop_socket(peer.fd) }
+    result
+}
+
+// One process owns the exclusive IPv4 loopback bind. The worker count, queue,
+// incoming headers and bodies, per-connection lifetimes and upstream reads
+// are bounded, including for local clients that never finish their request.
+pub fn engine_main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Platform, GatewayWin, std.tasks.Tasks } {
+    let settings = engine_settings()
+    if !settings.active { return 0 }
+    if settings.port == 0 || settings.key.is_empty() || settings.generation.is_empty() { return 78 }
+    let wsa = [0u64; 64]
+    if GatewayWin.startup(0x0202, mut wsa) != 0 { return 71 }
+    defer gate_clean_wsa()
+    let listener = GatewayWin.socket(2, 1, 6)
+    if listener == std.u64.MAX { return 71 }
+    defer gate_drop_socket(listener)
+    let exclusive = 1i32
+    let addr = GateSockAddr {
+        family: 2,
+        port: (settings.port >> 8) | (settings.port << 8),
+        ip: 0x0100_007f,
+        padding: 0
+    }
+    if GatewayWin.option(listener, 65535, -5, mut exclusive, 4) != 0 ||
+       !gate_nonblocking(listener) || GatewayWin.bind(listener, addr, 16) != 0 ||
+       GatewayWin.listen(listener, 32) != 0 { return 73 }
+    let live = platform_lock("alive.${settings.generation}", 0)
+    if live == 0 { return 73 }
+    defer platform_unlock(live)
+    let halt = std.sync.Atomic.new(false)
+    let count = std.num.max(1u64, std.num.min(std.tasks.Tasks.width(), 8u64))
+    let slots = std.sync.Semaphore.new(count)
+    let jobs = std.sync.Channel.new<GatePeer>(count)
+    defer std.sync.Channel.release(move jobs)
+    let memo = std.sync.Mutex.new(GateSignatures {})
+    defer gate_clear_signatures(move memo)
+    let ready = std.sync.Atomic.new(false)
+    scope {
+        let workers = fork {
+            std.tasks.for_n_unordered(count, count) { _index =>
+                ready.store(true, .Release)
+                gate_worker(jobs, slots, halt, settings, memo)
+            }
+        }
+        // Clock.sleep lends the runtime slot until a worker is actually
+        // live, including when BLOOD_THREADS=1. WSAPoll alone cannot do so.
+        let started = std.perf.now_ns()
+        while !ready.load(.Acquire) && std.perf.now_ns() - started < 2_000_000_000 {
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        let status = if ready.load(.Acquire) { gate_serve(listener, jobs, slots, halt, settings) } else { 71u8 }
+        halt.store(true, .Release)
+        std.sync.Channel.close(jobs)
+        std.tasks.Task.join_ok(move workers)
+        status
+    }
+}
