@@ -3,6 +3,7 @@ namespace cartelink
 priv fn console_usage() -> str {
     let text = "CarteLink 4 · ${app_platform_label()} · Blood\n\n"
     text.push("CarteLink-CLI  state | catalog | start | stop | verify | version\n")
+    text.push("  doctor                   Local checks only. Print a shareable report without account or file details.\n")
     text.push("  start-on-open <on|off>   Start the server when opening CarteLink (default off).\n")
     text.push("  resume                   Honor that preference once, without changing client files.\n")
     text.push("  preview <codex|opencode|claude|gemini|qwen> [account-id]\n")
@@ -92,6 +93,13 @@ priv fn app_console(argv: Vec<str>) -> u8
         return 0
     }
     let reply = app_cli_args(argv)
+    if argv[0] == "doctor" {
+        if !reply.ok { return 1 }
+        // Never pass the full UI snapshot or a free-form error to support.
+        let report = std.json.encode(reply.check)
+        std.sys.Stdio.write_out("$report\n") ?? return 1
+        return 0
+    }
     let line = std.json.encode(reply)
     std.sys.Stdio.write_out("$line\n") ?? return 1
     if reply.ok { return 0 }

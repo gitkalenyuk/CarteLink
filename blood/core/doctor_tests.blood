@@ -1,0 +1,69 @@
+namespace cartelink
+
+test "doctor emits only fixed labels and counts even when every display string looks like a secret" {
+    let leak = "do-not-export-private-content"
+    let view = UiState {
+        policy: leak.clone(), model: leak.clone(), login_note: leak.clone(), test_note: leak.clone(),
+        port: 32961, error: leak.clone(), running: true
+    }
+    view.accounts.push(UiAccount {
+        id: leak.clone(), name: leak.clone(), model: leak.clone(), error: leak.clone(), base: leak.clone(),
+        kind: leak.clone(), preset: leak.clone(), discovery_note: leak.clone(), enabled: false
+    })
+    view.codex_profiles.push(UiAccount { id: leak.clone(), name: leak.clone(), limits_note: leak.clone() })
+    view.recent.push(UiAttempt { account: leak.clone(), elapsed_ms: 32961 })
+    view.clients.push(ClientInfo { id: "codex", path: leak.clone(), found: true, error: leak.clone(), backup: true })
+    view.clients.push(ClientInfo { id: leak.clone(), path: leak.clone(), found: true })
+    let report = doctor_check(view, false)
+    let json = std.json.encode(report)
+    assert !json.contains(leak) && !json.contains("32961")
+    assert report.profile == "ok" && report.policy == "unknown" && report.server == "unreachable"
+    assert report.codex == "conflict" && report.conflicts == 1 && report.backups == 1
+    assert report.detected == 1 && report.disabled == 1 && report.codex_profiles == 1
+}
+
+test "doctor separates the shared queue, pinned clients and exhausted daily limits" {
+    let view = UiState { running: true, policy: "manual" }
+    view.accounts.push(UiAccount { id: "a", grant: true, private_only: true })
+    view.accounts.push(UiAccount { id: "b", cooldown: 12, daily_blocked: true })
+    view.accounts.push(UiAccount { id: "c", grant: true, enabled: false })
+    view.clients.push(ClientInfo { id: "codex", found: true, connected: true, backup: true })
+    view.clients.push(ClientInfo { id: "opencode", found: true, connected: true, account_id: "a", backup: true })
+    view.clients.push(ClientInfo { id: "gemini", found: true, account_id: "c", backup: true, error: "off" })
+    view.clients.push(ClientInfo { id: "qwen", found: true, stale_route: true, backup: true })
+    view.clients.push(ClientInfo { id: "claude" })
+    let result = doctor_check(view, true)
+    assert result.accounts == 3 && result.ready == 1 && result.limited == 1 && result.paused == 1
+    assert result.personal == 1 && result.disabled == 1 && !result.shared_ready
+    assert result.detected == 4 && result.connected == 2 && result.backups == 4
+    assert result.server == "ok" && result.policy == "manual" && result.blocked == 2
+    assert result.codex == "blocked" && result.opencode == "pinned" && result.gemini == "blocked"
+    assert result.claude == "missing" && result.qwen == "changed" && result.conflicts == 1
+    view.upcoming.push("b")
+    view.accounts[1].cooldown = 0
+    view.accounts[1].daily_blocked = false
+    view.accounts[0].cooldown = 12
+    view.clients[2].account_id = ""
+    view.clients[2].error = ""
+    view.clients[3].found = false
+    view.clients[3].stale_route = false
+    view.clients[3].connected = true
+    let again = doctor_check(view, true)
+    assert again.codex == "linked" && again.opencode == "blocked" && again.blocked == 1
+    assert again.gemini == "available" && again.qwen == "absent"
+    assert again.shared_ready && again.ready == 1 && again.paused == 1 && again.limited == 0
+}
+
+test "doctor never confuses process presence with a successful local verification" {
+    let view = UiState {}
+    assert doctor_check(view, true).server == "off"
+    view.starting = true
+    assert doctor_check(view, true).server == "starting"
+    view.starting = false
+    view.stopping = true
+    assert doctor_check(view, false).server == "stopping"
+    view.stopping = false
+    view.running = true
+    assert doctor_check(view, false).server == "unreachable"
+    assert doctor_check(view, true).server == "ok"
+}

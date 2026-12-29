@@ -170,8 +170,38 @@ pub struct UiState {
     pub error: str = ""
 }
 
+// Public support report. Closed vocabulary and counters only. Never copy a
+// profile field, user-visible label, path, error text, ID or URL into this type.
+@derive(std.Json)
+pub struct UiCheck {
+    pub version: str = "4.0.0-alpha.1"
+    pub platform: str = ""
+    pub profile: str = "unknown"
+    pub server: str = "unknown"
+    pub policy: str = "unknown"
+    pub accounts: u64 = 0
+    pub disabled: u64 = 0
+    pub paused: u64 = 0
+    pub limited: u64 = 0
+    pub personal: u64 = 0
+    pub ready: u64 = 0
+    pub shared_ready: bool = false
+    pub codex_profiles: u64 = 0
+    pub detected: u64 = 0
+    pub connected: u64 = 0
+    pub conflicts: u64 = 0
+    pub backups: u64 = 0
+    pub blocked: u64 = 0
+    pub codex: str = "unknown"
+    pub opencode: str = "unknown"
+    pub claude: str = "unknown"
+    pub gemini: str = "unknown"
+    pub qwen: str = "unknown"
+}
+
 @derive(std.Json)
 pub struct UiReply {
+    pub check: UiCheck = UiCheck {}
     pub ok: bool = false
     pub message: str = ""
     pub detail: str = ""

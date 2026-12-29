@@ -92,6 +92,8 @@ priv struct Profile {
 }
 
 priv struct ProfileRead {
+    missing: bool = false
+    busy: bool = false
     config: Profile = Profile {}
     error: str = ""
 }
@@ -129,7 +131,7 @@ priv fn read_profile_at(root: str, create: bool) -> ProfileRead needs { Platform
         std.sys.IoError { .. } => { return ProfileRead { error: "Немає доступу до профілю CarteLink." } }
     }
     if !exists {
-        if !create { return ProfileRead { error: "Профіль ще не створено." } }
+        if !create { return ProfileRead { missing: true, error: "Профіль ще не створено." } }
         let secret = app_nonce(32)
         if secret.len() != 64 { return ProfileRead { error: "Не вдалося створити локальний ключ." } }
         let p = Profile { key: "cl-$secret" }
