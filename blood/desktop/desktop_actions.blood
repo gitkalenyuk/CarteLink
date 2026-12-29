@@ -209,6 +209,7 @@ fn desk_run(mut s: Desk, cmd: str) {
         return
     }
     if (cmd == "start" || cmd == "port") && !desk_stopped(s) { return }
+    if cmd.starts_with("pool-") { desk_pool_command(mut s, cmd); return }
     if cmd == "grant-create" && s.page == .RouteGrant { desk_route_grant_create(mut s); return }
     if cmd == "grant-create" || cmd == "grant-copy" || cmd == "grant-revoke" {
         desk_grant_command(mut s, cmd)
@@ -263,7 +264,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
     if s.job.cmd != "" { return }
     match move msg {
         .Go(page) => {
-            if page == .Change { s.model_for = ""; s.model_client = "" }
+            if page == .Change { s.model_for = ""; s.model_client = ""; s.model_pool_revision = "" }
             desk_go(mut s, page)
         }
         .Topic(topic) => { s.topic = topic; desk_go(mut s, .HelpDetail) }
@@ -288,6 +289,20 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .Routes(id) => desk_client_setup(mut s, id, true)
         .Bind(id) => desk_route_select(mut s, id)
         .ClientModel(id) => desk_client_model(mut s, id)
+        .OpenPool(id) => desk_pool_open(mut s, id)
+        .PoolName(value) => {
+            if !desk_pool_editable(s) { return }
+            if desk_bad_paste(mut s, value) { s.pool.name = ""; return }
+            s.pool.name = move value
+        }
+        .PoolPolicy(value) => {
+            if desk_pool_editable(s) && (value == "drain" || value == "round-robin") { s.pool.policy = move value }
+        }
+        .PoolMember(id) => desk_pool_toggle(mut s, id)
+        .PoolUse => desk_pool_use(mut s)
+        .PoolTest(id) => desk_pool_test(mut s, id)
+        .PoolModel(id) => desk_pool_model(mut s, id)
+        .PoolConnect(id) => desk_pool_connect(mut s, id)
         .Guide(id) => {
             s.guide = move id
             desk_go(mut s, .Guide)
@@ -624,7 +639,9 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         return
     }
     desk_alert(mut s, reply.message, false)
-    if cmd.starts_with("codex-") {
+    if cmd.starts_with("pool-") {
+        desk_pool_saved(mut s, cmd, reply.revision)
+    } else if cmd.starts_with("codex-") {
         desk_codex_reply(mut s, cmd, reply.detail)
     } else if cmd == "vertex-add" {
         desk_vertex_saved(mut s)

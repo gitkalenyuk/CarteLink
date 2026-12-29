@@ -55,6 +55,9 @@ priv fn app_embeds_key(text: str, key: str) -> bool {
 priv fn app_field_private(p: Profile, text: str) -> bool {
     if text.is_empty() { return false }
     if app_credential_like(text) || app_embeds_key(text, p.key) || app_embeds_key(text, p.login.oauth_secret) { return true }
+    for pool in p.pools {
+        if app_embeds_key(text, pool.grant_key) || app_embeds_key(text, pool.grant_id) { return true }
+    }
     for a in p.accounts {
         if app_embeds_key(text, a.token) || app_embeds_key(text, a.grant_key) ||
            app_embeds_key(text, a.oauth_secret) || app_embeds_key(text, a.oauth_refresh) { return true }

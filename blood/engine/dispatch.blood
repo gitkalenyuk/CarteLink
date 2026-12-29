@@ -59,6 +59,11 @@ priv fn gate_visible_models(settings: EngineSettings, grant_id: str) -> Vec<str>
             if !grant.model.is_empty() && !models.contains(grant.model) && !gate_contains_key(grant.model, settings) {
                 models.push(grant.model.clone())
             }
+            for model in grant.models {
+                if !model.is_empty() && !models.contains(model) && !gate_contains_key(model, settings) {
+                    models.push(model.clone())
+                }
+            }
             return models
         }
     }
@@ -432,7 +437,8 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         }
         if status >= 200 && status < 300 { gate_cache_signatures(memo, route, relay) }
         let usage = gate_measurement(relay.bridge.meter, status)
-        let retry = engine_measured_result(route, status, relay.retry_after, !req.grant_id.is_empty(), usage)
+        let pinned = !req.grant_id.is_empty() && route.pool_id.is_empty()
+        let retry = engine_measured_result(route, status, relay.retry_after, pinned, usage)
         if status >= 200 && status < 300 {
             if !relay.started {
                 if !relay.response.is_empty() {

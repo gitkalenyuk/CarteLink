@@ -7,6 +7,9 @@ priv fn app_can_resume(p: Profile) -> bool {
     for a in p.accounts {
         if !a.enabled || !gate_provider_kind(a.kind) || !a.managed_auth.is_empty() || a.model.is_empty() { continue }
         if !a.grant_id.is_empty() && !a.grant_key.is_empty() { return true }
+        for pool in p.pools {
+            if !a.private_only && !pool.paused && pool.members.contains(a.id) && !pool.grant_key.is_empty() { return true }
+        }
         if !a.private_only && (p.policy != "manual" || p.selected == a.id) { return true }
     }
     false

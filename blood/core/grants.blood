@@ -5,6 +5,9 @@ namespace cartelink
 // a grant also invalidates a request still waiting to reserve its first route.
 priv fn account_for_grant(p: Profile, model: str, excluded: Vec<str>, now: u64, grant: str) -> u64 {
     if grant.is_empty() { return next_route(p, model, excluded, now) }
+    if !route_grant_unique(p, grant) { return p.accounts.len() }
+    let slot = pool_for_grant(p, grant)
+    if slot < p.pools.len() { return pool_next(p, slot, model, excluded, now) }
     for i in 0..p.accounts.len() {
         let a = p.accounts[i]
         if a.grant_id != grant { continue }
@@ -18,6 +21,7 @@ priv fn account_for_grant(p: Profile, model: str, excluded: Vec<str>, now: u64, 
 priv fn app_key_local(p: Profile, token: str) -> bool {
     if token.is_empty() { return false }
     if token == p.key || app_local_credential(token) { return true }
+    for pool in p.pools { if token == pool.grant_key { return true } }
     for a in p.accounts {
         if token == a.grant_key { return true }
     }

@@ -1,5 +1,21 @@
 namespace cartelink
 
+test "gateway throttles unknown keys until a profile replacement or timeout" {
+    let access = GateAccess { snapshot: EngineSettings {} }
+    assert gate_refresh_denial(mut access, 1, "first")
+    for now in 2..40 {
+        assert !gate_refresh_denial(mut access, now, "first")
+    }
+    // Neither a different bad key nor unavailable metadata bypasses the
+    // limit. A new profile grants one retry even in the same millisecond.
+    assert !gate_refresh_denial(mut access, 41, "")
+    assert gate_refresh_denial(mut access, 42, "second")
+    assert !gate_refresh_denial(mut access, 43, "second")
+    assert gate_refresh_denial(mut access, 44, "third")
+    assert !gate_refresh_denial(mut access, 100_000_043, "third")
+    assert gate_refresh_denial(mut access, 100_000_044, "third")
+}
+
 test "gateway accepts plain HTTP only on local addresses" {
     let local = gate_endpoint("http://localhost:1133/v1/responses?stream=true")
     assert local.host == "127.0.0.1" && local.port == 1133

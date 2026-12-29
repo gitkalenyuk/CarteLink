@@ -34,6 +34,11 @@ priv fn desk_doctor_blocked(s: Desk) -> DeskCheckAdvice {
     // A client pinned to one account must never be repaired by selecting a
     // different shared account. Opening the account does not enable it.
     if desk_client_id(s.state, id) is .Some(i) {
+        let owner = s.state.clients[i].pool_id
+        if !owner.is_empty() && desk_pool_id(s.state, owner) is .Some(_) {
+            return DeskCheckAdvice { title: "Черга недоступна", note: "Перевірте, чи ввімкнено чергу для $name та чи є в ній доступні акаунти.",
+                tone: .Problem, action: "До черги", next: .OpenPool(owner.clone()) }
+        }
         let target = s.state.clients[i].account_id
         if !target.is_empty() && desk_account_id(s.state, target) is .Some(index) {
             let a = s.state.accounts[index]

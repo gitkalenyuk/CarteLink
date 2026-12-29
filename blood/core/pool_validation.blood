@@ -1,0 +1,68 @@
+namespace cartelink
+
+priv fn pool_unique_access(p: Profile, pool: Pool) -> bool {
+    if pool.id.is_empty() || pool.grant_id.is_empty() || pool.grant_key.is_empty() || pool.grant_key == p.key { return false }
+    for a in p.accounts {
+        if pool.id == a.id || pool.grant_id == a.grant_id || pool.grant_key == a.grant_key { return false }
+    }
+    for other in p.pools {
+        if other.id == pool.id { continue }
+        if pool.grant_id == other.grant_id || pool.grant_key == other.grant_key { return false }
+    }
+    true
+}
+
+priv fn pool_id_valid(value: str, prefix: str, count: u64) -> bool {
+    if value.len() != prefix.len() + count || !value.starts_with(prefix) { return false }
+    for i in prefix.len()..value.len() {
+        let c = value.byte(i)
+        if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+// Refuse collisions at the profile boundary, including paused and disabled
+// grants not advertised by /models today. Never resolve an ambiguous route.
+priv fn pool_profile_valid(p: Profile) -> bool {
+    if p.pools.is_empty() { return p.schema == 1 || p.schema == 2 }
+    if p.schema != 2 { return false }
+    let ids = Map.new<str, bool>()
+    let names = Map.new<str, bool>()
+    let grants = Map.new<str, bool>()
+    let keys = Map.new<str, bool>()
+    let shared = Map.new<str, bool>()
+    keys.insert(p.key.clone(), true)
+    for a in p.accounts {
+        if a.id.is_empty() || ids.contains(a.id) { return false }
+        ids.insert(a.id.clone(), true)
+        if !a.private_only { shared.insert(a.id.clone(), true) }
+        if !a.grant_id.is_empty() {
+            if grants.contains(a.grant_id) { return false }
+            grants.insert(a.grant_id.clone(), true)
+        }
+        if !a.grant_key.is_empty() {
+            if keys.contains(a.grant_key) { return false }
+            keys.insert(a.grant_key.clone(), true)
+        }
+    }
+    for pool in p.pools {
+        let lower = std.text.lower(pool.name)
+        if !pool_id_valid(pool.id, "pool-", 32) || !pool_id_valid(pool.grant_id, "pool-grant-", 32) ||
+           !pool_id_valid(pool.grant_key, "cl-api-", 64) || !pool_id_valid(pool.revision, "", 32) ||
+           (pool.policy != "drain" && pool.policy != "round-robin") || !app_name_valid(pool.name) ||
+           ids.contains(pool.id) || grants.contains(pool.grant_id) || keys.contains(pool.grant_key) ||
+           names.contains(lower) { return false }
+        ids.insert(pool.id.clone(), true)
+        grants.insert(pool.grant_id.clone(), true)
+        keys.insert(pool.grant_key.clone(), true)
+        names.insert(move lower, true)
+        let seen = Map.new<str, bool>()
+        for id in pool.members {
+            if seen.contains(id) || !shared.contains(id) { return false }
+            seen.insert(id.clone(), true)
+        }
+        if (!pool.selected.is_empty() && !seen.contains(pool.selected)) ||
+           (!pool.cursor.is_empty() && !seen.contains(pool.cursor)) { return false }
+    }
+    true
+}

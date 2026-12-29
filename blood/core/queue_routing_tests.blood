@@ -1,0 +1,137 @@
+namespace cartelink
+
+priv fn queue_routing_fixture() -> Profile {
+    let p = route_fixture("manual")
+    p.key = "global-key"
+    p.selected = "c"
+    p.cursor = "c"
+    p.accounts[0].model = "alpha"
+    p.accounts[0].grant_id = "only-a"
+    p.accounts[0].grant_key = "private-key"
+    p.accounts[1].model = "beta"
+    p.accounts[2].model = "gamma"
+    p.pools.push(Pool { id: "first", policy: "round-robin", members: "b|a".split("|"),
+        grant_id: "one", grant_key: "first-key", selected: "b" })
+    p.pools.push(Pool { id: "second", policy: "drain", members: "a|b".split("|"),
+        grant_id: "two", grant_key: "second-key", selected: "a" })
+    p
+}
+
+test "queue routing maintains independent positions and counts shared reservations once" {
+    let p = queue_routing_fixture()
+    let none = Vec.new<str>()
+    for expected in ["b", "a", "b"] {
+        let i = account_for_grant(p, "cartelink-main", none, 100, "one")
+        let route = reserve_grant(mut p, i, 100, "one")
+        assert route.id == expected && route.pool_id == "first" && route.pool_grant == "one"
+        assert p.pools[0].cursor == expected && p.pools[0].selected == expected
+        let j = account_for_grant(p, "", none, 100, "two")
+        let drain = reserve_grant(mut p, j, 100, "two")
+        assert drain.id == "a" && drain.pool_id == "second" && drain.pool_grant == "two"
+        assert p.selected == "c" && p.cursor == "c" && p.pools[0].selected == expected
+    }
+    assert p.accounts[0].requests == 4 && p.accounts[1].requests == 2 && p.accounts[2].requests == 0
+    assert account_for_grant(p, "gamma", none, 100, "one") == 3
+    assert account_for_grant(p, "beta", none, 100, "one") == 1
+    assert account_for_grant(p, "alpha", none, 100, "two") == 0
+    assert account_for_grant(p, "gamma", none, 100, "") == 2
+    assert reserve_grant(mut p, 0, 100, "only-a").pool_id.is_empty()
+    assert reserve_grant(mut p, 2, 100, "one").authorization_status == 401
+    assert p.pools[0].cursor == "b" && p.pools[1].cursor == "a" && p.accounts[2].requests == 0
+}
+
+test "queue routing shares pauses and limits without borrowing another queue or the master" {
+    let p = queue_routing_fixture()
+    let skip = Vec.new<str>()
+    let a = reserve_grant(mut p, 0, 100, "two")
+    assert record_queue_attempt(mut p, a, 429, 9, 100, false)
+    assert p.pools[1].selected == "b" && p.pools[0].cursor.is_empty() && p.selected == "c"
+    skip.push("a")
+    assert pool_next(p, 1, "", skip, 100) == 1
+    let b = reserve_grant(mut p, 1, 100, "two")
+    assert record_queue_attempt(mut p, b, 503, 28, 100, false)
+    skip.push("b")
+    assert pool_next(p, 1, "", skip, 101) == 3 && pool_next(p, 0, "", Vec.new<str>(), 101) == 3
+    let wait = unavailable_route_for(p, "", 101, "two", RouteRules {}, skip)
+    assert wait.limited && wait.retry_after == 8
+    assert unavailable_route(p, "", 101, "one").retry_after == 8
+    assert unavailable_route(p, "", 101, "").retry_after == 0
+    assert account_for_grant(p, "", skip, 110, "two") == 3
+    assert account_for_grant(p, "", Vec.new<str>(), 110, "one") == 0
+    assert app_daily_limit(mut p, "a|1".split("|"), 110).ok
+    assert pool_next(p, 0, "", Vec.new<str>(), 110) == 3
+    assert unavailable_route(p, "", 110, "two").retry_after == 18
+    assert p.accounts[0].failures == 1 && p.accounts[1].failures == 1
+}
+
+test "queue routing conceals other models and deactivates an empty or paused grant" {
+    let p = queue_routing_fixture()
+    let active = app_settings(p)
+    let visible = gate_visible_models(active, "one")
+    assert visible.len() == 5 && visible.contains("alpha") && visible.contains("beta")
+    assert !visible.contains("gamma") && gate_visible_models(active, "only-a").len() == 4
+    assert (gate_grant_id("first-key", active) ?? "") == "one"
+    p.accounts[1].model = "alpha"
+    assert gate_visible_models(app_settings(p), "one").len() == 4
+    p.accounts[1].model = "beta"
+    p.accounts[1].private_only = true
+    p.accounts[0].cooldown_until = 190
+    let paused = app_settings(p)
+    assert gate_active_grant(paused, "one") && !gate_visible_models(paused, "one").contains("beta")
+    assert unavailable_route(p, "", 100, "one").retry_after == 90
+    p.accounts[0].enabled = false
+    assert !gate_active_grant(app_settings(p), "one")
+    assert pool_next(p, 0, "", Vec.new<str>(), 200) == 3
+    p.accounts[0].enabled = true
+    p.pools[0].members = "deleted|b".split("|")
+    assert !gate_active_grant(app_settings(p), "one")
+    p.pools[0].members = "a".split("|")
+    p.pools[0].paused = true
+    assert !gate_active_grant(app_settings(p), "one") && gate_active_grant(app_settings(p), "two")
+    assert unavailable_route(p, "", 100, "one").retry_after == 0
+    assert !route_grant_allows(p, 0, "one") && route_grant_allows(p, 0, "two")
+}
+
+test "queue routing cannot escape a group during a protocol fallback or server conversation" {
+    let p = queue_routing_fixture()
+    let skip = "b".split("|")
+    let only = RouteRules { only_kind: "api", reject: "unsupported" }
+    p.accounts[0].kind = "gemini"
+    // The global account c is compatible. It is not a member of this queue.
+    let unsupported = app_route_candidate(p, "", skip, 100, "one", only)
+    assert unsupported == 0 && app_route_issue(p, unsupported, "one", only) == "unsupported"
+    p.accounts.push(Identity { id: "d", kind: "api", model: "delta", token: "fake" })
+    p.pools[0].members.push("d")
+    assert app_route_candidate(p, "", skip, 100, "one", only) == 3
+    let stateful = RouteRules { stateful: true }
+    assert !app_route_issue(p, 1, "one", stateful).is_empty()
+    p.accounts[0].cooldown_until = 800
+    p.accounts[3].enabled = false
+    assert !app_route_issue(p, 1, "one", stateful).is_empty()
+    p.accounts[0].private_only = true
+    assert app_route_issue(p, 1, "one", stateful).is_empty()
+    assert app_route_issue(p, 0, "only-a", stateful).is_empty()
+    assert !route_grant_allows(p, 0, "one") && route_grant_allows(p, 0, "only-a")
+}
+
+test "queue routing rejects stale or ambiguous grants before refresh and after a delayed failure" {
+    let p = queue_routing_fixture()
+    let route = reserve_grant(mut p, 0, 100, "two")
+    assert route_grant_allows(p, 0, "two") && !route_grant_allows(p, 2, "two")
+    p.pools[1].grant_id = "new-grant"
+    p.pools[1].selected = "a"
+    p.pools[1].cursor = ""
+    assert !record_queue_attempt(mut p, route, 429, 40, 100, false)
+    assert p.pools[1].selected == "a" && p.pools[1].cursor.is_empty()
+    assert p.accounts[0].cooldown_until == 140 && p.accounts[0].requests == 1
+    assert !route_grant_allows(p, 0, "two")
+    assert account_for_grant(p, "", Vec.new<str>(), 200, "two") == 3
+    assert reserve_grant(mut p, 0, 200, "two").id.is_empty()
+    assert reserve_grant(mut p, 0, 200, "new-grant").id == "a"
+    p.accounts[2].grant_id = "one"
+    p.accounts[2].grant_key = "unrelated-key"
+    assert !gate_active_grant(app_settings(p), "one")
+    assert account_for_grant(p, "", Vec.new<str>(), 200, "one") == 3
+    assert unavailable_route(p, "", 100, "one").retry_after == 0
+    assert p.selected == "c" && p.cursor == "c"
+}

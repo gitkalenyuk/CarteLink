@@ -153,7 +153,7 @@ fn desk_icon_tile(mut v: ui.View<DeskMsg>, key: str, icon: DeskIcon, ink: ui.Col
 fn desk_illustration_id(s: Desk) -> ui.ImageId {
     match s.page {
         .Login | .Providers | .Authorization | .AuthFields | .GitLab | .GitLabToken | .Waiting | .Key | .KeyModels | .Change | .Models | .Account | .PickAccount => s.art.account
-        .Preview | .Undo | .Changes | .Delete | .Import | .ImportReview | .Revoke | .RotateKey => s.art.backup
+        .Preview | .Undo | .Changes | .Delete | .Import | .ImportReview | .Revoke | .RotateKey | .PoolRemove | .PoolRotate => s.art.backup
         .VertexFile | .VertexReview | .Routes | .RouteGrant => s.art.account
         .CodexLogin | .CodexLaunch => s.art.account
         .CodexLogout => s.art.backup

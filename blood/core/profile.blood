@@ -71,6 +71,7 @@ priv struct Profile {
     activity_id: str = ""
     recent: Vec<UiAttempt> = Vec.new<UiAttempt>()
     accounts: Vec<Identity> = Vec.new<Identity>()
+    pools: Vec<Pool> = Vec.new<Pool>()
     codex_profiles: Vec<CodexSpace> = Vec.new<CodexSpace>()
     active: bool = false
     generation: str = ""
@@ -123,7 +124,7 @@ priv fn app_nonce(bytes: u64) -> str needs { std.sys.Random } {
 }
 
 priv fn save_profile_at(root: str, p: Profile) -> bool needs { Platform, std.sys.Fs } {
-    if root.is_empty() || p.schema != 1 || p.key.len() < 35 || p.port == 0 { return false }
+    if root.is_empty() || !pool_profile_valid(p) || p.key.len() < 35 || p.port == 0 { return false }
     let bytes = platform_vault(std.json.encode(p), true)
     if bytes.is_empty() || bytes.len() > 8388608 { return false }
     try {
@@ -163,7 +164,7 @@ priv fn read_profile_at(root: str, create: bool) -> ProfileRead needs { Platform
         }
     }
     plain.zeroize()
-    if p.schema != 1 || !p.key.starts_with("cl-") || p.key.len() != 67 || p.port == 0 {
+    if !pool_profile_valid(p) || !p.key.starts_with("cl-") || p.key.len() != 67 || p.port == 0 {
         return ProfileRead { error: "Ця версія CarteLink не підтримує ваш профіль." }
     }
     codex_upgrade(mut p)

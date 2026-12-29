@@ -190,6 +190,7 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
             if p.limits_account == args[0] { p.limits_id = ""; p.limits_account = "" }
             let _ = p.accounts.remove(i) ?? return app_bad_id()
             app_activity_forget(mut p, args[0])
+            pool_forget_account(mut p, args[0])
             if p.selected == args[0] { app_choose_remaining(mut p, now) }
             if p.cursor == args[0] { p.cursor = "" }
             app_ok("Акаунт видалено з CarteLink.")
@@ -199,6 +200,7 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
             let restricted = args[1] == "private"
             p.accounts[i].private_only = restricted
             if restricted {
+                pool_forget_account(mut p, args[0])
                 if p.selected == args[0] { app_choose_remaining(mut p, now) }
                 if p.cursor == args[0] { p.cursor = "" }
                 return app_ok("Акаунт поза чергою. Доступ лише за його окремим ключем.")

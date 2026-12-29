@@ -1,0 +1,434 @@
+namespace cartelink
+
+// Only synthetic profile snapshots, command payloads and in-memory UI input.
+// In particular, a copy job is checked but is never submitted to a clipboard.
+priv fn desk_pool_fixture() -> UiState {
+    let v = desk_test_connected()
+    v.policy = "manual"
+    v.upcoming = "one|one|one|one".split("|")
+    v.accounts[1].model = "office-model"
+    v.pools.push(UiPool {
+        id: "pool-team", revision: "v1", name: "Team", policy: "round-robin",
+        members: "one|two".split("|"), selected: "one", upcoming: "two|one|two|one".split("|"),
+        enabled: true, ready: true
+    })
+    v.clients[0].pool_id = "pool-team"
+    move v
+}
+
+priv fn desk_pool_fixture_page() -> Desk {
+    let s = Desk { state: desk_pool_fixture(), page: .Pools }
+    desk_update(mut s, .OpenPool("pool-team"))
+    move s
+}
+
+test "desktop pool creation preserves explicit member order and the separate shared policy" {
+    let s = Desk { state: desk_pool_fixture(), page: .Pools }
+    s.state.accounts[0].enabled = false
+    desk_update(mut s, .Go(.PoolEdit))
+    assert s.page == .PoolEdit && s.pool.id.is_empty() && s.pool.members.is_empty()
+    desk_update(mut s, .PoolName("  Новий проєкт  "))
+    desk_update(mut s, .PoolMember("one"))
+    desk_update(mut s, .PoolMember("two"))
+    desk_update(mut s, .PoolMember("one"))
+    desk_update(mut s, .PoolMember("one"))
+    desk_update(mut s, .PoolPolicy("round-robin"))
+    desk_update(mut s, .PoolPolicy("manual"))
+    desk_update(mut s, .Run("pool-new"))
+    assert s.job.cmd == "pool-new" && s.job.args.len() == 4
+    assert s.job.args[0] == "Новий проєкт" && s.job.args[1] == "round-robin"
+    assert s.job.args[2] == "two" && s.job.args[3] == "one"
+    assert s.state.policy == "manual" && s.state.pools.len() == 1
+    let snapshot = s.state.clone()
+    snapshot.pools.push(UiPool { id: "pool-new", revision: "v2", name: "Новий проєкт" })
+    s.job = DeskJob {}
+    desk_reply(mut s, "pool-new", UiReply { ok: true, revision: "pool-new", snapshot: move snapshot })
+    assert s.page == .Pool && s.pool.id == "pool-new" && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .Pools && s.pool.id.is_empty()
+}
+
+test "desktop pool creation refuses credentials duplicates missing or excluded members" {
+    let s = Desk { state: desk_pool_fixture(), page: .Pools }
+    s.state.accounts.push(UiAccount { id: "secret", kind: "api", private_only: true, grant: true })
+    s.state.accounts.push(UiAccount { id: "consumer", kind: "codex" })
+    assert desk_pool_options(s.state) == 2 && desk_pool_member_count(s.state, "one") == 1
+    desk_update(mut s, .Go(.PoolEdit))
+    desk_update(mut s, .PoolMember("secret"))
+    desk_update(mut s, .PoolMember("consumer"))
+    desk_update(mut s, .PoolMember("deleted"))
+    assert s.pool.members.is_empty()
+    desk_update(mut s, .PoolName("Lab"))
+    desk_update(mut s, .Run("pool-new"))
+    assert s.job.cmd.is_empty() && s.problem
+    desk_update(mut s, .PoolMember("two"))
+    desk_update(mut s, .PoolName(" teAM "))
+    desk_update(mut s, .Run("pool-new"))
+    assert s.job.cmd.is_empty() && s.problem
+    s.key = "examplesecretvaluenotforuse"
+    desk_update(mut s, .PoolName("Lab examplesecretvaluenotforuse"))
+    assert s.pool.name.is_empty() && !s.notice.contains("examplesecretvaluenotforuse")
+    desk_update(mut s, .PoolName("Lab"))
+    s.state.accounts[1].private_only = true
+    desk_update(mut s, .Run("pool-new"))
+    assert s.job.cmd.is_empty() && s.problem
+    desk_update(mut s, .PoolMember("two"))
+    desk_update(mut s, .PoolMember("one"))
+    assert desk_pool_invalid(s).is_empty()
+}
+
+test "desktop pool editing copies no local key and a changed revision invalidates the draft" {
+    let s = desk_pool_fixture_page()
+    desk_update(mut s, .Go(.PoolEdit))
+    assert s.pool.name == "Team" && s.pool.revision == "v1" && s.pool.members.len() == 2
+    desk_update(mut s, .PoolName("Дизайн"))
+    desk_update(mut s, .PoolPolicy("drain"))
+    desk_update(mut s, .PoolMember("two"))
+    assert s.state.pools[0].members.len() == 2 && s.state.pools[0].policy == "round-robin"
+    desk_update(mut s, .Run("pool-edit"))
+    assert s.job.cmd == "pool-edit" && s.job.args.len() == 5
+    assert s.job.args[0] == "pool-team" && s.job.args[1] == "v1"
+    assert s.job.args[2] == "Дизайн" && s.job.args[3] == "drain" && s.job.args[4] == "one"
+    s.job = DeskJob {}
+    s.state.pools[0].revision = "v2"
+    assert !desk_pool_editable(s)
+    desk_update(mut s, .Run("pool-edit"))
+    assert s.problem && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .Pool && s.pool.name.is_empty() && s.pool.revision.is_empty()
+    desk_update(mut s, .Go(.PoolEdit))
+    assert s.pool.revision == "v2" && s.pool.name == "Team"
+    let snapshot = s.state.clone()
+    desk_reply(mut s, "pool-edit", UiReply { ok: true, revision: "pool-team", snapshot: move snapshot })
+    assert s.page == .Pool && s.pool.id == "pool-team" && s.pool.revision.is_empty()
+}
+
+test "desktop pool pause resume and explicit copy are scoped to one current revision" {
+    let s = desk_pool_fixture_page()
+    desk_update(mut s, .Run("pool-pause"))
+    assert s.job.cmd == "pool-pause" && s.job.args.len() == 3 && s.job.args[2] == "on"
+    assert s.job.args[0] == "pool-team" && s.job.args[1] == "v1"
+    s.job = DeskJob {}
+    s.state.pools[0].paused = true
+    s.state.pools[0].revision = "v2"
+    desk_update(mut s, .Run("pool-copy"))
+    assert s.job.cmd == "pool-copy" && s.job.args.len() == 2
+    assert s.job.args[0] == "pool-team" && s.job.args[1] == "v2"
+    s.job = DeskJob {}
+    desk_update(mut s, .Run("pool-pause"))
+    assert s.job.cmd == "pool-pause" && s.job.args[1] == "v2" && s.job.args[2] == "off"
+    s.job = DeskJob {}
+    s.sync_failed = true
+    desk_update(mut s, .Run("pool-copy"))
+    desk_update(mut s, .Run("pool-pause"))
+    assert s.job.cmd.is_empty()
+}
+
+test "desktop pool deletion and rotation need explicit corresponding fresh confirmation" {
+    let s = desk_pool_fixture_page()
+    desk_update(mut s, .Run("pool-remove"))
+    desk_update(mut s, .Run("pool-rotate"))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Go(.PoolRotate))
+    desk_update(mut s, .Run("pool-remove"))
+    assert s.page == .PoolRotate && s.job.cmd.is_empty()
+    s.state.pools[0].revision = "v2"
+    desk_update(mut s, .Run("pool-rotate"))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Go(.PoolRotate))
+    desk_update(mut s, .Run("pool-rotate"))
+    assert s.job.cmd == "pool-rotate" && s.job.args[0] == "pool-team" && s.job.args[1] == "v2"
+    s.job = DeskJob {}
+    let changed = s.state.clone()
+    changed.pools[0].revision = "v3"
+    desk_reply(mut s, "pool-rotate", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .Pool && s.pool.rotated && s.job.cmd.is_empty()
+    desk_update(mut s, .Go(.PoolRemove))
+    desk_update(mut s, .Run("pool-rotate"))
+    desk_update(mut s, .Run("pool-remove"))
+    assert s.job.cmd == "pool-remove" && s.job.args.len() == 2 && s.job.args[1] == "v3"
+    s.job = DeskJob {}
+    desk_reply(mut s, "pool-remove", UiReply { ok: true, snapshot: desk_test_connected() })
+    assert s.page == .Pools && s.pool.id.is_empty() && s.job.cmd.is_empty()
+}
+
+priv fn desk_pool_preview_reply(mut s: Desk) {
+    s.job = DeskJob {}
+    let snapshot = s.state.clone()
+    desk_reply(mut s, "preview", UiReply { ok: true, snapshot: move snapshot, revision: "client-v1" })
+}
+
+test "desktop pool picked in Routes binds preview and connect to the same pool" {
+    let s = Desk { page: .Client, state: desk_pool_fixture(), client: "opencode" }
+    desk_update(mut s, .Routes("opencode"))
+    assert s.page == .Routes && s.binding.owner.is_empty()
+    desk_update(mut s, .Bind("pool-team"))
+    assert s.binding.owner == "pool-team" && s.binding.owner_revision == "v1"
+    assert s.job.cmd == "preview" && s.job.args.len() == 2 && s.job.args[1] == "pool-team"
+    assert s.job.args[0] == "opencode" && !desk_binding_reviewed(s)
+    desk_pool_preview_reply(mut s)
+    assert s.page == .Preview && desk_binding_reviewed(s) && s.job.cmd.is_empty()
+    let stale = s.clone()
+    stale.state.pools[0].revision = "v2"
+    assert !desk_binding_reviewed(stale)
+    desk_update(mut stale, .Run("connect"))
+    assert stale.job.cmd.is_empty() && stale.problem
+    desk_update(mut s, .Run("connect"))
+    assert s.job.cmd == "connect" && s.job.args.len() == 3 && s.job.args[0] == "opencode"
+    assert s.job.args[1] == "client-v1" && s.job.args[2] == "pool-team"
+}
+
+test "desktop pool on Home uses its forecast and a paid test cannot silently switch targets" {
+    let s = Desk { page: .Home, state: desk_pool_fixture(), client: "opencode" }
+    assert desk_route_name(s.state, "pool-team") == "Черга «Team»"
+    assert desk_route_model(s.state, "pool-team") == "Офіс  ·  office-model"
+    assert desk_client_owner(s.state, s.state.clients[0]) is .Some(1)
+    desk_update(mut s, .ClientModel("codex"))
+    assert s.page == .Pool && s.pool.id == "pool-team" && s.model_for.is_empty()
+    assert s.state.policy == "manual" && s.state.model == "example" && s.state.accounts[0].active
+    desk_update(mut s, .PoolTest("opencode"))
+    assert s.page == .Pool
+    desk_update(mut s, .PoolTest("codex"))
+    assert s.page == .Test && s.test_for == "pool-team" && s.test_revision == "v1"
+    assert s.client == "codex" && desk_can_test(s) && s.job.cmd.is_empty()
+    let stale = s.clone()
+    stale.state.clients[0].pool_id = ""
+    desk_update(mut stale, .Run("test"))
+    assert stale.job.cmd.is_empty() && !desk_can_test(stale)
+    stale.state.clients[0].pool_id = "pool-team"
+    stale.state.pools[0].revision = "v2"
+    assert !desk_can_test(stale)
+    desk_update(mut s, .Run("test"))
+    assert s.job.cmd == "test" && s.job.args.len() == 1 && s.job.args[0] == "codex"
+    s.job = DeskJob {}
+    desk_update(mut s, .Back)
+    assert s.page == .Pool && s.client == "opencode" && s.pool.id == "pool-team"
+    desk_update(mut s, .Back)
+    assert s.page == .Home && s.client == "opencode" && s.pool.id.is_empty()
+}
+
+test "desktop pool unavailable or stale never falls back to a ready shared account" {
+    for case in 0..9 {
+        let s = Desk { page: .Client, state: desk_pool_fixture(), client: "codex" }
+        s.state.accounts[0].status = 200
+        s.state.accounts[1].status = 200
+        if case == 0 { s.state.pools[0].enabled = false }
+        if case == 1 { s.state.pools[0].paused = true }
+        if case == 2 { s.state.pools[0].members.clear() }
+        if case == 3 { s.state.pools[0].upcoming.clear() }
+        if case == 4 { s.state.pools[0].ready = false }
+        if case == 5 { s.state.accounts[1].daily_blocked = true }
+        if case == 6 { s.state.accounts[1].private_only = true }
+        if case == 7 { s.state.accounts[1].kind = "codex" }
+        if case == 8 { s.state.pools.clear() }
+        assert !desk_pool_ready(s.state, "pool-team")
+        assert desk_client_owner(s.state, s.state.clients[0]) is .None
+        assert !desk_client_verified(s.state, s.state.clients[0])
+        desk_update(mut s, .Setup("codex"))
+        assert s.job.cmd.is_empty() && s.page == .Routes
+        desk_update(mut s, .Bind("pool-team"))
+        assert s.page == .Routes && s.job.cmd.is_empty() && s.problem
+    }
+}
+
+test "desktop pool route remains explicit during a pause and recovers after resume" {
+    let s = Desk { page: .Client, state: desk_pool_fixture(), client: "codex" }
+    s.state.pools[0].paused = true
+    s.state.clients[0].connected = false
+    desk_update(mut s, .Setup("codex"))
+    assert s.page == .Routes && s.binding.owner == "pool-team"
+    desk_update(mut s, .OpenPool("pool-team"))
+    assert s.page == .Pool && desk_pool_from_routes(s)
+    desk_update(mut s, .PoolUse)
+    assert s.job.cmd.is_empty() && s.page == .Pool
+    s.state.pools[0].paused = false
+    s.state.pools[0].revision = "v2"
+    s.state.clients[0].connected = true
+    desk_update(mut s, .PoolUse)
+    assert s.page == .Routes && s.job.cmd == "preview"
+    assert s.job.args[0] == "codex" && s.job.args[1] == "pool-team" && s.binding.owner_revision == "v2"
+    desk_pool_preview_reply(mut s)
+    assert desk_binding_reviewed(s)
+}
+
+test "desktop pool direct program picker preserves the outer pool while comparing another route" {
+    let s = desk_pool_fixture_page()
+    s.state.pools.push(UiPool { id: "pool-other", revision: "next", name: "Other", paused: true })
+    desk_update(mut s, .Go(.PoolApps))
+    desk_update(mut s, .PoolConnect("codex"))
+    desk_update(mut s, .PoolConnect("gemini"))
+    assert s.job.cmd.is_empty() && s.page == .PoolApps
+    desk_update(mut s, .PoolConnect("opencode"))
+    assert s.job.cmd == "preview" && s.job.args[0] == "opencode" && s.job.args[1] == "pool-team"
+    desk_pool_preview_reply(mut s)
+    assert s.page == .Preview && s.job.cmd.is_empty()
+    desk_update(mut s, .Routes("opencode"))
+    desk_update(mut s, .Go(.Pools))
+    desk_update(mut s, .OpenPool("pool-other"))
+    assert s.page == .Pool && s.pool.id == "pool-other"
+    desk_update(mut s, .Back)
+    assert s.page == .Pools && s.pool.id == "pool-team"
+    desk_update(mut s, .Go(.PoolEdit))
+    desk_update(mut s, .Back)
+    assert s.page == .Pools && s.pool.id == "pool-team" && s.pool.revision == "v1"
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Back)
+    assert s.page == .PoolApps && desk_pool_current(s) && s.pool.id == "pool-team"
+    desk_update(mut s, .Back)
+    assert s.page == .Pool && !s.setup && s.client.is_empty()
+}
+
+test "desktop pool doctor safely reports only counters and offers a targeted repair" {
+    let s = Desk { page: .Doctor, state: desk_pool_fixture() }
+    s.check = doctor_check(s.state, true)
+    s.check.codex = "pool"
+    s.check.pools = 1
+    let report = desk_doctor_report(s)
+    assert !report.is_empty() && report == std.json.encode(s.check)
+    assert !report.contains("Team") && !report.contains("pool-team") && !report.contains("office-model")
+    s.check.codex = "blocked"
+    s.check.blocked = 1
+    s.state.pools[0].paused = true
+    let hint = desk_doctor_blocked(s)
+    desk_update(mut s, move hint.next)
+    assert s.page == .Pool && s.pool.id == "pool-team" && s.job.cmd.is_empty()
+}
+
+test "desktop pool compact keyboard creates a queue with a name policy and numbered members" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let s = Desk { page: .Policy, state: desk_test_connected() }
+    let policy = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, policy.child("heading").child("pools"))
+    assert s.page == .Pools && s.job.cmd.is_empty()
+    let list = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, list.child("title").child("new"))
+    assert s.page == .PoolEdit
+    let edit = desk_scroller(s)
+    assert desk_key_tab(mut v, mut s, mut win, edit.child("name"))
+    v.input_with(mut s, .Commit { text: "Проєкт" }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.pool.name == "Проєкт" && s.name != "Проєкт"
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("rule").child("round"))
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("members").child("one"))
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("members").child("two"))
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("actions").child("save"))
+    assert s.job.cmd == "pool-new" && s.job.args[0] == "Проєкт" && s.job.args[1] == "round-robin"
+    assert s.job.args[2] == "one" && s.job.args[3] == "two"
+}
+
+test "desktop pool compact keyboard opens a targeted test and undo with separate Escape and Enter" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let s = Desk { state: desk_pool_fixture(), page: .Pools }
+    s.state.dark = true
+    let list = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, list.child("pool-team"))
+    let client = desk_scroller(s).child("clients").child("codex")
+    assert desk_key_enter(mut v, mut s, mut win, client.child("test"))
+    assert s.page == .Test && s.test_for == "pool-team" && s.job.cmd.is_empty()
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Pool && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, client.child("undo"))
+    assert s.page == .Undo && s.job.cmd.is_empty()
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Pool && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, client.child("undo"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Undo).child("actions").child("restore"))
+    assert s.job.cmd == "undo" && s.job.args.len() == 1 && s.job.args[0] == "codex"
+}
+
+test "desktop pool compact keyboard cannot rotate or delete just by opening a confirmation" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let s = desk_pool_fixture_page()
+    let view = desk_scroller(s)
+    let key = view.child("key").child("model")
+    assert desk_key_enter(mut v, mut s, mut win, key.child("rotate"))
+    assert s.page == .PoolRotate && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.PoolRotate).child("actions").child("cancel"))
+    assert s.page == .Pool && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, view.child("remove"))
+    assert s.page == .PoolRemove && s.job.cmd.is_empty()
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Pool && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, key.child("rotate"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.PoolRotate).child("actions").child("confirm"))
+    assert s.job.cmd == "pool-rotate" && s.job.args.len() == 2 && s.job.args[1] == "v1"
+}
+
+test "desktop pool compact keyboard chooses a route and confirms connection only after preview" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let s = Desk { page: .Client, state: desk_pool_fixture(), client: "opencode" }
+    desk_update(mut s, .Routes("opencode"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Routes).child("pools").child("pool-team"))
+    assert s.job.cmd == "preview" && s.job.args[1] == "pool-team"
+    desk_pool_preview_reply(mut s)
+    assert s.page == .Preview && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Preview).child("actions").child("connect"))
+    assert s.job.cmd == "connect" && s.job.args[2] == "pool-team"
+}
+
+test "desktop pool compact keyboard can reach a key before any program is connected" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let s = desk_pool_fixture_page()
+    s.state.clients[0].pool_id = ""
+    let view = desk_scroller(s)
+    let copy = view.child("key").child("buttons").child("copy")
+    assert desk_key_enter(mut v, mut s, mut win, copy)
+    assert s.job.cmd == "pool-copy" && s.job.args[0] == "pool-team" && s.job.args[1] == "v1"
+}
+
+test "desktop pool compact keyboard edits a member model without changing any shared choice" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let s = desk_pool_fixture_page()
+    let target = desk_scroller(s).child("order-list").child("two").child("model")
+    assert desk_key_enter(mut v, mut s, mut win, target)
+    assert s.page == .Change && s.model_for == "two" && s.model_client.is_empty()
+    assert s.model == "office-model" && s.model_pool_revision == "v1"
+    assert desk_target_label(s) == "Офіс  ·  Черга «Team»"
+    let edit = desk_test_body(.Change).child("model")
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("models"))
+    assert s.page == .Models && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Models).child("lookup").child("discover"))
+    assert s.job.cmd == "discover-for" && s.job.args.len() == 1 && s.job.args[0] == "two"
+    s.job = DeskJob {}
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Change
+    desk_update(mut s, .Model("office-next"))
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("value").child("save"))
+    assert s.job.cmd == "model-for" && s.job.args.len() == 2 && s.job.args[0] == "two"
+    assert s.job.args[1] == "office-next"
+    let snapshot = s.state.clone()
+    snapshot.accounts[1].model = "office-next"
+    s.job = DeskJob {}
+    desk_reply(mut s, "model-for", UiReply { ok: true, snapshot: move snapshot })
+    assert s.page == .Pool && s.pool.id == "pool-team" && s.model_pool_revision.is_empty()
+    assert s.model_for.is_empty() && s.state.model == "example" && s.state.accounts[0].active
+    assert s.state.policy == "manual" && s.state.pools[0].selected == "one"
+    assert desk_route_model(s.state, "pool-team") == "Офіс  ·  office-next"
+}
+
+test "desktop pool model draft cannot outlive a member edit or point at a different account" {
+    for case in 0..5 {
+        let s = desk_pool_fixture_page()
+        desk_update(mut s, .PoolModel("missing"))
+        assert s.page == .Pool && s.job.cmd.is_empty()
+        desk_update(mut s, .PoolModel("two"))
+        assert s.page == .Change && desk_model_link_ok(s)
+        if case == 0 { s.state.pools[0].revision = "v2" }
+        if case == 1 { s.state.accounts[1].enabled = false }
+        if case == 2 { s.state.accounts[1].private_only = true }
+        if case == 3 { s.state.pools[0].members.clear() }
+        if case == 4 { s.state.pools.clear() }
+        assert !desk_model_link_ok(s)
+        desk_update(mut s, .Run("model"))
+        assert s.page == .Pool && s.job.cmd.is_empty() && s.problem
+        assert s.model_for.is_empty() && s.model_pool_revision.is_empty()
+    }
+}

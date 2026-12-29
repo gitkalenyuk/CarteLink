@@ -186,6 +186,16 @@ priv fn client_binding(s: ClientSession, base: str, p: Profile) -> ClientInfo {
         info.connected = true
         return info
     }
+    for slot in 0..p.pools.len() {
+        let pool = p.pools[slot]
+        if pool.grant_key.is_empty() || client_route(base, pool.grant_key) != route { continue }
+        info.pool_id = pool.id.clone()
+        info.connected = pool_enabled(p, slot)
+        if !info.connected {
+            info.error = if pool.paused { "Чергу призупинено." } else { "У черзі немає ввімкнених акаунтів." }
+        }
+        return info
+    }
     for account in p.accounts {
         if account.id.is_empty() || account.grant_key.is_empty() || account.grant_id.is_empty() { continue }
         if client_route(base, account.grant_key) != route { continue }

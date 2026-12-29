@@ -137,7 +137,7 @@ h2 { font-size: clamp(34px, 3.8vw, 56px); line-height: 1.12; margin-left: -.038e
 .walk-head { justify-content: space-between; gap: 48px; align-items: flex-end }
 .walk-head .body { margin-top: 0; max-width: 24em }
 .screen-options { margin-top: 48px; flex-wrap: wrap; gap: 8px; justify-content: center }
-.screen-options button { padding: 11px 22px; background: transparent; color: #cdcfc6; font-size: 15px; font-weight: 650; border-radius: 30px }
+.screen-options button { padding: 11px 16px; background: transparent; color: #cdcfc6; font-size: 15px; font-weight: 650; border-radius: 30px }
 .screen-options button:hover { color: #fff; background: #33352f }
 .screen-options button[aria-pressed=true] { background: #f8f7f3; color: #1c1c19 }
 .screen-stage { width: 100%; margin-top: 24px; padding: 52px clamp(36px, 7vw, 120px); display: grid; place-items: center; border-radius: 38px; background: radial-gradient(ellipse at 70% 20%, #ffbf78, transparent 70%), linear-gradient(132deg, #f8a25b, #ed6b28 70%); overflow: hidden }
@@ -261,7 +261,7 @@ footer nav { gap: 26px; margin-left: auto }
   .reset { font-size: 13px }
   .body { font-size: 16px }
   .walk-head .body { max-width: 21em }
-  .screen-options button { padding: 10px 17px; font-size: 14px }
+  .screen-options button { padding: 10px 13px; font-size: 14px }
   .screen-stage { padding: 38px 5vw; border-radius: 26px }
   .answers summary { font-size: 17px }
   .instructions h3 { font-size: 18px }

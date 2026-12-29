@@ -19,7 +19,10 @@ fn desk_option(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, title: str, note
 }
 
 fn desk_policy(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
-    desk_title(mut v, p, "Перемикання акаунтів", 29.0)
+    v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, if width < 545.0 { "Перемикання" } else { "Перемикання акаунтів" }, 29.0)
+        desk_button(mut v, p, "pools", "Окремі черги  →", .Normal, .Go(.Pools))
+    }
     desk_paragraph(mut v, "intro",
         "Правило діє для ввімкнених акаунтів і ключів API у спільній черзі.",
         p.muted, 15.0, width - 12.0)
@@ -297,8 +300,11 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         else if c.connected { desk_status(mut v, p, true, "Підключено до CarteLink") }
         else { desk_label(mut v, "found", "Програму знайдено на цьому комп’ютері.", p.muted, 15.0, ui.FACE_REGULAR) }
         if c.connected && issue.is_empty() {
-            desk_route_line(mut v, p, desk_route_name(s.state, c.account_id), desk_route_model(s.state, c.account_id),
+            desk_route_line(mut v, p, desk_route_name(s.state, client_target(c)), desk_route_model(s.state, client_target(c)),
                 width, .Routes(c.id.clone()))
+        } else if !issue.is_empty() && !c.stale_route && desk_pool_id(s.state, c.pool_id) is .Some(_) {
+            desk_line(mut v, "owner", desk_route_name(s.state, c.pool_id), p.ink, 15.0, ui.FACE_SEMIBOLD, width - 18.0)
+            desk_button(mut v, p, "open-pool", "Відкрити чергу  →", .Link, .OpenPool(c.pool_id.clone()))
         } else if !issue.is_empty() && !c.stale_route && !c.account_id.is_empty() {
             if desk_account_id(s.state, c.account_id) is .Some(i) {
                 let owner = s.state.accounts[i]
@@ -318,7 +324,9 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             } else if c.connected {
                 if s.state.testing { desk_button(mut v, p, "result", "Перебіг перевірки", .Primary, .Go(.Result)) }
                 else { desk_button(mut v, p, "test", "Перевірити модель", .Primary, .Go(.Test)) }
-                if !c.account_id.is_empty() {
+                if !c.pool_id.is_empty() {
+                    desk_button(mut v, p, "pool", "Відкрити чергу", .Normal, .OpenPool(c.pool_id.clone()))
+                } else if !c.account_id.is_empty() {
                     desk_button(mut v, p, "model", "Змінити модель", .Normal, .ClientModel(c.id.clone()))
                 } else {
                     desk_button(mut v, p, "update", "Оновити підключення", .Normal, .Setup(c.id.clone()))
@@ -500,6 +508,10 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .CodexModels => desk_codex_models(s, mut v, p, width)
             .Grant => desk_grant(s, mut v, p, width)
             .Policy => desk_policy(s, mut v, p, width)
+            .Pools => desk_pools(s, mut v, p, width)
+            .Pool => desk_pool_view(s, mut v, p, width)
+            .PoolEdit => desk_pool_edit(s, mut v, p, width)
+            .PoolApps => desk_pool_apps(s, mut v, p, width)
             .Activity => desk_activity(s, mut v, p, width)
             .Clients => desk_clients(s, mut v, p, width)
             .Client => desk_client(s, mut v, p, width)

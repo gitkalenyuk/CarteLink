@@ -1,0 +1,268 @@
+namespace cartelink
+
+// A pool edit has its own draft and revision. It never uses the shared
+// account selector, the shared policy, or the client preview digest.
+struct DeskPool {
+    id: str = ""
+    origin: str = ""
+    origin_setup: bool = false
+    revision: str = ""
+    name: str = ""
+    policy: str = "drain"
+    members: Vec<str> = Vec.new<str>()
+    rotated: bool = false
+}
+
+priv fn desk_pool_id(state: UiState, id: str) -> Option<u64> {
+    if !id.starts_with("pool-") { return .None }
+    for i in 0..state.pools.len() {
+        if state.pools[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn desk_pool_revision(state: UiState, id: str) -> str {
+    let .Some(i) = desk_pool_id(state, id) else { return "" }
+    state.pools[i].revision.clone()
+}
+
+priv fn desk_pool_member(a: UiAccount) -> bool {
+    !a.id.is_empty() && !a.private_only && gate_provider_kind(a.kind)
+}
+
+priv fn desk_pool_options(state: UiState) -> u64 {
+    let count = 0u64
+    for a in state.accounts { if desk_pool_member(a) { count += 1 } }
+    count
+}
+
+priv fn desk_pool_member_count(state: UiState, id: str) -> u64 {
+    let count = 0u64
+    for pool in state.pools { if pool.members.contains(id) { count += 1 } }
+    count
+}
+
+// A missing or stale forecast is never permission to use a shared account.
+priv fn desk_pool_next(state: UiState, pool: UiPool) -> Option<u64> {
+    if !pool.ready || !pool.enabled || pool.paused || pool.upcoming.is_empty() { return .None }
+    let id = pool.upcoming[0]
+    if !pool.members.contains(id) { return .None }
+    let .Some(i) = desk_account_id(state, id) else { return .None }
+    let a = state.accounts[i]
+    if !desk_pool_member(a) || !desk_test_ready(a) { return .None }
+    .Some(i)
+}
+
+priv fn desk_pool_ready(state: UiState, id: str) -> bool {
+    let .Some(i) = desk_pool_id(state, id) else { return false }
+    let pool = state.pools[i]
+    !pool.revision.is_empty() && desk_pool_next(state, pool) is .Some(_)
+}
+
+priv fn desk_pool_issue(state: UiState, pool: UiPool) -> str {
+    if pool.paused { return "Чергу призупинено" }
+    if pool.members.is_empty() { return "Черга порожня" }
+    if !pool.enabled { return "Усі акаунти вимкнено" }
+    if desk_pool_next(state, pool) is .None { return "Немає доступних акаунтів" }
+    ""
+}
+
+// A program preview can open the route picker again. Returning from its
+// pool browser must restore the original pool and its pending program list.
+priv fn desk_pool_enter(mut s: Desk, id: str) {
+    if !s.pool.id.is_empty() { s.pool_history.push(s.pool.clone()) }
+    s.pool = DeskPool { id: id.clone(), origin: s.client.clone(), origin_setup: s.setup }
+}
+
+priv fn desk_pool_exit(mut s: Desk) {
+    s.client = s.pool.origin.clone()
+    s.setup = s.pool.origin_setup
+    s.pool = s.pool_history.pop() ?? DeskPool {}
+}
+
+priv fn desk_pool_open(mut s: Desk, id: str) {
+    if s.sync_failed || desk_pool_id(s.state, id) is .None { return }
+    if s.page != .Pools && s.page != .Routes && s.page != .Client && s.page != .Home &&
+       s.page != .Ready && s.page != .Doctor && s.page != .Test { return }
+    desk_pool_enter(mut s, id)
+    desk_go(mut s, .Pool)
+}
+
+priv fn desk_pool_current(s: Desk) -> bool {
+    !s.sync_failed && !s.pool.revision.is_empty() && desk_pool_revision(s.state, s.pool.id) == s.pool.revision
+}
+
+priv fn desk_pool_begin(mut s: Desk, to: DeskPage) -> bool {
+    if s.sync_failed { return false }
+    if to == .PoolEdit && s.page == .Pools {
+        desk_pool_enter(mut s, "")
+        return true
+    }
+    if s.page != .Pool { return false }
+    let .Some(i) = desk_pool_id(s.state, s.pool.id) else { return false }
+    let pool = s.state.pools[i]
+    if pool.revision.is_empty() { return false }
+    if to == .PoolApps && (desk_pool_from_routes(s) || !desk_pool_ready(s.state, pool.id)) { return false }
+    s.pool.revision = pool.revision.clone()
+    s.pool.name = pool.name.clone()
+    if to == .PoolEdit {
+        s.pool.policy = pool.policy.clone()
+        s.pool.members = pool.members.clone()
+    }
+    true
+}
+
+priv fn desk_pool_editable(s: Desk) -> bool {
+    s.page == .PoolEdit && !s.sync_failed &&
+        (s.pool.id.is_empty() || desk_pool_current(s))
+}
+
+priv fn desk_pool_toggle(mut s: Desk, id: str) {
+    if !desk_pool_editable(s) { return }
+    for i in 0..s.pool.members.len() {
+        if s.pool.members[i] == id {
+            let _ = s.pool.members.remove(i) ?? ""
+            return
+        }
+    }
+    let .Some(i) = desk_account_id(s.state, id) else { return }
+    if desk_pool_member(s.state.accounts[i]) { s.pool.members.push(id.clone()) }
+}
+
+priv fn desk_pool_invalid(s: Desk) -> str {
+    if !desk_pool_editable(s) { return "Черга змінилася. Відкрийте її знову." }
+    let name = s.pool.name.trim()
+    if !app_name_valid(name) || app_embeds_key(name, s.key) || gitlab_secret(name) {
+        return "Введіть коротку назву черги без ключів і токенів."
+    }
+    for pool in s.state.pools {
+        if pool.id != s.pool.id && std.text.lower(pool.name) == std.text.lower(name) {
+            return "Така черга вже є. Виберіть іншу назву."
+        }
+    }
+    if s.pool.policy != "drain" && s.pool.policy != "round-robin" { return "Виберіть правило перемикання." }
+    if s.pool.members.is_empty() { return "Виберіть хоча б один акаунт." }
+    for id in s.pool.members {
+        if desk_account_id(s.state, id) is .Some(i) && desk_pool_member(s.state.accounts[i]) { continue }
+        return "Акаунт більше не доступний для черги. Оновіть вибір."
+    }
+    ""
+}
+
+priv fn desk_pool_command(mut s: Desk, cmd: str) {
+    if s.sync_failed { return }
+    if cmd == "pool-new" || cmd == "pool-edit" {
+        if s.page != .PoolEdit || (cmd == "pool-new") != s.pool.id.is_empty() { return }
+        let issue = desk_pool_invalid(s)
+        if !issue.is_empty() { desk_alert(mut s, issue, true); return }
+        desk_queue(mut s, cmd)
+        if cmd == "pool-edit" {
+            s.job.args.push(s.pool.id.clone())
+            s.job.args.push(s.pool.revision.clone())
+        }
+        s.job.args.push(s.pool.name.trim())
+        s.job.args.push(s.pool.policy.clone())
+        for id in s.pool.members { s.job.args.push(id.clone()) }
+        return
+    }
+    let .Some(index) = desk_pool_id(s.state, s.pool.id) else { return }
+    let pool = s.state.pools[index]
+    if pool.revision.is_empty() { return }
+    if cmd == "pool-rotate" || cmd == "pool-remove" {
+        if (cmd == "pool-rotate" && s.page != .PoolRotate) ||
+           (cmd == "pool-remove" && s.page != .PoolRemove) || !desk_pool_current(s) { return }
+    } else if s.page != .Pool || (cmd != "pool-copy" && cmd != "pool-pause") { return }
+    let revision = pool.revision.clone()
+    let pause = !pool.paused
+    desk_queue(mut s, cmd)
+    s.job.args.push(s.pool.id.clone())
+    s.job.args.push(move revision)
+    if cmd == "pool-pause" { s.job.args.push(if pause { "on" } else { "off" }) }
+}
+
+priv fn desk_pool_saved(mut s: Desk, cmd: str, id: str) {
+    if cmd == "pool-new" || cmd == "pool-edit" {
+        if s.page != .PoolEdit { return }
+        let created = s.pool.id.is_empty()
+        if desk_pool_id(s.state, id) is .None || (!created && id != s.pool.id) {
+            desk_alert(mut s, "Оновіть список окремих черг.", true)
+            return
+        }
+        if created { s.page = .Pool } else { desk_back(mut s) }
+        s.pool = DeskPool { id: id.clone(), origin: s.client.clone(), origin_setup: s.pool.origin_setup }
+    } else if cmd == "pool-remove" && s.page == .PoolRemove {
+        desk_back(mut s)
+        desk_back(mut s)
+    } else if cmd == "pool-rotate" && s.page == .PoolRotate {
+        desk_back(mut s)
+        s.pool.rotated = true
+    }
+}
+
+priv fn desk_pool_from_routes(s: Desk) -> bool {
+    if s.page != .Pool || s.back.is_empty() || s.client.is_empty() || s.client != s.binding.client { return false }
+    let n = s.back.len()
+    s.back[n - 1] == .Routes || (n > 1 && s.back[n - 1] == .Pools && s.back[n - 2] == .Routes)
+}
+
+priv fn desk_pool_use(mut s: Desk) {
+    if !desk_pool_from_routes(s) || !desk_pool_ready(s.state, s.pool.id) || s.sync_failed { return }
+    let id = s.pool.id.clone()
+    desk_back(mut s)
+    if s.page == .Pools { desk_back(mut s) }
+    desk_route_select(mut s, id)
+}
+
+priv fn desk_pool_test(mut s: Desk, id: str) {
+    if s.page != .Pool || s.sync_failed || !desk_pool_ready(s.state, s.pool.id) { return }
+    let .Some(i) = desk_client_id(s.state, id) else { return }
+    let c = s.state.clients[i]
+    if c.pool_id != s.pool.id || !c.connected || !desk_client_issue(s.state, c).is_empty() { return }
+    s.client = id.clone()
+    desk_go(mut s, .Test)
+}
+
+priv fn desk_pool_connect(mut s: Desk, id: str) {
+    if s.page != .PoolApps || !desk_pool_current(s) || !desk_pool_ready(s.state, s.pool.id) { return }
+    let .Some(i) = desk_client_id(s.state, id) else { return }
+    let c = s.state.clients[i]
+    if !c.found || desk_settings_conflict(c) || (c.pool_id == s.pool.id && c.connected && !c.stale_route) { return }
+    let pool = s.pool.id.clone()
+    // Starting from a pool makes the destination explicit, but the client
+    // file preview and its own confirmation are still mandatory.
+    desk_client_setup(mut s, id, true)
+    if s.page == .Routes { desk_route_select(mut s, pool) }
+}
+
+// Changing the model of a member must not select it in the shared queue.
+// Bind the editor to both the account and the reviewed pool configuration.
+priv fn desk_pool_model_valid(s: Desk) -> bool {
+    if !s.model_client.is_empty() || s.model_pool_revision.is_empty() { return false }
+    let .Some(i) = desk_pool_id(s.state, s.pool.id) else { return false }
+    let pool = s.state.pools[i]
+    if pool.revision != s.model_pool_revision || !pool.members.contains(s.model_for) { return false }
+    let .Some(ai) = desk_account_id(s.state, s.model_for) else { return false }
+    desk_pool_member(s.state.accounts[ai]) && s.state.accounts[ai].enabled
+}
+
+priv fn desk_pool_model(mut s: Desk, id: str) {
+    if s.page != .Pool || s.sync_failed { return }
+    let .Some(i) = desk_pool_id(s.state, s.pool.id) else { return }
+    let pool = s.state.pools[i]
+    if pool.revision.is_empty() || !pool.members.contains(id) { return }
+    let .Some(ai) = desk_account_id(s.state, id) else { return }
+    let a = s.state.accounts[ai]
+    if !desk_pool_member(a) || !a.enabled { return }
+    s.model_pool_revision = pool.revision.clone()
+    s.model_client = ""
+    s.model_for = id.clone()
+    desk_go(mut s, .Change)
+}
+
+priv fn desk_target_label(s: Desk) -> str {
+    if !s.model_pool_revision.is_empty() {
+        let .Some(i) = desk_account_id(s.state, s.model_for) else { return "Акаунт недоступний" }
+        return "${s.state.accounts[i].name}  ·  ${desk_route_name(s.state, s.pool.id)}"
+    }
+    "${desk_client_title(s.model_client)}  ·  ${desk_route_name(s.state, s.model_for)}"
+}

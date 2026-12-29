@@ -1,0 +1,193 @@
+namespace cartelink
+
+priv fn desk_pool_programs(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, pool: UiPool) {
+    let count = desk_pool_destinations(s.state, pool.id)
+    v.row("applications", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_label(mut v, "title", "Програми", p.ink, 17.0, ui.FACE_SEMIBOLD)
+        if desk_pool_from_routes(s) && desk_pool_ready(s.state, pool.id) {
+            desk_button(mut v, p, "use", "Вибрати для ${desk_client_title(s.client)}", .Primary, .PoolUse)
+        } else if desk_pool_ready(s.state, pool.id) {
+            desk_button(mut v, p, "apps", "Підключити програму  →", .Link, .Go(.PoolApps))
+        } else {
+            desk_button(mut v, p, "clients", "До програм  →", .Link, .Tab(.Clients))
+        }
+    }
+    if count == 0 {
+        let tip = if s.pool.rotated { "Ключ оновлено. Підключіть програми до черги знову або замініть ключ вручну." }
+                  else { "До цієї черги ще не підключено жодної програми. Після вибору програми ви зможете переглянути зміни." }
+        desk_paragraph(mut v, "link-hint", tip, p.muted, 14.0, width - 18.0)
+    }
+    v.col("clients", ui.Box { gap: 7.0 }) { mut v =>
+        for c in s.state.clients {
+            if c.pool_id != pool.id || c.stale_route { continue }
+            let name = desk_client_title(c.id)
+            let issue = desk_client_issue(s.state, c)
+            let style = desk_card(mut v, p, false, false)
+            v.row(c.id, ui.Box { align: .Center, style, gap: 4.0, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+                v.col("client", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    desk_label(mut v, "title", name, p.ink, 15.0, ui.FACE_SEMIBOLD)
+                    if !issue.is_empty() {
+                        desk_line(mut v, "status", issue, p.muted, 13.0, ui.FACE_REGULAR, width - 215.0)
+                    }
+                }
+                if c.connected && issue.is_empty() && s.state.running && !s.state.testing {
+                    desk_button(mut v, p, "test", "Перевірити", .Link, .PoolTest(c.id.clone()))
+                    v.describe_label("Перевірити модель для $name")
+                }
+                if c.backup {
+                    desk_button(mut v, p, "undo", "Скасувати зміни", .Quiet, .UndoClient(c.id.clone()))
+                    v.describe_label("Відновити налаштування $name")
+                }
+            }
+        }
+    }
+}
+
+priv fn desk_pool_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let .Some(index) = desk_pool_id(s.state, s.pool.id) else {
+        desk_pool_stale(mut v, p, width)
+        return
+    }
+    let pool = s.state.pools[index]
+    let status = desk_pool_issue(s.state, pool)
+    let available = status.is_empty() && !s.sync_failed
+    let next = desk_pool_next(s.state, pool)
+    let name = if next is .Some(i) { s.state.accounts[i].name.clone() } else { "" }
+    let model = if next is .Some(i) { s.state.accounts[i].model.clone() } else { "" }
+    let rule = desk_policy_name(pool.policy)
+    v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_line(mut v, "title", pool.name, p.ink, 27.0, ui.FACE_BOLD, width - 155.0)
+        desk_badge(mut v, "rule", rule, p.link, p.tint)
+    }
+    if s.sync_failed {
+        desk_paragraph(mut v, "unavailable", "Не вдалося перевірити стан черги.", p.danger, 15.0, width - 18.0)
+        desk_button(mut v, p, "reload", "Спробувати ще раз", .Normal, .Run("state"))
+        return
+    }
+    let preview = desk_card(mut v, p, false, false)
+    v.row("forecast", ui.Box { style: preview, pad: ui.Insets.xy(14.0, 10.0), align: .Center, gap: 11.0 }) { mut v =>
+        desk_icon_tile(mut v, "icon", if available { .Loop } else { .Warning },
+            if available { p.link } else { p.danger }, if available { p.tint } else { p.danger_bg }, 36.0)
+        v.col("text", ui.Box { gap: 3.0 }) { mut v =>
+            if available {
+                desk_line(mut v, "next", "Наступний запит  ·  $name", p.muted, 14.0, ui.FACE_SEMIBOLD, width - 97.0)
+                desk_line(mut v, "model", model, p.ink, 18.0, ui.FACE_BOLD, width - 97.0)
+            } else {
+                desk_label(mut v, "issue", status, p.ink, 16.0, ui.FACE_SEMIBOLD)
+                let hint = if pool.paused { "Щоб приймати запити, відновіть чергу." }
+                           else if pool.members.is_empty() { "Додайте акаунт до цієї черги." }
+                           else if !pool.enabled { "Увімкніть акаунт або додайте інший." }
+                           else { "Перевірте ліміти або додайте інший акаунт." }
+                desk_paragraph(mut v, "hint", hint, p.muted, 14.0, width - 97.0)
+            }
+        }
+    }
+    v.row("actions", ui.Box.row(8.0)) { mut v =>
+        desk_button(mut v, p, "edit", "Змінити чергу", .Primary, .Go(.PoolEdit))
+        desk_button(mut v, p, "pause", if pool.paused { "Відновити" } else { "Призупинити" }, .Normal, .Run("pool-pause"))
+        if desk_stopped(s) && available {
+            desk_button(mut v, p, "start", "Запустити сервер", .Link, .Run("start"))
+        }
+    }
+    desk_pool_programs(s, mut v, p, width, pool)
+    if !pool.members.is_empty() {
+        desk_label(mut v, "order", "Порядок акаунтів", p.ink, 17.0, ui.FACE_SEMIBOLD)
+        v.col("order-list", ui.Box { gap: 6.0 }) { mut v =>
+            for pos in 0..pool.members.len() {
+                let .Some(i) = desk_account_id(s.state, pool.members[pos]) else { continue }
+                let a = s.state.accounts[i]
+                if !desk_pool_member(a) { continue }
+                let upcoming = if next is .Some(n) { n == i } else { false }
+                v.row(a.id, ui.Box { align: .Center, gap: 7.0 }) { mut v =>
+                    let available_width = if a.enabled { width - 95.0 } else { width }
+                    v.col("member", ui.Box { w: .Fill }) { mut v =>
+                        desk_pool_member_row(mut v, p, a, available_width, pos + 1, false, upcoming)
+                    }
+                    if a.enabled {
+                        desk_button(mut v, p, "model", "Модель", .Normal, .PoolModel(a.id.clone()))
+                        v.describe_label("Змінити модель для акаунта ${a.name}")
+                    }
+                }
+            }
+        }
+    }
+    let key = desk_card(mut v, p, false, false)
+    v.col("key", ui.Box { style: key, gap: 7.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
+        v.row("buttons", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "title", "Локальний ключ черги", p.ink, 16.0, ui.FACE_SEMIBOLD)
+            desk_button(mut v, p, "copy", "Скопіювати ключ", .Normal, .Run("pool-copy"))
+        }
+        desk_paragraph(mut v, "note", "Діє лише в цій черзі. Вставляйте в довірені програми.",
+            p.muted, 14.0, width - 50.0)
+        v.row("address", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "url", desk_local_url(s.state.port), p.ink, 15.0, ui.FACE_SEMIBOLD)
+            desk_button(mut v, p, "copy", "Копіювати адресу", .Link, .Run("copy-url"))
+        }
+        v.row("model", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "label", "Модель   cartelink-main", p.ink, 15.0, ui.FACE_REGULAR)
+            desk_button(mut v, p, "rotate", "Оновити ключ", .Quiet, .Go(.PoolRotate))
+        }
+    }
+    desk_button(mut v, p, "remove", "Видалити чергу", .Danger, .Go(.PoolRemove))
+}
+
+priv fn desk_pool_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    if !desk_pool_current(s) { desk_pool_stale(mut v, p, m.column); return }
+    let remove = s.page == .PoolRemove
+    desk_title(mut v, p, if remove { "Видалити чергу?" } else { "Оновити ключ черги?" }, 30.0)
+    desk_line(mut v, "name", s.pool.name, p.ink, 17.0, ui.FACE_SEMIBOLD, m.column - 18.0)
+    let effect = if remove { "Ключ перестане працювати, а записи черги зникнуть із журналу. Для програм виберіть іншу чергу або акаунт." }
+                 else { "Старий ключ перестане працювати. Підключіть програми знову або вручну вставте новий ключ замість старого." }
+    let count = desk_pool_destinations(s.state, s.pool.id)
+    if count > 0 {
+        desk_label(mut v, "attached", "Підключених програм · $count", p.danger, 14.5, ui.FACE_SEMIBOLD)
+    }
+    desk_paragraph(mut v, "effect", effect, p.muted, 15.5, m.column - 18.0)
+    desk_paragraph(mut v, "kept",
+        "Акаунти, інші черги та резервні копії залишаться. Файли програм не зміняться.",
+        p.muted, 14.5, m.column - 18.0)
+    v.row("actions", ui.Box.row(8.0)) { mut v =>
+        desk_button(mut v, p, "confirm", if remove { "Видалити чергу" } else { "Оновити ключ" }, .Danger,
+            .Run(if remove { "pool-remove" } else { "pool-rotate" }))
+        desk_button(mut v, p, "cancel", "Скасувати", .Normal, .Back)
+    }
+}
+
+priv fn desk_pool_apps(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_pool_current(s) || !desk_pool_ready(s.state, s.pool.id) {
+        desk_pool_stale(mut v, p, width)
+        return
+    }
+    desk_title(mut v, p, "Підключити програму", 28.0)
+    desk_line(mut v, "queue", "Черга «${s.pool.name}»", p.link, 17.0, ui.FACE_SEMIBOLD, width - 18.0)
+    desk_paragraph(mut v, "tip",
+        "Виберіть програму для цієї черги. Перш ніж зберегти зміни, ви побачите попередній перегляд.",
+        p.muted, 14.5, width - 18.0)
+    let available = 0u64
+    v.col("apps", ui.Box { gap: 7.0 }) { mut v =>
+        for c in s.state.clients {
+            if !c.found || desk_settings_conflict(c) || (c.connected && !c.stale_route && c.pool_id == s.pool.id) { continue }
+            available += 1
+            let name = desk_client_title(c.id)
+            let current = if c.stale_route { "Потрібне нове підключення" }
+                          else if desk_client_known(c) { desk_route_name(s.state, client_target(c)) }
+                          else { "Ще не підключено" }
+            let style = desk_card(mut v, p, true, false)
+            v.row(c.id, ui.Box { h: .Fixed(60.0), align: .Center, gap: 12.0, style, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                desk_icon(mut v, "icon", .Terminal, p.muted)
+                v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    desk_label(mut v, "name", name, p.ink, 15.5, ui.FACE_SEMIBOLD)
+                    desk_line(mut v, "current", current, p.muted, 13.5, ui.FACE_REGULAR, width - 115.0)
+                }
+                desk_icon(mut v, "arrow", .Arrow, p.link)
+            }
+            v.on_click(.PoolConnect(c.id.clone()))
+            v.describe_label("$name. $current. Переглянути зміни.")
+        }
+    }
+    if available == 0 {
+        desk_paragraph(mut v, "empty", "Не знайдено інших програм, які можна підключити автоматично.",
+            p.muted, 15.0, width - 18.0)
+    }
+    desk_button(mut v, p, "more", "Усі програми  →", .Link, .Tab(.Clients))
+}

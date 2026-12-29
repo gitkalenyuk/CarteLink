@@ -49,6 +49,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
             p.login = PendingLogin { note: "Вхід скасовано." }
             app_ok("Вхід скасовано.")
         },
+        "pool-new" | "pool-edit" | "pool-rotate" | "pool-remove" | "pool-pause" | "pool-copy" => pool_change(mut p, cmd, args),
         "grant-create" | "grant-copy" | "grant-revoke" => app_grant_action(mut p, cmd, args),
         "rename" | "delete" | "toggle" | "choose" | "move" | "scope" => app_account_action(mut p, cmd, args, now),
         "policy" | "theme" | "model" | "port" => {
@@ -136,11 +137,12 @@ priv fn app_locked_with(cmd: str, args: Vec<str>, generation: str, ctx: ClientCo
     let result = app_apply(mut read.config, cmd, args, now, ctx)
     if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" ||
         cmd == "edit-key" || cmd == "gitlab" || cmd == "model" || cmd == "policy" || cmd == "identity" || cmd == "reauthorize" ||
-       cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "rotate-key" || cmd == "stop" || cmd == "scope") {
+       cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "rotate-key" || cmd == "stop" || cmd == "scope" ||
+       (cmd.starts_with("pool-") && cmd != "pool-copy")) {
         app_forget_test(mut read.config)
     }
     let persist = cmd != "state" && cmd != "preview" && cmd != "connect" && cmd != "undo" &&
-        cmd != "copy-key" && cmd != "grant-copy" && cmd != "manual" && cmd != "portal" &&
+        cmd != "copy-key" && cmd != "grant-copy" && cmd != "pool-copy" && cmd != "manual" && cmd != "portal" &&
         cmd != "import-preview" && cmd != "vertex-preview" &&
         (cmd != "resume" || active_before != read.config.active)
     if (stale || (persist && result.ok)) && !save_profile(read.config) {
@@ -197,9 +199,14 @@ priv fn ui_backend_for(cmd: str, args: Vec<str>, ctx: ClientContext) -> UiReply
         let preview = app_locked_with("preview", query, "", ctx)
         if !preview.ok { return preview }
         if preview.revision != args[1] {
-            return UiReply { message: "Файл або акаунт змінився. Перегляньте й підтвердьте зміни ще раз.", snapshot: preview.snapshot }
+            return UiReply { message: "Файл, акаунт або черга змінилися. Перегляньте й підтвердьте зміни ще раз.", snapshot: preview.snapshot }
         }
         let has_active = false
+        if args.len() == 3 {
+            for pool in preview.snapshot.pools {
+                if pool.id == args[2] && pool.ready { has_active = true }
+            }
+        }
         for a in preview.snapshot.accounts {
             if !a.enabled || a.cooldown != 0 { continue }
             if args.len() == 3 {
@@ -207,7 +214,7 @@ priv fn ui_backend_for(cmd: str, args: Vec<str>, ctx: ClientContext) -> UiReply
             } else if !a.private_only && (preview.snapshot.policy != "manual" || a.active) { has_active = true }
         }
         if !has_active {
-            return UiReply { message: "Виберіть доступний акаунт або закріпіть програму за одним акаунтом.", snapshot: preview.snapshot }
+            return UiReply { message: "Виберіть доступний акаунт або чергу для програми.", snapshot: preview.snapshot }
         }
     }
     let start = app_locked_with(if cmd == "verify" { "state" } else { "start" }, Vec.new<str>(), "", ctx)

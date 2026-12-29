@@ -115,7 +115,8 @@
           <button type="button" data-screen="home" aria-pressed="false">Головна</button>
           <button type="button" data-screen="accounts" aria-pressed="false">Акаунти</button>
           <button type="button" data-screen="policy" aria-pressed="false">Перемикання</button>
-          <button type="button" data-screen="activity" aria-pressed="false">Черга</button>
+          <button type="button" data-screen="pool" aria-pressed="false">Окрема черга</button>
+          <button type="button" data-screen="activity" aria-pressed="false">Журнал</button>
           <button type="button" data-screen="usage" aria-pressed="false">Використання</button>
           <button type="button" data-screen="doctor" aria-pressed="false">Діагностика</button>
         </div>
@@ -126,7 +127,7 @@
           </span>
           <span class="zoom-hint" aria-hidden="true"><svg class="icon"><use href="#expand"/></svg></span>
         </button>
-        <div class="caption"><span id="step-index">01 / 09</span><p id="step-info" aria-live="polite">Виберіть знайдену програму. Якщо список порожній, відкрийте «Як установити».</p></div>
+        <div class="caption"><span id="step-index">01 / 10</span><p id="step-info" aria-live="polite">Виберіть знайдену програму. Якщо список порожній, відкрийте «Як установити».</p></div>
         <dialog id="viewer" aria-label="Екрани CarteLink">
           <div class="viewer-toolbar">
             <button type="button" class="icon-btn prev" aria-label="Попередній знімок"><svg class="icon"><use href="#arrow"/></svg></button>
@@ -182,6 +183,7 @@
         <details><summary>Куди потрапляють запити та ключі?</summary><p>Сервер слухає лише <code>127.0.0.1</code> на вашому комп’ютері. Текст запиту надсилається вибраному провайдеру. У Windows профіль із ключами захищає DPAPI. На Mac для цього використовується в’язка ключів Keychain. У налаштуваннях клієнта зберігається окремий локальний ключ CarteLink.</p></details>
         <details><summary>Що буде, коли закінчиться ліміт?</summary><p>У двох автоматичних режимах CarteLink ставить акаунт на паузу після відповіді про ліміт. Якщо відповідь моделі ще не почалася, запит може перейти до наступного доступного акаунта. У ручному режимі треба вибрати інший акаунт самостійно.</p></details>
         <details><summary>Чи можу я сам обмежити кількість запитів?</summary><p>Так. Відкрийте акаунт і виберіть «Використання». Вкажіть кількість спроб за добу. Повторні запити та перевірка моделі враховуються. Лічильник починається з нуля о 00:00 UTC. Тут також видно кількість токенів, якщо її повідомляє провайдер. Вартість запитів залежить від тарифу.</p></details>
+        <details id="client-queues"><summary>Чи можуть Codex і OpenCode перемикатися по-різному?</summary><p>Так. У «Ще → Перемикання → Окремі черги» виберіть для Codex два акаунти й режим «До ліміту». Для OpenCode створіть іншу чергу з режимом «По колу». У кожній натисніть «Підключити програму» й підтвердьте зміни. Якщо один акаунт є в обох чергах, його денний ліміт спільний.</p></details>
         <details><summary>Як розділити робочі й особисті запити?</summary><p>Під час підключення робочої програми натисніть «Спільна черга» та виберіть робочий акаунт. Тепер програма не переходить на інші акаунти після ліміту. Щоб особисті програми теж не використовували робочий акаунт, у його картці виберіть «Окремий ключ» → «Вивести з черги».</p></details>
         <details><summary>Чи можна додати профілі ChatGPT?</summary><p>Так. У розділі «Профілі Codex» увійдіть у потрібний профіль і виберіть теку проєкту. Відкриється офіційний Codex CLI. Профілі зберігають окрему історію та запускаються вручну. Для автоматичного перемикання й OpenCode використовуйте акаунти з окремим доступом до API. <a href="https://openai.com/policies/sign-in-with-chatgpt-terms/">Умови OpenAI</a>.</p></details>
         <details id="diagnostics"><summary>Що перевірити, якщо немає відповіді?</summary><p>Відкрийте «Допомога → Діагностика». Ви побачите, чи працює сервер на вашому комп’ютері, чи є доступний акаунт і яка програма потребує уваги. Перевірка не витрачає ліміти моделі. Для підтримки можна скопіювати звіт без імен, адрес і ключів.</p></details>

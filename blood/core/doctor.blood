@@ -7,6 +7,17 @@ priv fn doctor_account_ready(a: UiAccount) -> bool {
 
 priv fn doctor_client(c: ClientInfo, view: UiState) -> str {
     if c.stale_route { return "changed" }
+    if !c.pool_id.is_empty() {
+        for pool in view.pools {
+            if pool.id != c.pool_id { continue }
+            if !pool.enabled { return "blocked" }
+            if !c.error.is_empty() || !c.connected { return "conflict" }
+            if !pool.ready { return "blocked" }
+            if !c.found { return "absent" }
+            return "pool"
+        }
+        return "changed"
+    }
     if !c.account_id.is_empty() {
         for a in view.accounts {
             if a.id != c.account_id { continue }
@@ -35,6 +46,7 @@ priv fn doctor_check(view: UiState, verified: bool) -> UiCheck {
         platform: app_platform_label(),
         profile: "ok",
         accounts: view.accounts.len(),
+        pools: view.pools.len(),
         codex_profiles: view.codex_profiles.len(),
         shared_ready: !view.upcoming.is_empty()
     }

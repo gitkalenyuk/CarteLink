@@ -76,14 +76,21 @@ priv fn gate_front(mut peer: GatePeer, halt: std.sync.Atomic<bool>, mut access: 
     }
     let head = peer.bytes.to_str_range(0, end) ?? ""
     let req = gate_parse_head(head, access.snapshot)
-    // A user may create a key while the server is running. Bound the number
-    // of profile reads that invalid credentials can trigger.
-    if req.status == 401 && std.perf.now_ns() - access.denied > 100_000_000 {
-        access.denied = std.perf.now_ns()
+    // A queue edit can preserve its key while replacing its grant nonce.
+    // Bind the current nonce once at header admission, never after enqueue.
+    // The worker still rejects it if access changes while the body arrives.
+    let recheck = req.status == 200 && (!req.grant_id.is_empty() ||
+        (req.method == "GET" && req.path != "/healthz" && end + 4 == peer.bytes.len()))
+    // Unknown keys share one rate limit. A completed access change (e.g.
+    // re-enabling the last member) invalidates the previous negative lookup.
+    if recheck || (req.status == 401 && gate_refresh_denial(mut access, std.perf.now_ns(), engine_access_stamp())) {
         let current = engine_settings()
         if gate_same_instance(current, access.snapshot) {
             access.snapshot = move current
             req = gate_parse_head(head, access.snapshot)
+        } else if recheck {
+            gate_failure(fd, halt, 503, "CarteLink is restarting.", 0)
+            return -1
         }
     }
     if req.status != 200 {
@@ -97,13 +104,7 @@ priv fn gate_front(mut peer: GatePeer, halt: std.sync.Atomic<bool>, mut access: 
             let reply = "{\"generation\":${std.json.encode(access.snapshot.generation)},\"ok\":true}"
             let _sent = gate_json(fd, halt, 200, reply, 0)
         } else {
-            let current = engine_settings()
-            if !gate_same_instance(current, access.snapshot) {
-                gate_failure(fd, halt, 503, "CarteLink is restarting.", 0)
-            } else {
-                access.snapshot = move current
-                gate_models(fd, halt, req.path, access.snapshot, req.grant_id)
-            }
+            gate_models(fd, halt, req.path, access.snapshot, req.grant_id)
         }
         return -1
     }
@@ -143,6 +144,15 @@ priv fn gate_worker(jobs: std.sync.Channel<GatePeer>, slots: std.sync.Semaphore,
 struct GateAccess {
     snapshot: EngineSettings
     denied: u64 = 0
+    denied_stamp: str = ""
+}
+
+priv fn gate_refresh_denial(mut access: GateAccess, now: u64, stamp: str) -> bool {
+    if access.denied != 0 && now - access.denied < 100_000_000 &&
+       (stamp.is_empty() || stamp == access.denied_stamp) { return false }
+    access.denied = now
+    access.denied_stamp = stamp.clone()
+    true
 }
 
 priv fn gate_same_instance(current: EngineSettings, previous: EngineSettings) -> bool {

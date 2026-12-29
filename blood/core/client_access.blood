@@ -6,11 +6,13 @@ priv struct AppAccess {
     key: str = ""
     grant: str = ""
     account: str = ""
+    pool_id: str = ""
     error: str = ""
 }
 
 priv fn app_access(p: Profile, id: str, now: u64) -> AppAccess {
     if id.is_empty() { return AppAccess { key: p.key.clone() } }
+    if id.starts_with("pool-") { return pool_access(p, id, now) }
     let i = account_index(p, id)
     if i == p.accounts.len() { return AppAccess { error: "Акаунт видалено. Виберіть інший спосіб підключення." } }
     let a = p.accounts[i]
@@ -48,6 +50,7 @@ priv fn app_confirm_revision(a: Identity, transaction: str) -> str {
 }
 
 priv fn app_access_preview(p: Profile, access: AppAccess, draft: ClientResult) -> UiReply {
+    if draft.ok && !access.pool_id.is_empty() { return pool_review(p, access, draft) }
     let reply = client_reply(draft)
     if !draft.ok || access.account.is_empty() { return reply }
     let i = account_index(p, access.account)
@@ -61,6 +64,8 @@ priv fn app_access_preview(p: Profile, access: AppAccess, draft: ClientResult) -
 
 priv fn app_test_key(p: Profile) -> str {
     if p.test_grant.is_empty() { return p.key.clone() }
+    let slot = pool_for_grant(p, p.test_grant)
+    if pool_enabled(p, slot) { return p.pools[slot].grant_key.clone() }
     for a in p.accounts {
         if a.enabled && a.grant_id == p.test_grant { return a.grant_key.clone() }
     }

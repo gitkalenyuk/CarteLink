@@ -49,7 +49,7 @@ fn desk_app_card(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState, c: Clien
                    else if !c.found { "Не знайдено" }
                    else if desk_settings_conflict(c) { "Перевірте налаштування" }
                    else if !issue.is_empty() { issue.clone() }
-                   else if c.connected && !c.account_id.is_empty() { desk_route_name(state, c.account_id) }
+                   else if c.connected && !client_target(c).is_empty() { desk_route_name(state, client_target(c)) }
                    else if c.connected { "Підключено" } else { desk_client_maker(c.id) }
     let icon: DeskIcon = if c.id == "opencode" { .Open } else { .Terminal }
     v.row(c.id, ui.Box {

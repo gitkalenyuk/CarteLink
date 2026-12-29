@@ -1,0 +1,162 @@
+namespace cartelink
+
+priv fn pool_stale() -> UiReply {
+    app_error("Черга змінилася. Відкрийте її знову та перевірте вибрані акаунти.")
+}
+
+priv fn pool_unavailable() -> UiReply {
+    app_error("Чергу видалено або не знайдено. Оновіть список.")
+}
+
+priv fn pool_no_random() -> UiReply {
+    app_error("Не вдалося створити окремий доступ до черги. Спробуйте ще раз.")
+}
+
+// Exposed revisions identify the reviewed configuration. The grant nonce
+// is private to the engine. A changed nonce invalidates requests which were
+// waiting for a route, without rewriting every client's local key.
+priv fn pool_version(mut entry: Pool, key: bool) -> bool needs { std.sys.Random } {
+    let grant = app_nonce(16)
+    let revision = app_nonce(16)
+    if grant.len() != 32 || revision.len() != 32 { return false }
+    if key {
+        let fresh = app_nonce(32)
+        if fresh.len() != 64 { return false }
+        entry.grant_key = "cl-api-$fresh"
+    }
+    entry.grant_id = "pool-grant-$grant"
+    entry.revision = revision.clone()
+    true
+}
+
+priv fn pool_confirmed(p: Profile, slot: u64, revision: str) -> bool {
+    slot < p.pools.len() && !revision.is_empty() && revision == p.pools[slot].revision
+}
+
+priv fn pool_saved(entry: Pool, message: str) -> UiReply {
+    UiReply { ok: true, revision: entry.id.clone(), message: message.clone() }
+}
+
+priv fn pool_update(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply needs { std.sys.Random } {
+    let start = if edit { 2u64 } else { 0u64 }
+    if args.len() < start + 3 { return app_error("Вкажіть назву, спосіб перемикання і хоча б один акаунт.") }
+    let slot = if edit { pool_index(p, args[0]) } else { p.pools.len() }
+    if edit && slot == p.pools.len() { return pool_unavailable() }
+    if edit && !pool_confirmed(p, slot, args[1]) { return pool_stale() }
+    let name = args[start].trim()
+    let policy = args[start + 1]
+    if app_field_private(p, name) { return app_error(app_private_field_issue()) }
+    if !app_name_valid(name) { return app_error("Вкажіть коротку назву черги.") }
+    if policy != "round-robin" && policy != "drain" { return app_error("Виберіть «До ліміту» або «По колу».") }
+    let folded = std.text.lower(name)
+    for i in 0..p.pools.len() {
+        if i != slot && std.text.lower(p.pools[i].name) == folded {
+            return app_error("Черга з такою назвою вже є. Виберіть іншу назву.")
+        }
+    }
+    let members = Vec.new<str>()
+    let seen = Map.new<str, bool>()
+    for j in start + 2..args.len() {
+        let id = args[j]
+        let index = account_index(p, id)
+        if index >= p.accounts.len() || id.is_empty() { return app_bad_id() }
+        let a = p.accounts[index]
+        if a.private_only || !a.managed_auth.is_empty() || !gate_provider_kind(a.kind) {
+            return app_error("У чергу можна додати лише акаунти API зі спільним доступом.")
+        }
+        if seen.contains(id) { return app_error("Виберіть кожен акаунт лише один раз.") }
+        seen.insert(id.clone(), true)
+        members.push(id.clone())
+    }
+    let updated = if edit { p.pools[slot].clone() } else { Pool {} }
+    if !edit {
+        let id = app_nonce(16)
+        if id.len() != 32 { return pool_no_random() }
+        updated.id = "pool-$id"
+        if pool_index(p, updated.id) != p.pools.len() { return pool_no_random() }
+    }
+    // A rename keeps the current position. An intentional change of order or
+    // policy starts at the top of the reviewed list on the next request.
+    if updated.policy != policy || updated.members != members {
+        updated.cursor = ""
+        updated.selected = members[0].clone()
+    }
+    updated.members = move members
+    updated.name = move name
+    updated.policy = policy.clone()
+    if !pool_version(mut updated, !edit) || !pool_unique_access(p, updated) { return pool_no_random() }
+    if edit {
+        let reply = pool_saved(updated, "Чергу оновлено. Підключені програми збережуть свої ключі.")
+        p.pools[slot] = move updated
+        return reply
+    }
+    let reply = pool_saved(updated, "Чергу створено. Тепер її можна вибрати для програми.")
+    // Older builds must refuse a profile containing new grants rather than
+    // silently losing membership the next time they persist a request.
+    p.schema = 2
+    p.pools.push(move updated)
+    reply
+}
+
+priv fn pool_change(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply needs { Platform, std.sys.Random } {
+    if cmd == "pool-new" || cmd == "pool-edit" { return pool_update(mut p, args, cmd == "pool-edit") }
+    let count = if cmd == "pool-pause" { 3u64 } else { 2u64 }
+    if args.len() != count { return app_bad_args() }
+    let slot = pool_index(p, args[0])
+    if slot == p.pools.len() { return pool_unavailable() }
+    if !pool_confirmed(p, slot, args[1]) { return pool_stale() }
+    if cmd == "pool-copy" {
+        let key = p.pools[slot].grant_key
+        if key.len() != 71 || !key.starts_with("cl-api-") || !app_local_credential(key) { return pool_stale() }
+        if !platform_clipboard(key) { return app_error("Не вдалося відкрити буфер обміну.") }
+        return app_ok("Ключ черги скопійовано. Вставте його лише в довірену програму.")
+    }
+    if cmd == "pool-remove" {
+        let _ = p.pools.remove(slot) ?? return pool_unavailable()
+        let n = p.recent.len()
+        while n > 0 {
+            n -= 1
+            if p.recent[n].pool_id == args[0] { let _ = p.recent.remove(n) ?? continue }
+        }
+        return app_ok("Чергу видалено, а її ключ відкликано. Акаунти залишились у CarteLink.")
+    }
+    let updated = p.pools[slot].clone()
+    let message = "Ключ черги замінено. Повторно підключіть програми, які його використовують."
+    if cmd == "pool-pause" {
+        if args[2] != "on" && args[2] != "off" { return app_bad_args() }
+        updated.paused = args[2] == "on"
+        message = if updated.paused { "Чергу призупинено. Нові запити тимчасово вимкнено." }
+                  else { "Черга знову приймає запити від підключених програм." }
+        if updated.paused == p.pools[slot].paused { return pool_saved(updated, message) }
+    } else if cmd != "pool-rotate" { return app_bad_args() }
+    if !pool_version(mut updated, cmd == "pool-rotate") || !pool_unique_access(p, updated) { return pool_no_random() }
+    let reply = pool_saved(updated, message)
+    p.pools[slot] = move updated
+    reply
+}
+
+// A private or removed account is permanently detached. Enabling sharing at a
+// later date must not resurrect access for any old named queue.
+priv fn pool_forget_account(mut p: Profile, id: str) {
+    for slot in 0..p.pools.len() {
+        if !p.pools[slot].members.contains(id) { continue }
+        let pool = p.pools[slot].clone()
+        let keep = Vec.new<str>()
+        for member in pool.members {
+            if member != id { keep.push(member.clone()) }
+        }
+        pool.members = move keep
+        if pool.cursor == id { pool.cursor = "" }
+        if pool.selected == id {
+            pool.selected = if pool.members.is_empty() { "" } else { pool.members[0].clone() }
+        }
+        let old = pool.revision
+        let nonce = pool.grant_id
+        let revision = client_hash("member-removed\n$old\n$id")
+        let grant = client_hash("member-removed\n$nonce\n$id")
+        pool.revision = revision[0..32].clone()
+        let next = grant[0..32]
+        pool.grant_id = "pool-grant-$next"
+        p.pools[slot] = move pool
+    }
+}

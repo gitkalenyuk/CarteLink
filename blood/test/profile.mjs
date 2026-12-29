@@ -146,7 +146,8 @@ try {
   await run(['add-key','Неприпустимо',`http://localhost:${localPort}/v1`,'alpha'],{ok:false,input:keys[0]})
   await run(['add-key','Не TLS','http://example.test/v1','alpha'],{ok:false,input:keys[0]})
   await run(['add-key','Заголовок',base,'alpha'],{ok:false,input:'a\r\nX-Injected: yes'})
-  const alice=(await run(['add-key','Робочий 👋',base,'alpha','custom'],{input:keys[0],program:previous})).snapshot.accounts[0]
+  const previousView=(await run(['add-key','Робочий 👋',base,'alpha','custom'],{input:keys[0],program:previous})).snapshot
+  const alice=previousView.accounts[0]
   assert.equal(alice.name,'Робочий 👋')
   assert.equal(alice.active,true)
   await run(['add-key','Duplicate',base,'alpha'],{ok:false,input:keys[0]})
@@ -266,7 +267,8 @@ try {
   const history=await waitFor(s=>s.recent.length===2)
   assert.deepEqual(history.recent.map(r=>r.status),[400,200])
   for (const row of history.recent){
-    assert.deepEqual(Object.keys(row).sort(),['account','completed','elapsed_ms','pinned','status'])
+    assert.deepEqual(Object.keys(row).sort(),['account','completed','elapsed_ms','pinned','pool_id','status'])
+    assert.equal(row.pool_id, '')
     assert.equal(row.account,alice.id)
     assert.equal(row.pinned,false)
     assert(row.completed>0 && row.elapsed_ms>=0)
@@ -499,6 +501,27 @@ try {
   await run(['choose',rejoin],{ok:false})
   await run(['scope',rejoin,'shared'])
   await run(['choose',rejoin])
+  const prior=(await run(['state'])).snapshot
+  const upgraded=await run(['pool-new','Окремі проєкти 👋','drain',rejoin])
+  const pool=upgraded.snapshot.pools[0]
+  assert.equal(upgraded.revision,pool.id)
+  assert.deepEqual(upgraded.snapshot.accounts.map(a=>[a.id,a.requests]),prior.accounts.map(a=>[a.id,a.requests]))
+  const protectedQueue=await readFile(profile)
+  for(const field of [pool.name,pool.id,pool.revision,...keys])assert(!protectedQueue.includes(field))
+  if (!Object.hasOwn(previousView,'pools')) {
+    await run(['state'],{program:previous,ok:false})
+    await run(['theme','dark'],{program:previous,ok:false})
+    assert.deepEqual(await readFile(profile),protectedQueue,'an older release modified the newer format')
+  }
+  assert.deepEqual((await run(['state'])).snapshot.pools[0].members,[rejoin])
+  await run(['pool-remove',pool.id,pool.revision])
+  assert.equal((await run(['state'])).snapshot.pools.length,0)
+  if (!Object.hasOwn(previousView,'pools')) {
+    const empty=await readFile(profile)
+    await run(['state'],{program:previous,ok:false})
+    assert.deepEqual(await readFile(profile),empty,'an older release opened the upgraded profile')
+    console.log('PASS profile schema 1 → 2 • counters preserved • older build cannot rewrite named queues')
+  }
   await writeFile(profile,'intentionally corrupt')
   await run(['state'],{ok:false})
   assert.equal(await readFile(profile,'utf8'),'intentionally corrupt')

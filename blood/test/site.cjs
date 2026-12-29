@@ -99,11 +99,17 @@ async function evaluate(bundle, browser, base, mode, width, height){
   assert.equal((await page.locator('.send').textContent()).trim(),'Спробувати ще раз')
   await next()
   assert.equal(await page.locator('#counter').textContent(),'Надіслано 0')
-  for(const screen of ['first','login','preview','home','accounts','policy','activity','usage','doctor','first']) {
+  for(const screen of ['first','login','preview','home','accounts','policy','pool','activity','usage','doctor','first']) {
     await page.locator(`[data-screen=${screen}]`).click()
     await page.locator('#screen').evaluate(img=>img.decode())
     assert.ok((await page.locator('#screen').getAttribute('src')).endsWith(`${mode}-${screen}.png`))
   }
+  assert.equal(await page.locator('#step-index').textContent(),'01 / 10')
+  const groupFaq=page.locator('#client-queues')
+  await groupFaq.locator('summary').click()
+  assert.ok(await groupFaq.locator('p').isVisible())
+  assert.match(await groupFaq.locator('p').textContent(),/До ліміту.+По колу/)
+  await groupFaq.locator('summary').click()
   const viewer=page.locator('#viewer')
   const openViewer=page.locator('.screen-stage')
   await openViewer.click()

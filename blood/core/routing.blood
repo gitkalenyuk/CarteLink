@@ -30,10 +30,11 @@ priv fn app_model_names(p: Profile) -> Vec<str> {
 priv fn app_settings(p: Profile) -> EngineSettings {
     let grants = Vec.new<EngineGrant>()
     for a in p.accounts {
-        if a.enabled && !a.grant_id.is_empty() && !a.grant_key.is_empty() {
+        if a.enabled && !a.grant_key.is_empty() && route_grant_unique(p, a.grant_id) {
             grants.push(EngineGrant { id: a.grant_id.clone(), key: a.grant_key.clone(), model: a.model.clone() })
         }
     }
+    queue_grants(p, mut grants)
     EngineSettings {
         grants,
         port: p.port,
@@ -79,11 +80,17 @@ priv fn unavailable_route_for(p: Profile, want: str, now: u64, grant: str, allow
     let delay = 0u64
     let limited = false
     let sole = attempted.len() == 1
+    let slot = pool_for_grant(p, grant)
+    if !grant.is_empty() && !route_grant_unique(p, grant) {
+        return EngineRoute { error: "No available account for this model." }
+    }
     for i in 0..p.accounts.len() {
         let a = p.accounts[i]
         if !a.enabled || (!route_alias(want) && a.model != want) { continue }
         if grant.is_empty() {
             if a.private_only || (p.policy == "manual" && a.id != p.selected) { continue }
+        } else if slot < p.pools.len() {
+            if !queue_member(p, slot, i) { continue }
         } else if a.grant_id != grant || a.grant_key.is_empty() { continue }
         if !gate_provider_kind(a.kind) || !a.managed_auth.is_empty() || !entra_bound(a) ||
            !app_route_issue(p, i, grant, allow).is_empty() { continue }
@@ -118,8 +125,8 @@ priv fn reserve_route(mut p: Profile, index: u64, now: u64) -> EngineRoute {
     reserve_for(mut p, index, now, false)
 }
 
-priv fn reserve_for(mut p: Profile, index: u64, now: u64, pinned: bool) -> EngineRoute {
-    if index >= p.accounts.len() || !p.accounts[index].enabled || (!pinned && p.accounts[index].private_only) ||
+priv fn reserve_for(mut p: Profile, index: u64, now: u64, scoped: bool) -> EngineRoute {
+    if index >= p.accounts.len() || !p.accounts[index].enabled || (!scoped && p.accounts[index].private_only) ||
        !gate_provider_kind(p.accounts[index].kind) || !p.accounts[index].managed_auth.is_empty() || !entra_bound(p.accounts[index]) {
         return EngineRoute { error: "No available account for this model." }
     }
@@ -132,7 +139,7 @@ priv fn reserve_for(mut p: Profile, index: u64, now: u64, pinned: bool) -> Engin
             limited: p.accounts[index].status == 429 || daily_blocked(p.accounts[index].usage, now) }
     }
     let id = p.accounts[index].id.clone()
-    if !pinned {
+    if !scoped {
         p.cursor = id.clone()
         p.selected = id.clone()
     }
@@ -168,7 +175,7 @@ priv fn record_route(mut p: Profile, id: str, code: u64, retry_after: u64, now: 
     record_attempt(mut p, id, code, retry_after, now, false)
 }
 
-priv fn record_attempt(mut p: Profile, id: str, code: u64, retry_after: u64, now: u64, pinned: bool) -> bool {
+priv fn record_account_result(mut p: Profile, id: str, code: u64, retry_after: u64, now: u64) -> bool {
     let i = account_index(p, id)
     if i == p.accounts.len() { return false }
     if code >= 200 && code < 300 {
@@ -189,7 +196,11 @@ priv fn record_attempt(mut p: Profile, id: str, code: u64, retry_after: u64, now
     p.accounts[i].streak += 1
     let until = now + route_delay(code, retry_after, p.accounts[i].streak)
     if until > p.accounts[i].cooldown_until { p.accounts[i].cooldown_until = until }
-    if pinned || p.policy == "manual" { return false }
+    true
+}
+
+priv fn record_attempt(mut p: Profile, id: str, code: u64, retry_after: u64, now: u64, pinned: bool) -> bool {
+    if !record_account_result(mut p, id, code, retry_after, now) || pinned || p.policy == "manual" { return false }
     if p.policy == "drain" && p.selected == id {
         let next = next_route(p, "", Vec.new<str>(), now)
         if next < p.accounts.len() { p.selected = p.accounts[next].id.clone() }

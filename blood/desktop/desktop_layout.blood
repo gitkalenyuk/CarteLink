@@ -2,7 +2,7 @@ namespace cartelink
 
 fn desk_settings_page(page: DeskPage) -> bool {
     match page {
-        .CodexProfiles | .CodexProfile | .CodexModels => true
+        .CodexProfiles | .CodexProfile | .CodexModels | .Pools | .Pool | .PoolEdit | .PoolApps => true
         .Accounts | .Account | .Usage | .Grant | .Clients | .Client | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
         _ => false
     }
@@ -62,6 +62,11 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "codex-logout" { "Завершую сеанс цього профілю…" }
     else if cmd == "daily-limit" { "Зберігаю денний ліміт…" }
     else if cmd == "rotate-key" { "Замінюю спільний ключ…" }
+    else if cmd == "pool-new" || cmd == "pool-edit" { "Зберігаю окрему чергу…" }
+    else if cmd == "pool-rotate" { "Замінюю ключ черги…" }
+    else if cmd == "pool-remove" { "Видаляю чергу…" }
+    else if cmd == "pool-copy" { "Копіюю ключ черги…" }
+    else if cmd == "pool-pause" { "Змінюю стан черги…" }
     else if cmd == "grant-create" { "Створюю окремий ключ…" }
     else if cmd == "scope" { "Змінюю доступ спільної черги…" }
     else if cmd == "grant-revoke" { "Відкликаю окремий ключ…" }
@@ -165,7 +170,7 @@ fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, current: DeskPage, key: 
                  icon: DeskIcon, title: str, to: DeskPage) {
     let chosen = current == to || ((current == .Account || current == .Usage || current == .Grant) && to == .Accounts) ||
                  ((current == .CodexProfile || current == .CodexModels) && to == .CodexProfiles) ||
-                 (current == .Activity && to == .Policy) ||
+                 ((current == .Activity || current == .Pools || current == .Pool || current == .PoolEdit || current == .PoolApps) && to == .Policy) ||
                  ((current == .HelpDetail || desk_doctor_page(current)) && to == .Help) ||
                  ((current == .Client || current == .Manual || current == .Guide) && to == .Clients)
     let color = if chosen { p.link } else { p.muted }

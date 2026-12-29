@@ -104,6 +104,9 @@ priv fn desk_doctor_checks(c: UiCheck, mut v: ui.View<DeskMsg>, p: DeskPaint, wi
         desk_doctor_row(mut v, p, width, "accounts", .Key, "Акаунти API", desk_doctor_accounts(c), accounts, valid, .Tab(.Accounts))
         let queue: DeskCheckTone = if c.shared_ready { .Good } else if c.personal == c.accounts { .Quiet } else { .Action }
         desk_doctor_row(mut v, p, width, "policy", .Loop, "Спільна черга", desk_doctor_policy(c), queue, valid, .Tab(.Policy))
+        if c.pools > 0 {
+            desk_doctor_row(mut v, p, width, "pools", .Loop, "Окремі черги", "Створено ${c.pools}", .Quiet, valid, .Tab(.Pools))
+        }
         let needs_help = c.conflicts > 0 || c.blocked > 0 || !desk_doctor_find(c, "absent").is_empty()
         let apps: DeskCheckTone = if needs_help { .Problem } else if c.connected > 0 { .Good } else { .Quiet }
         desk_doctor_row(mut v, p, width, "apps", .Terminal, "Програми", desk_doctor_programs(c), apps, valid, .Go(.DoctorApps))
@@ -143,6 +146,7 @@ priv fn desk_doctor_app_label(status: str) -> str {
         "available" => "Можна підключити"
         "linked" => "Спільна черга"
         "pinned" => "Окремий акаунт"
+        "pool" => "Окрема черга"
         "blocked" => "Акаунт недоступний"
         "conflict" => "Помилка налаштувань"
         "changed" => "Підключіть програму знову"
@@ -164,7 +168,7 @@ priv fn desk_doctor_apps(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
     v.col("checks", ui.Box { style: card, gap: 2.0, pad: ui.Insets.all(4.0) }) { mut v =>
         for id in app_clients() {
             let status = desk_doctor_status(c, id)
-            let tone: DeskCheckTone = if status == "linked" || status == "pinned" { .Good }
+            let tone: DeskCheckTone = if status == "linked" || status == "pinned" || status == "pool" { .Good }
                                       else if status == "available" { .Action }
                                       else if status == "missing" || status == "unknown" { .Quiet } else { .Problem }
             let icon: DeskIcon = if tone == .Good { .Check } else if tone == .Problem { .Warning } else { .Terminal }

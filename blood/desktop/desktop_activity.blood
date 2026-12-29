@@ -90,7 +90,9 @@ priv fn desk_event_row(state: UiState, item: UiAttempt, i: u64, mut v: ui.View<D
     let name = desk_event_name(state, item.account)
     let time = desk_history_time(item.completed)
     let status = desk_event_status(item.status)
-    let pinned = if item.pinned { "Окремий ключ" } else { "Спільна черга" }
+    let pinned = if !item.pool_id.is_empty() {
+        if desk_pool_id(state, item.pool_id) is .Some(pool_slot) { "Черга «${state.pools[pool_slot].name}»" } else { "Видалена черга" }
+    } else if item.pinned { "Окремий ключ" } else { "Спільна черга" }
     let elapsed = if item.elapsed_ms < 1000 { "${item.elapsed_ms} мс" } else {
         "${item.elapsed_ms / 1000},${(item.elapsed_ms % 1000) / 100} с"
     }
@@ -98,11 +100,17 @@ priv fn desk_event_row(state: UiState, item: UiAttempt, i: u64, mut v: ui.View<D
     let tint = if ok { p.good } else { p.danger }
     let fill = if ok { p.good_bg } else { p.danger_bg }
     let style = desk_card(mut v, p, false, false)
-    v.row("event-$i", ui.Box { h: .Fixed(62.0), align: .Center, gap: 11.0, pad: ui.Insets.xy(13.0, 0.0), style }) { mut v =>
+    let separate_route = !item.pool_id.is_empty() && width < 600.0
+    v.row("event-$i", ui.Box { h: .Fixed(if separate_route { 78.0 } else { 62.0 }), align: .Center, gap: 11.0, pad: ui.Insets.xy(13.0, 0.0), style }) { mut v =>
         desk_icon_tile(mut v, "state", if ok { .Check } else { .Warning }, tint, fill, 32.0)
         v.col("text", ui.Box { gap: 3.0 }) { mut v =>
             desk_line(mut v, "account", name, p.ink, 15.5, ui.FACE_SEMIBOLD, width - 252.0)
-            desk_line(mut v, "time", "$time  ·  $pinned", p.muted, 13.0, ui.FACE_REGULAR, width - 252.0)
+            if separate_route {
+                desk_line(mut v, "route", pinned, p.link, 13.0, ui.FACE_SEMIBOLD, width - 252.0)
+                desk_line(mut v, "time", time, p.muted, 13.0, ui.FACE_REGULAR, width - 252.0)
+            } else {
+                desk_line(mut v, "time", "$time  ·  $pinned", p.muted, 13.0, ui.FACE_REGULAR, width - 252.0)
+            }
         }
         desk_label(mut v, "latency", elapsed, p.muted, 13.0, ui.FACE_REGULAR)
         desk_badge(mut v, "result", status, tint, fill)

@@ -1,0 +1,201 @@
+namespace cartelink
+
+priv fn pool_test_profile() -> Profile {
+    let p = route_fixture("manual")
+    p.selected = ""
+    p.accounts[0].name = "Альфа"
+    p.accounts[1].name = "Бета"
+    p.accounts[2].name = "Гамма"
+    p
+}
+
+test "named queues accept ordered unique shared accounts and reject hidden scopes and unsafe labels" {
+    provide { std.sys.Host, Platform } {
+        let p = pool_test_profile()
+        p.accounts[2].private_only = true
+        for bad in ["Пошта|drain", "|round-robin|a", "A|drain|a|a", "A|drain|c", "A|manual|b", "A|round-robin|unknown"] {
+            assert !pool_change(mut p, "pool-new", bad.split("|")).ok
+        }
+        assert p.schema == 1 && p.pools.is_empty() && pool_profile_valid(p)
+        let result = pool_change(mut p, "pool-new", "Робота|drain|b|a".split("|"))
+        assert result.ok && p.pools.len() == 1 && p.schema == 2 && pool_profile_valid(p)
+        assert p.pools[0].id == result.revision && std.text.join(p.pools[0].members, "|") == "b|a"
+        assert !pool_change(mut p, "pool-new", "РОБОТА|drain|a".split("|")).ok
+        let key = p.pools[0].grant_key.clone()
+        let grant = p.pools[0].grant_id.clone()
+        assert app_key_local(p, key) && app_field_private(p, key) && app_field_private(p, grant)
+        assert !pool_change(mut p, "pool-new", "$key|drain|a".split("|")).ok
+        assert !pool_change(mut p, "pool-new", "label-$grant|drain|a".split("|")).ok
+        assert !std.json.encode(result).contains(key) && !std.json.encode(result).contains(grant)
+        assert p.pools.len() == 1 && pool_profile_valid(p)
+    }
+}
+
+test "queue profile rejects conflicting grants, incomplete membership and incompatible schema" {
+    provide { std.sys.Host, Platform } {
+        let p = pool_test_profile()
+        assert pool_change(mut p, "pool-new", "First|round-robin|b|a".split("|")).ok
+        assert pool_change(mut p, "pool-new", "Second|drain|a|c".split("|")).ok
+        assert pool_profile_valid(p)
+        let damaged = p.clone()
+        damaged.pools[0].grant_key = p.pools[1].grant_key.clone()
+        assert !pool_profile_valid(damaged)
+        damaged = p.clone()
+        damaged.pools[0].grant_id = p.pools[1].grant_id.clone()
+        assert !pool_profile_valid(damaged)
+        damaged = p.clone()
+        damaged.accounts[0].grant_key = p.pools[0].grant_key.clone()
+        assert !pool_profile_valid(damaged)
+        damaged = p.clone()
+        damaged.pools[1].members.push("missing")
+        assert !pool_profile_valid(damaged)
+        damaged = p.clone()
+        damaged.accounts[1].private_only = true
+        assert !pool_profile_valid(damaged)
+        damaged = p.clone()
+        damaged.pools[0].cursor = "c"
+        assert !pool_profile_valid(damaged)
+        damaged = p.clone()
+        damaged.pools[1].selected = "b"
+        assert !pool_profile_valid(damaged)
+        p.schema = 1
+        assert !pool_profile_valid(p)
+    }
+}
+
+test "queue snapshots predict daily caps without disclosing keys or advancing cursors" {
+    provide { std.sys.Host, Platform } {
+        let p = pool_test_profile()
+        p.accounts[0].usage.limit = 1
+        p.accounts[1].usage.limit = 2
+        p.accounts[2].cooldown_until = 888
+        assert pool_change(mut p, "pool-new", "Round|round-robin|a|b|c".split("|")).ok
+        assert pool_change(mut p, "pool-new", "Main|drain|b|a".split("|")).ok
+        let before = std.json.encode(p)
+        let view = UiState {}
+        pool_snapshots(p, mut view, 777)
+        assert std.text.join(view.pools[0].upcoming, "|") == "a|b|b"
+        assert std.text.join(view.pools[1].upcoming, "|") == "b|b|a"
+        assert std.json.encode(p) == before
+        let visible = std.json.encode(view)
+        for group in p.pools {
+            assert !visible.contains(group.grant_id) && !visible.contains(group.grant_key)
+        }
+        let info = ClientInfo { found: true, connected: true, pool_id: p.pools[0].id.clone() }
+        assert client_target(info) == info.pool_id && doctor_client(info, view) == "pool"
+        p.accounts[0].enabled = false
+        p.accounts[1].enabled = false
+        view = UiState {}
+        pool_snapshots(p, mut view, 777)
+        assert view.pools[0].enabled && !view.pools[0].ready && !view.pools[1].enabled
+        assert doctor_client(info, view) == "blocked"
+        assert !app_access(p, info.pool_id, 777).error.is_empty()
+        assert app_access(p, info.pool_id, 889).error.is_empty()
+    }
+}
+
+test "review binds all queue members but ignores unrelated models and ordinary traffic" {
+    provide { std.sys.Host, Platform } {
+        let p = pool_test_profile()
+        assert pool_change(mut p, "pool-new", "Робота|round-robin|b|a".split("|")).ok
+        let id = p.pools[0].id.clone()
+        let access = app_access(p, id, 100)
+        let draft = ClientResult { ok: true, detail: "file", revision: "approved" }
+        let first = app_access_preview(p, access, draft)
+        assert first.ok && first.detail.contains("Робота") && first.detail.contains("Бета → Альфа")
+        assert first.revision != draft.revision && !std.json.encode(first).contains(access.key)
+        assert reserve_grant(mut p, 1, 101, access.grant).id == "b"
+        p.accounts[2].model = "unrelated"
+        assert app_access_preview(p, access, draft).revision == first.revision
+        p.accounts[0].model = "changed"
+        assert app_access_preview(p, access, draft).revision != first.revision
+        p.accounts[0].model = "same"
+        p.accounts[1].enabled = false
+        assert app_access_preview(p, access, draft).revision != first.revision
+        p.accounts[1].enabled = true
+        let ver = p.pools[0].revision.clone()
+        assert pool_change(mut p, "pool-edit", "$id|$ver|Нова|round-robin|b|a".split("|")).ok
+        assert p.pools[0].cursor == "b" && p.pools[0].grant_key == access.key
+        assert !app_access_preview(p, access, draft).ok
+        let fresh = app_access(p, id, 100)
+        assert app_access_preview(p, fresh, draft).revision != first.revision
+        assert !pool_change(mut p, "pool-remove", "$id|$ver".split("|")).ok
+        let revision = p.pools[0].revision.clone()
+        assert pool_change(mut p, "pool-edit", "$id|$revision|Інша|drain|a|b".split("|")).ok
+        assert p.pools[0].cursor.is_empty() && p.pools[0].selected == "a" && pool_profile_valid(p)
+    }
+}
+
+test "queue pause and key replacement immediately invalidate pending tests and stale clipboard jobs" {
+    provide { std.sys.Host, Platform } {
+        let p = pool_test_profile()
+        p.start_on_open = true
+        assert !app_can_resume(p)
+        assert pool_change(mut p, "pool-new", "Test|round-robin|a|b".split("|")).ok
+        assert app_can_resume(p)
+        let id = p.pools[0].id.clone()
+        let ver = p.pools[0].revision.clone()
+        let key = p.pools[0].grant_key.clone()
+        p.test_grant = p.pools[0].grant_id.clone()
+        let job = DeskJob { cmd: "pool-copy", args: "$id|$ver".split("|") }
+        assert desk_copy_command(job.cmd) && !desk_on_window(job.cmd)
+        let copy = desk_copy_from(p, job)
+        assert copy.reply.ok && copy.clipboard == key && !std.json.encode(copy.reply).contains(key)
+        assert app_test_key(p) == key
+        assert pool_change(mut p, "pool-pause", "$id|$ver|on".split("|")).ok
+        assert !app_can_resume(p) && app_test_key(p).is_empty() && desk_copy_from(p, job).clipboard.is_empty()
+        assert !pool_change(mut p, "pool-pause", "$id|$ver|off".split("|")).ok
+        let paused = p.pools[0].revision.clone()
+        assert pool_change(mut p, "pool-pause", "$id|$paused|off".split("|")).ok
+        assert app_can_resume(p) && p.pools[0].grant_key == key && app_test_key(p).is_empty()
+        let resumed = p.pools[0].revision.clone()
+        assert pool_change(mut p, "pool-rotate", "$id|$resumed".split("|")).ok
+        assert p.pools[0].grant_key != key && p.pools[0].revision != resumed && pool_profile_valid(p)
+        assert !pool_change(mut p, "pool-rotate", "$id|$resumed".split("|")).ok
+        assert app_key_local(p, key)
+    }
+}
+
+test "making an account private removes it from every queue until explicitly added again" {
+    provide { std.sys.Host, Platform } {
+        let p = pool_test_profile()
+        assert pool_change(mut p, "pool-new", "First|round-robin|a|b".split("|")).ok
+        assert pool_change(mut p, "pool-new", "Second|drain|a".split("|")).ok
+        let first = p.pools[0].clone()
+        let second = p.pools[1].clone()
+        assert reserve_grant(mut p, 0, 100, first.grant_id).id == "a"
+        assert app_account_action(mut p, "scope", "a|private".split("|"), 100).ok
+        assert pool_profile_valid(p) && !pool_enabled(p, 1)
+        assert p.pools[0].cursor.is_empty() && p.pools[0].selected == "b"
+        assert p.pools[0].revision != first.revision && p.pools[0].grant_id != first.grant_id
+        assert p.pools[1].revision != second.revision && p.pools[1].members.is_empty()
+        assert p.pools[0].grant_key == first.grant_key && p.pools[1].grant_key == second.grant_key
+        assert app_account_action(mut p, "scope", "a|shared".split("|"), 101).ok
+        assert !p.pools[0].members.contains("a") && !pool_enabled(p, 1)
+        assert app_account_action(mut p, "delete", "b".split("|"), 101).ok
+        assert pool_profile_valid(p) && !pool_enabled(p, 0) && !pool_enabled(p, 1)
+        assert !app_access(p, first.id, 101).error.is_empty()
+    }
+}
+
+test "removing a queue forgets its optional activity even after late provider results" {
+    provide { std.sys.Host, Platform } {
+        let p = pool_test_profile()
+        p.activity_id = "opt-in"
+        assert pool_change(mut p, "pool-new", "Test|drain|a|b".split("|")).ok
+        let id = p.pools[0].id.clone()
+        let ver = p.pools[0].revision.clone()
+        let grant = p.pools[0].grant_id.clone()
+        let route = reserve_grant(mut p, 0, 100, grant)
+        assert route.pool_id == id
+        // engine_host attaches the opt-in epoch only after reservation.
+        route.activity_id = p.activity_id.clone()
+        app_activity_result(mut p, route, 200, false, 101, 1000)
+        app_activity_result(mut p, EngineRoute { activity_id: "opt-in", id: "c" }, 429, true, 102, 1500)
+        assert p.recent.len() == 2 && p.recent[0].pool_id == id && !p.recent[0].pinned
+        assert pool_change(mut p, "pool-remove", "$id|$ver".split("|")).ok
+        assert p.pools.is_empty() && p.accounts.len() == 3 && p.schema == 2 && pool_profile_valid(p)
+        app_activity_result(mut p, route, 503, false, 104, 2000)
+        assert p.recent.len() == 1 && p.recent[0].account == "c" && p.recent[0].pinned
+    }
+}

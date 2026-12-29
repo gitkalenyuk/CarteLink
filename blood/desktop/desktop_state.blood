@@ -6,7 +6,7 @@ namespace cartelink
 enum DeskPage {
     Programs, Login, Providers, Authorization, AuthFields, GitLab, GitLabToken, VertexFile, VertexReview, Key, KeyModels, Waiting, Preview, Changes, Ready,
     CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
-    Routes, RouteGrant,
+    Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, Grant, Revoke, Delete, Policy, Activity, Clients, Client, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
 }
@@ -47,7 +47,11 @@ struct Desk {
     logging_choice: str = ""
     model_client: str = ""
     model_for: str = ""
+    model_pool_revision: str = ""
     test_for: str = ""
+    test_revision: str = ""
+    pool: DeskPool = DeskPool {}
+    pool_history: Vec<DeskPool> = Vec.new<DeskPool>()
     guide: str = ""
     setup: bool = false
     all_apps: bool = false
@@ -102,6 +106,14 @@ enum DeskMsg {
     Routes(str)
     Bind(str)
     ClientModel(str)
+    OpenPool(str)
+    PoolName(str)
+    PoolPolicy(str)
+    PoolMember(str)
+    PoolUse
+    PoolTest(str)
+    PoolModel(str)
+    PoolConnect(str)
     Guide(str)
     UndoClient(str)
     StartAdd
@@ -315,6 +327,7 @@ fn desk_begin(mut s: Desk, move state: UiState) {
 }
 
 priv fn desk_has_accounts_for_resume(state: UiState) -> bool {
+    for pool in state.pools { if pool.enabled && !pool.paused { return true } }
     for a in state.accounts {
         if a.enabled && (a.grant || (!a.private_only && (state.policy != "manual" || a.active))) { return true }
     }
@@ -334,7 +347,11 @@ fn desk_home(mut s: Desk) {
     s.logging_choice = ""
     s.model_client = ""
     s.model_for = ""
+    s.model_pool_revision = ""
     s.test_for = ""
+    s.test_revision = ""
+    s.pool = DeskPool {}
+    s.pool_history.clear()
     s.setup = false
     s.renew = false
     s.more_key = DeskMoreKey {}
@@ -363,9 +380,11 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if s.page == .KeyModels && to != .Notice { return }
     if !desk_codex_transition(mut s, to) { return }
     if to == .Usage && (s.page != .Account || !desk_usage_reset(mut s)) { return }
+    if (to == .PoolEdit || to == .PoolApps || to == .PoolRotate || to == .PoolRemove) && !desk_pool_begin(mut s, to) { return }
     if to == .Test {
         let .Some(i) = desk_client_id(s.state, s.client) else { return }
-        s.test_for = s.state.clients[i].account_id.clone()
+        s.test_for = client_target(s.state.clients[i])
+        s.test_revision = desk_pool_revision(s.state, s.test_for)
     }
     if to == .AuthFields && s.preset == "azure-entra" {
         if s.page != .Authorization || s.renew { return }
@@ -414,13 +433,24 @@ fn desk_back(mut s: Desk) {
     if s.page == .CodexLogin || s.page == .Waiting { s.codex.waiting = false }
     if s.page == .Preview { s.revision = ""; s.changes = "" }
     if s.page == .RouteGrant { s.binding.pending = "" }
-    if s.page == .Change { s.model_client = ""; s.model_for = "" }
+    if s.page == .Pool || (s.page == .PoolEdit && s.pool.id.is_empty()) {
+        desk_pool_exit(mut s)
+    } else if s.page == .PoolEdit || s.page == .PoolApps || s.page == .PoolRotate || s.page == .PoolRemove {
+        s.pool.revision = ""
+        s.pool.name = ""
+        s.pool.members.clear()
+    }
+    if s.page == .Change { s.model_client = ""; s.model_for = ""; s.model_pool_revision = "" }
     if s.page == .PickAccount && (s.back.is_empty() || s.back[s.back.len() - 1] != .Routes) { s.setup = false }
     if s.page == .Import { desk_clear_import(mut s) }
     if s.page == .ImportReview { s.import_revision = ""; s.import_detail = "" }
     if s.page == .VertexReview { desk_vertex_clear_file(mut s) }
     if s.page == .VertexFile { s.vertex = DeskVertex {}; s.renew = false }
     if s.back.is_empty() { desk_home(mut s) } else { s.page = s.back.pop() ?? .Programs }
+    if s.page == .Pool || s.page == .PoolApps {
+        s.client = s.pool.origin.clone()
+        s.setup = s.pool.origin_setup
+    }
     if desk_doctor_page(s.page) { desk_alert(mut s, "", false) }
 }
 

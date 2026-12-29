@@ -9,6 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { runClientSmoke, sandboxEnvironment } from './cli-smoke.mjs'
+import { checkClientQueue } from './queues/client.mjs'
 import { assertProtectedBackup, exerciseBackupVault } from './backup-vault.mjs'
 import { close, listen, responsesFixture, sandboxCommand, seed } from './client-fixture.mjs'
 
@@ -144,6 +145,21 @@ try {
     const requests = seen.length - before
     assert(requests > 0, 'No fixture requests originated from this client')
     if (values.rotation && id === 'codex') await exerciseRouting(port)
+    if (values.rotation) await checkClientQueue({
+      id, command,
+      connect: async pool => {
+        const scope = pool ? [pool] : []
+        const review = await command(['preview', id, ...scope])
+        assert(review.revision && review.detail)
+        await command(['connect', id, review.revision, ...scope])
+        await assertProtectedBackup(files[0].name)
+      },
+      send: async () => {
+        const start = seen.length
+        await runClientSmoke({ home, port, clients: [id], expect: marker })
+        return seen.slice(start)
+      }
+    })
     await command(['undo', id])
     for (const file of files) {
       assert(await readFile(file.name, 'utf8') === file.text, 'Undo must restore the exact original bytes')

@@ -1,0 +1,89 @@
+namespace cartelink
+
+priv fn pool_access(p: Profile, id: str, now: u64) -> AppAccess {
+    let slot = pool_index(p, id)
+    if slot >= p.pools.len() { return AppAccess { error: "Чергу видалено. Виберіть інший спосіб підключення." } }
+    let pool = p.pools[slot]
+    if pool.paused { return AppAccess { error: "Відновіть чергу або виберіть іншу." } }
+    if !pool_enabled(p, slot) { return AppAccess { error: "Додайте або ввімкніть акаунт у цій черзі." } }
+    if pool_next(p, slot, "", Vec.new<str>(), now) >= p.accounts.len() {
+        return AppAccess { error: "Акаунти в цій черзі тимчасово недоступні. Дочекайтеся відновлення або виберіть іншу чергу." }
+    }
+    AppAccess { key: pool.grant_key.clone(), grant: pool.grant_id.clone(), pool_id: pool.id.clone() }
+}
+
+// Keep the approved order and identity revisions in the transaction, even for
+// a rename or a changed model that would leave the client file byte-identical.
+priv fn pool_review(p: Profile, access: AppAccess, draft: ClientResult) -> UiReply {
+    let slot = pool_index(p, access.pool_id)
+    if slot >= p.pools.len() || !pool_enabled(p, slot) { return pool_unavailable() }
+    let pool = p.pools[slot]
+    if pool.grant_id != access.grant || pool.grant_key != access.key { return pool_stale() }
+    let data = draft.revision
+    let id = pool.id
+    let version = pool.revision
+    let name = pool.name
+    let policy = pool.policy
+    let signature = client_hash("pool-v1\n$data\n$id\n$version\n$name\n$policy")
+    let labels = ""
+    for n in 0..pool.members.len() {
+        let i = account_index(p, pool.members[n])
+        if i >= p.accounts.len() || p.accounts[i].private_only { return pool_stale() }
+        let a = p.accounts[i]
+        let active = if a.enabled { "on" } else { "off" }
+        signature = app_confirm_revision(a, "$signature\n$active")
+        if n < 4 {
+            let item = a.name
+            let suffix = if a.enabled { "" } else { " (вимкнено)" }
+            labels = if n == 0 { "$item$suffix" } else { "$labels → $item$suffix" }
+        }
+    }
+    if pool.members.len() > 4 {
+        let others = pool.members.len() - 4
+        labels = "$labels та ще $others"
+    }
+    let mode = if policy == "drain" { "до ліміту" } else { "по колу" }
+    let reply = client_reply(draft)
+    let info = draft.detail
+    reply.revision = move signature
+    reply.detail = "$info\nЛише черга «$name», $mode.\n$labels"
+    move reply
+}
+
+// Use the actual selection and reservation logic over a minimal, keyless copy.
+// Looking at the dashboard must never spend a daily allowance or move a cursor.
+priv fn pool_forecast(p: Profile, slot: u64, now: u64) -> Vec<str> {
+    let result = Vec.new<str>()
+    if !pool_enabled(p, slot) { return result }
+    let pool = p.pools[slot]
+    let trial = Profile {}
+    trial.pools.push(Pool { id: pool.id.clone(), policy: pool.policy.clone(), selected: pool.selected.clone(),
+        cursor: pool.cursor.clone(), members: pool.members.clone(), grant_id: "forecast", grant_key: "forecast" })
+    for id in pool.members {
+        let i = account_index(p, id)
+        if i >= p.accounts.len() { continue }
+        let a = p.accounts[i]
+        trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: queue_account(a),
+            cooldown_until: a.cooldown_until, usage: a.usage, status: a.status })
+    }
+    let none = Vec.new<str>()
+    for _ in 0..4 {
+        let i = pool_next(trial, 0, "", none, now)
+        if i >= trial.accounts.len() { break }
+        let pick = reserve_grant(mut trial, i, now, "forecast")
+        if !pick.error.is_empty() || pick.id.is_empty() { break }
+        result.push(pick.id.clone())
+    }
+    move result
+}
+
+priv fn pool_snapshots(p: Profile, mut view: UiState, now: u64) {
+    for slot in 0..p.pools.len() {
+        let pool = p.pools[slot]
+        let upcoming = pool_forecast(p, slot, now)
+        let ready = !upcoming.is_empty()
+        view.pools.push(UiPool { id: pool.id.clone(), revision: pool.revision.clone(), name: pool.name.clone(),
+            policy: pool.policy.clone(), selected: pool.selected.clone(), members: pool.members.clone(),
+            paused: pool.paused, enabled: pool_enabled(p, slot), ready, upcoming: move upcoming })
+    }
+}

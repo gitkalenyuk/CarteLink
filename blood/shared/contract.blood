@@ -3,6 +3,7 @@ namespace cartelink
 // Shared types used by the native UI, Windows service host and client adapters.
 // Secrets belong to EngineSettings / EngineRoute only. No raw tokens in a UI snapshot.
 pub struct EngineGrant {
+    pub models: Vec<str> = Vec.new<str>()
     pub id: str = ""
     pub key: str = ""
     pub model: str = ""
@@ -39,6 +40,8 @@ pub struct RouteRules {
 }
 
 pub struct EngineRoute {
+    pub pool_id: str = ""
+    pub pool_grant: str = ""
     pub rejected: bool = false
     pub revision: u64 = 0
     pub activity_id: str = ""
@@ -63,6 +66,7 @@ pub struct ClientInfo {
     pub found: bool = false
     pub connected: bool = false
     pub account_id: str = ""
+    pub pool_id: str = ""
     pub stale_route: bool = false
     pub backup: bool = false
     pub path: str = ""
@@ -127,14 +131,31 @@ pub struct UiPreset {
 @derive(std.Json)
 pub struct UiAttempt {
     pub account: str = ""
+    pub pool_id: str = ""
     pub completed: u64 = 0
     pub status: u64 = 0
     pub elapsed_ms: u64 = 0
     pub pinned: bool = false
 }
 
+// A named API rotation. No bearer key or private grant nonce is exported.
+@derive(std.Json)
+pub struct UiPool {
+    pub id: str = ""
+    pub name: str = ""
+    pub revision: str = ""
+    pub policy: str = "drain"
+    pub selected: str = ""
+    pub members: Vec<str> = Vec.new<str>()
+    pub upcoming: Vec<str> = Vec.new<str>()
+    pub enabled: bool = false
+    pub ready: bool = false
+    pub paused: bool = false
+}
+
 @derive(std.Json)
 pub struct UiState {
+    pub pools: Vec<UiPool> = Vec.new<UiPool>()
     pub port: u16 = 8317
     pub running: bool = false
     pub starting: bool = false
@@ -180,6 +201,7 @@ pub struct UiCheck {
     pub server: str = "unknown"
     pub policy: str = "unknown"
     pub accounts: u64 = 0
+    pub pools: u64 = 0
     pub disabled: u64 = 0
     pub paused: u64 = 0
     pub limited: u64 = 0

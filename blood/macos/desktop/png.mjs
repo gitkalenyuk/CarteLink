@@ -7,7 +7,7 @@ import { crc32, inflateSync } from 'node:zlib'
 
 const width = 1120
 const height = 700
-const pages = ['first', 'login', 'preview', 'home', 'accounts', 'policy', 'activity', 'usage', 'doctor']
+const pages = ['first', 'login', 'preview', 'home', 'accounts', 'policy', 'pool', 'activity', 'usage', 'doctor']
 const signature = Buffer.from('89504e470d0a1a0a', 'hex')
 
 function check(ok, message) {

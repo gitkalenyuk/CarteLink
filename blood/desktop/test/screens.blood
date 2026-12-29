@@ -101,6 +101,11 @@ priv fn public_series(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys
     if !public_frame(mut win, mut s, .Home, "home") { return 7 }
     if !public_frame(mut win, mut s, .Accounts, "accounts") { return 8 }
     if !public_frame(mut win, mut s, .Policy, "policy") { return 9 }
+    let team = s.clone()
+    public_pools(mut team)
+    team.page = .Pools
+    desk_update(mut team, .OpenPool("pool-team"))
+    if team.page != .Pool || !public_frame(mut win, mut team, .Pool, "pool") { return 144 }
     let history = s.clone()
     public_queue(mut history)
     public_history(mut history)
@@ -282,6 +287,112 @@ priv fn public_more_clients(mut win: ui.Window, dark: bool, art: DeskArt) -> boo
     true
 }
 
+priv fn public_pools(mut s: Desk) {
+    s.state.pools.push(UiPool {
+        id: "pool-team", name: "Команда", revision: "example-v1", policy: "round-robin",
+        members: "work|spare".split("|"), selected: "work", upcoming: "spare|work|spare|work".split("|"),
+        enabled: true, ready: true
+    })
+    s.state.pools.push(UiPool {
+        id: "pool-lab", name: "Експерименти", revision: "example-v2", policy: "drain",
+        members: "personal|spare".split("|"), paused: true
+    })
+    s.state.clients[0].connected = true
+    s.state.clients[0].pool_id = "pool-team"
+    s.state.clients[0].backup = true
+    s.state.clients[1].connected = true
+    s.state.accounts[2].models = app_models("openrouter")
+}
+
+// Capture the lower half as well. The scroll is a synthetic input on the
+// offscreen scene. It does not go through an OS event loop or real client.
+priv fn public_pool_bottom(mut win: ui.Window, mut s: Desk, page: DeskPage, label: str) -> bool needs { ui.WindowHost } {
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    s.page = page
+    let kind = scene.step_host_with(s, mut win, desk_draw)
+    let _ = win.present_offscreen(mut scene, kind, true)
+    let id = desk_scroller(s)
+    let .Some(box) = scene.rect_of(id) else { return false }
+    let .Some(range) = scene.scroll_range_of(id) else { return false }
+    if range.most > 0.0 {
+        scene.input_with(mut s, .Wheel {
+            x: box.x + 1.0, y: box.y + box.h * 0.5, dy: range.most
+        }, desk_draw, desk_on)
+        let next = scene.step_host_with(s, mut win, desk_draw)
+        let _ = win.present_offscreen(mut scene, next, true)
+    }
+    if desk_scroll_controls(mut scene, mut s) {
+        let next = scene.step_host_with(s, mut win, desk_draw)
+        let _ = win.present_offscreen(mut scene, next, true)
+    }
+    let theme = if s.state.dark { "dark" } else { "light" }
+    win.screenshot("${theme}-compact-pool-${label}.png")
+}
+
+priv fn public_pool_scenes(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
+    let s = public_wizard(dark, art)
+    public_accounts(mut s)
+    s.setup = false
+    s.state.running = true
+    if !public_frame(mut win, mut s, .Pools, "compact-pool-empty") { return false }
+    let draft = s.clone()
+    desk_update(mut draft, .Go(.PoolEdit))
+    if !public_frame(mut win, mut draft, .PoolEdit, "compact-pool-new") { return false }
+    public_pools(mut s)
+    if !public_frame(mut win, mut s, .Pools, "compact-pool-list") { return false }
+    let q = s.clone()
+    desk_update(mut q, .OpenPool("pool-team"))
+    if q.page != .Pool || !public_frame(mut win, mut q, .Pool, "compact-pool-detail") { return false }
+    if !public_pool_bottom(mut win, mut q, .Pool, "key") { return false }
+    let model = q.clone()
+    desk_update(mut model, .PoolModel("spare"))
+    if model.page != .Change || !public_frame(mut win, mut model, .Change, "compact-pool-model") { return false }
+    desk_update(mut model, .Go(.Models))
+    if model.page != .Models || !public_frame(mut win, mut model, .Models, "compact-pool-models") { return false }
+    let edit = q.clone()
+    desk_update(mut edit, .Go(.PoolEdit))
+    if !public_pool_bottom(mut win, mut edit, .PoolEdit, "edit") { return false }
+    let add = q.clone()
+    desk_update(mut add, .Go(.PoolApps))
+    if add.page != .PoolApps || !public_frame(mut win, mut add, .PoolApps, "compact-pool-apps") { return false }
+    let confirm = q.clone()
+    desk_update(mut confirm, .Go(.PoolRotate))
+    if !public_frame(mut win, mut confirm, .PoolRotate, "compact-pool-rotate") { return false }
+    desk_update(mut confirm, .Back)
+    desk_update(mut confirm, .Go(.PoolRemove))
+    if !public_frame(mut win, mut confirm, .PoolRemove, "compact-pool-remove") { return false }
+    let paused = s.clone()
+    desk_update(mut paused, .OpenPool("pool-lab"))
+    if !public_frame(mut win, mut paused, .Pool, "compact-pool-paused") { return false }
+    let route = s.clone()
+    desk_update(mut route, .Routes("opencode"))
+    if !public_frame(mut win, mut route, .Routes, "compact-pool-choice") { return false }
+    desk_update(mut route, .Bind("pool-team"))
+    if route.job.cmd != "preview" { return false }
+    route.job = DeskJob {}
+    route.binding.reviewed = "pool-team"
+    route.revision = "preview"
+    if !desk_binding_reviewed(route) || !public_frame(mut win, mut route, .Preview, "compact-pool-preview") { return false }
+    if !public_frame(mut win, mut s, .Home, "compact-pool-home") { return false }
+    if !public_frame(mut win, mut s, .Client, "compact-pool-client") { return false }
+    desk_update(mut q, .PoolTest("codex"))
+    if q.page != .Test || !public_frame(mut win, mut q, .Test, "compact-pool-test") { return false }
+    public_queue(mut s)
+    public_history(mut s)
+    s.state.recent[2].pinned = false
+    s.state.recent[2].pool_id = "pool-team"
+    if !public_pool_bottom(mut win, mut s, .Activity, "activity") { return false }
+    s.account = "work"
+    s.state.accounts[1].grant = true
+    if !public_pool_bottom(mut win, mut s, .Grant, "scope") { return false }
+    s.check = doctor_check(s.state, true)
+    s.check.codex = "pool"
+    s.check.pools = 2
+    s.check.blocked = 0
+    public_frame(mut win, mut s, .Doctor, "compact-pool-doctor")
+}
+
 priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !win.is_open() { return 12 }
@@ -294,6 +405,7 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_gitlab(mut win, dark, art) { return 98 }
     if !public_doctor(mut win, dark, art) { return 105 }
     if !public_more_clients(mut win, dark, art) { return 112 }
+    if !public_pool_scenes(mut win, dark, art) { return 144 }
     let s = public_wizard(dark, art)
     s.state.presets = app_catalog()
     s.state.clients[0].found = false

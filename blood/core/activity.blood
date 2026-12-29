@@ -60,7 +60,9 @@ priv fn app_activity_forget(mut p: Profile, id: str) {
 
 priv fn app_activity_result(mut p: Profile, route: EngineRoute, code: u64, pinned: bool, now: u64, ticks: u64) {
     if route.activity_id.is_empty() || route.activity_id != p.activity_id { return }
+    if !route.pool_id.is_empty() && pool_index(p, route.pool_id) >= p.pools.len() { return }
     let elapsed = if ticks >= route.started_ms { ticks - route.started_ms } else { 0 }
     while p.recent.len() >= 30 { let _ = p.recent.remove(0) ?? return }
-    p.recent.push(UiAttempt { account: route.id.clone(), completed: now, status: code, pinned, elapsed_ms: elapsed })
+    p.recent.push(UiAttempt { account: route.id.clone(), pool_id: route.pool_id.clone(),
+        completed: now, status: code, pinned, elapsed_ms: elapsed })
 }

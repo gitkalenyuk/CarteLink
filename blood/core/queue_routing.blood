@@ -1,0 +1,140 @@
+namespace cartelink
+
+// Only an opaque grant travels from HTTP authentication to the reservation.
+// A damaged profile must not make one grant resolve to two different scopes.
+priv fn route_grant_unique(p: Profile, grant: str) -> bool {
+    if grant.is_empty() { return false }
+    let seen = false
+    for a in p.accounts {
+        if a.grant_id != grant { continue }
+        if seen { return false }
+        seen = true
+    }
+    for group in p.pools {
+        if group.grant_id != grant { continue }
+        if seen { return false }
+        seen = true
+    }
+    seen
+}
+
+priv fn queue_account(a: Identity) -> bool {
+    a.enabled && !a.private_only && !a.id.is_empty() && a.managed_auth.is_empty() &&
+        gate_provider_kind(a.kind) && entra_bound(a) && (!gitlab_marked(a) || gitlab_bound(a))
+}
+
+priv fn queue_open(p: Profile, slot: u64) -> bool {
+    if slot >= p.pools.len() { return false }
+    let group = p.pools[slot]
+    !group.id.is_empty() && !group.paused && !group.grant_id.is_empty() && !group.grant_key.is_empty() &&
+        (group.policy == "round-robin" || group.policy == "drain")
+}
+
+priv fn queue_member(p: Profile, slot: u64, i: u64) -> bool {
+    i < p.accounts.len() && queue_open(p, slot) && queue_account(p.accounts[i]) &&
+        p.pools[slot].members.contains(p.accounts[i].id)
+}
+
+// Recheck the live membership under the profile lock before reservation and
+// before making a provider-specific token exchange. Never widen a missing
+// pool grant to a shared request, even if the global policy is automatic.
+priv fn route_grant_allows(p: Profile, i: u64, grant: str) -> bool {
+    if i >= p.accounts.len() || !p.accounts[i].enabled { return false }
+    if grant.is_empty() { return !p.accounts[i].private_only }
+    if !route_grant_unique(p, grant) { return false }
+    let slot = pool_for_grant(p, grant)
+    if slot < p.pools.len() { return queue_member(p, slot, i) }
+    p.accounts[i].grant_id == grant && !p.accounts[i].grant_key.is_empty()
+}
+
+priv fn queue_can_switch(p: Profile, slot: u64, current: u64) -> bool {
+    if slot >= p.pools.len() { return false }
+    for id in p.pools[slot].members {
+        let i = account_index(p, id)
+        if i != current && i < p.accounts.len() && queue_account(p.accounts[i]) { return true }
+    }
+    false
+}
+
+// The order is the group's own list of account IDs. A profile reorder, a
+// different group's cursor or a manual global selection cannot affect it.
+priv fn pool_next(p: Profile, slot: u64, want: str, excluded: Vec<str>, now: u64) -> u64 {
+    let none = p.accounts.len()
+    if !queue_open(p, slot) || !pool_enabled(p, slot) { return none }
+    let group = p.pools[slot]
+    let count = group.members.len()
+    if count == 0 { return none }
+    let start = 0u64
+    for pos in 0..count {
+        if group.members[pos] == group.selected { start = pos }
+        if group.policy == "round-robin" && group.members[pos] == group.cursor {
+            start = (pos + 1) % count
+            break
+        }
+    }
+    let alias = route_alias(want)
+    for offset in 0..count {
+        let id = group.members[(start + offset) % count]
+        if excluded.contains(id) { continue }
+        let i = account_index(p, id)
+        if i >= none { continue }
+        let a = p.accounts[i]
+        if !queue_account(a) || account_wait(a, now) != 0 || (!alias && want != a.model) { continue }
+        return i
+    }
+    none
+}
+
+// A pause caused by a provider or daily limit is temporary. Keep the key
+// authenticated in that case, so callers receive the correct Retry-After.
+priv fn queue_grants(p: Profile, mut grants: Vec<EngineGrant>) {
+    for slot in 0..p.pools.len() {
+        if !queue_open(p, slot) || !pool_enabled(p, slot) { continue }
+        let group = p.pools[slot]
+        if !route_grant_unique(p, group.grant_id) { continue }
+        let models = Vec.new<str>()
+        let active = false
+        for id in group.members {
+            let i = account_index(p, id)
+            if i >= p.accounts.len() || !queue_account(p.accounts[i]) { continue }
+            active = true
+            let model = p.accounts[i].model
+            if !model.is_empty() && !models.contains(model) { models.push(model.clone()) }
+        }
+        if active {
+            grants.push(EngineGrant { id: group.grant_id.clone(), key: group.grant_key.clone(), models })
+        }
+    }
+}
+
+priv fn reserve_grant(mut p: Profile, i: u64, now: u64, grant: str) -> EngineRoute {
+    if grant.is_empty() { return reserve_for(mut p, i, now, false) }
+    if !route_grant_allows(p, i, grant) {
+        return EngineRoute { authorization_status: 401, error: "This local key is no longer active." }
+    }
+    // Both kinds of scoped keys reserve shared account usage without
+    // advancing the global cursor. Only a pool has a cursor of its own.
+    let slot = pool_for_grant(p, grant)
+    let route = reserve_for(mut p, i, now, true)
+    if slot < p.pools.len() && !route.id.is_empty() {
+        p.pools[slot].selected = route.id.clone()
+        p.pools[slot].cursor = route.id.clone()
+        route.pool_id = p.pools[slot].id.clone()
+        route.pool_grant = grant.clone()
+    }
+    route
+}
+
+priv fn record_queue_attempt(mut p: Profile, route: EngineRoute, code: u64, retry_after: u64, now: u64, denied: bool) -> bool {
+    // Even when a grant was revoked while waiting, an actual provider
+    // attempt still belongs to the account that served the request.
+    if !record_account_result(mut p, route.id, code, retry_after, now) || denied { return false }
+    let slot = pool_index(p, route.pool_id)
+    if slot >= p.pools.len() || route.pool_grant.is_empty() || p.pools[slot].grant_id != route.pool_grant ||
+       !route_grant_allows(p, account_index(p, route.id), route.pool_grant) { return false }
+    if p.pools[slot].policy == "drain" && p.pools[slot].selected == route.id {
+        let next = pool_next(p, slot, "", Vec.new<str>(), now)
+        if next < p.accounts.len() { p.pools[slot].selected = p.accounts[next].id.clone() }
+    }
+    true
+}

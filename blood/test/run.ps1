@@ -70,6 +70,9 @@ try {
     Invoke-CarteNode 'GitLab Duo isolated accounts and token replacement' @('blood/test/gitlab.mjs')
     Invoke-CarteNode 'cloud account endpoint shortcuts' @('blood/test/hosted.mjs')
     Invoke-CarteNode 'local diagnostic report and data minimization' @('blood/test/doctor.mjs')
+    $queues = @('blood/clients/test/queues.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
+    if ($PinnedClients) { $queues += @('--clients','codex,opencode') }
+    Invoke-CarteNode 'separate account queues for each client and shared quotas' $queues
     Invoke-CarteNode 'credential mistakes in visible fields' @('blood/test/private-fields.mjs')
     Invoke-CarteNode 'import from v3' @('blood/clients/test/import-v3.mjs')
     $copilotArgs = @('blood/clients/test/copilot.mjs')
@@ -117,7 +120,7 @@ try {
         Invoke-CarteScript 'native connection, success and error motion' (@('blood/desktop/test/render.ps1','-Motion') + $extra)
         $screenFiles = Get-ChildItem -LiteralPath 'docs/assets/screens' -Filter '*.png' -File
         foreach ($tone in @('light','dark')) {
-            foreach ($screen in @('first','login','preview','home','accounts','policy','activity','usage','doctor')) {
+            foreach ($screen in @('first','login','preview','home','accounts','policy','pool','activity','usage','doctor')) {
                 if ($screenFiles.Name -notcontains "$tone-$screen.png") { throw "Missing $tone-$screen.png" }
             }
         }

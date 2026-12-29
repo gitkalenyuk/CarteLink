@@ -3,10 +3,11 @@ namespace cartelink
 // A model editor opened from a program keeps its client and saved route.
 // Rotating the shared queue must never retarget an edit for a scoped key.
 priv fn desk_model_link_ok(s: Desk) -> bool {
+    if !s.model_pool_revision.is_empty() { return desk_pool_model_valid(s) }
     if s.model_client.is_empty() { return s.model_for.is_empty() }
     let .Some(i) = desk_client_id(s.state, s.model_client) else { return false }
     let c = s.state.clients[i]
-    c.connected && c.account_id == s.model_for && desk_client_issue(s.state, c).is_empty()
+    c.connected && c.pool_id.is_empty() && c.account_id == s.model_for && desk_client_issue(s.state, c).is_empty()
 }
 
 fn desk_model_owner(s: Desk) -> str {
@@ -65,9 +66,15 @@ fn desk_discovery_ok(s: Desk) -> bool {
 
 fn desk_client_model(mut s: Desk, id: str) {
     let .Some(i) = desk_client_id(s.state, id) else { return }
+    if !s.state.clients[i].pool_id.is_empty() {
+        let pool = s.state.clients[i].pool_id.clone()
+        desk_pool_open(mut s, pool)
+        return
+    }
     if desk_client_owner(s.state, s.state.clients[i]) is .None { return }
     s.model_for = s.state.clients[i].account_id.clone()
     s.model_client = id.clone()
+    s.model_pool_revision = ""
     desk_go(mut s, .Change)
 }
 
@@ -78,8 +85,11 @@ fn desk_editor_changed(s: Desk) -> bool {
 fn desk_editor_refresh(mut s: Desk) {
     if s.page == .Models { desk_back(mut s) }
     if !desk_model_link_ok(s) {
+        let changed = !s.model_pool_revision.is_empty()
         if s.page == .Change { desk_back(mut s) }
-        desk_alert(mut s, "Підключення програми змінилося. Перевірте його й відкрийте модель знову.", true)
+        let note = if changed { "Черга або акаунт змінилися. Перевірте склад черги й відкрийте модель знову." }
+                   else { "Підключення програми змінилося. Перевірте його й відкрийте модель знову." }
+        desk_alert(mut s, note, true)
         return
     }
     desk_model_reset(mut s)

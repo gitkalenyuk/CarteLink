@@ -77,7 +77,19 @@ priv fn desk_daily_remaining(a: UiAccount) -> str {
 priv fn desk_test_limited(s: Desk) -> bool {
     let .Some(ci) = desk_client_id(s.state, s.client) else { return false }
     let client = s.state.clients[ci]
-    if s.test_for != client.account_id { return false }
+    if s.test_for != client_target(client) { return false }
+    if !client.pool_id.is_empty() {
+        let .Some(i) = desk_pool_id(s.state, client.pool_id) else { return false }
+        let pool = s.state.pools[i]
+        if pool.paused || !pool.enabled || pool.revision != s.test_revision { return false }
+        let blocked = false
+        for a in s.state.accounts {
+            if !a.enabled || !desk_pool_member(a) || !pool.members.contains(a.id) { continue }
+            if !a.daily_blocked { return false }
+            blocked = true
+        }
+        return blocked
+    }
     let .Some(i) = desk_client_owner(s.state, client) else { return false }
     if !s.state.accounts[i].daily_blocked { return false }
     if !client.account_id.is_empty() || s.state.policy == "manual" { return true }

@@ -17,6 +17,15 @@ pub fn engine_settings() -> EngineSettings needs { std.sys.Fs, std.sys.Random, P
     app_settings(read.config)
 }
 
+// Profile writes are atomic replacements. A change to this metadata only
+// invalidates a negative lookup. Authentication always reads the vault.
+priv fn engine_access_stamp() -> str needs { std.sys.Fs, Platform } {
+    let home = app_home()
+    if home.is_empty() { return "" }
+    let info = std.sys.Fs.lstat(app_join(home, "profile.dat")) ?? return ""
+    "${info.inode_hi}/${info.inode}/${info.modified.ns}/${info.changed.ns}/${info.len}"
+}
+
 priv struct AppReservation {
     route: EngineRoute = EngineRoute {}
     refresh: str = ""
@@ -66,6 +75,9 @@ priv fn app_route_issue(p: Profile, i: u64, grant: str, allow: RouteRules) -> st
         if !allow.reject.is_empty() { return allow.reject.clone() }
         return "The selected provider does not support this request format."
     }
+    if allow.stateful && !grant.is_empty() && queue_can_switch(p, pool_for_grant(p, grant), i) {
+        return "This request refers to a provider conversation. Pin this client to one account instead of a rotating queue."
+    }
     if allow.stateful && grant.is_empty() && p.policy != "manual" {
         for a in p.accounts {
             if a.enabled && !a.private_only && a.id != p.accounts[i].id {
@@ -80,15 +92,16 @@ priv fn app_route_issue(p: Profile, i: u64, grant: str, allow: RouteRules) -> st
 // failed, skip incompatible fallback routes without reserving any of them.
 priv fn app_route_candidate(p: Profile, want: str, excluded: Vec<str>, now: u64, grant: str, allow: RouteRules) -> u64 {
     let first = account_for_grant(p, want, excluded, now, grant)
+    let fixed = if grant.is_empty() { p.policy == "manual" } else { pool_for_grant(p, grant) == p.pools.len() }
     if first >= p.accounts.len() || excluded.is_empty() ||
        (allow.only_kind.is_empty() && allow.command_issue.is_empty() && !allow.gitlab_unsupported) ||
-       !grant.is_empty() || p.policy == "manual" || allow.stateful { return first }
+       fixed || allow.stateful { return first }
     if app_route_issue(p, first, grant, allow).is_empty() { return first }
     let skip = excluded.clone()
     for i in 0..p.accounts.len() {
         if !app_route_issue(p, i, grant, allow).is_empty() { skip.push(p.accounts[i].id.clone()) }
     }
-    let next = next_route(p, want, skip, now)
+    let next = account_for_grant(p, want, skip, now, grant)
     if next < p.accounts.len() { next } else { first }
 }
 
@@ -99,6 +112,12 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
     let read = read_profile(false)
     if !read.error.is_empty() || !read.config.active {
         return AppReservation { route: EngineRoute { error: "Gateway inactive." } }
+    }
+    if !grant.is_empty() {
+        let slot = pool_for_grant(read.config, grant)
+        if !route_grant_unique(read.config, grant) || (slot < read.config.pools.len() && !pool_enabled(read.config, slot)) {
+            return AppReservation { route: EngineRoute { authorization_status: 401, error: "This local key is no longer active." } }
+        }
     }
     let now = app_now()
     let i = app_route_candidate(read.config, want, excluded, now, grant, allow)
@@ -111,7 +130,7 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
     if refresh_due(account, now) {
         return AppReservation { refresh: account.id.clone(), gitlab: account.oauth_kind == GITLAB_AUTH }
     }
-    let route = reserve_for(mut read.config, i, now, !grant.is_empty())
+    let route = reserve_grant(mut read.config, i, now, grant)
     if !read.config.activity_id.is_empty() {
         route.activity_id = read.config.activity_id.clone()
         route.started_ms = platform_ticks()
@@ -123,13 +142,17 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
 }
 
 priv fn current_identity(id: str, gateway: bool) -> Identity needs { Platform, std.sys.Fs, std.sys.Random } {
+    current_identity_for(id, gateway, "")
+}
+
+priv fn current_identity_for(id: str, gateway: bool, grant: str) -> Identity needs { Platform, std.sys.Fs, std.sys.Random } {
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return Identity {} }
     defer platform_unlock(lock)
     let read = read_profile(false)
     if !read.error.is_empty() || (gateway && !read.config.active) { return Identity {} }
     let i = account_index(read.config, id)
-    if i == read.config.accounts.len() { return Identity {} }
+    if i == read.config.accounts.len() || (gateway && !route_grant_allows(read.config, i, grant)) { return Identity {} }
     read.config.accounts[i].clone()
 }
 
@@ -143,10 +166,9 @@ priv fn app_refresh_status(id: str, gateway: bool, grant: str) -> u64 needs { Pl
     let gate = platform_lock("renew.$id", 53000)
     if gate == 0 { return 503 }
     defer platform_unlock(gate)
-    let current = current_identity(id, gateway)
+    let current = current_identity_for(id, gateway, grant)
     let now = app_now()
     if current.id.is_empty() || !current.enabled || current.cooldown_until > now || (gateway && daily_blocked(current.usage, now)) { return 503 }
-    if gateway && ((grant.is_empty() && current.private_only) || (!grant.is_empty() && grant != current.grant_id)) { return 403 }
     let gitlab = gitlab_marked(current)
     if gitlab && (!gateway || !gitlab_bound(current)) { return 403 }
     if !refresh_due(current, app_now()) { return 200 }
@@ -162,11 +184,12 @@ priv fn app_refresh_status(id: str, gateway: bool, grant: str) -> u64 needs { Pl
     if !read.error.is_empty() { return 503 }
     let i = account_index(read.config, id)
     if i == read.config.accounts.len() { return 503 }
+    let authorized = !gateway || (read.config.active && route_grant_allows(read.config, i, grant))
     if !same_refresh_input(current, read.config.accounts[i]) {
-        return if gateway && !gitlab { 200 } else { 503 }
+        return if gateway && authorized && !gitlab { 200 } else { 503 }
     }
     if renewed.token.is_empty() || refresh_due(renewed, app_now()) {
-        if !gateway || !read.config.active || !read.config.accounts[i].enabled { return 503 }
+        if !gateway || !authorized { return 503 }
         let code = if gitlab { if renewed.token.is_empty() { renewed.status } else { 502 } } else { 401 }
         let _ = record_attempt(mut read.config, id, code, 90, app_now(), gitlab || !grant.is_empty())
         let _ = save_profile(read.config)
@@ -179,7 +202,10 @@ priv fn app_refresh_status(id: str, gateway: bool, grant: str) -> u64 needs { Pl
     read.config.accounts[i].expires = renewed.expires
     read.config.accounts[i].cooldown_until = 0
     read.config.accounts[i].streak = 0
-    if save_profile(read.config) { 200 } else { 503 }
+    // Keep a rotated one-use refresh token for the unchanged identity, but
+    // never let a revoked grant continue to an inference after the exchange.
+    if !save_profile(read.config) { return 503 }
+    if authorized { 200 } else { 403 }
 }
 
 pub fn engine_route(want: str, exclude: Vec<str>) -> EngineRoute needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random, std.sys.Clock } {
@@ -233,11 +259,16 @@ pub fn engine_measured_result(route: EngineRoute, status: u64, retry_after: u64,
         read.config.accounts[i].expires = now
         if delay == 0 { delay = 15 }
     }
-    app_activity_result(mut read.config, route, status, pinned, now, platform_ticks())
+    let pooled = !route.pool_id.is_empty() || !route.pool_grant.is_empty()
+    app_activity_result(mut read.config, route, status, pinned && !pooled, now, platform_ticks())
     let total = usage_result(read.config.accounts[i].usage, status, usage)
     read.config.accounts[i].usage = total
     let denied = read.config.accounts[i].oauth_kind == GITLAB_AUTH && (status == 401 || status == 402 || status == 403)
-    let should_retry = record_attempt(mut read.config, id, status, delay, now, pinned || denied)
+    let should_retry = if pooled {
+        record_queue_attempt(mut read.config, route, status, delay, now, denied)
+    } else {
+        record_attempt(mut read.config, id, status, delay, now, pinned || denied)
+    }
     if !save_profile(read.config) { return false }
     read.config.active && should_retry
 }

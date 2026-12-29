@@ -9,7 +9,7 @@ priv struct DeskDelivery {
 }
 
 priv fn desk_copy_command(cmd: str) -> bool {
-    cmd == "grant-copy" || cmd == "copy-key"
+    cmd == "grant-copy" || cmd == "copy-key" || cmd == "pool-copy"
 }
 
 priv fn desk_copy_denied() -> DeskDelivery {
@@ -20,6 +20,15 @@ priv fn desk_copy_from(p: Profile, job: DeskJob) -> DeskDelivery {
     if job.cmd == "copy-key" && job.args.is_empty() {
         if p.key.len() == 67 && p.key.starts_with("cl-") && app_local_credential(p.key) {
             return DeskDelivery { reply: app_ok("Локальний ключ скопійовано. Не передавайте його іншим."), clipboard: p.key.clone() }
+        }
+        return desk_copy_denied()
+    }
+    if job.cmd == "pool-copy" && job.args.len() == 2 {
+        let slot = pool_index(p, job.args[0])
+        if !pool_confirmed(p, slot, job.args[1]) { return desk_copy_denied() }
+        let key = p.pools[slot].grant_key
+        if key.len() == 71 && key.starts_with("cl-api-") && app_local_credential(key) {
+            return DeskDelivery { reply: app_ok("Ключ черги скопійовано. Вставте його лише в довірену програму."), clipboard: key.clone() }
         }
         return desk_copy_denied()
     }

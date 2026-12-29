@@ -12,7 +12,7 @@ priv fn desk_doctor_safe(c: UiCheck) -> bool {
     if c.policy != "drain" && c.policy != "manual" && c.policy != "round-robin" && c.policy != "unknown" { return false }
     for status in [c.codex.clone(), c.opencode.clone(), c.claude.clone(), c.gemini.clone(), c.qwen.clone(), c.copilot.clone(), c.kimi.clone()] {
         if status != "unknown" && status != "missing" && status != "available" && status != "linked" &&
-           status != "pinned" && status != "blocked" && status != "conflict" && status != "changed" &&
+           status != "pinned" && status != "pool" && status != "blocked" && status != "conflict" && status != "changed" &&
            status != "absent" { return false }
     }
     true
@@ -60,7 +60,8 @@ priv fn desk_doctor_can_start(s: Desk) -> bool {
 }
 
 priv fn desk_doctor_has_route(c: UiCheck) -> bool {
-    !desk_doctor_find(c, "pinned").is_empty() || (c.shared_ready && !desk_doctor_find(c, "linked").is_empty())
+    !desk_doctor_find(c, "pinned").is_empty() || !desk_doctor_find(c, "pool").is_empty() ||
+        (c.shared_ready && !desk_doctor_find(c, "linked").is_empty())
 }
 
 priv fn desk_doctor_request(mut s: Desk) {

@@ -13,6 +13,7 @@ import { priorSecret } from '../../clients/test/backup-vault.mjs'
 import { launchPrivate, sandboxEnvironment } from '../../clients/test/cli-smoke.mjs'
 import { close, listen, responsesFixture, sandboxCommand, seed } from '../../clients/test/client-fixture.mjs'
 import { installClients } from './tools.mjs'
+import { checkClientQueue } from '../../clients/test/queues/client.mjs'
 
 const { values } = parseArgs({ options: {
   cli: { type: 'string' }, rotation: { type: 'boolean', default: false }
@@ -120,7 +121,10 @@ async function connect(id, account = '') {
   const result = await command(['connect', id, review.revision, ...args])
   linked.add(id)
   const item = result.snapshot.clients.find(client => client.id === id)
-  assert(item?.connected && item.backup && item.path === file && !item.stale_route && item.account_id === account)
+  const pooled = account.startsWith('pool-')
+  assert(item?.connected && item.backup && item.path === file && !item.stale_route)
+  assert.equal(item.pool_id, pooled ? account : '')
+  assert.equal(item.account_id, pooled ? '' : account)
   await privateFile(file, 0o600)
   await privateFile(journal, 0o600)
   const text = await readFile(file, 'utf8')
@@ -197,8 +201,10 @@ async function rotate() {
   assert(failed.account === 0 && failed.limited && retry.account !== 0 && !retry.limited)
   assert(failed.prompt === retry.prompt, 'Retry changed the logical prompt')
   assert.equal(await one(), retry.account, 'Drain must stay with the next account')
-  // Reconnect only OpenCode. A private route must not affect Codex or lose
-  // the original JSONC, even after changing the local credential twice.
+  for (const id of ids) {
+    await checkClientQueue({ id, command, connect: pool => connect(id, pool), send: () => prompt(id) })
+  }
+  // The original JSONC must survive repeated changes of scope.
   await command(['policy', 'manual'])
   await command(['choose', accounts[2].id])
   await command(['grant-create', accounts[1].id])

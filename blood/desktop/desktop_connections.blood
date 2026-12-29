@@ -14,7 +14,9 @@ fn desk_info(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, icon: DeskIcon,
 fn desk_preview_page(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let name = desk_client_title(s.client)
     let valid = desk_binding_ok(s)
-    let route = if valid { desk_route_name(s.state, s.binding.owner) } else { "Виберіть акаунт" }
+    let route = if valid { desk_route_name(s.state, s.binding.owner) }
+                else if !s.state.pools.is_empty() { "Виберіть чергу або акаунт" }
+                else { "Виберіть акаунт" }
     let detail = if valid { desk_route_model(s.state, s.binding.owner) } else { "Підключення змінилося" }
     desk_steps(mut v, p, 3)
     desk_title(mut v, p, "Підключити ${name}?", if m.compact { 26.0 } else { 30.0 })
@@ -43,7 +45,8 @@ fn desk_preview_page(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize
         if desk_binding_reviewed(s) {
             desk_button(mut v, p, "connect", "Підключити й перевірити  →", .Primary, .Run("connect"))
         } else if !valid {
-            desk_button(mut v, p, "choose", "Вибрати акаунт", .Primary, .Go(.Routes))
+            let label = if s.state.pools.is_empty() { "Вибрати акаунт" } else { "Вибрати доступ" }
+            desk_button(mut v, p, "choose", label, .Primary, .Go(.Routes))
         } else {
             desk_button(mut v, p, "reload", "Переглянути зміни знову", .Primary, .Run("preview"))
         }
@@ -98,6 +101,14 @@ fn desk_ready(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         desk_button(mut v, p, "done", "Готово", .Primary, .Home)
         desk_button(mut v, p, "test", "Перевірити модель", .Normal, .Go(.Test))
+    }
+    if desk_client_id(s.state, s.client) is .Some(i) && !s.state.clients[i].pool_id.is_empty() {
+        let pool = s.state.clients[i].pool_id
+        v.row("pool", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_button(mut v, p, "open", "Відкрити чергу", .Link, .OpenPool(pool.clone()))
+            desk_button(mut v, p, "undo", "Скасувати зміни", .Link, .Go(.Undo))
+        }
+        return
     }
     let count = desk_connected_queue(s)
     if count > 0 {
@@ -187,14 +198,15 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
 fn desk_change(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let pinned = !s.model_for.is_empty()
     v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-        desk_title(mut v, p, if pinned { "Модель програми" } else { "Акаунт і модель" }, 28.0)
+        let title = if !s.model_pool_revision.is_empty() { "Модель акаунта" } else if pinned { "Модель програми" } else { "Акаунт і модель" }
+        desk_title(mut v, p, title, 28.0)
         desk_back_button(mut v, p)
     }
     if !desk_model_link_ok(s) {
         desk_paragraph(mut v, "issue", "Підключення змінилося. Виберіть програму знову.", p.danger, 15.0, m.column - 18.0)
         return
     }
-    let owner = if pinned { "${desk_client_title(s.model_client)}  ·  ${desk_route_name(s.state, s.model_for)}" }
+    let owner = if pinned { desk_target_label(s) }
                 else if desk_azure_model(s) { "Розгортання в Azure · ${desk_active_name(s.state)}" }
                 else if desk_gitlab_model(s) { "GitLab Duo · ${desk_active_name(s.state)}" }
                 else { "Модель для ${desk_active_name(s.state)}" }
@@ -211,6 +223,12 @@ fn desk_change(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         } else if desk_model_discoverable(s) || desk_model_names(s).len() > 1 {
             desk_button(mut v, p, "models", "Вибрати зі списку  →", .Link, .Go(.Models))
         }
+    }
+    if !s.model_pool_revision.is_empty() {
+        desk_paragraph(mut v, "scope",
+            "Зміна діятиме для всіх програм і черг, які використовують цей акаунт. Порядок перемикання залишиться без змін.",
+            p.muted, 15.0, m.column - 16.0)
+        return
     }
     if pinned {
         desk_paragraph(mut v, "scope",
@@ -285,7 +303,7 @@ fn desk_models(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     } else if discovery && !desk_discovering(s) && !desk_discovery_ok(s) && !desk_discovery_note(s).is_empty() && !desk_model_names(s).is_empty() {
         "Показано збережені варіанти. Їхню доступність не вдалося перевірити."
     } else if !s.model_for.is_empty() {
-        "${desk_client_title(s.model_client)}  ·  ${desk_route_name(s.state, s.model_for)}"
+        desk_target_label(s)
     } else if discovery {
         "Запитайте список у сервісу для цього акаунта або введіть назву моделі вручну на попередньому екрані."
     } else { "Доступність залежить від тарифу акаунта. Назву іншої моделі можна ввести вручну." }
@@ -344,6 +362,8 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
             desk_paragraph(mut v, "reason", note, p.muted, 15.0, m.column - 18.0)
             if !s.state.testing && desk_stopped(s) {
                 desk_button(mut v, p, "start", "Запустити сервер", .Primary, .Run("start"))
+            } else if !s.state.testing && desk_pool_id(s.state, s.test_for) is .Some(_) {
+                desk_button(mut v, p, "pool", "Перевірити чергу", .Normal, .OpenPool(s.test_for.clone()))
             } else if !s.state.testing && (desk_test_limited(s) || wait > 0) {
                 desk_button(mut v, p, "accounts", "До акаунтів", .Normal, .Go(.Accounts))
             }
@@ -361,6 +381,12 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         if !s.test_for.is_empty() {
             desk_line(mut v, "bound", desk_route_name(s.state, s.test_for), p.ink, 15.5, ui.FACE_SEMIBOLD, m.column - 18.0)
             desk_line(mut v, "model", desk_route_model(s.state, s.test_for), p.muted, 15.0, ui.FACE_REGULAR, m.column - 18.0)
+            if desk_pool_id(s.state, s.test_for) is .Some(i) {
+                let rule = desk_policy_name(s.state.pools[i].policy)
+                desk_paragraph(mut v, "routing",
+                    "Першим показано наступний акаунт. За правилом «${rule}» перевірка може перейти лише до іншого учасника цієї черги.",
+                    p.link, 14.5, m.column - 18.0)
+            }
         } else if desk_test_candidate(s.state) is .Some(i) {
             let first = s.state.accounts[i]
             let target = if auto { "Зараз у черзі  ·  ${first.name}" } else { first.name.clone() }
@@ -393,6 +419,10 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         desk_paragraph(mut v, "explain",
             "CarteLink забуде дані для входу. Щоб підключити цей акаунт знову, потрібно буде ввійти або ввести ключ API.",
             p.muted, 15.5, m.column - 18.0)
+        if desk_pool_member_count(s.state, s.account) > 0 {
+            desk_paragraph(mut v, "pools", "Акаунт також зникне з усіх окремих черг, у яких його вибрано.",
+                p.danger, 14.0, m.column - 18.0)
+        }
         v.row("actions", ui.Box.row(10.0)) { mut v =>
             desk_button(mut v, p, "remove", "Видалити з CarteLink", .Danger, .Run("delete"))
             desk_back_button(mut v, p)
@@ -442,6 +472,7 @@ fn desk_panel(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         .Routes => desk_routes(s, mut v, p, m)
         .RouteGrant => desk_route_grant(s, mut v, p, m)
         .Revoke => desk_revoke(s, mut v, p, m)
+        .PoolRotate | .PoolRemove => desk_pool_review(s, mut v, p, m)
         .RotateKey => desk_rotate_key(s, mut v, p, m)
         .KeyChanged => desk_key_changed(mut v, p, m)
         .Models | .KeyModels => desk_models(s, mut v, p, m)

@@ -14,11 +14,11 @@ priv fn desk_route_home_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: D
     let verified = desk_client_verified(s.state, c)
     let missing = owner is .None
     let route = if !issue.is_empty() { issue.clone() }
-                else if c.account_id.is_empty() { "Черга · ${desk_active_name(s.state)}" }
-                else { desk_route_name(s.state, c.account_id) }
+                else if client_target(c).is_empty() { "Черга · ${desk_active_name(s.state)}" }
+                else { desk_route_name(s.state, client_target(c)) }
     let label = if owner is .Some(i) { s.state.accounts[i].model.clone() }
                 else if c.stale_route { "Виберіть акаунт знову" }
-                else if !c.account_id.is_empty() { desk_route_name(s.state, c.account_id) }
+                else if !client_target(c).is_empty() { desk_route_name(s.state, client_target(c)) }
                 else { "Виберіть акаунт" }
     let problem = desk_route_attention(s.state, c)
     let style = desk_card(mut v, p, false, false)
@@ -36,7 +36,9 @@ priv fn desk_route_home_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: D
             desk_line(mut v, "model", label, p.ink, 14.5, ui.FACE_SEMIBOLD, w)
         }
         if missing {
-            if c.found { desk_button(mut v, p, "repair", "Виправити", .Normal, .Routes(c.id.clone())) }
+            if c.found && !c.stale_route && desk_pool_id(s.state, c.pool_id) is .Some(_) {
+                desk_button(mut v, p, "pool", "До черги", .Normal, .OpenPool(c.pool_id.clone()))
+            } else if c.found { desk_button(mut v, p, "repair", "Виправити", .Normal, .Routes(c.id.clone())) }
             else { desk_button(mut v, p, "details", "Докладніше", .Normal, .Client(c.id.clone())) }
         } else {
             desk_button(mut v, p, "change", "Змінити", .Normal, .ClientModel(c.id.clone()))

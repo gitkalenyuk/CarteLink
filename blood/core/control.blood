@@ -27,11 +27,16 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
         presets: app_catalog()
     }
     app_queue_snapshot(p, mut view, now)
+    pool_snapshots(p, mut view, now)
+    let membership = Map.new<str, bool>()
+    for group in p.pools {
+        for member in group.members { membership.insert(member.clone(), true) }
+    }
     for a in p.codex_profiles { view.codex_profiles.push(codex_record(p, a, now)) }
     for a in p.accounts {
         let active = a.id == p.selected
         let card = identity_snapshot(a, active, now)
-        if active || card.grant {
+        if active || card.grant || membership.contains(a.id) {
             if !hosted_azure(a.preset) {
                 card.models = if a.model_list.is_empty() { app_models(a.preset) } else { a.model_list.clone() }
             }
@@ -120,7 +125,7 @@ priv fn app_client_cmd(p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clie
     let review = app_access_preview(p, access, preview)
     if cmd == "preview" || !review.ok { return review }
     if cmd != "connect" || args.len() < 2 || args[1].is_empty() || args[1] != review.revision {
-        return app_error("Файл або акаунт змінився. Перегляньте й підтвердьте зміни ще раз.")
+        return app_error("Файл, акаунт або черга змінилися. Перегляньте й підтвердьте зміни ще раз.")
     }
     if !engine_live(p.generation) || !p.active { return app_error("Запустіть сервер і повторіть підключення.") }
     if account_for_grant(p, "", Vec.new<str>(), now, access.grant) >= p.accounts.len() {
@@ -147,7 +152,7 @@ priv fn app_test_begin(mut p: Profile, args: Vec<str>, now: u64, ctx: ClientCont
         if !app_clients().contains(client) { return app_bad_args() }
         let info = client_scoped_for(client, ctx, app_base(p.port), p)
         if !info.connected || info.stale_route || !info.error.is_empty() { return app_error("Спершу перевірте підключення програми.") }
-        target = info.account_id.clone()
+        target = client_target(info)
     }
     let access = app_access(p, target, now)
     if !access.error.is_empty() { return app_error(access.error) }

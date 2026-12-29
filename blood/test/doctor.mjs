@@ -28,8 +28,8 @@ const file = path.join(profile, 'profile.dat')
 const bin = path.join(home, '.local', 'bin')
 const run = promisify(execFile)
 const clients = ['codex', 'opencode', 'claude', 'gemini', 'qwen', 'copilot', 'kimi']
-const states = ['unknown', 'available', 'missing', 'linked', 'pinned', 'absent', 'blocked', 'conflict', 'changed']
-const counts = ['accounts', 'disabled', 'paused', 'limited', 'personal', 'ready', 'codex_profiles',
+const states = ['unknown', 'available', 'missing', 'linked', 'pinned', 'pool', 'absent', 'blocked', 'conflict', 'changed']
+const counts = ['accounts', 'disabled', 'paused', 'limited', 'personal', 'ready', 'codex_profiles', 'pools',
   'detected', 'connected', 'conflicts', 'backups', 'blocked']
 const schema = [...counts, ...clients, 'shared_ready', 'profile', 'server', 'version', 'platform', 'policy'].sort()
 let reports = 0
@@ -107,6 +107,19 @@ try {
   await command(['undo', 'codex'])
   await command(['undo', 'opencode'])
   await doctor({ connected: 0, backups: 0, conflicts: 0, codex: 'available', opencode: 'available' })
+  const fresh = await command(['pool-new', marker + ' Queue', 'drain', a.id])
+  const group = fresh.snapshot.pools[0]
+  assert.equal(fresh.revision, group.id)
+  const review = await command(['preview', 'opencode', group.id])
+  await command(['connect', 'opencode', review.revision, group.id])
+  await doctor({ pools: 1, connected: 1, opencode: 'pool', backups: 1, conflicts: 0 })
+  const paused = await command(['pool-pause', group.id, group.revision, 'on'])
+  await doctor({ pools: 1, connected: 0, opencode: 'blocked', blocked: 1, conflicts: 0 })
+  const resumed = await command(['pool-pause', group.id, paused.snapshot.pools[0].revision, 'off'])
+  await doctor({ pools: 1, connected: 1, opencode: 'pool', blocked: 0 })
+  await command(['pool-remove', group.id, resumed.snapshot.pools[0].revision])
+  await doctor({ pools: 0, connected: 0, opencode: 'changed', conflicts: 1 })
+  await command(['undo', 'opencode'])
   await assert.rejects(run(exe, ['doctor', marker], options), error => error.code !== 0 && !error.stdout && !error.stderr)
   await command(['stop'])
   for (let i = 0; i < 80; ++i) {
