@@ -49,10 +49,50 @@ priv fn app_confirm_revision(a: Identity, transaction: str) -> str {
     client_hash("pin-v1\n$transaction\n$id\n$grant\n$version\n$name\n$model\n$base")
 }
 
+// Use public display fields only. An account can share a label with another
+// provider. Listing every model avoids hiding a fifth or later recipient.
+priv fn review_member(a: Identity, ratio: u64, payment: bool) -> str {
+    let name = a.name
+    let model = a.model
+    let title = if ratio == 1 { name } else { "$name ×$ratio" }
+    let note = if !a.enabled { " (вимкнено)" } else if payment { " (402)" } else { "" }
+    "$title · $model$note"
+}
+
+// An explicit shared connection approves the *current* audience as well as
+// the bytes to write. A request can advance the cursor between preview and
+// apply. It must not be possible to silently add a recipient in that interval.
+priv fn shared_review(p: Profile, draft: ClientResult) -> UiReply {
+    let policy = p.policy
+    let manual = policy == "manual"
+    let transaction = draft.revision
+    let signature = client_hash("shared-v1\n$transaction\n$policy")
+    let labels = ""
+    let payment = false
+    for a in p.accounts {
+        if !account_shared(a) || !a.enabled || (manual && p.selected != a.id) { continue }
+        let ratio = if policy == "round-robin" { a.weight } else { 1u64 }
+        let consent = if !manual && a.billing.enabled { "402" } else { "-" }
+        if consent == "402" { payment = true }
+        signature = app_confirm_revision(a, "$signature\n$ratio\n$consent")
+        if !labels.is_empty() { labels.push("\n") }
+        labels.push(review_member(a, ratio, consent == "402"))
+    }
+    if labels.is_empty() { labels = "Немає ввімкнених акаунтів." }
+    let mode = if manual { "вручну" } else if policy == "round-robin" { "по колу" } else { "до ліміту" }
+    let info = draft.detail
+    let reply = client_reply(draft)
+    reply.revision = move signature
+    reply.detail = "$info\nСпільна черга, $mode.\n$labels\nПісля підключення зміни спільної черги діятимуть і для цієї програми."
+    if payment { reply.detail.push("\nДля акаунтів із позначкою (402) дозволено перехід після відмови в оплаті. Наступний акаунт може витратити кошти.") }
+    move reply
+}
+
 priv fn app_access_preview(p: Profile, access: AppAccess, draft: ClientResult) -> UiReply {
     if draft.ok && !access.pool_id.is_empty() { return pool_review(p, access, draft) }
+    if !draft.ok { return client_reply(draft) }
+    if access.account.is_empty() { return shared_review(p, draft) }
     let reply = client_reply(draft)
-    if !draft.ok || access.account.is_empty() { return reply }
     let i = account_index(p, access.account)
     if i >= p.accounts.len() { return app_bad_id() }
     let name = p.accounts[i].name

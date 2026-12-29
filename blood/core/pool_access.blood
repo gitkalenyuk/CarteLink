@@ -26,29 +26,25 @@ priv fn pool_review(p: Profile, access: AppAccess, draft: ClientResult) -> UiRep
     let policy = pool.policy
     let signature = client_hash("pool-v1\n$data\n$id\n$version\n$name\n$policy")
     let labels = ""
+    let payment = false
     for n in 0..pool.members.len() {
         let i = account_index(p, pool.members[n])
         if i >= p.accounts.len() || p.accounts[i].private_only { return pool_stale() }
         let a = p.accounts[i]
         let active = if a.enabled { "on" } else { "off" }
         let factor = if policy == "round-robin" { a.weight } else { 1u64 }
-        signature = app_confirm_revision(a, "$signature\n$active\n$factor")
-        if n < 4 {
-            let label = a.name
-            let item = if factor == 1 { label } else { "$label ×$factor" }
-            let suffix = if a.enabled { "" } else { " (вимкнено)" }
-            labels = if n == 0 { "$item$suffix" } else { "$labels → $item$suffix" }
-        }
-    }
-    if pool.members.len() > 4 {
-        let others = pool.members.len() - 4
-        labels = "$labels та ще $others"
+        let consent = if a.billing.enabled { "402" } else { "-" }
+        if a.enabled && a.billing.enabled { payment = true }
+        signature = app_confirm_revision(a, "$signature\n$active\n$factor\n$consent")
+        if n != 0 { labels.push("\n") }
+        labels.push(review_member(a, factor, a.billing.enabled))
     }
     let mode = if policy == "drain" { "до ліміту" } else { "по колу" }
     let reply = client_reply(draft)
     let info = draft.detail
     reply.revision = move signature
     reply.detail = "$info\nЛише черга «$name», $mode.\n$labels"
+    if payment { reply.detail.push("\nДля акаунтів із позначкою (402) дозволено перехід після відмови в оплаті. Наступний акаунт може витратити кошти.") }
     move reply
 }
 

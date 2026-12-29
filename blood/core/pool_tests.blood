@@ -9,6 +9,74 @@ priv fn pool_test_profile() -> Profile {
     p
 }
 
+test "shared approval tracks recipients and policy without revealing restricted accounts" {
+    let p = pool_test_profile()
+    p.policy = "round-robin"
+    p.key = "shared-secret"
+    p.accounts[2].pools_only = true
+    let access = app_access(p, "", 70)
+    let draft = ClientResult { ok: true, detail: "Review", revision: "files" }
+    let review = app_access_preview(p, access, draft)
+    assert review.ok && review.revision != draft.revision && review.detail.contains("Альфа · same\nБета · same")
+    assert !review.detail.contains("Гамма") && !review.detail.contains("shared-secret") && !review.detail.contains("fake")
+    let first = reserve_route(mut p, 0, 70)
+    let second = reserve_route(mut p, 1, 70)
+    assert !first.id.is_empty() && !second.id.is_empty() && p.selected == "b"
+    assert record_attempt(mut p, "b", 429, 7, 71, false)
+    p.accounts[2].name = "Інша"
+    assert app_access_preview(p, access, draft).revision == review.revision
+    p.accounts[2].pools_only = false
+    assert app_access_preview(p, access, draft).revision != review.revision
+    p.accounts[2].enabled = false
+    assert app_access_preview(p, access, draft).revision == review.revision
+    p.accounts.swap(0, 1)
+    assert app_access_preview(p, access, draft).revision != review.revision
+    p.accounts.swap(0, 1)
+    assert account_weight(mut p, "a|4".split("|")).ok
+    let weighted = app_access_preview(p, access, draft)
+    assert weighted.revision != review.revision && weighted.detail.contains("Альфа ×4")
+    assert billing_change(mut p, "billing-fallback", "a|on".split("|"), 80).ok
+    let pay = app_access_preview(p, access, draft)
+    assert pay.revision != weighted.revision && pay.detail.contains("402")
+    assert app_preference(mut p, "policy", "drain").ok
+    assert app_access_preview(p, access, draft).revision != pay.revision
+}
+
+test "shared and named reviews list every recipient including later entries and duplicate display names" {
+    provide { std.sys.Host, Platform } {
+        let p = pool_test_profile()
+        p.policy = "drain"
+        p.accounts.push(Identity { name: "Альфа", model: "four", id: "d", kind: "api", token: "hidden-four" })
+        p.accounts.push(Identity { name: "Альфа", model: "five", id: "e", kind: "api", token: "hidden-five" })
+        assert pool_change(mut p, "pool-new", "Round|round-robin|a|b|c|d|e".split("|")).ok
+        let draft = ClientResult { ok: true, detail: "file", revision: "approved" }
+        for owner in ["", p.pools[0].id.clone()] {
+            let tx = app_access_preview(p, app_access(p, owner, 100), draft)
+            assert tx.ok && tx.detail.contains("Альфа · four") && tx.detail.contains("Альфа · five")
+            assert !tx.detail.contains("hidden-four") && !tx.detail.contains("hidden-five")
+        }
+    }
+}
+
+test "shared manual review binds only the chosen account and never releases a failed transaction" {
+    let p = pool_test_profile()
+    p.key = "fixture"
+    let access = app_access(p, "", 70)
+    let draft = ClientResult { ok: true, detail: "Review", revision: "files" }
+    app_activate(mut p, "a")
+    let review = app_access_preview(p, access, draft)
+    assert review.detail.contains("Альфа") && !review.detail.contains("Бета")
+    p.accounts[1].revision += 1
+    assert app_access_preview(p, access, draft).revision == review.revision
+    app_activate(mut p, "b")
+    let switched = app_access_preview(p, access, draft)
+    assert switched.revision != review.revision && switched.detail.contains("Бета") && !switched.detail.contains("Альфа")
+    assert app_set_model(mut p, "b", "new-model").ok
+    assert app_access_preview(p, access, draft).revision != switched.revision
+    let failed = app_access_preview(p, access, ClientResult { message: "no" })
+    assert !failed.ok && failed.revision.is_empty() && failed.detail.is_empty()
+}
+
 test "named queues accept ordered unique shared accounts and reject hidden scopes and unsafe labels" {
     provide { std.sys.Host, Platform } {
         let p = pool_test_profile()
@@ -102,7 +170,7 @@ test "review binds all queue members but ignores unrelated models and ordinary t
         let access = app_access(p, id, 100)
         let draft = ClientResult { ok: true, detail: "file", revision: "approved" }
         let first = app_access_preview(p, access, draft)
-        assert first.ok && first.detail.contains("Робота") && first.detail.contains("Бета → Альфа")
+        assert first.ok && first.detail.contains("Робота") && first.detail.contains("Бета · same\nАльфа · same")
         assert first.revision != draft.revision && !std.json.encode(first).contains(access.key)
         assert reserve_grant(mut p, 1, 101, access.grant).id == "b"
         p.accounts[2].model = "unrelated"

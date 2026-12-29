@@ -14,7 +14,8 @@ fn desk_info(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, icon: DeskIcon,
 fn desk_preview_page(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let name = desk_client_title(s.client)
     let valid = desk_binding_ok(s)
-    let route = if valid { desk_route_name(s.state, s.binding.owner) }
+    let route = if valid && s.binding.owner.is_empty() { "Спільна черга · ${desk_policy_name(s.state.policy)}" }
+                else if valid { desk_route_name(s.state, s.binding.owner) }
                 else if !s.state.pools.is_empty() { "Виберіть чергу або акаунт" }
                 else { "Виберіть акаунт" }
     let detail = if valid { desk_route_model(s.state, s.binding.owner) } else { "Підключення змінилося" }
@@ -40,7 +41,7 @@ fn desk_preview_page(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize
         desk_info(mut v, p, "check", .Server, "Перевірить локальний сервер",
             "Без запиту до платної моделі.", m.column)
     }
-    desk_button(mut v, p, "details", "Які файли зміняться?  →", .Link, .Go(.Changes))
+    desk_button(mut v, p, "details", "Переглянути файли й акаунти  →", .Link, .Go(.Changes))
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         if desk_binding_reviewed(s) {
             desk_button(mut v, p, "connect", "Підключити й перевірити  →", .Primary, .Run("connect"))
@@ -56,7 +57,7 @@ fn desk_preview_page(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize
 
 fn desk_changes(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-        desk_title(mut v, p, "Зміни у файлах", 28.0)
+        desk_title(mut v, p, "Файли й доступ", 28.0)
         desk_back_button(mut v, p)
     }
     let text = if s.changes != "" { s.changes.clone() } else { "Опис змін недоступний. Оновіть попередній перегляд." }
