@@ -162,7 +162,7 @@ priv fn desk_doctor_apps(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
     desk_paragraph(mut v, "counts", total, p.muted, 14.5, width - 16.0)
     let card = desk_card(mut v, p, false, false)
     v.col("checks", ui.Box { style: card, gap: 2.0, pad: ui.Insets.all(4.0) }) { mut v =>
-        for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+        for id in app_clients() {
             let status = desk_doctor_status(c, id)
             let tone: DeskCheckTone = if status == "linked" || status == "pinned" { .Good }
                                       else if status == "available" { .Action }

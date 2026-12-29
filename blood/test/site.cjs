@@ -57,6 +57,24 @@ async function evaluate(bundle, browser, base, mode, width, height){
     await page.keyboard.press('Tab')
     assert(await page.locator('.skip').evaluate(el=>getComputedStyle(el).pointerEvents==='none'))
   }
+  const partners = page.locator('.partners')
+  assert.equal(await partners.locator('li img').count(), 7)
+  const bounds = await partners.evaluate(el => {
+    const row = el.getBoundingClientRect()
+    return Array.from(el.querySelectorAll('li')).every(li => {
+      const item = li.getBoundingClientRect()
+      return item.left >= row.left - 1 && item.right <= row.right + 1
+    })
+  })
+  assert(bounds, 'Program list overflow at ' + width)
+  await partners.locator('a').click()
+  const guide = page.locator('details:has(#other-programs)')
+  assert(await guide.evaluate(el => el.open && document.activeElement === el.querySelector('summary')))
+  assert.match(await guide.innerText(), /GitHub Copilot CLI та Kimi Code CLI 2/)
+  assert.match(await guide.innerText(), /cartelink-main/)
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), 'Program guide overflow')
+  await page.keyboard.press('Enter')
+  assert.equal(await guide.evaluate(el => el.open), false)
   assert.equal(await page.locator('#meters .meter').count(),3)
   const active = () =>page.locator('.meter[aria-pressed=true] span').nth(1).textContent()
   const next=()=>page.locator('.send').click()
@@ -149,6 +167,7 @@ async function evaluate(bundle, browser, base, mode, width, height){
   if ([1440,390,1024,768,320].includes(width)) {
     await page.screenshot({path:join(output,filename+'.png')})
     await page.screenshot({path:join(output,filename+'-page.png'),fullPage:true})
+    await partners.screenshot({path:join(output,filename+'-programs.png')})
   }
   if(width===1440||width===390){
     await page.evaluate(fs.readFileSync(deps.resolve('axe-core/axe.min.js'),'utf8'))
@@ -297,7 +316,7 @@ async function run(){
   const origin=`http://127.0.0.1:${server.address().port}/`
   try {
     const results=[]
-    for(const [w,h] of [[1440,940],[390,844],[1024,768],[768,1024],[320,720],[360,780],[740,930],[741,930],[900,790],[950,800],[1280,800],[1920,1080]]){
+    for(const [w,h] of [[1440,940],[390,844],[1024,768],[768,1024],[320,720],[360,780],[591,840],[740,930],[741,930],[900,790],[950,800],[1051,780],[1280,800],[1920,1080]]){
       for(const mode of w===1440||w===390?['light','dark']:['light']){
         const m=await evaluate(false,browser,origin,mode,w,h)
         results.push(m)

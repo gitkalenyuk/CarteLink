@@ -292,7 +292,8 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             p.muted, 14.0, width - 16.0)
     } else {
         let issue = desk_client_issue(s.state, c)
-        if !issue.is_empty() { desk_status(mut v, p, false, issue) }
+        if desk_settings_conflict(c) { desk_status(mut v, p, false, "Перевірте налаштування") }
+        else if !issue.is_empty() { desk_status(mut v, p, false, issue) }
         else if c.connected { desk_status(mut v, p, true, "Підключено до CarteLink") }
         else { desk_label(mut v, "found", "Програму знайдено на цьому комп’ютері.", p.muted, 15.0, ui.FACE_REGULAR) }
         if c.connected && issue.is_empty() {
@@ -310,7 +311,9 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             desk_paragraph(mut v, "path", c.path, p.ink, 14.0, width - 18.0)
         }
         v.row("actions", ui.Box.row(10.0)) { mut v =>
-            if !issue.is_empty() {
+            if desk_settings_conflict(c) {
+                desk_button(mut v, p, "refresh", "Перевірити ще раз", .Normal, .Run("state"))
+            } else if !issue.is_empty() {
                 desk_button(mut v, p, "repair", "Вибрати підключення", .Primary, .Routes(c.id.clone()))
             } else if c.connected {
                 if s.state.testing { desk_button(mut v, p, "result", "Перебіг перевірки", .Primary, .Go(.Result)) }
@@ -325,8 +328,8 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             }
         }
         if c.connected && issue.is_empty() {
-            desk_paragraph(mut v, "tip", "Після зміни налаштувань перезапустіть ${name}.",
-                p.muted, 14.0, width - 16.0)
+            let tip = if c.id == "copilot" { desk_copilot_hint() } else { "Після зміни налаштувань перезапустіть ${name}." }
+            desk_paragraph(mut v, "tip", tip, p.muted, 14.0, width - 16.0)
         }
     }
     if c.error != "" { desk_paragraph(mut v, "error", c.error, p.danger, 14.0, width - 18.0) }

@@ -222,7 +222,7 @@ test "all clients preview without writing, commit and undo on a new profile" {
         std.sys.Env.Test.set("CARTELINK_CLIENT_HOME", home)
         let base = "http://127.0.0.1:8317"
         let key = "temporary-local-secret"
-        for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+        for id in app_clients() {
             let path = client_path(id, home)?
             let backup = "$path.cartelink.v2.bak"
             let preview = client_action("preview", id, home, base, key, "")

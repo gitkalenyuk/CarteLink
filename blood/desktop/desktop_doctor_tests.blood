@@ -12,6 +12,8 @@ priv fn desk_doctor_fixture() -> UiState {
     view.accounts[1].grant = true
     view.clients.push(ClientInfo { id: "claude" })
     view.clients.push(ClientInfo { id: "qwen" })
+    view.clients.push(ClientInfo { id: "copilot" })
+    view.clients.push(ClientInfo { id: "kimi" })
     move view
 }
 
@@ -77,7 +79,7 @@ test "desktop doctor keeps private fields and unrecognised values off the clipbo
     assert !text.is_empty() && text == std.json.encode(report)
     assert !text.contains(hidden) && !text.contains("example.invalid") && !text.contains("/demo/user")
     assert !desk_footer_text(s).contains(hidden) && s.notice.is_empty()
-    for field in 0..10 {
+    for field in 0..12 {
         s.check = report.clone()
         if field == 0 { s.check.version = hidden.clone() }
         if field == 1 { s.check.platform = hidden.clone() }
@@ -89,6 +91,8 @@ test "desktop doctor keeps private fields and unrecognised values off the clipbo
         if field == 7 { s.check.claude = hidden.clone() }
         if field == 8 { s.check.gemini = hidden.clone() }
         if field == 9 { s.check.qwen = hidden.clone() }
+        if field == 10 { s.check.copilot = hidden.clone() }
+        if field == 11 { s.check.kimi = hidden.clone() }
         assert desk_doctor_report(s).is_empty()
         desk_update(mut s, .Run("copy-report"))
         assert s.job.cmd.is_empty()
@@ -212,7 +216,7 @@ test "desktop doctor program breakdown is navigable by keyboard and never reconn
     assert s.page == .DoctorApps && s.job.cmd.is_empty()
     let _ = scene.step_with(s, mut win, ui.OutlineText {}, desk_draw)
     let apps = desk_scroller(s).child("checks")
-    for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+    for id in app_clients() {
         let .Some(control) = scene.rect_of(apps.child(id)) else { assert false; return }
         assert control.y + control.h < 438.0 && control.x + control.w <= 717.0
     }

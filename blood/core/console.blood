@@ -6,7 +6,7 @@ priv fn console_usage() -> str {
     text.push("  doctor                   Local checks only. Print a shareable report without account or file details.\n")
     text.push("  start-on-open <on|off>   Start the server when opening CarteLink (default off).\n")
     text.push("  resume                   Honor that preference once, without changing client files.\n")
-    text.push("  preview <codex|opencode|claude|gemini|qwen> [account-id]\n")
+    text.push("  preview <codex|opencode|claude|gemini|qwen|copilot|kimi> [account-id]\n")
     text.push("  connect <client> <revision> [account-id]  |  undo <client>  |  manual <id>\n")
     text.push("  To pin a client, first use grant-create <account-id>. Without an ID you choose the shared policy.\n")
     text.push("  login [name] [codex-profile-id]  |  cancel-login  (official Codex only)\n")

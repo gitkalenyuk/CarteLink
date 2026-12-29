@@ -54,7 +54,7 @@
 
 | Можливість | Стан у цій гілці |
 | --- | --- |
-| Автоналаштування й відкат | Codex CLI, OpenCode, Claude Code, Gemini CLI, Qwen Code |
+| Автоналаштування й відкат | Codex CLI, OpenCode, Claude Code, Gemini CLI, Qwen Code, [GitHub Copilot CLI та Kimi Code CLI 2](blood/docs/clients.md#copilot-cli-та-kimi-code-cli) |
 | Підключення вручну | [Ще 19 інструкцій](blood/docs/clients.md) |
 | Протоколи | [Responses, Chat Completions, Anthropic Messages, Gemini](blood/engine/README.md), звичайні й потокові відповіді |
 | Ключі API | Готові адреси та власний сумісний сервер. Модель і доступ залежать від провайдера |

@@ -10,7 +10,7 @@ priv fn desk_doctor_safe(c: UiCheck) -> bool {
     if c.server != "ok" && c.server != "off" && c.server != "starting" && c.server != "stopping" &&
         c.server != "unreachable" && c.server != "unknown" { return false }
     if c.policy != "drain" && c.policy != "manual" && c.policy != "round-robin" && c.policy != "unknown" { return false }
-    for status in [c.codex.clone(), c.opencode.clone(), c.claude.clone(), c.gemini.clone(), c.qwen.clone()] {
+    for status in [c.codex.clone(), c.opencode.clone(), c.claude.clone(), c.gemini.clone(), c.qwen.clone(), c.copilot.clone(), c.kimi.clone()] {
         if status != "unknown" && status != "missing" && status != "available" && status != "linked" &&
            status != "pinned" && status != "blocked" && status != "conflict" && status != "changed" &&
            status != "absent" { return false }
@@ -38,12 +38,14 @@ priv fn desk_doctor_status(c: UiCheck, id: str) -> str {
         "claude" => c.claude.clone()
         "gemini" => c.gemini.clone()
         "qwen" => c.qwen.clone()
+        "copilot" => c.copilot.clone()
+        "kimi" => c.kimi.clone()
         _ => "unknown"
     }
 }
 
 priv fn desk_doctor_find(c: UiCheck, status: str) -> str {
-    for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+    for id in app_clients() {
         if desk_doctor_status(c, id) == status { return id.clone() }
     }
     ""

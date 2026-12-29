@@ -1,0 +1,75 @@
+namespace cartelink
+
+test "Kimi Code emits a local Responses provider and an explicit static model" {
+    let base = "http://127.0.0.1:8317"
+    let text = client_kimi("", base, "local-key")?
+    let root = toml.parse(text)?
+    assert root.get_str("default_model").unwrap_or("") == "cartelink-main"
+    let .Some(providers) = root.get_table("providers") else { assert false; return }
+    let .Some(provider) = providers.get_table("cartelink") else { assert false; return }
+    let .Some(models) = root.get_table("models") else { assert false; return }
+    let .Some(model) = models.get_table("cartelink-main") else { assert false; return }
+    assert provider.get_str("type").unwrap_or("") == "openai_responses"
+    assert provider.get_str("api_key").unwrap_or("") == "local-key"
+    assert provider.get_str("base_url").unwrap_or("") == "$base/v1"
+    assert model.get_str("provider").unwrap_or("") == "cartelink"
+    assert model.get_str("model").unwrap_or("") == "cartelink-main"
+    assert model.get_int("max_context_size").unwrap_or(0) == 64000
+    assert client_kimi(text, base, "local-key")? == text
+    assert !text.contains("telemetry") && !text.contains("permission") && !text.contains("oauth")
+}
+
+test "Kimi Code preserves BOM, comments and other providers while switching local grants" {
+    let base = "http://127.0.0.1:8317"
+    let original = "\u{feff}# Користувач\r\ndefault_model = 'other/model' # prior selection\r\ntelemetry = false\r\n"
+    let custom = "[providers.\"other.company\"]\r\ntype = 'openai'\r\napi_key_env = 'MY_TOKEN'\r\n"
+    let models = "[models.'other/model']\r\nprovider = 'other.company'\r\nmodel = 'my-model'\r\nmax_context_size = 9000\r\n"
+    let misc = "[permission]\r\nrules = [] # policy\r\n"
+    let first = client_kimi("$original$custom$models$misc", base, "cl-old")?
+    assert first.starts_with("\u{feff}# Користувач\r\n") && first.contains("# prior selection")
+    assert first.contains(custom) && first.contains(models) && first.contains(misc)
+    let annotated = std.text.replace(first, "\"cl-old\"", "\"cl-old\" # local only")
+    let next = client_kimi(annotated, "http://127.0.0.1:9400", "cl-api-new")?
+    assert next.contains("# local only") && next.contains("telemetry = false")
+    assert next.contains("cl-api-new") && !next.contains("cl-old")
+    assert next.contains("127.0.0.1:9400/v1") && !next.contains("127.0.0.1:8317")
+    assert next.contains(custom) && next.contains(models) && next.contains(misc)
+}
+
+test "Kimi Code rejects incomplete and foreign bindings including credential overrides" {
+    let base = "http://127.0.0.1:8317"
+    let generated = client_kimi("", base, "first-key")?
+    for source in [
+        "[providers.'cartelink']\ntype='openai'\napi_key='private'\n",
+        "[models.\"cartelink-main\"]\nprovider='other'\n",
+        "[models.custom]\nprovider='cartelink'\n",
+        "[provider_registries.cartelink]\napi_key='private'\n",
+        "providers = 42\n", "models = ['x']\n", "models.foo = 42\n",
+        "defaultModel = 'wrong'\n", "default_model = 10\n",
+        "providers.cartelink.type = 'openai_responses'\n",
+        "providers = { cartelink = { type = 'openai', api_key = 'private' } }\n",
+        std.text.replace(generated, "127.0.0.1", "localhost.invalid"),
+        std.text.replace(generated, "openai_responses", "openai"),
+        std.text.replace(generated, "64000", "64001"),
+        std.text.replace(generated, "tool_use", "thinking"),
+        std.text.replace(generated, "api_key =", "api_key_env = 'private'\napi_key ="),
+        std.text.replace(generated, "api_key =", "registry = 'private'\napi_key ="),
+        std.text.replace(generated, "api_key =", "search_url = 'http://example.invalid'\napi_key ="),
+        "$generated\n[providers.cartelink.custom_headers]\nAuthorization='private'\n",
+        "$generated\n[providers.cartelink.env]\nOPENAI_BASE_URL='private'\n",
+        "$generated\n[models.another]\nprovider='cartelink'\n"
+    ] {
+        let issue = try {
+            let _ = client_kimi(source, base, "second-key")?
+            ""
+        } catch { ClientProblem { message } => message.clone() }
+        assert !issue.is_empty() && !issue.contains("private") && !issue.contains("first-key") && !issue.contains("second-key")
+    }
+    let syntax = try {
+        let _ = client_kimi("[broken private", base, "secret")?
+        ""
+    } catch { ClientProblem { message } => message.clone() }
+    assert syntax.contains("рядок") && !syntax.contains("private") && !syntax.contains("secret")
+    assert (client_kimi("", "https://example.invalid", "key") ?? "").is_empty()
+    assert (client_kimi("", base, "unsafe\nkey") ?? "").is_empty()
+}

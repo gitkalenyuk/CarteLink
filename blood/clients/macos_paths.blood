@@ -27,6 +27,7 @@ priv fn client_macos_default_bins(id: str, home: str, path: str, install: str) -
     }
     client_macos_add_bin(mut bins, install, "")
     if id == "opencode" { client_macos_add_bin(mut bins, home, ".opencode/bin") }
+    if id == "kimi" { client_macos_add_bin(mut bins, home, ".kimi-code/bin") }
     client_macos_add_bin(mut bins, home, ".local/bin")
     for folder in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
         client_macos_add_bin(mut bins, folder, "")

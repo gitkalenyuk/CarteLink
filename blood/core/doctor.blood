@@ -66,6 +66,8 @@ priv fn doctor_check(view: UiState, verified: bool) -> UiCheck {
         else if c.id == "claude" { result.claude = status.clone() }
         else if c.id == "gemini" { result.gemini = status.clone() }
         else if c.id == "qwen" { result.qwen = status.clone() }
+        else if c.id == "kimi" { result.kimi = status.clone() }
+        else if c.id == "copilot" { result.copilot = status.clone() }
         else { continue }
         if c.found { result.detected += 1 }
         if c.backup { result.backups += 1 }

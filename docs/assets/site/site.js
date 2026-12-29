@@ -22,6 +22,13 @@ function installNavigation() {
       button.focus()
     }
   })
+  const programs = get('#other-programs').closest('details')
+  const revealPrograms = () => {
+    programs.open = true
+    programs.querySelector('summary').focus({ preventScroll: true })
+  }
+  get('.partners a').addEventListener('click', revealPrograms)
+  if (location.hash === '#other-programs') revealPrograms()
   const copy = get('.copy')
   copy.addEventListener('click', async () => {
     const command = get('.command code')

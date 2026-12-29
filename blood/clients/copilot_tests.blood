@@ -1,0 +1,91 @@
+namespace cartelink
+
+test "Copilot CLI adds one selectable provider and one model without changing other entries" {
+    let base = "http://127.0.0.1:8910"
+    let existing = r#"{"name":"mine","type":"anthropic", "baseUrl":"https://model.invalid","headers":{"X-A":"b"},"apiKeyCommand":"an existing setting"}"#
+    let model = r#"{"provider":"mine","id":"main","wireModel":"someone-else","capabilities":{"supports":{"vision":true}}}"#
+    let original = "{\r\n   \"providers\" : [ $existing \t],\r\n   \"models\": [ $model ], \"additional\": true\r\n}\r\n"
+    let edited = client_copilot(original, base, "test-only")?
+    assert edited.contains(existing) && edited.contains(model)
+    assert edited.contains("\"additional\": true") && edited.ends_with("\r\n")
+    assert edited.contains("$base/v1") && edited.contains("test-only")
+    assert edited.contains("cartelink-main") && edited.contains("responses")
+    assert std.json.Value.parse(edited)?.is_object()
+    for empty in ["", "  ", "{}", "{\"providers\":null}", "{\"models\":null}", "{\"providers\":[],\"models\":[]}"] {
+        let registry = client_copilot(empty, base, "test-only")?
+        let providers = client_json_get(registry, "providers", "")?
+        let models = client_json_get(registry, "models", "")?
+        assert providers.contains("test-only") && !providers.contains("apiKeyCommand") && !providers.contains("headers")
+        assert !models.contains("test-only") && models.contains("cartelink-main")
+        assert std.json.Value.parse(registry)?.is_object()
+    }
+}
+
+test "Copilot CLI rejects conflicts malformed entries JSONC and other configuration files" {
+    for source in ["[]", "false", "{\"providers\":2}", "{\"models\":[null]}", "{\"other\":\"another app\"}",
+        r#"{"providers":[{"name":"x"}]}"#, r#"{"models":[{"provider":"x"}]}"#,
+        r#"{"providers":[{"name":"abc/d","baseUrl":"https://example.invalid"}]}"#,
+        r#"{"providers":[{"name":"X","baseUrl":"1"},{"name":"X","baseUrl":"2"}]}"#,
+        r#"{"providers":[{"name":"\u0063arteLink","baseUrl":"http://127.0.0.1"}]}"#,
+        r#"{"models":[{"provider":"cartelink","id":"other"}]}"#,
+        r#"{"models":[{"provider":"a","id":"x"},{"provider":"a","id":"x"}]}"#,
+        r#"{"models":[{"provider":"a","id":"x","id":"b"}]}"#,
+        r#"{"providers":[],"provi\u0064ers":[]}"#, r#"{"providers":[],}"#, "{/* comment */}"] {
+        assert client_merge("copilot", source, "http://127.0.0.1:8899", "example").is_empty()
+    }
+}
+
+test "Copilot CLI resolves official overrides and refuses unrelated targets" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let home = client_test_home()
+        let root = client_join(home, "Custom Copilot")
+        let path = client_join(home, "team.providers.json")
+        std.sys.Env.Test.set("COPILOT_HOME", root)
+        assert client_path("copilot", home)? == client_join(root, "providers.json")
+        std.sys.Env.Test.set("COPILOT_PROVIDERS_CONFIG", path)
+        assert client_path("copilot", home)? == path && !client_open_target(path)
+        assert !client_open_target(client_join(root, "providers.json"))
+        for bad in ["../providers.json", "providers.json", "\\\\untrusted\\app\\providers.json",
+            client_join(root, "auth.json"), client_join(root, "settings.json"), client_join(root, "config.json")] {
+            std.sys.Env.Test.set("COPILOT_PROVIDERS_CONFIG", bad)
+            assert (client_path("copilot", home) ?? "").is_empty()
+        }
+        std.sys.Env.Test.set("COPILOT_PROVIDER_BASE_URL", "https://not-returned.invalid")
+        assert client_paths(home, "copilot").copilot_env
+    }
+}
+
+test "Copilot CLI keeps its original journal when changing route and always permits Undo" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let root = client_join(home, ".copilot")
+        let path = client_join(root, "providers.json")
+        let original = "{\"providers\":[], \"models\":null}\r\n"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.write_text(path, original)?
+        let base = "http://127.0.0.1:8818"
+        for key in ["local-first-key", "local-second-key"] {
+            let preview = client_action("preview", "copilot", home, base, key, "")
+            assert preview.ok && !preview.detail.contains(key) && preview.detail.contains("cartelink/main")
+            let apply = client_action("apply", "copilot", home, base, key, preview.revision)
+            assert apply.ok
+            assert client_action("commit", "copilot", home, base, key, apply.revision).ok
+            let current = std.sys.Fs.read_text(path)?
+            assert current.contains(key) && current.split("cartelink-main").len() == 2
+            assert !std.sys.Fs.read_text("$path.cartelink.v2.bak")?.contains(key)
+        }
+        let current = std.sys.Fs.read_text(path)?
+        assert !current.contains("local-first-key")
+        let key = "local-second-key"
+        let review = client_action("preview", "copilot", home, base, key, "")
+        assert review.ok
+        std.sys.Env.Test.set("COPILOT_PROVIDER_BASE_URL", "https://not-returned.invalid")
+        let info = client_info("copilot", home, base, key)
+        assert !info.connected && info.backup && info.error.contains("COPILOT_PROVIDER_BASE_URL")
+        assert !client_action("apply", "copilot", home, base, key, review.revision).ok
+        assert !client_action("preview", "copilot", home, base, key, "").ok
+        assert std.sys.Fs.read_text(path)? == current
+        assert client_action("undo", "copilot", home, base, key, "").ok
+        assert std.sys.Fs.read_text(path)? == original && !std.sys.Fs.exists("$path.cartelink.v2.bak")?
+    }
+}

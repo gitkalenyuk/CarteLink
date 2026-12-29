@@ -16,7 +16,7 @@ priv struct ClientSearch {
 priv fn client_scan_for(home: str, only: str) -> ClientContext needs { std.sys.Env } {
     let ctx = client_paths(home, only)
     if std.path.host_flavor() is .Windows { ctx.scan.windows = client_windows_plan(home) }
-    for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+    for id in app_clients() {
         if !only.is_empty() && id != only { continue }
         let target = ClientProbe { id: id.clone() }
         if std.os.macos() {

@@ -9,7 +9,7 @@ CarteLink працює на вашому комп’ютері. Програма
 3. Виберіть **Спільна черга** або конкретний акаунт. Перевірте назву програми, шлях до файлу, майбутні зміни й адресу сервера. Підтвердьте підключення.
 4. Перезапустіть клієнт і відкрийте новий діалог. Спробуйте короткий запит. Справжній запит може використати ліміт акаунта або коштувати грошей.
 
-В усіх п’яти клієнтах назва `cartelink-main` означає модель вибраного акаунта. Зміна моделі в CarteLink не вимагає редагування файлів клієнта.
+Сім клієнтів надсилають запити до моделі `cartelink-main`. У меню Copilot CLI вона має назву **CarteLink**. Зміна моделі в CarteLink не вимагає редагування файлів клієнта.
 
 ## Спільна черга чи окремий акаунт
 
@@ -33,8 +33,25 @@ CarteLink працює на вашому комп’ютері. Програма
 | [Claude Code](https://code.claude.com/docs/en/env-vars) | `.claude\settings.json` | У `env` з’являться `ANTHROPIC_BASE_URL` без `/v1`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL` та `ANTHROPIC_DEFAULT_HAIKU_MODEL`. Поле `model` стане `cartelink-main`. Щоб уникнути конфлікту авторизації, наявний `env.ANTHROPIC_API_KEY` у цьому файлі залишиться тільки в резервній копії. |
 | [Gemini CLI](https://geminicli.com/docs/get-started/authentication/) | `.gemini\.env` і `.gemini\settings.json` | У першому файлі CarteLink оновить `GOOGLE_GEMINI_BASE_URL` без `/v1`, `GEMINI_API_KEY` та `GEMINI_MODEL`. У другому вибере `security.auth.selectedType = gemini-api-key` і `model.name = cartelink-main`. Обидва файли мають спільну резервну копію. |
 | [Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/) | `.qwen\settings.json` | У `modelProviders.openai` з’явиться запис `cartelink-main` з `wireApi = responses`, адресою `/v1` і `envKey = CARTELINK_QWEN_TOKEN`. CarteLink додасть токен у `env`, вибере авторизацію `openai` та модель `cartelink-main`. Якщо немає `$version`, додасть версію формату 4. |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference#providersjson) | `.copilot\providers.json` | До списків `providers` і `models` додаються підключення `cartelink` та модель `main` для Responses. Вибір моделі й вхід у GitHub залишаються за вами. |
+| [Kimi Code CLI 2](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/providers.html) | `.kimi-code\config.toml` | Додаються `providers.cartelink` і `models.cartelink-main` для `openai_responses`. Основною моделлю стає `cartelink-main`. |
 
-CarteLink враховує `CODEX_HOME`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME` для OpenCode, `CLAUDE_CONFIG_DIR` та `GEMINI_CLI_HOME`. У Windows використовуйте повні локальні шляхи. Якщо задано `CARTELINK_CLIENT_HOME`, CarteLink використовує стандартні підпапки лише в цьому каталозі й ігнорує окремі налаштування шляхів клієнтів. Це зручно для тестового профілю.
+CarteLink враховує `CODEX_HOME`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME` для OpenCode, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME`, `QWEN_HOME`, `COPILOT_HOME`, `COPILOT_PROVIDERS_CONFIG` та `KIMI_CODE_HOME`. У Windows використовуйте повні локальні шляхи. Якщо задано `CARTELINK_CLIENT_HOME`, CarteLink використовує стандартні підпапки лише в цьому каталозі й ігнорує окремі налаштування шляхів клієнтів. Це зручно для тестового профілю.
+
+### Copilot CLI та Kimi Code CLI
+
+**GitHub Copilot CLI.** Після підключення перезапустіть [Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli), відкрийте `/model` і виберіть **CarteLink**. Для одного запуску можна виконати `copilot --model cartelink/main`. Щоб повернутися до моделі підписки, виберіть її у `/model`. У CarteLink кнопка «Скасувати зміни» відновить сам реєстр, якщо його не редагували вручну.
+
+- Для власного шляху в `COPILOT_PROVIDERS_CONFIG` виберіть файл `providers.json` або, наприклад, `team.providers.json`. Задайте повний шлях. CarteLink збереже записи інших сервісів. Якщо назву `cartelink` вже зайнято, спочатку перевірте її походження.
+- Реєстр з моделями має пріоритет над `COPILOT_PROVIDER_*`. Якщо є `COPILOT_PROVIDER_BASE_URL`, CarteLink попередить про конфлікт. Після зміни середовища запустіть обидві програми знову.
+
+**Kimi Code CLI.** Потрібна [версія 2](https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started). Для Windows встановіть Git Bash. Команда `kimi` може належати [попередній версії на Python](https://www.kimi.com/code/docs/en/kimi-code-cli/guides/migration.html). CarteLink показує знайдену команду, не запускаючи її для перевірки версії. Почніть новий чат після підключення. Історія попередньої сесії та параметр `--model` можуть зберігати інший вибір.
+
+- Налаштування [Kimi Code](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/config-files.html) і Codex CLI мають однакову назву `config.toml`. Задавайте **різні** теки для `KIMI_CODE_HOME` і `CODEX_HOME`. Не використовуйте стару теку `.kimi`.
+- [Змінні](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/env-vars.html) `KIMI_MODEL_NAME` і `KIMI_CODE_CUSTOM_HEADERS` можуть підмінити модель або авторизацію. За їх наявності або системних правил Kimi Code автоматичне підключення зупиниться. Можна відновити попередні налаштування.
+- Для моделі CarteLink заявлено 64 000 токенів контексту й підтримку інструментів. Вибирайте сумісну модель провайдера.
+
+Обидва клієнти використовують акаунти API, які ви додали до CarteLink. Їхні підписки автоматично в спільну чергу не потрапляють.
 
 ### Якщо програму щойно встановили
 
@@ -207,7 +224,7 @@ $review.detail
 
 ## Керування через CarteLink-CLI.exe
 
-Відкрийте PowerShell у папці програми. Нижче приклад для Codex CLI. Інші допустимі ідентифікатори — `opencode`, `claude`, `gemini` та `qwen`.
+Відкрийте PowerShell у папці програми. Нижче приклад для Codex CLI. Інші допустимі ідентифікатори — `opencode`, `claude`, `gemini`, `qwen`, `copilot` та `kimi`.
 
 ```powershell
 $cli = '.\CarteLink-CLI.exe'
@@ -295,7 +312,7 @@ node .\blood\clients\test\import-v3.mjs
 node .\blood\test\vertex.mjs
 ```
 
-Для перевірки всіх п’яти клієнтів розширте список у команді.
+Для перевірки Codex CLI, OpenCode, Claude Code, Gemini CLI і Qwen Code розширте список у команді.
 
 ```powershell
 node .\blood\clients\test\round-trip.mjs --clients codex,opencode,claude,gemini,qwen
@@ -329,4 +346,14 @@ node .\blood\clients\test\round-trip.mjs --clients codex,opencode,claude,gemini,
 
 Сценарій створює тимчасові профілі в `target\clients-dev`, копіює туди `CarteLink-CLI.exe`, запускає локальний тестовий сервер і передає вигаданий ключ через стандартний ввід. Потім він перевіряє захист від застарілого підтвердження, запускає кожен клієнт, чекає текст `CARTELINK_IS_OK` і перевіряє побайтове відновлення файлів. Для Gemini використовується нова порожня тестова папка, довірена тільки процесу перевірки. Після успіху сценарій зупиняє тестовий сервер і прибирає тимчасові дані. Після помилки шлях до окремої папки залишається в консолі для діагностики.
 
-У перевірці Windows x64 цей сценарій успішно пройшли Codex CLI 0.177.3, OpenCode 1.19.6, Claude Code 2.1.358, Gemini CLI 0.74.1 і Qwen Code 0.34.0. Для кожного отримано `"ok":true` і `"restored":true`. Вхід у реальні облікові записи та доступність зовнішніх провайдерів цією перевіркою не встановлюються.
+**Окремі перевірки Copilot CLI та Kimi Code.** Скористайтеся PowerShell 7, Node.js 24.15+ і Git для Windows. Ці команди завантажують два зафіксованих тестових клієнти у `target/clients-dev`, звіряють контрольні суми та запускають ізольований сценарій для кожного. Додайте `-Offline` до першої команди для повторного запуску з кешу.
+
+```powershell
+$tools = .\blood\test\client-tools.ps1 -Group Additional
+node blood/clients/test/copilot.mjs --copilot $tools.Copilot
+node blood/clients/test/kimi.mjs --kimi $tools.Kimi
+```
+
+Без `--copilot` і `--kimi` перевіряються зміни файлів і відновлення. З ними перевірено також GitHub Copilot CLI 1.0.129 на трьох ключах і Kimi Code CLI 2.11.1 з npm у потоковому й звичайному режимах. Усі відповіді моделі для цих сценаріїв тестові та локальні.
+
+У перевірці Windows x64 основний сценарій успішно пройшли Codex CLI 0.177.3, OpenCode 1.19.6, Claude Code 2.1.358, Gemini CLI 0.74.1 і Qwen Code 0.34.0. Для кожного отримано `"ok":true` і `"restored":true`. Вхід у реальні облікові записи та доступність зовнішніх провайдерів цією перевіркою не встановлюються.

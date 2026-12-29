@@ -42,6 +42,8 @@ priv fn identity_portal_url(id: str) -> str {
         "install-claude" => "https://code.claude.com/docs/en/setup"
         "install-gemini" => "https://geminicli.com/docs/get-started/installation/"
         "install-qwen" => "https://qwenlm.github.io/qwen-code-docs/en/users/quickstart/"
+        "install-copilot" => "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli"
+        "install-kimi" => "https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started"
         "openai" => "https://platform.openai.com/api-keys"
         "gitlab-token" => "https://docs.gitlab.com/auth/tokens/fine_grained_access_tokens/#create-a-fine-grained-personal-access-token"
         "entra-application" => "https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration"

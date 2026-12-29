@@ -1,0 +1,60 @@
+namespace cartelink
+
+priv fn client_copilot_env_warning() -> str {
+    "Copilot CLI використовує COPILOT_PROVIDER_BASE_URL. Щоб не змінити чинне підключення, спочатку перевірте цю змінну."
+}
+
+priv fn client_kimi_env_warning() -> str {
+    "KIMI_MODEL_NAME або KIMI_CODE_CUSTOM_HEADERS можуть змінити модель чи ключ. Перевірте ці змінні перед підключенням Kimi Code."
+}
+
+// Both applications use config.toml. Never edit a known shared destination
+// as one product because it happened to be discovered first.
+priv fn client_toml_issue(id: str, ctx: ClientContext, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let codex = client_directory(ctx.codex_home, ctx.home, ".codex")
+    let kimi = client_directory(ctx.kimi_home, ctx.home, ".kimi-code")
+    let flavor = std.path.host_flavor()
+    if client_absolute(codex) && client_absolute(kimi) &&
+       std.path.normalize_in(flavor, codex).ascii_lower_str() == std.path.normalize_in(flavor, kimi).ascii_lower_str() {
+        return "Codex CLI та Kimi Code вказують на один config.toml. Виберіть окремі папки CODEX_HOME та KIMI_CODE_HOME."
+    }
+    let lower = std.text.replace(path.ascii_lower_str(), "\\", "/")
+    if lower.contains("/.kimi/") || (id == "kimi" && lower.contains("/.codex/")) ||
+       (id == "codex" && lower.contains("/.kimi-code/")) {
+        return "Перевірте папку налаштувань. Тут зберігається config.toml іншої програми або попередньої версії Kimi CLI."
+    }
+    if id != "kimi" { return "" }
+    if ctx.kimi_env {
+        return client_kimi_env_warning()
+    }
+    if !ctx.kimi_policy.is_empty() && client_kimi_policy(ctx.kimi_policy)? {
+        return "Kimi Code має системні правила. Перевірте дозволені підключення з адміністратором. Налаштування можна відновити."
+    }
+    ""
+}
+
+// Inspect only names and metadata. No organizational policy, registry or
+// credential contents are needed to report a possible configuration layer.
+priv fn client_kimi_policy(folder: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let directory = try { std.sys.Fs.lstat(folder)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => { return false },
+        _ => ?
+    }
+    if !(directory.kind is .Dir) { return true }
+    for file in ["policy.toml", "config.toml", "config.d"] {
+        let _entry = try { std.sys.Fs.lstat(client_join(folder, file))? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => { continue },
+            _ => ?
+        }
+        return true
+    }
+    false
+}
+
+priv fn client_override_issue(id: str, ctx: ClientContext, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if id == "codex" || id == "kimi" { return client_toml_issue(id, ctx, path)? }
+    if id == "copilot" && ctx.copilot_env {
+        return client_copilot_env_warning()
+    }
+    ""
+}

@@ -34,7 +34,8 @@ fn desk_steps(mut v: ui.View<DeskMsg>, p: DeskPaint, step: u64) {
 fn desk_client_maker(id: str) -> str {
     if id == "codex" { "OpenAI" } else if id == "opencode" { "Anomaly" }
     else if id == "claude" { "Anthropic" } else if id == "gemini" { "Google" }
-    else if id == "qwen" { "Alibaba" } else { "CLI" }
+    else if id == "qwen" { "Alibaba" } else if id == "copilot" { "GitHub" }
+    else if id == "kimi" { "Moonshot AI" } else { "CLI" }
 }
 
 fn desk_app_card(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState, c: ClientInfo, manage: bool) {
@@ -46,6 +47,7 @@ fn desk_app_card(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState, c: Clien
                        "${maker} · Як установити"
                    }
                    else if !c.found { "Не знайдено" }
+                   else if desk_settings_conflict(c) { "Перевірте налаштування" }
                    else if !issue.is_empty() { issue.clone() }
                    else if c.connected && !c.account_id.is_empty() { desk_route_name(state, c.account_id) }
                    else if c.connected { "Підключено" } else { desk_client_maker(c.id) }
@@ -57,13 +59,13 @@ fn desk_app_card(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState, c: Clien
         desk_icon_tile(mut v, "icon", icon, p.ink, p.soft, 38.0)
         v.col("labels", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
             desk_label(mut v, "client", name, p.ink, 17.0, ui.FACE_SEMIBOLD)
-            let color = if !issue.is_empty() { p.danger } else if c.connected { p.good } else { p.muted }
+            let color = if !issue.is_empty() || desk_settings_conflict(c) { p.danger } else if c.connected { p.good } else { p.muted }
             desk_line(mut v, "maker", subtitle, color, 13.0, ui.FACE_REGULAR, if manage && c.backup { 220.0 } else { 250.0 })
         }
         if manage && c.backup { desk_badge(mut v, "backup", "Є копія", p.good, p.good_bg) }
         desk_icon_tile(mut v, "next", .Arrow, p.muted, p.soft, 29.0)
     }
-    let msg: DeskMsg = if manage || !c.found || desk_client_known(c) { .Client(c.id.clone()) } else { .Setup(c.id.clone()) }
+    let msg: DeskMsg = if manage || !c.found || desk_client_known(c) || desk_settings_conflict(c) { .Client(c.id.clone()) } else { .Setup(c.id.clone()) }
     v.on_click(move msg)
     v.describe_label("${name}. ${subtitle}")
 }
@@ -148,7 +150,10 @@ fn desk_login(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let title = if codex { "Як працювати з Codex?" } else if s.setup { "Підключіть акаунт" } else { "Додати акаунт" }
     desk_title(mut v, p, title, if m.compact && codex { 28.0 } else { 32.0 })
     if !codex {
-        let note = if router { "Створіть ключ OpenRouter у браузері або виберіть «Інші способи», якщо вже маєте ключ API." }
+        let note = if s.setup && s.client == "copilot" { "Виберіть сервіс для моделі CarteLink. Підписка GitHub Copilot залишиться окремо." }
+                   else if s.setup && s.client == "kimi" && std.os.macos() { "Підключаємо Kimi Code CLI 2. Акаунт Kimi залишається окремо." }
+                   else if s.setup && s.client == "kimi" { "Підключаємо Kimi Code CLI 2. Для Windows потрібен Git Bash. Акаунт Kimi залишається окремо." }
+                   else if router { "Створіть ключ OpenRouter у браузері або виберіть «Інші способи», якщо вже маєте ключ API." }
                    else { "Додайте сумісний ключ API. Для іншого сервісу виберіть «Інші способи»." }
         desk_paragraph(mut v, "explain", note, p.muted, 15.5, m.column - 19.0)
     }

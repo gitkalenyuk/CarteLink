@@ -1,0 +1,113 @@
+namespace cartelink
+
+// Both halves must match the configuration we create. An existing alias
+// alone is not proof of ownership. In particular a registry, headers, an
+// environment key or a search URL could redirect the local credential.
+priv fn client_kimi_provider(value: toml.Value) -> bool {
+    let toml.Value.Table { entries } = value else { return false }
+    entries.len() == 4 &&
+        value.get_str("type").unwrap_or("") == "openai_responses" &&
+        value.get_str("display_name").unwrap_or("") == "CarteLink" &&
+        client_local_v1(value.get_str("base_url").unwrap_or(""), value.get_str("api_key").unwrap_or(""))
+}
+
+priv fn client_kimi_model(value: toml.Value) -> bool {
+    let toml.Value.Table { entries } = value else { return false }
+    let .Some(caps) = value.get_array("capabilities") else { return false }
+    if entries.len() != 5 || caps.len() != 1 { return false }
+    let toml.Value.Str { v } = caps[0] else { return false }
+    v == "tool_use" && value.get_str("provider").unwrap_or("") == "cartelink" &&
+        value.get_str("model").unwrap_or("") == "cartelink-main" &&
+        value.get_str("display_name").unwrap_or("") == "CarteLink" &&
+        value.get_int("max_context_size").unwrap_or(0) == 64000
+}
+
+priv fn client_kimi_collision() -> ClientProblem {
+    ClientProblem { message: "У config.toml вже є власний providers.cartelink або models.cartelink-main. Перейменуйте запис і його посилання або підключіть Kimi Code вручну." }
+}
+
+priv fn client_kimi_check(root: toml.Value) fails { ClientProblem } {
+    if root.get("defaultModel") is .Some(_) ||
+        (root.get("default_model") is .Some(_) && root.get_str("default_model") is .None) {
+        fail ClientProblem { message: "У config.toml Kimi Code задайте default_model як текстовий рядок." }
+    }
+    let owned_provider = false
+    let owned_model = false
+    if root.get("provider_registries") is .Some(registries) {
+        if registries.get("cartelink") is .Some(_) {
+            fail ClientProblem { message: "У Kimi Code назву cartelink займає запис provider_registries.cartelink. Оберіть іншу назву для реєстру й оновіть його посилання." }
+        }
+    }
+    if root.get("providers") is .Some(providers) {
+        let toml.Value.Table { entries } = providers else {
+            fail ClientProblem { message: "У config.toml Kimi Code параметр providers має бути таблицею." }
+        }
+        for item in entries {
+            if !(item.value is toml.Value.Table { .. }) {
+                fail ClientProblem { message: "Перевірте таблиці провайдерів Kimi Code у providers." }
+            }
+            if item.key == "cartelink" {
+                if !client_kimi_provider(item.value) { fail client_kimi_collision() }
+                owned_provider = true
+            }
+        }
+    }
+    if root.get("models") is .Some(models) {
+        let toml.Value.Table { entries } = models else {
+            fail ClientProblem { message: "У config.toml Kimi Code параметр models має бути таблицею." }
+        }
+        for item in entries {
+            if !(item.value is toml.Value.Table { .. }) {
+                fail ClientProblem { message: "Перевірте таблиці моделей Kimi Code у models." }
+            }
+            if item.key == "cartelink-main" {
+                if !client_kimi_model(item.value) { fail client_kimi_collision() }
+                owned_model = true
+            } else if item.value.get_str("provider").unwrap_or("") == "cartelink" {
+                fail ClientProblem { message: "Інша модель Kimi Code посилається на providers.cartelink. Спочатку змініть її провайдера." }
+            }
+        }
+    }
+    if owned_provider != owned_model { fail client_kimi_collision() }
+}
+
+priv fn client_kimi(source: str, base: str, key: str) -> str fails { ClientProblem } {
+    if !client_local(base, key) {
+        fail ClientProblem { message: "Перевірте локальну адресу та ключ CarteLink." }
+    }
+    let text = client_utf8(source)
+    let root = try { toml.parse(text)? } catch {
+        toml.Error { line, col, .. } => {
+            fail ClientProblem { message: "Помилка у config.toml Kimi Code. Перевірте рядок $line, стовпчик $col." }
+        }
+    }
+    client_kimi_check(root)?
+    let v1 = "$base/v1"
+    let edit_error = ClientProblem { message: "Не вдалося зберегти структуру config.toml. Перевірте default_model, providers і models у Kimi Code." }
+    let edited = toml.edit(text, [
+        .Set { path: "default_model", raw_value: "cartelink-main", as_string: true },
+        .Set { path: "providers.cartelink.type", raw_value: "openai_responses", as_string: true },
+        .Set { path: "providers.cartelink.display_name", raw_value: "CarteLink", as_string: true },
+        .Set { path: "providers.cartelink.base_url", raw_value: v1.clone(), as_string: true },
+        .Set { path: "providers.cartelink.api_key", raw_value: key.clone(), as_string: true },
+        .Set { path: "models.cartelink-main.provider", raw_value: "cartelink", as_string: true },
+        .Set { path: "models.cartelink-main.model", raw_value: "cartelink-main", as_string: true },
+        .Set { path: "models.cartelink-main.display_name", raw_value: "CarteLink", as_string: true },
+        .Set { path: "models.cartelink-main.max_context_size", raw_value: "64000", as_string: false },
+        .Set { path: "models.cartelink-main.capabilities", raw_value: "[\"tool_use\"]", as_string: false }
+    ]) ?? fail edit_error.clone()
+    // Reparse after editing, including quoted names and dotted TOML paths.
+    let verified = toml.parse(edited) ?? fail edit_error.clone()
+    client_kimi_check(verified)?
+    let providers = verified.get_table("providers") ?? fail edit_error.clone()
+    let provider = providers.get_table("cartelink") ?? fail edit_error.clone()
+    if verified.get_str("default_model").unwrap_or("") != "cartelink-main" ||
+        provider.get_str("base_url").unwrap_or("") != v1 || provider.get_str("api_key").unwrap_or("") != key {
+        fail move edit_error
+    }
+    if source.len() != text.len() {
+        let bom = source[0..3]
+        return "$bom$edited"
+    }
+    edited
+}

@@ -24,7 +24,7 @@ priv fn client_same(a: ClientFile, b: ClientFile) -> bool {
 }
 
 priv fn client_known(id: str) -> bool {
-    id == "codex" || id == "opencode" || id == "claude" || id == "gemini" || id == "qwen"
+    app_clients().contains(id)
 }
 
 priv fn client_join(dir: str, file: str) -> str {
@@ -45,6 +45,12 @@ priv struct ClientContext {
     claude_config_dir: str = ""
     gemini_cli_home: str = ""
     qwen_home: str = ""
+    copilot_home: str = ""
+    copilot_config: str = ""
+    copilot_env: bool = false
+    kimi_home: str = ""
+    kimi_env: bool = false
+    kimi_policy: str = ""
 }
 
 // Single-client adapters can avoid looking up unrelated executables or
@@ -52,8 +58,13 @@ priv struct ClientContext {
 priv fn client_paths(home: str, only: str) -> ClientContext needs { std.sys.Env } {
     let ctx = ClientContext { home: home.clone() }
     if std.sys.Env.var_non_empty("CARTELINK_CLIENT_HOME") is .Some(_) { return ctx }
-    if only.is_empty() || only == "codex" {
+    if only.is_empty() || only == "codex" || only == "kimi" {
         ctx.codex_home = std.sys.Env.var_non_empty("CODEX_HOME").unwrap_or("")
+        ctx.kimi_home = std.sys.Env.var_non_empty("KIMI_CODE_HOME").unwrap_or("")
+        ctx.kimi_env = (std.sys.Env.var_non_empty("KIMI_MODEL_NAME") is .Some(_)) ||
+                       (std.sys.Env.var_non_empty("KIMI_CODE_CUSTOM_HEADERS") is .Some(_))
+        if std.path.host_flavor() is .Windows { ctx.kimi_policy = "C:\\Program Files\\Kimi\\Code" }
+        else if std.os.macos() { ctx.kimi_policy = "/Library/Application Support/Kimi/Code" }
     }
     if only.is_empty() || only == "opencode" {
         ctx.opencode_config = std.sys.Env.var_non_empty("OPENCODE_CONFIG").unwrap_or("")
@@ -79,6 +90,12 @@ priv fn client_paths(home: str, only: str) -> ClientContext needs { std.sys.Env 
         // GEMINI_CLI_HOME, in contrast, is the parent of .gemini.
         ctx.qwen_home = std.sys.Env.var_non_empty("QWEN_HOME").unwrap_or("")
     }
+    if only.is_empty() || only == "copilot" {
+        ctx.copilot_home = std.sys.Env.var_non_empty("COPILOT_HOME").unwrap_or("")
+        ctx.copilot_config = std.sys.Env.var_non_empty("COPILOT_PROVIDERS_CONFIG").unwrap_or("")
+        // A nonempty registry would disable these legacy connection settings.
+        ctx.copilot_env = std.sys.Env.var_non_empty("COPILOT_PROVIDER_BASE_URL") is .Some(_)
+    }
     ctx
 }
 
@@ -102,6 +119,9 @@ priv fn client_path_for(id: str, ctx: ClientContext) -> str needs { std.sys.Fs }
     let path = ""
     if id == "codex" {
         path = client_join(client_directory(ctx.codex_home, home, ".codex"), "config.toml")
+    } else if id == "kimi" {
+        if !ctx.kimi_home.is_empty() && !client_absolute(ctx.kimi_home) { fail client_location_error() }
+        path = client_join(client_directory(ctx.kimi_home, home, ".kimi-code"), "config.toml")
     } else if id == "opencode" {
         if !ctx.opencode_dir.is_empty() && !client_absolute(ctx.opencode_dir) {
             fail ClientProblem { message: "Для OPENCODE_CONFIG_DIR вкажіть повну локальну адресу папки OpenCode." }
@@ -132,6 +152,13 @@ priv fn client_path_for(id: str, ctx: ClientContext) -> str needs { std.sys.Fs }
         path = client_join(client_directory(ctx.claude_config_dir, home, ".claude"), "settings.json")
     } else if id == "gemini" {
         path = client_join(client_join(client_directory(ctx.gemini_cli_home, home, ""), ".gemini"), ".env")
+    } else if id == "copilot" {
+        path = if ctx.copilot_config.is_empty() {
+            client_join(client_directory(ctx.copilot_home, home, ".copilot"), "providers.json")
+        } else { ctx.copilot_config.clone() }
+        if !client_copilot_path(path) {
+            fail ClientProblem { message: "Перевірте COPILOT_PROVIDERS_CONFIG. Потрібен абсолютний шлях до providers.json або файла з назвою *.providers.json." }
+        }
     } else {
         path = client_join(client_directory(ctx.qwen_home, home, ".qwen"), "settings.json")
     }

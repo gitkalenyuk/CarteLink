@@ -8,7 +8,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <title>CarteLink — перемикання AI-акаунтів і ключів API для Windows</title>
-  <meta name="description" content="Підключіть Codex CLI, OpenCode, Claude Code, Gemini CLI й Qwen Code до кількох акаунтів. Перемикайте їх вручну, по колу або після вичерпання ліміту.">
+  <meta name="description" content="Керуйте кількома акаунтами API у Codex CLI, OpenCode та ще п’яти програмах. Перемикайте їх вручну, по колу або після ліміту.">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="uk_UA">
   <meta property="og:title" content="CarteLink — кілька акаунтів, один перемикач">
@@ -70,13 +70,15 @@
       </div>
     </section>
     <section class="partners wrap" aria-label="Автоматичне підключення програм">
-      <span class="works">Підключайте</span>
       <ul>
         <li><img class="ink-icon" src="assets/icons/openai.svg" alt="">Codex CLI</li>
         <li><img class="ink-icon" src="assets/icons/opencode-icon.svg" alt="">OpenCode</li>
         <li><img src="assets/icons/claude-code.svg" alt="">Claude Code</li>
         <li><img src="assets/icons/gemini.svg" alt="">Gemini CLI</li>
         <li><img src="assets/icons/qwen-icon.svg" alt="">Qwen Code</li>
+        <li><img class="ink-icon" src="assets/icons/github-copilot.svg" alt="">Copilot CLI</li>
+        <li><img class="ink-icon" src="assets/icons/moonshot-ai-icon.svg" alt="">Kimi Code</li>
+        <li><a href="#other-programs">Інші програми <span aria-hidden="true">→</span></a></li>
       </ul>
     </section>
     <section class="board wrap section" id="demo" aria-labelledby="switch-title">
@@ -184,7 +186,10 @@
         <details><summary>Чи можна додати профілі ChatGPT?</summary><p>Так. У розділі «Профілі Codex» увійдіть у потрібний профіль і виберіть теку проєкту. Відкриється офіційний Codex CLI. Профілі зберігають окрему історію та запускаються вручну. Для автоматичного перемикання й OpenCode використовуйте акаунти з окремим доступом до API. <a href="https://openai.com/policies/sign-in-with-chatgpt-terms/">Умови OpenAI</a>.</p></details>
         <details id="diagnostics"><summary>Що перевірити, якщо немає відповіді?</summary><p>Відкрийте «Допомога → Діагностика». Ви побачите, чи працює сервер на вашому комп’ютері, чи є доступний акаунт і яка програма потребує уваги. Перевірка не витрачає ліміти моделі. Для підтримки можна скопіювати звіт без імен, адрес і ключів.</p></details>
         <details><summary>Чи можу я повернути попередні налаштування?</summary><p>Так. Перед підключенням можна побачити зміни. Кнопка «Скасувати зміни» відновлює попередній стан. Якщо інша програма вже змінила файл, CarteLink попередить про це.</p></details>
-        <details><summary>Чи підтримується моя програма?</summary><p>Для Codex CLI, OpenCode, Claude Code, Gemini CLI та Qwen Code є автоматичне налаштування. Іншим сумісним клієнтам можна вказати локальну адресу, ключ CarteLink та модель <code>cartelink-main</code> вручну.</p></details>
+        <details><summary id="other-programs">Чи підтримується моя програма?</summary>
+          <p>CarteLink налаштовує Codex CLI, OpenCode, Claude Code, Gemini CLI, Qwen Code, GitHub Copilot CLI та Kimi Code CLI 2. У Copilot CLI після перезапуску виберіть CarteLink через <code>/model</code>. Для Kimi Code у Windows потрібен Git Bash.</p>
+          <p>Для іншої програми з підтримкою OpenAI API відкрийте у CarteLink «Ще → Програми → Підключити вручну». Скопіюйте локальну адресу та ключ CarteLink. У полі моделі вкажіть <code>cartelink-main</code>.</p>
+        </details>
         <details><summary>Чи є версія для macOS?</summary><p id="mac-status">Готуємо CarteLink 4 для Mac з Apple Silicon і macOS 15 або новішою. Публічної збірки 4.0 для Mac поки немає. <a data-for-mac href="#install">Як зібрати з коду</a>.</p></details>
       </div>
     </section>

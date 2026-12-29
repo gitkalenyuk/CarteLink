@@ -197,6 +197,8 @@ pub struct UiCheck {
     pub claude: str = "unknown"
     pub gemini: str = "unknown"
     pub qwen: str = "unknown"
+    pub copilot: str = "unknown"
+    pub kimi: str = "unknown"
 }
 
 @derive(std.Json)

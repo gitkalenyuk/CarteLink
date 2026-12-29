@@ -24,7 +24,9 @@ test "client context snapshots discovered names and only the applicable explicit
         assert client_path_for("claude", ctx)? == client_join(custom, "settings.json")
         assert client_path_for("gemini", ctx)? == client_join(client_join(custom, ".gemini"), ".env")
         assert client_path_for("qwen", ctx)? == client_join(client_join(home, ".qwen"), "settings.json")
-        for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+        assert client_path_for("kimi", ctx)? == client_join(client_join(home, ".kimi-code"), "config.toml")
+        assert client_path_for("copilot", ctx)? == client_join(client_join(home, ".copilot"), "providers.json")
+        for id in app_clients() {
             assert client_path_for(id, ctx)? == client_path(id, home)?
         }
         std.sys.Fs.remove(exe)?
@@ -48,14 +50,18 @@ test "client context ignores ambient overrides under CARTELINK_CLIENT_HOME" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         let home = client_test_home()
         std.sys.Env.Test.set("CARTELINK_CLIENT_HOME", home)
-        for name in ["CODEX_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "QWEN_HOME"] {
+        for name in ["CODEX_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "QWEN_HOME",
+                     "COPILOT_HOME", "COPILOT_PROVIDERS_CONFIG", "COPILOT_PROVIDER_BASE_URL",
+                     "KIMI_CODE_HOME", "KIMI_MODEL_NAME", "KIMI_CODE_CUSTOM_HEADERS"] {
             std.sys.Env.Test.set(name, "ignored")
         }
         let ctx = client_context(home)
         assert ctx.codex_home.is_empty() && ctx.xdg_config_home.is_empty() && ctx.opencode_config.is_empty()
         assert ctx.claude_config_dir.is_empty() && ctx.gemini_cli_home.is_empty() && ctx.qwen_home.is_empty()
         let bare = ClientContext { home: home.clone() }
-        for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+        assert ctx.kimi_home.is_empty() && ctx.kimi_policy.is_empty() && !ctx.kimi_env
+        assert ctx.copilot_home.is_empty() && ctx.copilot_config.is_empty() && !ctx.copilot_env
+        for id in app_clients() {
             assert client_path_for(id, ctx)? == client_path_for(id, bare)?
             assert client_path(id, home)? == client_path_for(id, bare)?
         }

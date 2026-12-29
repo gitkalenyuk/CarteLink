@@ -126,5 +126,6 @@ priv fn client_windows_found(plan: ClientWindowsSearch, id: str, home: str) -> b
     }
     if !client_windows_path(home) { return false }
     if id == "opencode" && client_command_file(client_join(home, ".opencode\\bin\\opencode.exe")) { return true }
+    if id == "kimi" && client_command_file(client_join(home, ".kimi-code\\bin\\kimi.exe")) { return true }
     client_command_file(client_join(home, ".local\\bin\\$id.exe"))
 }

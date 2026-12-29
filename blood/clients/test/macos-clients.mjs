@@ -9,9 +9,14 @@ import http from 'node:http'
 import path from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
-import { close, listen, responsesFixture, sandboxCommand, seed } from './client-fixture.mjs'
+import { close, listen, responsesFixture, sandboxCommand, seed as sharedSeed } from './client-fixture.mjs'
 import { priorSecret } from './backup-vault.mjs'
 
+const seed = {
+  ...sharedSeed,
+  copilot: { '.copilot/providers.json': '{"providers": [], "models": null}\n' },
+  kimi: { '.kimi-code/config.toml': '# Local Kimi Code\ntelemetry = false\n' }
+}
 const { values } = parseArgs({ options: { cli: { type: 'string' } } })
 await import('../../macos/isolated.mjs')
 assert(path.isAbsolute(values.cli ?? ''), 'Pass --cli /absolute/path/to/CarteLink')
@@ -55,6 +60,8 @@ async function discovery() {
   await stage(path.join(home, 'Library/pnpm/gemini'), shim, 0o755)
   env.QWEN_INSTALL_BIN_DIR = path.join(session, 'Qwen bin')
   await stage(path.join(env.QWEN_INSTALL_BIN_DIR, 'qwen'), shim, 0o755)
+  await stage(path.join(home, '.local/bin/copilot'), shim, 0o755)
+  await stage(path.join(home, '.kimi-code/bin/kimi'), shim, 0o755)
   const discovered = await command(['state'])
   for (const id of Object.keys(seed)) {
     const item = info(discovered, id)
@@ -68,7 +75,8 @@ async function approvals() {
   const target = path.join(home, 'Окремі налаштування')
   const shadow = path.join(home, 'інша-тека')
   const paths = { CODEX_HOME: target, OPENCODE_CONFIG: path.join(target, 'profile.jsonc'),
-    CLAUDE_CONFIG_DIR: target, GEMINI_CLI_HOME: target, QWEN_HOME: target }
+    CLAUDE_CONFIG_DIR: target, GEMINI_CLI_HOME: target, QWEN_HOME: target,
+    COPILOT_PROVIDERS_CONFIG: path.join(target, 'team.providers.json'), KIMI_CODE_HOME: path.join(target, 'Kimi') }
   Object.assign(env, paths)
   // CARTELINK_CLIENT_HOME takes precedence over every explicit override.
   const isolated = await command(['state'])
@@ -76,7 +84,8 @@ async function approvals() {
   delete env.CARTELINK_CLIENT_HOME
   const direct = await command(['state'])
   for (const [id, file] of Object.entries({ codex: 'config.toml', opencode: 'profile.jsonc',
-    gemini: '.gemini/.env', claude: 'settings.json', qwen: 'settings.json' })) {
+    gemini: '.gemini/.env', claude: 'settings.json', qwen: 'settings.json',
+    copilot: 'team.providers.json', kimi: 'Kimi/config.toml' })) {
     assert(info(direct, id).path === path.join(target, file), 'Misplaced override ' + id)
   }
   const config = path.join(target, 'config.toml')
@@ -110,7 +119,36 @@ async function approvals() {
   env.CARTELINK_CLIENT_HOME = home
 }
 
-async function checkClient(id, initial) {
+// Exercise each additional adapter with the real local gateway and mock
+// provider. The CLI binaries themselves are tested on Windows.
+async function useRegistry(id, file, port) {
+  const text = await read(file)
+  let apiKey, baseUrl
+  if (id === 'copilot') {
+    const { providers, models } = JSON.parse(text)
+    const provider = providers.filter(p => p.name === 'cartelink')
+    assert.equal(provider.length, 1)
+    assert.equal(provider[0].wireApi, 'responses')
+    assert(models.some(m => m.provider === 'cartelink' && m.id === 'main' && m.wireModel === 'cartelink-main'))
+    apiKey = provider[0].apiKey
+    baseUrl = provider[0].baseUrl
+  } else {
+    assert(/^default_model\s*=\s*"cartelink-main"/m.test(text), 'Missing default model')
+    const section = text.split('[providers.cartelink]')[1]?.split('\n[')[0] ?? ''
+    apiKey = section.match(/^api_key\s*=\s*"([^"]+)"/m)?.[1]
+    baseUrl = section.match(/^base_url\s*=\s*"([^"]+)"/m)?.[1]
+  }
+  assert(baseUrl === 'http://127.0.0.1:' + port + '/v1' && apiKey?.startsWith('cl-'))
+  const res = await fetch(baseUrl + '/responses', {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20000),
+    headers: { authorization: 'Bearer ' + apiKey, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'cartelink-main', input: 'local check' })
+  })
+  assert.equal(res.status, 200)
+  assert.equal((await res.json()).output[0].content[0].text, 'LOCAL_MAC_OK')
+}
+
+async function checkClient(id, initial, port) {
   const originals = Object.entries(seed[id]).map(([file, text]) => {
     // Let OpenCode create the standard .json first. A pre-existing JSONC
     // sibling must become the target on the second pass.
@@ -132,6 +170,7 @@ async function checkClient(id, initial) {
   const sealed = await read(backup)
   assert(sealed.startsWith('CarteLink macOS Vault v1\n') && !sealed.includes(priorSecret))
   assert(!secrets.some(secret => sealed.includes(secret)), 'API key in journal')
+  if (id === 'copilot' || id === 'kimi') await useRegistry(id, primary, port)
   if (id === 'codex' && initial) {
     const applied = await read(primary)
     await writeFile(primary, applied + '# editor\n')
@@ -221,7 +260,7 @@ try {
   await command(['verify'])
   await approvals()
   for (const initial of [false, true]) {
-    for (const id of Object.keys(seed)) await checkClient(id, initial)
+    for (const id of Object.keys(seed)) await checkClient(id, initial, port)
   }
   await caseSensitiveSettings()
   await imports()
@@ -241,4 +280,4 @@ try {
 const actual = await realpath(session)
 assert(path.dirname(actual) === scratch && path.basename(actual).startsWith('cartelink-macos-clients-'))
 await rm(actual, { recursive: true, force: false, maxRetries: 5 })
-console.log(JSON.stringify({ clients: Object.keys(seed), fresh: 5, restored: 5, permissions: '0600', importV3: true }))
+console.log(JSON.stringify({ clients: Object.keys(seed), fresh: Object.keys(seed).length, restored: Object.keys(seed).length, additionalModelRequests: 4, permissions: '0600', importV3: true }))

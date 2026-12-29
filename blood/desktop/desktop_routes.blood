@@ -16,6 +16,10 @@ fn desk_client_known(c: ClientInfo) -> bool {
     c.connected || c.stale_route || !c.account_id.is_empty()
 }
 
+priv fn desk_settings_conflict(c: ClientInfo) -> bool {
+    !c.error.is_empty() && !c.connected && !c.stale_route && c.account_id.is_empty()
+}
+
 fn desk_has_routes(state: UiState) -> bool {
     for c in state.clients { if c.stale_route || !c.account_id.is_empty() { return true } }
     false

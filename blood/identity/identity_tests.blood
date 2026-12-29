@@ -133,6 +133,8 @@ test "identity installation guides are restricted to official documentation for 
     assert identity_portal_url("install-claude") == "https://code.claude.com/docs/en/setup"
     assert identity_portal_url("install-gemini") == "https://geminicli.com/docs/get-started/installation/"
     assert identity_portal_url("install-qwen") == "https://qwenlm.github.io/qwen-code-docs/en/users/quickstart/"
+    assert identity_portal_url("install-copilot") == "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli"
+    assert identity_portal_url("install-kimi") == "https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started"
     for id in ["install-", "install-git", "install-codex?url=file://test", "install-https://example.invalid", "install-claude/path"] {
         assert identity_portal_url(id).is_empty()
     }

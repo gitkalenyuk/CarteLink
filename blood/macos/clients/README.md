@@ -15,6 +15,8 @@
 | [Claude Code](https://code.claude.com/docs/en/settings) | `~/.claude/settings.json` | `$CLAUDE_CONFIG_DIR/settings.json` |
 | [Gemini CLI](https://geminicli.com/docs/get-started/authentication/) | `~/.gemini/.env` і `~/.gemini/settings.json` | Обидва файли в `$GEMINI_CLI_HOME/.gemini` |
 | [Qwen Code](https://github.com/QwenLM/qwen-code/blob/v0.34.0/packages/core/src/config/storage.ts#L177-L194) | `~/.qwen/settings.json` | `$QWEN_HOME/settings.json` |
+| [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference#providersjson) | `~/.copilot/providers.json` | `$COPILOT_PROVIDERS_CONFIG` або `$COPILOT_HOME/providers.json` |
+| [Kimi Code CLI 2](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/config-files.html) | `~/.kimi-code/config.toml` | `$KIMI_CODE_HOME/config.toml` |
 
 У таблиці `~` означає домашню теку. Для змінних задавайте абсолютні шляхи. Наприклад, `QWEN_HOME=/Users/Olena/qwen-work`. Вказуйте саме теку, у якій Qwen зберігає `settings.json`. [Gemini](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/utils/paths.ts) додає до шляху ще одну теку `.gemini`.
 
@@ -54,9 +56,11 @@ CarteLink записує налаштування й копію в тимчас�
 node blood/clients/test/macos-clients.mjs --cli /absolute/path/CarteLink.app/Contents/MacOS/CarteLink
 ```
 
-Сценарій створює тимчасові домашні каталоги, тестові команди й API на `127.0.0.1`. Він перевіряє п’ять адаптерів із новими та наявними файлами, підміну шляху, зміну прав, обробку регістру імен на APFS, відновлення та імпорт. Реальні акаунти й інстальовані CLI для цього тесту не потрібні. Під час перевірки `CARTELINK_CLIENT_HOME` ізолює налаштування клієнтів, а `CARTELINK_HOME` задає профіль CarteLink.
+Сценарій створює тимчасові домашні каталоги, тестові команди й API на `127.0.0.1`. Він перевіряє сім адаптерів із новими та наявними файлами, підміну шляху, зміну прав, обробку регістру імен на APFS, відновлення та імпорт. Реальні акаунти й інстальовані CLI для цього тесту не потрібні. Під час перевірки `CARTELINK_CLIENT_HOME` ізолює налаштування клієнтів, а `CARTELINK_HOME` задає профіль CarteLink.
 
 ### Реальні CLI на Apple Silicon та Intel
+
+Для Copilot CLI та Kimi Code сценарій окремо перевіряє відповідь тестової моделі через записану адресу й ключ з обох конфігурацій. Справжні CLI цих двох програм на Mac ще не запускали. [Вибір моделі та конфлікти](../../docs/clients.md#copilot-cli-та-kimi-code-cli).
 
 [Перевірка з реальними клієнтами](live.mjs) виконується тільки на одноразовій машині GitHub із [тестовою Keychain](../isolated.mjs). На обох архітектурах [ci.sh](../ci.sh) передає шлях до підписаної програми. Для [Intel](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) потрібні `RUNNER_ARCH=X64` і `CARTELINK_TEST_INTEL=1`. Вибір клієнтів залежить від архітектури Node.js на цій машині.
 

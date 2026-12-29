@@ -41,7 +41,7 @@ priv fn client_import_path(path: str, selected_service: bool) -> bool {
     for i in 0..lower.len() {
         if lower.byte(i) == 58 && i != 1 { return false }
     }
-    for name in ["/auths/", "/.codex/", "/.claude/", "/.gemini/", "/.qwen/",
+    for name in ["/auths/", "/.codex/", "/.claude/", "/.gemini/", "/.qwen/", "/.copilot/", "/.kimi-code/", "/.kimi/",
         "/.config/opencode/", "/.local/share/opencode/", "/library/application support/opencode/",
         "/auth.json", "/tokens.json", "/.config/gcloud/",
         "/appdata/roaming/gcloud/", "/application_default_credentials.json"] {

@@ -201,9 +201,36 @@ test "desktop compact keyboard wizard reaches the last detected program and retu
     s.state.clients[2].found = true
     s.state.clients.push(ClientInfo { id: "claude", found: true })
     s.state.clients.push(ClientInfo { id: "qwen", found: true })
-    let last = desk_test_body(.Programs).child("programs").child("qwen")
+    s.state.clients.push(ClientInfo { id: "copilot", found: true })
+    s.state.clients.push(ClientInfo { id: "kimi", found: true })
+    let last = desk_test_body(.Programs).child("programs").child("kimi")
     assert desk_key_enter(mut v, mut s, mut win, last)
-    assert s.client == "qwen" && s.page == .Login && s.job.cmd == ""
+    assert s.client == "kimi" && s.page == .Login && s.job.cmd == ""
     v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
     assert s.page == .Programs && s.job.cmd == ""
+}
+
+test "desktop points to client conflicts before login and refreshes without applying a route" {
+    for id in ["copilot", "kimi"] {
+        let v = desk_key_scene()
+        let s = desk_key_wizard()
+        let win = ui.Window.headless(.Light)
+        let i = s.state.clients.len()
+        s.state.clients.push(ClientInfo { id: id.clone(), found: true, error: "Перевірте налаштування.", backup: true })
+        let card = desk_test_body(.Programs).child("programs").child(id)
+        assert desk_key_enter(mut v, mut s, mut win, card)
+        assert s.client == id && s.page == .Client && s.job.cmd == ""
+        let body = desk_scroller(s)
+        assert v.rect_of(body.child("actions").child("connect")).is_none()
+        assert v.rect_of(body.child("undo")).is_some()
+        assert desk_key_enter(mut v, mut s, mut win, body.child("actions").child("refresh"))
+        assert s.job.cmd == "state" && s.job.args.is_empty()
+        s.job = DeskJob {}
+        let state = s.state.clone()
+        state.clients[i].error = ""
+        desk_reply(mut s, "state", UiReply { ok: true, snapshot: move state })
+        assert s.page == .Client && s.job.cmd == ""
+        assert desk_key_enter(mut v, mut s, mut win, body.child("actions").child("connect"))
+        assert s.page == .Login && s.client == id && s.job.cmd == ""
+    }
 }

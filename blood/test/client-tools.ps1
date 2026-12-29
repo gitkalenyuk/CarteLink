@@ -1,7 +1,7 @@
 # Optional first-party Windows CLI packages for isolated tests. No installer,
 # npm lifecycle hooks, PATH changes or profile writes. Not shipped in the ZIP.
 [CmdletBinding()]
-param([switch]$Offline)
+param([switch]$Offline, [ValidateSet('Base','Additional','All')][string]$Group = 'All')
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
     throw 'PowerShell 7 and Windows x64 are required.'
@@ -14,7 +14,7 @@ foreach ($dir in ((Split-Path -Parent $lab),$lab)) {
 }
 
 function Get-CartePinnedClient {
-    param([string]$Folder, [string]$Archive, [string]$Url, [string]$Integrity, [string]$Entry, [string]$Digest)
+    param([string]$Folder, [string]$Archive, [string]$Url, [string]$Integrity, [string]$Entry, [string]$Digest, [string[]]$Include = @())
     $cache = Join-Path $lab $Folder
     $null = New-Item -ItemType Directory -Force -Path $cache
     if ((Get-Item -LiteralPath $cache).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected directory for $Folder" }
@@ -45,7 +45,7 @@ function Get-CartePinnedClient {
         if ($LASTEXITCODE -ne 0 -or $paths.Count -eq 0 -or @($paths | Where-Object {
             $_ -notlike 'package/*' -or $_ -match '\.\.|:|\\'
         }).Count) { throw "Unexpected archive entries for $Folder" }
-        & $tar -xf $file -C $cache
+        & $tar -xf $file -C $cache @Include
         if ($LASTEXITCODE -ne 0) { throw "Failed to extract $Folder" }
     }
     $path = $cache
@@ -74,7 +74,36 @@ $opencode = @{
     Entry = 'package\bin\opencode.exe'
     Digest = 'C5B30F63511B44E04F3D1C4A5474EE03133E2549047032F932D9E7CB4F121522'
 }
-[pscustomobject]@{
-    Codex = Get-CartePinnedClient @codex
-    OpenCode = Get-CartePinnedClient @opencode
+$copilot = @{
+    Folder = 'copilot-1.0.129'
+    Archive = 'copilot-win32-x64-1.0.129.tgz'
+    Url = 'https://registry.npmjs.org/@github/copilot-win32-x64/-/copilot-win32-x64-1.0.129.tgz'
+    Integrity = 'j+84j4psMS030DJeciojt59YB3XfERP17F9yfBHocqYgEZoamKf8acMeLFVUe3+G3Dzixd+YJ7iFpS+LzcL96w=='
+    Entry = 'package\copilot.exe'
+    Digest = '6FBEE884AF6ADBCA811A089E1A450B00C6D20829DFE8D378E94157BDA6068ED9'
+    Include = @('package/copilot.exe','package/LICENSE.md')
 }
+$kimi = @{
+    Folder = 'kimi-code-2.11.1'
+    Archive = 'kimi-code-2.11.1.tgz'
+    Url = 'https://registry.npmjs.org/@moonshot-ai/kimi-code/-/kimi-code-2.11.1.tgz'
+    Integrity = 'uNtYZ1jlPOm6cpFPFUdMmFKkkFys4Jdsv88tZWSzRl+oQq0ambL6p9woCEcxg5dM6+FVnUEPeGwFmigLCsPgZg=='
+    Entry = 'package\dist\main.mjs'
+    Digest = 'BBB02168AADB468D9021451514DE22F756431FC29DBC7DE024CE88B4679D4F16'
+    Include = @('package/dist/main.mjs','package/package.json','package/LICENSE')
+}
+$verified = [ordered]@{}
+if ($Group -ne 'Additional') {
+    $verified.Codex = Get-CartePinnedClient @codex
+    $verified.OpenCode = Get-CartePinnedClient @opencode
+}
+if ($Group -ne 'Base') {
+    $verified.Copilot = Get-CartePinnedClient @copilot
+    $verified.Kimi = Get-CartePinnedClient @kimi
+    $manifest = Join-Path $lab 'kimi-code-2.11.1\package\package.json'
+    if (((Get-Item -LiteralPath $manifest).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -cne 'AC0EE2FE8E273B145F42453CF20F0B11203105A3DEB70AAFDA2026ABE29A52FB') {
+        throw 'Kimi Code package manifest checksum failed'
+    }
+}
+[pscustomobject]$verified

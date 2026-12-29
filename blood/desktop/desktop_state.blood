@@ -154,6 +154,8 @@ fn desk_client_title(id: str) -> str {
     else if id == "claude" { "Claude Code" }
     else if id == "gemini" { "Gemini CLI" }
     else if id == "qwen" { "Qwen Code" }
+    else if id == "kimi" { "Kimi Code CLI" }
+    else if id == "copilot" { "Copilot CLI" }
     else { id.clone() }
 }
 

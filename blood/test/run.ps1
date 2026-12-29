@@ -43,8 +43,11 @@ function Invoke-CarteScript([string]$Label,[string[]]$Arguments) {
 
 Push-Location -LiteralPath $root
 try {
+    if ($PinnedClients -or $AllClients) {
+        $group = if ($PinnedClients) { 'All' } else { 'Additional' }
+        $tools = & (Join-Path $PSScriptRoot 'client-tools.ps1') -Offline:$Offline -Group $group
+    }
     if ($PinnedClients) {
-        $tools = & (Join-Path $PSScriptRoot 'client-tools.ps1') -Offline:$Offline
         $env:CARTELINK_TEST_CODEX = $tools.Codex
         $env:CARTELINK_CODEX_EXE = $tools.Codex
         $env:CARTELINK_TEST_OPENCODE = $tools.OpenCode
@@ -69,6 +72,14 @@ try {
     Invoke-CarteNode 'local diagnostic report and data minimization' @('blood/test/doctor.mjs')
     Invoke-CarteNode 'credential mistakes in visible fields' @('blood/test/private-fields.mjs')
     Invoke-CarteNode 'import from v3' @('blood/clients/test/import-v3.mjs')
+    $copilotArgs = @('blood/clients/test/copilot.mjs')
+    $kimiArgs = @('blood/clients/test/kimi.mjs')
+    if ($PinnedClients -or $AllClients) {
+        $copilotArgs += @('--copilot',$tools.Copilot)
+        $kimiArgs += @('--kimi',$tools.Kimi)
+    }
+    Invoke-CarteNode 'GitHub Copilot CLI model and account selection' $copilotArgs
+    Invoke-CarteNode 'Kimi Code CLI configuration and undo' $kimiArgs
     Invoke-CarteNode 'gateway' @('blood/engine/test/wire-matrix.mjs')
     Invoke-CarteNode 'large JSON and SSE, cancellation and redirects' @('blood/macos/engine/verify.mjs','--cli',(Join-Path $root 'target/blood/Release/CarteLink-CLI.exe'))
     if ($Sdk) {

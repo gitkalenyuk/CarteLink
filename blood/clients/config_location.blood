@@ -106,6 +106,7 @@ priv fn client_review_file(path: str, file: ClientFile) -> str needs { std.sys.F
 priv fn client_open_target(path: str) -> bool {
     let lower = std.text.replace(path.ascii_lower_str(), "\\", "/")
     if !lower.ends_with(".json") && !lower.ends_with(".jsonc") { return false }
+    if lower.ends_with("/providers.json") || lower.ends_with(".providers.json") { return false }
     for suffix in ["/auth.json", "/credentials.json", "/application_default_credentials.json",
                    "/tokens.json", "/.vscode/settings.json", "/.claude/settings.json",
                    "/.gemini/settings.json", "/.qwen/settings.json", "/package.json", "/package-lock.json"] {

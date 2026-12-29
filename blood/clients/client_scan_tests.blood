@@ -20,7 +20,7 @@ test "client scan prepares without Fs, drops private variables and crosses the c
     assert plan.home == home && plan.codex_home == settings && plan.opencode_inline
     assert plan.opencode_config.is_empty() && plan.opencode_dir.is_empty() && plan.xdg_config_home.is_empty()
     assert plan.claude_config_dir.is_empty() && plan.gemini_cli_home.is_empty() && plan.qwen_home.is_empty()
-    assert plan.scan.targets.len() == 5 && plan.found.is_empty()
+    assert plan.scan.targets.len() == app_clients().len() && plan.found.is_empty()
     for target in plan.scan.targets {
         assert client_known(target.id) && target.exact.is_empty()
         for folder in target.folders { assert !folder.contains(marker) }
@@ -126,12 +126,12 @@ test "client scan handles Windows installer fallbacks and ignores arbitrary asso
         assert client_context(home).found.is_empty()
         let plan = client_scan_plan(home)
         std.sys.Fs.write_atomic(command, "portable")?
-        for file in ["opencode2.cmd", "claude.ps1", "gemini.cmd", "qwen.exe"] {
+        for file in ["opencode2.cmd", "claude.ps1", "gemini.cmd", "qwen.exe", "copilot.exe", "kimi.cmd"] {
             std.sys.Fs.write_atomic(client_join(bin, file), "package launcher")?
         }
         let result = client_scan(move plan)
-        assert result.found.len() == 5 && result.scan.targets.is_empty()
-        for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+        assert result.found.len() == app_clients().len() && result.scan.targets.is_empty()
+        for id in app_clients() {
             assert result.found.contains(id) && client_detected(id, home)
         }
     }

@@ -117,5 +117,7 @@ priv fn client_merge(id: str, source: str, base: str, key: str) -> str {
     if id == "claude" { return client_claude(text, base, key) ?? "" }
     if id == "gemini" { return client_gemini_env(text, base, key) ?? "" }
     if id == "qwen" { return client_qwen(text, base, key) ?? "" }
+    if id == "copilot" { return client_copilot(text, base, key) ?? "" }
+    if id == "kimi" { return client_kimi(source, base, key) ?? "" }
     ""
 }

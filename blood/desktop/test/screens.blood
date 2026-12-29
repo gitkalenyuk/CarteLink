@@ -13,6 +13,8 @@ priv fn public_wizard(dark: bool, art: DeskArt) -> Desk {
     s.state.clients.push(ClientInfo { id: "claude" })
     s.state.clients.push(ClientInfo { id: "gemini" })
     s.state.clients.push(ClientInfo { id: "qwen" })
+    s.state.clients.push(ClientInfo { id: "copilot" })
+    s.state.clients.push(ClientInfo { id: "kimi" })
     move s
 }
 
@@ -243,6 +245,43 @@ priv fn public_doctor(mut win: ui.Window, dark: bool, art: DeskArt) -> bool need
     public_frame(mut win, mut s, .Doctor, "compact-doctor-unreadable")
 }
 
+priv fn public_more_clients(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
+    let both = public_wizard(dark, art)
+    for i in 0..both.state.clients.len() {
+        let id = both.state.clients[i].id
+        both.state.clients[i].found = id == "copilot" || id == "kimi"
+    }
+    both.state.presets = app_catalog()
+    if !public_frame(mut win, mut both, .Programs, "compact-detected") { return false }
+    for id in ["copilot", "kimi"] {
+        let s = both.clone()
+        s.client = id.clone()
+        let .Some(index) = desk_client_id(s.state, id) else { return false }
+        let path = if id == "copilot" { "C:\\Users\\Me\\.copilot\\providers.json" }
+                   else { "C:\\Users\\Me\\.kimi-code\\config.toml" }
+        s.state.clients[index].path = path.clone()
+        if !public_frame(mut win, mut s, .Login, "compact-$id-login") { return false }
+        public_accounts(mut s)
+        if !public_frame(mut win, mut s, .Preview, "compact-$id-preview") { return false }
+        let session = ClientSession {
+            path: path.clone(), backup: "$path.cartelink.v2.bak", parent_key: "", extra_path: "",
+            file: ClientFile { exists: true }, extra: ClientFile {}, saved: ClientFile {}, journal: ClientJournal {}
+        }
+        s.changes = client_description(id, session, "http://127.0.0.1:8317")
+        if !public_frame(mut win, mut s, .Changes, "compact-$id-changes") { return false }
+        s.state.running = true
+        s.state.clients[index].connected = true
+        s.state.clients[index].backup = true
+        if !public_frame(mut win, mut s, .Ready, "compact-$id-ready") { return false }
+        s.setup = false
+        if !public_frame(mut win, mut s, .Client, "compact-$id-client") { return false }
+        s.state.clients[index].connected = false
+        s.state.clients[index].error = if id == "copilot" { client_copilot_env_warning() } else { client_kimi_env_warning() }
+        if !public_frame(mut win, mut s, .Client, "compact-$id-conflict") { return false }
+    }
+    true
+}
+
 priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !win.is_open() { return 12 }
@@ -254,6 +293,7 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_frame(mut win, mut boot, .Programs, "compact-startup") { return 106 }
     if !public_gitlab(mut win, dark, art) { return 98 }
     if !public_doctor(mut win, dark, art) { return 105 }
+    if !public_more_clients(mut win, dark, art) { return 112 }
     let s = public_wizard(dark, art)
     s.state.presets = app_catalog()
     s.state.clients[0].found = false

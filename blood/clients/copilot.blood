@@ -1,0 +1,59 @@
+namespace cartelink
+
+// GitHub Copilot CLI selects an entry in providers.json by provider/model.
+// Add one named route. Never make another provider, GitHub login, shell
+// command, custom header or global default part of our own entry.
+priv fn client_copilot_path(path: str) -> bool {
+    if !client_absolute(path) { return false }
+    let lower = std.text.replace(path.ascii_lower_str(), "\\", "/")
+    lower.ends_with("/providers.json") || lower.ends_with(".providers.json")
+}
+
+priv fn client_copilot_array(source: str, field: str, item: str) -> str fails { std.Malformed, std.json.Bad } {
+    let list = client_json_get(source, field, "[]")?.trim()
+    if list == "null" { return "[$item]" }
+    let c = std.json.Cursor.new(list)
+    if !(c.kind()? is .Array) { fail std.Malformed { at: 0 } }
+    let seen = Map.new<str, bool>()
+    let count = 0u64
+    for _i in 0..=list.len() {
+        let .Some(elem) = c.next_elem()? else { break }
+        let end = c.offset()
+        let start = end - elem.raw()?.len
+        let text = list[start..end].clone()
+        let link = if field == "providers" { "name" } else { "provider" }
+        let required = if field == "providers" { "baseUrl" } else { "id" }
+        let name = std.json.decode<str>(client_json_get(text, link, "null")?)?.trim()
+        let value = std.json.decode<str>(client_json_get(text, required, "null")?)?.trim()
+        let unique = if field == "providers" { name.clone() } else { "$name/$value" }
+        if name.is_empty() || name.contains("/") || name.ascii_lower_str() == "cartelink" ||
+           value.is_empty() || seen.contains(unique) {
+            fail std.Malformed { at: start }
+        }
+        seen.insert(move unique, true)
+        count += 1
+    }
+    if !c.at_end() || !list.ends_with("]") { fail std.Malformed { at: c.offset() } }
+    let prefix = list[0..list.len() - 1]
+    if count == 0 { "$prefix$item]" } else { "$prefix,$item]" }
+}
+
+priv fn client_copilot(source: str, base: str, key: str) -> str fails { std.Malformed, std.json.Bad } {
+    // All reconnects start from the original authenticated journal snapshot.
+    // Thus a pre-existing, similarly named entry is always a conflict.
+    let root = client_json_doc(source)
+    if !(std.json.Value.parse(root)?.is_object()) { fail std.Malformed { at: 0 } }
+    let slots = client_json_slot(root, "providers")?
+    if !slots.found && !slots.empty && !client_json_slot(root, "models")?.found {
+        fail std.Malformed { at: 0 }
+    }
+    let provider = r#"{"name":"cartelink","type":"openai","wireApi":"responses","transport":"http"}"#
+    provider = client_json_put(provider, "baseUrl", "$base/v1")?
+    provider = client_json_put(provider, "apiKey", key)?
+    let model = r#"{"provider":"cartelink","id":"main","wireModel":"cartelink-main","name":"CarteLink"}"#
+    let providers = client_copilot_array(root, "providers", provider)?
+    let models = client_copilot_array(root, "models", model)?
+    let edited = client_json_set(root, "providers", providers)?
+    edited = client_json_set(edited, "models", models)?
+    client_json_final(source, edited)?
+}

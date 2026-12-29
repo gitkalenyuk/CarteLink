@@ -1,0 +1,66 @@
+namespace cartelink
+
+test "Kimi Code CLI and Codex CLI refuse a shared config.toml before preview or apply" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let folder = client_join(home, "Team")
+        let path = client_join(folder, "config.toml")
+        let base = "http://127.0.0.1:8910"
+        let key = "temporary-local-secret"
+        std.sys.Env.Test.set("KIMI_CODE_HOME", folder)
+        assert client_path("kimi", home)? == path
+        let first = client_action("preview", "kimi", home, base, key, "")
+        assert first.ok
+        std.sys.Env.Test.set("CODEX_HOME", folder)
+        assert !client_action("apply", "kimi", home, base, key, first.revision).ok
+        for id in ["codex", "kimi"] {
+            let review = client_action("preview", id, home, base, key, "")
+            assert !review.ok && review.message.contains("config.toml")
+        }
+        assert !std.sys.Fs.exists(path)? && !std.sys.Fs.exists("$path.cartelink.v2.bak")?
+        for bad in ["relative", client_join(home, ".kimi"), client_join(home, ".codex"), "\\\\example\\network"] {
+            std.sys.Env.Test.set("KIMI_CODE_HOME", bad)
+            assert !client_action("preview", "kimi", home, base, key, "").ok
+        }
+        std.sys.Env.Test.set("KIMI_CODE_HOME", folder)
+        std.sys.Env.Test.set("CODEX_HOME", client_join(home, ".kimi-code"))
+        assert !client_action("preview", "codex", home, base, key, "").ok
+    }
+}
+
+test "Kimi model and header overrides remain private and the system policy leaves Undo available" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let base = "http://127.0.0.1:8910"
+        let key = "temporary-local-secret"
+        for name in ["KIMI_MODEL_NAME", "KIMI_CODE_CUSTOM_HEADERS"] {
+            std.sys.Env.Test.set(name, "existing-setting-contents")
+            let ctx = client_paths(home, "kimi")
+            assert ctx.kimi_env
+            let review = client_action_for("preview", "kimi", ctx, base, key, "")
+            assert !review.ok && !review.message.contains("existing-setting-contents")
+            std.sys.Env.Test.set(name, "")
+        }
+        let policy = client_join(home, "System policy")
+        std.sys.Fs.make_dir_all(policy)?
+        let ctx = ClientContext { home: home.clone(), kimi_policy: policy.clone() }
+        let file = client_path_for("kimi", ctx)?
+        let review = client_action_for("preview", "kimi", ctx, base, key, "")
+        assert review.ok
+        for name in ["config.toml", "policy.toml", "config.d"] {
+            let path = client_join(policy, name)
+            std.sys.write_text(path, "existing-setting-contents")?
+            assert !client_action_for("apply", "kimi", ctx, base, key, review.revision).ok
+            assert !std.sys.Fs.exists(file)?
+            std.sys.Fs.remove(path)?
+        }
+        let applied = client_action_for("apply", "kimi", ctx, base, key, review.revision)
+        assert applied.ok
+        assert client_action_for("commit", "kimi", ctx, base, key, applied.revision).ok
+        std.sys.Fs.make_dir_all(client_join(policy, "config.d"))?
+        let info = client_scoped_for("kimi", ctx, base, Profile { key: key.clone() })
+        assert !info.connected && info.backup && info.error.contains("системні")
+        assert client_action_for("undo", "kimi", ctx, base, key, "").ok
+        assert !std.sys.Fs.exists(file)?
+    }
+}

@@ -18,7 +18,17 @@ fn desk_preview_page(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize
     let detail = if valid { desk_route_model(s.state, s.binding.owner) } else { "Підключення змінилося" }
     desk_steps(mut v, p, 3)
     desk_title(mut v, p, "Підключити ${name}?", if m.compact { 26.0 } else { 30.0 })
-    if !m.compact {
+    if s.client == "copilot" {
+        let note = if m.compact { "Додамо модель CarteLink до списку /model." }
+                   else { "Додамо CarteLink до списку моделей. Вхід GitHub і поточна модель залишаться без змін." }
+        desk_paragraph(mut v, "intro", note,
+            p.muted, 15.0, m.column - 18.0)
+    } else if s.client == "kimi" {
+        let note = if m.compact || std.os.macos() { "CarteLink стане основною моделлю Kimi Code CLI 2." }
+                   else { "CarteLink стане основною моделлю Kimi Code CLI 2. Для Windows потрібен Git Bash." }
+        desk_paragraph(mut v, "intro", note,
+            p.muted, 15.0, m.column - 18.0)
+    } else if !m.compact {
         desk_label(mut v, "intro", "Зміни відбудуться лише за вашою згодою.", p.muted, 15.5, ui.FACE_REGULAR)
     }
     v.col("plan", ui.Box { gap: if m.compact { 10.0 } else { 15.0 } }) { mut v =>
@@ -64,6 +74,10 @@ fn desk_status(mut v: ui.View<DeskMsg>, p: DeskPaint, success: bool, label: str)
     v.describe_live_polite()
 }
 
+priv fn desk_copilot_hint() -> str {
+    "Перезапустіть Copilot CLI й виберіть CarteLink через /model. Або запустіть copilot --model cartelink/main."
+}
+
 fn desk_ready(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let name = desk_client_title(s.client)
     if desk_client_id(s.state, s.client) is .Some(i) {
@@ -78,9 +92,9 @@ fn desk_ready(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     }
     desk_status(mut v, p, true, "Підключено локально")
     desk_title(mut v, p, "Налаштування готові", if m.compact { 31.0 } else { 34.0 })
-    desk_paragraph(mut v, "next",
-        "Перезапустіть ${name}, щоб програма використала нові налаштування. За бажанням перевірте відповідь моделі.",
-        p.muted, 16.0, m.column - 18.0)
+    let next = if s.client == "copilot" { desk_copilot_hint() }
+               else { "Перезапустіть ${name}, щоб програма використала нові налаштування. За бажанням перевірте відповідь моделі." }
+    desk_paragraph(mut v, "next", next, p.muted, 16.0, m.column - 18.0)
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         desk_button(mut v, p, "done", "Готово", .Primary, .Home)
         desk_button(mut v, p, "test", "Перевірити модель", .Normal, .Go(.Test))

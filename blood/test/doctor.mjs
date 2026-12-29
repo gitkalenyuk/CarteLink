@@ -27,7 +27,7 @@ const profile = path.join(session, marker, 'Локальний профіль')
 const file = path.join(profile, 'profile.dat')
 const bin = path.join(home, '.local', 'bin')
 const run = promisify(execFile)
-const clients = ['codex', 'opencode', 'claude', 'gemini', 'qwen']
+const clients = ['codex', 'opencode', 'claude', 'gemini', 'qwen', 'copilot', 'kimi']
 const states = ['unknown', 'available', 'missing', 'linked', 'pinned', 'absent', 'blocked', 'conflict', 'changed']
 const counts = ['accounts', 'disabled', 'paused', 'limited', 'personal', 'ready', 'codex_profiles',
   'detected', 'connected', 'conflicts', 'backups', 'blocked']
