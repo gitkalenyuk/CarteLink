@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url'
 const mac = dirname(fileURLToPath(import.meta.url))
 const blood = dirname(mac)
 const [out, ...rest] = process.argv.slice(2)
-if (!out || rest.length) throw Error('Usage: node blood/macos/stage.mjs <new-source-directory>')
+const intel = rest.length === 1 && rest[0] === '--intel'
+if (!out || (rest.length && !intel)) throw Error('Usage: node blood/macos/stage.mjs <new-source-directory> [--intel]')
 const dst = resolve(out)
 mkdirSync(dst, { mode: 0o700 })
 const root = realpathSync(dst)
@@ -19,6 +20,7 @@ function include(folder, file) {
   copyFileSync(join(folder, file), join(root, file))
 }
 for (const name of ['package.blood', 'package.lock']) include(mac, name)
+include(join(mac, 'arch'), intel ? 'intel.blood' : 'arm64.blood')
 
 const windows = new Set([
   'core/main.blood', 'core/platform.blood', 'core/process.blood',

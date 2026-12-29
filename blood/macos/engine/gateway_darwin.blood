@@ -1,6 +1,6 @@
 namespace cartelink
 
-// macOS 15+ on Apple Silicon uses LP64. The first two bytes of sockaddr_in
+// Both macOS 15+ targets use LP64. The first two bytes of sockaddr_in
 // are length and family, unlike the single 16-bit Winsock family field.
 @repr(C)
 @derive(Copy)

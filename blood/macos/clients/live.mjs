@@ -1,4 +1,4 @@
-// Real Apple Silicon clients, the signed app's CLI and an in-memory provider.
+// Native Intel or Apple Silicon clients, the signed app's CLI and a local provider.
 // No account, interactive setup, open window or login is needed.
 import '../isolated.mjs'
 import assert from 'node:assert/strict'
@@ -49,6 +49,7 @@ async function prepare() {
   tools = await installClients(session)
   const bin = path.join(session, 'bin')
   for (const id of ids) {
+    assert.equal(tools[id].arch, process.arch, 'Client does not match the native Mac runner')
     await privateFile(tools[id].file, 0o700)
     // launchPrivate uses this absolute path for both --version and the run.
     // These are process-local test selectors, never persisted or inherited.
@@ -237,10 +238,11 @@ try {
     await connect(id)
     const calls = await prompt(id)
     assert(calls.every(call => !call.limited))
-    console.log(JSON.stringify({ id, version: tools[id].version, requests: calls.length, local: true }))
+    const { version, arch, variant } = tools[id]
+    console.log(JSON.stringify({ id, version, arch, variant, requests: calls.length, local: true }))
   }
   if (values.rotation) await rotate()
 } finally {
   await finish()
 }
-console.log('PASS macOS real CLI round trip · restored TOML and JSONC byte for byte · stopped and cleaned up')
+console.log('PASS macOS real CLI round trip · ' + process.arch + ' · restored TOML and JSONC byte for byte · stopped and cleaned up')

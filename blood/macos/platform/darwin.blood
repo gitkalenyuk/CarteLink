@@ -1,6 +1,6 @@
 namespace cartelink
 
-// macOS 15+ on Apple Silicon. Keep file descriptors and CF handles in this
+// macOS 15+ (LP64). Keep file descriptors and CF handles in this
 // module. Darwin's variadic tail (e.g. open's mode) must use the stack ABI.
 pub shareable extern service Platform {
     fn unix_time(unused: u64) -> i64 = "time"

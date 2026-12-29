@@ -58,7 +58,7 @@ try {
     const result = JSON.parse(stdout)
     assert.deepEqual(Object.keys(result).sort(), schema, 'Undocumented field in public diagnostic report')
     assert.match(result.version, /^\d+\.\d+\.\d+(?:-alpha\.\d+)?$/)
-    assert.equal(result.platform, mac ? 'macOS · Apple Silicon' : 'Windows x64')
+    assert.equal(result.platform, mac ? (process.arch === 'x64' ? 'macOS · Intel' : 'macOS · Apple Silicon') : 'Windows x64')
     assert(['ok', 'missing', 'busy', 'unreadable'].includes(result.profile))
     assert(['unknown', 'off', 'ok', 'unreachable', 'starting', 'stopping'].includes(result.server))
     assert(['unknown', 'drain', 'manual', 'round-robin'].includes(result.policy))

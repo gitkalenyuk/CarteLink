@@ -109,9 +109,6 @@ priv fn app_console(argv: Vec<str>) -> u8
     1
 }
 
-priv fn app_platform_label() -> str {
-    if std.os.macos() { "macOS · Apple Silicon" } else { "Windows x64" }
-}
 
 priv fn app_dispatch(args: Vec<str>) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, Platform, GatewayWin, std.tasks.Tasks, ui.WindowHost } {

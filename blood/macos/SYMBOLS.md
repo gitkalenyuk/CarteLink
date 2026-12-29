@@ -16,11 +16,17 @@ node blood/macos/verify-symbols.mjs --objects "$($work.FullName)/objects" `
 
 - Зіставляє об’єкти з переліком `src/apple.ir/MANIFEST.txt`. Читає
   [таблиці Mach-O](https://github.com/apple-oss-distributions/cctools/blob/main/include/mach-o/nlist.h),
-  перевіряє ARM64, мінімальну macOS 15.0, точку входу й обробники.
+  перевіряє архітектуру з маніфесту (ARM64 чи x86_64), мінімальну macOS 15.0, точку входу й обробники.
   Пропускає допустимі слабкі дублікати. Відхиляє конфлікти сильних визначень.
 - Зіставляє символи з трьома варіантами стандартної бібліотеки SDK й окремо
   виділяє імпорти `libSystem`, які є в офіційних `blood` або `blood-dev`.
   Стандартна бібліотека вже входить до IR. Додавати архіви до лінкування не потрібно.
+- Для Intel імена зі стандартної бібліотеки ARM64 потрібні лише для зіставлення.
+  Окремо враховано [звернення до метаданих файлів](https://github.com/apple/darwin-xnu/blob/main/bsd/sys/stat.h)
+  з суфіксом `$INODE64`, [обнулення пам’яті](https://github.com/apple-oss-distributions/Libplatform/blob/main/src/string/generic/bzero.c)
+  та функції LLVM compiler-rt для перетворення [з half](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/compiler-rt/lib/builtins/extendhfsf2.c)
+  і [до half](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/compiler-rt/lib/builtins/truncsfhf2.c).
+  Під час перехресної перевірки ці бібліотеки не компонуються.
 - Порівнює типи аргументів та результатів у деклараціях IR і визначеннях
   функцій UI в пакунках Objective-C. Параметр `--packages <кеш Blood>`
   додатково перевіряє байти початкових файлів і фреймворки залежностей за `package.lock`.

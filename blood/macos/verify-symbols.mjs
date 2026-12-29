@@ -26,7 +26,7 @@ assert.equal(sha.digest('hex'), 'd057a989731a975d68da322a5cee546b72dff5a0553ae9a
 
 // nlist_64. Private externs are still visible between the objects of this image.
 // Multiple weak definitions can coalesce. Two strong definitions are an error.
-function symbols() {
+function symbols(arch = 'arm64') {
   const definitions = new Map(), references = new Set(), publicNames = new Set()
   let weakDuplicates = 0
   function scan(b, file, executable = false) {
@@ -36,8 +36,9 @@ function symbols() {
       assert(at < limit && end >= at && end < limit, 'Bad string in ' + file)
       return b.toString('utf8', at, end)
     }
-    assert(u32(0) === 0xfeedfacf && u32(4) === 0x0100000c && u32(8) === 0 &&
-      u32(12) === (executable ? 2 : 1), 'Expected thin arm64 Mach-O in ' + file)
+    const intel = arch === 'x86_64'
+    assert(u32(0) === 0xfeedfacf && u32(4) === (intel ? 0x01000007 : 0x0100000c) && u32(8) === (intel ? 3 : 0) &&
+      u32(12) === (executable ? 2 : 1), 'Expected thin ' + arch + ' Mach-O in ' + file)
     let at = 32, table, mac = false
     const libs = ['']
     const limit = at + u32(20)
@@ -82,10 +83,12 @@ function symbols() {
   return { scan, definitions, references, publicNames, coalesced: () => weakDuplicates }
 }
 
-const app = symbols()
 const inputs = readdirSync(objects).filter(name => name.endsWith('.o')).sort()
 const inventory = utf8(path.join(ir, 'MANIFEST.txt'))
-assert(/^target: aarch64-apple-darwin\r?$/m.test(inventory), 'Unexpected IR target')
+const target = inventory.match(/^target: (aarch64|x86_64)-apple-darwin\r?$/m)?.[1]
+assert(target, 'Unexpected IR target')
+const arch = target === 'x86_64' ? 'x86_64' : 'arm64'
+const app = symbols(arch)
 const shards = [...inventory.matchAll(/^(\d+-[\w-]+)\.ll (\d+) [0-9a-f]{64}\r?$/gm)]
 assert(shards.length && shards.some(([, stem]) => stem.includes('shard_std_')), 'Missing Blood IR shards')
 assert.deepEqual(inputs, shards.map(([, stem]) => stem + '.o').sort(), 'Object list differs from the IR manifest')
@@ -99,6 +102,8 @@ assert(internal > 0, 'No internal references found')
 
 // Read only the pinned archive's binaries and static libraries into memory.
 // The compiler import table establishes which names *it* obtains from libSystem.
+// The pinned SDK is arm64. For Intel those names are a static comparison
+// only. They never serve as link inputs or prove x86_64 ABI compatibility.
 const tarTool = process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : '/usr/bin/tar'
 const tar = (...args) => execFileSync(tarTool, args, { windowsHide: true, maxBuffer: 96 * 1024 * 1024 })
 const entry = member => tar('-xOf', sdk, member)
@@ -242,6 +247,10 @@ const expected = {
     '_curl_multi_add_handle _curl_multi_cleanup _curl_multi_info_read _curl_multi_init _curl_multi_perform ' +
     '_curl_multi_poll _curl_multi_remove_handle _curl_slist_append _curl_slist_free_all'
 }
+if (arch === 'x86_64') {
+  expected.libSystem += ' ___bzero _fstat$INODE64 _fstatat$INODE64 _lstat$INODE64'
+  expected.compilerRT = '___extendhfsf2 ___truncsfhf2'
+}
 const origins = new Map()
 for (const [label, names] of Object.entries(expected)) for (const name of names.split(' ')) origins.set(name, label)
 for (const name of system) origins.set(name, 'libSystemInBloodSDK')
@@ -258,7 +267,7 @@ for (const name of external) {
 let strictUndefined = null
 if (values.lld) {
   const cmd = ['-flavor', 'darwin', '--error-limit=0', '--no-color-diagnostics',
-    '-arch', 'arm64', '-platform_version', 'macos', '15.0', '15.0', '-o', devNull, ...inputs]
+    '-arch', arch, '-platform_version', 'macos', '15.0', '15.0', '-o', devNull, ...inputs]
   const child = spawnSync(path.resolve(values.lld), cmd, {
     cwd: objects, windowsHide: true, encoding: 'utf8', timeout: 90000, maxBuffer: 8 * 1024 * 1024
   })
@@ -277,7 +286,7 @@ if (values.lld) {
 }
 
 console.log(JSON.stringify({
-  ok: true, audit: 'macOS 15 arm64 objects', linked: false, executed: false,
+  ok: true, audit: 'macOS 15 ' + arch + ' objects', sdkComparison: 'arm64', linked: false, executed: false,
   objects: inputs.length, definitions: app.definitions.size, coalesced: app.coalesced(),
   references: app.references.size, internal, external: external.length, origins: totals,
   standardLibraries, nativeSources: nativeFiles.size, uiSignatures: ui.size,

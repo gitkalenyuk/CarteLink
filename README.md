@@ -7,7 +7,7 @@
 
 Підключіть Codex CLI чи OpenCode один раз. Далі змінюйте акаунт або модель у CarteLink, не редагуючи конфігурацію кожного інструмента вручну.
 
-**4.0.0-alpha.1 · Windows x64 · Blood** · [Порт для Apple Silicon](blood/macos/README.md)
+**4.0.0-alpha.1 · Windows x64 · Blood** · [Порт для Mac](blood/macos/README.md)
 
 Це гілка розробки. Збірку 4.0 для неї ще не опубліковано. [Публічні випуски](https://github.com/gitkalenyuk/CarteLink/releases) можуть містити попередню версію. Для перевірки 4.0 [зіберіть її з коду](#збірка-на-windows).
 
@@ -61,7 +61,7 @@
 | Профілі Codex | Ручний запуск офіційного Codex CLI в теці проєкту, список моделей та ліміти ChatGPT. Потрібен доступ до сховища облікових даних Windows |
 | Сервісний акаунт | [Google Vertex AI через JSON](blood/docs/clients.md#сервісний-акаунт-google-cloud-для-vertex-ai) з переглядом проєкту й можливістю замінити ключ |
 | Перенесення з 3.x | Попередній перегляд та імпорт статичних ключів із JSON або YAML. Нові записи вимкнені. Для OAuth потрібен повторний вхід |
-| Платформи | Перевірено на Windows 11 x64. Для [Windows 10](blood/docs/windows.md) і [macOS 15+ на Apple Silicon](blood/macos/README.md) ще потрібен запуск на самих системах |
+| Платформи | Перевірено на Windows 11 x64. Для [Windows 10](blood/docs/windows.md) і [macOS 15+](blood/macos/README.md) ще потрібен запуск на самих системах |
 
 Назва клієнта в таблиці означає підтримку його підключення. Вона не гарантує доступу до підписки цього ж бренду. Власні розширення попереднього Go-рушія не завантажуються. [Межі сумісності та міграція](blood/docs/providers.md).
 
@@ -89,7 +89,7 @@ pwsh -NoProfile -File .\blood\build.ps1 -Bootstrap -Release -Test -Package
 
 ## Збірка на Mac
 
-Для Apple Silicon є [інструкція з перевірки й пакування](blood/macos/README.md) і [ручна збірка в GitHub Actions](.github/workflows/macos.yml). Код портовано на системні компоненти macOS, зокрема Keychain і libcurl. З Windows перевірено компіляцію об’єктів Mach-O ARM64. Запуск застосунку, системні діалоги й інтеграцію з Keychain ще треба перевірити на Mac.
+Для Apple Silicon є [інструкція з пакування](blood/macos/README.md) і [ручна збірка в GitHub Actions](.github/workflows/macos.yml). Для Mac з Intel передбачено [окрему перевірку універсальної збірки](.github/workflows/universal.yml). З Windows перевірено компіляцію об’єктів Mach-O для ARM64 і x86_64. Компонування, запуск застосунку, системні діалоги та інтеграцію з Keychain ще треба перевірити на Mac.
 
 Для обох платформ є [спільна перевірка одного коміту](blood/docs/verification.md#один-коміт-для-windows-і-mac). Вона готує два ZIP, контрольні суми й опис збірок для перегляду. Публікація виконується окремо.
 

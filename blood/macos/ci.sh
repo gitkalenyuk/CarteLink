@@ -2,14 +2,37 @@
 # Keychain changes are restricted to a disposable GitHub-hosted Mac.
 set -euo pipefail
 umask 077
+if (( $# > 1 )); then exit 2; fi
+mode=${1:-arm64}
+machine=arm64
+runner=ARM64
+out=target/macos/Release
+unset CARTELINK_TEST_INTEL
+case "$mode" in
+    arm64) ;;
+    --universal) out=target/macos/Universal ;;
+    --intel-check)
+        out=target/macos/Universal
+        machine=x86_64
+        runner=X64
+        export CARTELINK_TEST_INTEL=1
+        ;;
+    *) echo "Use ci.sh [--universal|--intel-check]" >&2; exit 2 ;;
+esac
 if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ||
-      ${RUNNER_OS:-} != macOS || ${RUNNER_TEMP:-} != /* || $(uname -m) != arm64 ||
-      $(uname -s) != Darwin ]]; then
-    echo 'The integration suite runs on an ephemeral GitHub-hosted Apple Silicon runner only.' >&2
+      ${RUNNER_OS:-} != macOS || ${RUNNER_TEMP:-} != /* || ${RUNNER_ARCH:-} != "$runner" ||
+      $(uname -s) != Darwin || $(uname -m) != "$machine" ]]; then
+    echo 'The integration suite runs on a matching ephemeral GitHub-hosted Mac only.' >&2
     exit 2
 fi
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$root"
+if [[ $mode == --intel-check ]]; then
+    # Compare against a separate job output before extracting or executing.
+    node blood/macos/universal.mjs "$out"
+elif [[ -d /Applications/Xcode_26.3.app/Contents/Developer ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+fi
 RUNNER_TEMP=$(cd "$RUNNER_TEMP" && pwd -P)
 export RUNNER_TEMP
 dir=$(mktemp -d "$RUNNER_TEMP/cartelink-keychain.XXXXXXXX")
@@ -42,12 +65,41 @@ export CARTELINK_CLIENT_HOME="$dir/test-clients"
 mkdir -m 700 "$CARTELINK_HOME" "$CARTELINK_CLIENT_HOME"
 node blood/test/keychain-boundary.mjs
 node blood/macos/isolated.mjs
-bash blood/macos/build.sh --test
-app=$(cat target/macos/app-path.txt)
-[[ $app == "$root"/target/macos/work.*/expanded/CarteLink.app ]]
+case "$mode" in
+    arm64)
+        bash blood/macos/build.sh --test
+        app=$(cat target/macos/app-path.txt)
+        ;;
+    --universal)
+        bash blood/macos/build.sh --test --universal
+        app=$(cat target/macos/universal-path.txt)
+        ;;
+    --intel-check)
+        work=$(mktemp -d "$root/target/macos/work.XXXXXXXX")
+        mkdir "$work/expanded"
+        ditto -x -k "$out/CarteLink-macOS-universal.zip" "$work/expanded"
+        app="$work/expanded/CarteLink.app"
+        ;;
+esac
+[[ $app == "$root"/target/macos/work.*/expanded/CarteLink.app && -d $app && ! -L $app ]]
 cli="$app/Contents/MacOS/CarteLink"
-codesign --verify --deep --strict "$app"
-node blood/macos/desktop/render.mjs --cli "$cli"
+[[ -x $cli && ! -L $cli ]]
+codesign --verify --all-architectures --deep --strict "$app"
+if [[ $mode != arm64 ]]; then
+    lipo -verify_arch arm64 x86_64 "$cli"
+    cmp blood/macos/Info.plist "$app/Contents/Info.plist"
+    "$cli" --cli version | tee "$dir/version"
+    if [[ $mode == --intel-check ]]; then
+        grep -Fq 'macOS · Intel' "$dir/version"
+    else
+        grep -Fq 'macOS · Apple Silicon' "$dir/version"
+    fi
+fi
+# The compiler and the UI fixture are arm64. Intel runs the signed universal
+# binary from the same archive, without recompilation or running a GUI.
+if [[ $mode != --intel-check ]]; then
+    node blood/macos/desktop/render.mjs --cli "$cli"
+fi
 node blood/clients/test/macos-clients.mjs --cli "$cli"
 node blood/macos/clients/live.mjs --cli "$cli" --rotation
 node blood/test/gitlab.mjs --cli "$cli"
@@ -56,4 +108,4 @@ node blood/test/doctor.mjs --cli "$cli"
 node blood/test/private-fields.mjs --cli "$cli"
 node blood/macos/engine/verify.mjs --cli "$cli"
 security find-generic-password -s ua.cartelink.blood.v1 "$keychain" >/dev/null 2>&1
-(cd target/macos/Release && shasum -a 256 -c SHA256SUMS.txt)
+(cd "$out" && shasum -a 256 -c SHA256SUMS.txt)

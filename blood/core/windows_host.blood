@@ -1,5 +1,7 @@
 namespace cartelink
 
+priv fn app_platform_label() -> str { "Windows x64" }
+
 priv fn platform_can_browse() -> bool needs { Platform } { Platform.active_window() != 0 }
 
 priv fn platform_ticks() -> u64 needs { Platform } { Platform.ticks() }

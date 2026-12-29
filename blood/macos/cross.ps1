@@ -1,4 +1,4 @@
-# Windows-side compiler verification. This produces ARM64 relocatable objects,
+# Windows-side compiler verification. This produces relocatable objects,
 # not a linked .app. The latter is verified by build.sh on an Apple SDK host.
 [CmdletBinding()]
 param(
@@ -6,6 +6,7 @@ param(
     [switch]$Offline,
     [switch]$Keep,
     [switch]$Journey,
+    [switch]$Intel,
     [string]$BloodPath,
     [string]$ClangPath
 )
@@ -43,7 +44,14 @@ try {
     if (!$env:BLOOD_PKG_CACHE) { $env:BLOOD_PKG_CACHE = Join-Path $env:BLOOD_CACHE 'packages' }
     $version = & $blood --version
     if ($LASTEXITCODE -ne 0 -or $version -notmatch 'blood 0\.0\.26\b') { throw 'Expected Blood 0.0.26.' }
-    & node.exe blood/macos/stage.mjs $source
+    $target = if ($Intel) { 'macos-x64' } else { 'macos-arm64' }
+    $platform = if ($Intel) { 'x86_64-apple-macos15.0' } else { 'arm64-apple-macos15.0' }
+    $irTarget = if ($Intel) { 'x86_64-apple-darwin' } else { 'aarch64-apple-darwin' }
+    $cpu = if ($Intel) { 16777223 } else { 16777228 }
+    $subtype = if ($Intel) { 3 } else { 0 }
+    $assembly = @('blood/macos/stage.mjs', $source)
+    if ($Intel) { $assembly += '--intel' }
+    & node.exe @assembly
     if ($LASTEXITCODE -ne 0) { throw 'Could not assemble Apple sources.' }
     if ($Journey) {
         Copy-Item -LiteralPath blood/desktop/test/journey.blood -Destination (Join-Path $source 'main.blood') -Force
@@ -55,27 +63,28 @@ try {
         & $blood pkg fetch
         if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath 'package.lock').Hash -ne $lock) { throw 'Unexpected change to the Mac dependency lock.' }
     }
-    & $blood build --emit ir --target macos-arm64 --frozen --offline -o apple.ir
-    if ($LASTEXITCODE -ne 0) { throw 'Blood could not emit Apple Silicon code.' }
+    & $blood build --emit ir --target $target --frozen --offline -o apple.ir
+    if ($LASTEXITCODE -ne 0) { throw "Blood could not emit $target code." }
     $shards = @(Get-ChildItem -LiteralPath 'apple.ir' -File -Filter '*.ll')
     if (!$shards.Count) { throw 'No generated IR modules.' }
     $size = 0L
     foreach ($file in $shards) {
-        if (-not (Get-Content -LiteralPath $file.FullName -TotalCount 6 | Select-String -Quiet -SimpleMatch 'target triple = "aarch64-apple-darwin"')) {
+        if (-not (Get-Content -LiteralPath $file.FullName -TotalCount 6 | Select-String -Quiet -SimpleMatch ('target triple = "' + $irTarget + '"'))) {
             throw "Incorrect target in $($file.Name)"
         }
         $dest = Join-Path $objects ($file.BaseName + '.o')
-        & $clang --target=arm64-apple-macos15.0 -Wno-override-module -c -O0 -x ir $file.FullName -o $dest
+        & $clang "--target=$platform" -Wno-override-module -c -O0 -x ir $file.FullName -o $dest
         if ($LASTEXITCODE -ne 0) { throw "Clang failed on $($file.Name)" }
         $image = [IO.File]::ReadAllBytes($dest)
         if ($image.Length -lt 32 -or [BitConverter]::ToUInt32($image,0) -ne 4277009103 -or
-            [BitConverter]::ToUInt32($image,4) -ne 16777228 -or [BitConverter]::ToUInt32($image,12) -ne 1) {
-            throw "Invalid Apple Silicon MH_OBJECT file $dest"
+            [BitConverter]::ToUInt32($image,4) -ne $cpu -or [BitConverter]::ToUInt32($image,8) -ne $subtype -or
+            [BitConverter]::ToUInt32($image,12) -ne 1) {
+            throw "Invalid $target MH_OBJECT file $dest"
         }
         $size += $image.Length
     }
     $report = [ordered]@{
-        platform = 'arm64-apple-macos15.0'
+        platform = $platform
         target = if ($Journey) { 'journey-test' } else { 'application' }
         compiler = $version
         files = @(Get-ChildItem -File -Filter '*.blood' | Where-Object Name -ne 'package.blood').Count
@@ -85,9 +94,10 @@ try {
         linked = $false
         executed = $false
     }
-    $name = if ($Journey) { 'cross-journey.json' } else { 'cross.json' }
+    $stem = if ($Journey) { 'cross-journey' } else { 'cross' }
+    $name = if ($Intel) { "$stem-intel.json" } else { "$stem.json" }
     $report | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $base $name)
-    Write-Host "PASS $($shards.Count) Apple Silicon Mach-O objects. macOS linking and execution require a Mac."
+    Write-Host "PASS $($shards.Count) $target Mach-O objects. macOS linking and execution require a Mac."
 } finally {
     Pop-Location
     foreach ($key in $before.Keys) { [Environment]::SetEnvironmentVariable($key,$before[$key],'Process') }

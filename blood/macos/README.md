@@ -1,6 +1,6 @@
 # CarteLink для Mac
 
-Перший порт орієнтований на **Apple Silicon і macOS 15+**. З Windows перевірено генерацію коду Blood та об’єктів Mach-O для ARM64. Для готової збірки залишаються компонування з Apple SDK, запуск на macOS і перевірка застосунку. Перевіреної публічної збірки 4.0 для Mac поки немає.
+Для macOS 15 або новішої основна ціль — **Apple Silicon**. Для Mac з Intel є окрема експериментальна універсальна збірка. З Windows перевірено компіляцію об’єктів Mach-O для обох архітектур. Для готової збірки залишаються компонування з Apple SDK, запуск на macOS і перевірка застосунку. Перевіреної публічної збірки 4.0 для Mac поки немає.
 
 ## Що входить у порт
 
@@ -31,17 +31,38 @@ APP=$(cat target/macos/app-path.txt)
 
 Сценарій запускає повний набір тестів, включених до macOS-збірки, а потім [справжні Codex CLI 0.180.0 та OpenCode 2.7.0](clients/TESTING.md). Обидва клієнти для ARM64 отримуються з npm. Перевіряються SHA-512 архівів і SHA-256 відповідних програм. Тест використовує локальний сервер із фіктивними ключами й перевіряє ротацію, перехід після 429 та точне відновлення налаштувань обох клієнтів. У Windows перевірено архіви й формат програм, реальний запуск очікує на macOS.
 
+## Одна програма для Apple Silicon та Intel
+
+[Blood 0.0.26](https://github.com/anomalyco/blood/blob/v0.0.26/docs/targets.md) підтримує `macos-x64` як ціль перехресної компіляції. Програму для обох архітектур збирає один Mac з Apple Silicon. Для кожної архітектури застосовується той самий `package.lock`. Перед компіляцією перевіряються заголовки Apple й параметри Objective-C, потрібні бібліотеці вікон. Скрипт об’єднує два виконувані файли у [спільний бінарний файл](https://developer.apple.com/documentation/apple-silicon/building-a-universal-macos-binary) до підписання.
+
+```bash
+bash blood/macos/build.sh --test --universal
+```
+
+Результат — `target/macos/Universal/CarteLink-macOS-universal.zip` та його контрольна сума. Збірка для ARM64 у `target/macos/Release` зберігається.
+
+[Окрема перевірка](../../.github/workflows/universal.yml) запускається через **Actions → Check CarteLink on Apple Silicon and Intel**. У ній немає дозволу на публікацію. Виберіть macOS 15 чи 26. За наявності Xcode 26.3 у [системі збірки](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md) скрипт використовує її лише в межах поточного завдання.
+
+1. Машина з Apple Silicon складає обидві архітектури, локально підписує пакет, запускає тести ARM64 і передає ідентифікатор архіву та SHA-256 у наступне завдання.
+2. [Машина з Intel](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) одержує саме цей архів. [Звірка](universal.mjs) відбувається до розпакування. Перевіряються архітектури, підпис і `Info.plist`. Запускається версія Intel із того самого пакета. Вона перевіряє сховище, налаштування, HTTP, діагностику, [Codex CLI та OpenCode](clients/README.md) на штучних акаунтах у новому тимчасовому середовищі.
+3. Для перегляду вибирайте `CarteLink-…-universal-…`, який з’явиться після успіху обох завдань. `universal-input-…` — проміжний архів, доступний одну добу. Вікно на Intel і взаємодію з Finder необхідно перевірити окремо.
+
+Якщо другої машини немає або її перевірки не пройшли, вважайте підтримку Intel непідтвердженою. Основну перевірку Apple Silicon можна запускати незалежно.
+
 ## Перевірити з Windows
 
 ```powershell
 pwsh -NoProfile -File blood/macos/cross.ps1 -Bootstrap
 pwsh -NoProfile -File blood/macos/cross.ps1 -Offline
 pwsh -NoProfile -File blood/macos/cross.ps1 -Journey -Offline
+pwsh -NoProfile -File blood/macos/cross.ps1 -Intel -Offline
 ```
 
 [Перехресна перевірка](cross.ps1) компілює Blood до LLVM IR для `macos-arm64`, звіряє платформу кожного модуля й компілює його до об’єкта Mach-O. Окремо перевіряються формат заголовка й архітектура кожного файлу. Звіт `target/macos/cross.json` вказує, чи відбулися компонування та запуск. Ключ `-Keep` зберігає тимчасові файли для діагностики.
 
 Ключ `-Journey` окремо компілює [тест майстра без GPU](desktop/README.md) до об’єктів ARM64. Його результат зберігається в `target/macos/cross-journey.json`. Самі кліки, збереження та відкат на Mac перевіряє `ci.sh` з тимчасовою в’язкою ключів.
+
+`-Intel` змінює ціль на `macos-x64` і виводить окремий звіт `cross-intel.json`. Для тесту майстра вкажіть разом `-Intel -Journey`. Ці звіти описують лише об’єкти для компонування.
 
 Щоб перевірити відповідність символів і сигнатур зовнішніх функцій, залиште об’єктні файли через `-Keep` та виконайте [статичну перевірку](SYMBOLS.md).
 

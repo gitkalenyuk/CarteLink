@@ -4,7 +4,9 @@ import { execFileSync } from 'node:child_process'
 import { lstatSync, realpathSync } from 'node:fs'
 import { checkDisposableKeychain } from './keychain-check.mjs'
 
-if (process.platform !== 'darwin' || process.arch !== 'arm64' ||
+const intel = process.env.CARTELINK_TEST_INTEL === '1'
+if (process.platform !== 'darwin' || process.arch !== (intel ? 'x64' : 'arm64') ||
+    process.env.RUNNER_ARCH !== (intel ? 'X64' : 'ARM64') ||
     process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
     process.env.RUNNER_OS !== 'macOS' || process.env.CARTELINK_TEST_KEYCHAIN !== '1' ||
     !path.isAbsolute(process.env.RUNNER_TEMP ?? '')) {

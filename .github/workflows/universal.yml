@@ -1,0 +1,94 @@
+name: Check CarteLink on Apple Silicon and Intel
+
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: Test both CPU architectures on one macOS version
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
+
+permissions:
+  contents: read
+
+jobs:
+  combine:
+    name: Build universal app and test on Apple Silicon
+    runs-on: ${{ inputs.system == 'macos-26' && 'macos-26' || 'macos-15' }}
+    timeout-minutes: 55
+    outputs:
+      checksum: ${{ steps.app.outputs.checksum }}
+      transfer: ${{ steps.transfer.outputs.artifact-id }}
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Node for packaging and isolated tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compile both architectures and run isolated native checks
+        id: app
+        shell: bash
+        run: |
+          node blood/test/universal.mjs
+          bash blood/macos/ci.sh --universal
+          checksum=$(shasum -a 256 target/macos/Universal/CarteLink-macOS-universal.zip | awk '{print $1}')
+          [[ $checksum =~ ^[a-f0-9]{64}$ ]]
+          CARTELINK_EXPECTED_UNIVERSAL="$checksum" node blood/macos/universal.mjs target/macos/Universal
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+      - name: Transfer the Apple Silicon build for Intel verification
+        id: transfer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: universal-input-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/macos/Universal/CarteLink-macOS-universal.zip
+            target/macos/Universal/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  intel:
+    name: Verify the same archive on Intel
+    needs: combine
+    runs-on: ${{ inputs.system == 'macos-26' && 'macos-26-intel' || 'macos-15-intel' }}
+    timeout-minutes: 25
+    steps:
+      - name: Check out the same commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Node for isolated tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Retrieve the universal app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.combine.outputs.transfer }}
+          merge-multiple: true
+          path: target/macos/Universal
+      - name: Verify the checksum, signature, clients, Keychain and HTTP gateway
+        shell: bash
+        env:
+          CARTELINK_EXPECTED_UNIVERSAL: ${{ needs.combine.outputs.checksum }}
+        run: |
+          bash blood/macos/ci.sh --intel-check
+          node blood/macos/universal.mjs target/macos/Universal
+      - name: Keep both verified slices in a single review package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CarteLink-${{ inputs.system }}-universal-${{ github.sha }}
+          path: |
+            target/macos/Universal/CarteLink-macOS-universal.zip
+            target/macos/Universal/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
