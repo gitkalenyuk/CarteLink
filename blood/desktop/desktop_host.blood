@@ -81,8 +81,16 @@ fn desk_perform(mut window: ui.Window, mut s: Desk)
     } else if job.cmd == "copy-url" {
         let ok = window.clipboard_write(desk_local_url(s.state.port))
         desk_alert(mut s, if ok { "Адресу скопійовано." } else { "Не вдалося скопіювати адресу." }, !ok)
+    } else if job.cmd == "copy-report" {
+        let report = desk_doctor_report(s)
+        let ok = !report.is_empty() && platform_clipboard(report)
+        desk_alert(mut s, if ok { "Звіт скопійовано. У ньому немає ключів чи адрес." }
+                         else { "Не вдалося скопіювати звіт. Повторіть перевірку." }, !ok)
     } else {
-        let reply = ui_backend(job.cmd, job.args)
+        let context = client_paths(app_client_home(), "")
+        desk_cache_clients(mut context, s.state)
+        let reply = if desk_scan_command(job.cmd) { ui_backend(desk_backend_command(job.cmd), job.args) }
+                    else { ui_backend_for(job.cmd, job.args, context) }
         desk_reply(mut s, job.cmd, move reply)
     }
     desk_notify(mut window, s, job.cmd, dark, previous_notice)
@@ -100,10 +108,10 @@ priv fn desk_notify(mut window: ui.Window, s: Desk, cmd: str, dark: bool, previo
 
 pub fn desktop_main() -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost, std.tasks.Tasks } {
-    let initial = ui_backend("state", Vec.new<str>())
-    let s = Desk {}
-    desk_begin(mut s, move initial.snapshot)
-    if !initial.ok { s.sync_failed = true; desk_alert(mut s, initial.message, true) }
+    // Paint the window before probing installations or waiting on the vault.
+    // The first worker result selects the wizard, home or an active sign-in.
+    let s = Desk { job: DeskJob { cmd: "open-profile" },
+        state: UiState { dark: platform_dark(), reduced_motion: platform_reduce_motion() } }
     let width = 1032.0f32
     let height = 626.0f32
     let mode = ui.SurfaceMode.Standard { min_w_pt: 738.0, min_h_pt: 488.0 }
@@ -152,7 +160,8 @@ priv fn desk_pump(mut surface: ui.Window, mut s: Desk, mut presence: DeskPresenc
     let clock = DeskClock {}
     let active = false
     let pending = ""
-    let context = client_context(app_client_home())
+    let context = client_paths(app_client_home(), "")
+    desk_cache_clients(mut context, s.state)
     loop {
         if presence.running != s.state.running { tray_status(mut presence, s.state.running) }
         // A custom pump keeps window effects on the UI thread, outside the pure
@@ -167,6 +176,7 @@ priv fn desk_pump(mut surface: ui.Window, mut s: Desk, mut presence: DeskPresenc
         let finished = false
         if !pending.is_empty() {
             if results.try_recv() is .Ok(reply) {
+                if desk_scan_command(pending) { desk_cache_clients(mut context, reply.snapshot) }
                 let dark = s.state.dark
                 let before = s.notice.clone()
                 if desk_accept(mut s, pending, move reply) {
@@ -175,15 +185,20 @@ priv fn desk_pump(mut surface: ui.Window, mut s: Desk, mut presence: DeskPresenc
                 pending = ""
                 finished = true
             }
-        } else if !s.job.cmd.is_empty() || now - last_poll >= 2_000_000_000 {
+        // A report is an explicit, read-only snapshot. Ordinary polling can
+        // initialize a missing profile, and must not run while viewing it.
+        } else if !s.job.cmd.is_empty() || (!desk_doctor_page(s.page) && now - last_poll >= 2_000_000_000) {
             let passive = s.job.cmd.is_empty()
             if passive { s.job.cmd = "state" }
             if !parallel || desk_on_window(s.job.cmd) {
                 desk_perform(mut surface, mut s)
                 finished = true
             } else {
-                if !passive && s.job.cmd == "state" { context = client_context(app_client_home()) }
-                pending = desk_submit(mut s, requests, context)
+                if !passive && desk_scan_command(s.job.cmd) {
+                    pending = desk_submit(mut s, requests, client_scan_plan(context.home))
+                } else {
+                    pending = desk_submit(mut s, requests, context)
+                }
                 finished = pending.is_empty()
             }
         }

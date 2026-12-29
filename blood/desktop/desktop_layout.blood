@@ -3,7 +3,7 @@ namespace cartelink
 fn desk_settings_page(page: DeskPage) -> bool {
     match page {
         .CodexProfiles | .CodexProfile | .CodexModels => true
-        .Accounts | .Account | .Usage | .Grant | .Clients | .Client | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail => true
+        .Accounts | .Account | .Usage | .Grant | .Clients | .Client | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
         _ => false
     }
 }
@@ -44,6 +44,8 @@ fn desk_header(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
 
 fn desk_loading_label(cmd: str) -> str {
     if cmd == "connect" { "Зберігаю копію та перевіряю зв’язок…" }
+    else if cmd == "doctor" { "Перевіряю налаштування на цьому комп’ютері…" }
+    else if cmd == "copy-report" { "Копіюю звіт без особистих даних…" }
     else if cmd == "pick-config" { "Виберіть файл налаштувань…" }
     else if cmd == "pick-vertex" { "Виберіть JSON сервісного акаунта…" }
     else if cmd == "vertex-preview" { "Перевіряю JSON на цьому комп’ютері…" }
@@ -74,6 +76,10 @@ fn desk_loading_label(cmd: str) -> str {
 
 fn desk_footer_text(s: Desk) -> str {
     if s.job.cmd != "" { return desk_loading_label(s.job.cmd) }
+    if desk_doctor_page(s.page) {
+        if !s.notice.is_empty() { return s.notice.clone() }
+        return "Без запитів до моделей. Звіт не містить імен, адрес і ключів."
+    }
     if s.state.stopping && !s.problem { return "Очікую на повну зупинку сервера…" }
     if s.notice != "" { return s.notice.clone() }
     if s.state.error != "" { return s.state.error.clone() }
@@ -93,12 +99,13 @@ fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let rule = v.style(ui.Style { bg: .Some(p.rule) })
     let text = desk_footer_text(s)
     let discovery_failed = s.page == .Models && !desk_discovering(s) && !desk_discovery_ok(s) && !desk_discovery_note(s).is_empty()
-    let problem = s.problem || (s.notice == "" && (s.state.error != "" || discovery_failed))
-    let busy = s.job.cmd != "" || s.state.testing || s.state.starting || s.state.stopping ||
-        desk_discovering(s) || desk_limits_busy(s) || desk_codex_discovering(s)
+    let report = desk_doctor_page(s.page)
+    let problem = s.problem || (!report && s.notice == "" && (s.state.error != "" || discovery_failed))
+    let busy = s.job.cmd != "" || (!report && (s.state.testing || s.state.starting || s.state.stopping ||
+        desk_discovering(s) || desk_limits_busy(s) || desk_codex_discovering(s)))
     let color = if problem { p.danger } else if busy { p.link } else if s.notice != "" { p.good } else { p.muted }
-    let interactive = s.page != .Waiting && (problem || s.notice.len() > 100)
-    let tools = s.page == .Programs || desk_settings_page(s.page) || s.page == .Home
+    let interactive = s.page != .Waiting && !report && (problem || s.notice.len() > 100)
+    let tools = s.page == .Programs || (desk_settings_page(s.page) && !report) || s.page == .Home
     let scrolling = s.can_scroll_up || s.can_scroll_down
     let reserved = 40.0 + if tools { 94.0 } else { 0.0 } + if scrolling { 86.0 } else { 0.0 } +
         if interactive && s.page != .Notice { 96.0 } else { 0.0 }
@@ -145,7 +152,7 @@ fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, current: DeskPage, key: 
     let chosen = current == to || ((current == .Account || current == .Usage || current == .Grant) && to == .Accounts) ||
                  ((current == .CodexProfile || current == .CodexModels) && to == .CodexProfiles) ||
                  (current == .Activity && to == .Policy) ||
-                 (current == .HelpDetail && to == .Help) ||
+                 ((current == .HelpDetail || desk_doctor_page(current)) && to == .Help) ||
                  ((current == .Client || current == .Manual || current == .Guide) && to == .Clients)
     let color = if chosen { p.link } else { p.muted }
     let style = v.style(ui.Style {
@@ -184,15 +191,30 @@ fn desk_draw(s: Desk, mut v: ui.View<DeskMsg>) {
     let m = desk_size(w, h)
     let p = desk_paint(s.state.dark)
     let paper = v.style(ui.Style { bg: .Some(p.paper) })
+    if s.job.cmd == "open-profile" {
+        // Keep this frame static even when effects are enabled. No empty-state
+        // text or clickable setup controls before installation detection ends.
+        v.col("startup", ui.Box { h: .Fill, style: paper, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+            if !s.art.portal.is_none() {
+                v.image("portal", ui.Size { w: 200.0, h: 150.0 }, s.art.portal)
+            } else { desk_mark(mut v) }
+            desk_label(mut v, "name", "CarteLink", p.ink, 29.0, ui.FACE_BOLD)
+            desk_label(mut v, "status", "Перевіряю профіль і шукаю програми…", p.muted, 16.0, ui.FACE_SEMIBOLD)
+        }
+        v.describe_locale("uk-UA")
+        return
+    }
     v.key(.Escape, ui.Mods {}, .Back)
     v.key(.PageDown, ui.Mods {}, .Scroll(true))
     v.key(.PageUp, ui.Mods {}, .Scroll(false))
-        if s.page != .Waiting && s.page != .AuthFields && s.page != .GitLab && s.page != .GitLabToken && s.page != .Key && s.page != .KeyModels && s.page != .Notice && s.page != .HelpDetail &&
+    if s.page != .Waiting && s.page != .AuthFields && s.page != .GitLab && s.page != .GitLabToken && s.page != .Key && s.page != .KeyModels && s.page != .Notice && s.page != .HelpDetail &&
        s.page != .VertexFile && s.page != .VertexReview && s.page != .CodexLogin &&
        s.page != .CodexLaunch && s.page != .CodexLogout {
         v.key(.F { n: 1 }, ui.Mods {}, .Go(.Help))
     }
-    if desk_settings_page(s.page) || s.page == .Programs || s.page == .Home {
+    if desk_doctor_page(s.page) {
+        v.key(.F { n: 5 }, ui.Mods {}, .Run("doctor"))
+    } else if desk_settings_page(s.page) || s.page == .Programs || s.page == .Home {
         v.key(.F { n: 5 }, ui.Mods {}, .Run("state"))
     }
     v.col("app", ui.Box { h: .Fill, gap: m.gap, style: paper, pad: ui.Insets.xy(m.px, m.py) }) { mut v =>

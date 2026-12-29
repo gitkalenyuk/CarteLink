@@ -1,0 +1,111 @@
+namespace cartelink
+
+// Unlike the normal profile snapshot, a report contains only counters, a
+// flag and a fixed set of public literals. Validate the string fields before
+// display and again before encoding. Do not copy backend messages or details.
+priv fn desk_doctor_safe(c: UiCheck) -> bool {
+    let standard = UiCheck {}
+    if c.version != standard.version || c.platform != app_platform_label() { return false }
+    if c.profile != "ok" && c.profile != "missing" && c.profile != "busy" && c.profile != "unreadable" { return false }
+    if c.server != "ok" && c.server != "off" && c.server != "starting" && c.server != "stopping" &&
+        c.server != "unreachable" && c.server != "unknown" { return false }
+    if c.policy != "drain" && c.policy != "manual" && c.policy != "round-robin" && c.policy != "unknown" { return false }
+    for status in [c.codex.clone(), c.opencode.clone(), c.claude.clone(), c.gemini.clone(), c.qwen.clone()] {
+        if status != "unknown" && status != "missing" && status != "available" && status != "linked" &&
+           status != "pinned" && status != "blocked" && status != "conflict" && status != "changed" &&
+           status != "absent" { return false }
+    }
+    true
+}
+
+priv fn desk_doctor_page(page: DeskPage) -> bool {
+    page == .Doctor || page == .DoctorApps
+}
+
+priv fn desk_doctor_entry(s: Desk) -> bool {
+    s.page == .Help || (s.page == .HelpDetail && s.topic == .Troubleshoot)
+}
+
+priv fn desk_doctor_report(s: Desk) -> str {
+    if s.page != .Doctor || !desk_doctor_safe(s.check) { return "" }
+    std.json.encode(s.check)
+}
+
+priv fn desk_doctor_status(c: UiCheck, id: str) -> str {
+    match id {
+        "codex" => c.codex.clone()
+        "opencode" => c.opencode.clone()
+        "claude" => c.claude.clone()
+        "gemini" => c.gemini.clone()
+        "qwen" => c.qwen.clone()
+        _ => "unknown"
+    }
+}
+
+priv fn desk_doctor_find(c: UiCheck, status: str) -> str {
+    for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+        if desk_doctor_status(c, id) == status { return id.clone() }
+    }
+    ""
+}
+
+priv fn desk_doctor_can_start(s: Desk) -> bool {
+    let c = s.check
+    if s.page != .Doctor || !desk_doctor_safe(c) || c.profile != "ok" || c.server != "off" ||
+       c.ready == 0 || c.connected == 0 || c.conflicts > 0 || c.blocked > 0 || !desk_stopped(s) { return false }
+    if !desk_doctor_find(c, "absent").is_empty() { return false }
+    desk_doctor_has_route(c)
+}
+
+priv fn desk_doctor_has_route(c: UiCheck) -> bool {
+    !desk_doctor_find(c, "pinned").is_empty() || (c.shared_ready && !desk_doctor_find(c, "linked").is_empty())
+}
+
+priv fn desk_doctor_request(mut s: Desk) {
+    if !s.job.cmd.is_empty() || (!desk_doctor_page(s.page) && !desk_doctor_entry(s)) { return }
+    if s.page == .DoctorApps { desk_back(mut s) }
+    if s.page != .Doctor { desk_go(mut s, .Doctor) }
+    if s.page != .Doctor { return }
+    s.check = UiCheck {}
+    desk_queue(mut s, "doctor")
+}
+
+priv fn desk_doctor_command(mut s: Desk, cmd: str) -> bool {
+    if cmd == "doctor" || (cmd == "state" && desk_doctor_page(s.page)) {
+        desk_doctor_request(mut s)
+        return true
+    }
+    if cmd == "copy-report" {
+        if s.page == .Doctor && desk_doctor_safe(s.check) { desk_queue(mut s, "copy-report") }
+        return true
+    }
+    if !desk_doctor_page(s.page) { return false }
+    // The only mutation offered on a report is a separate, explicit Start.
+    if cmd == "start" && desk_doctor_can_start(s) { desk_queue(mut s, "start") }
+    true
+}
+
+priv fn desk_doctor_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if s.page != .Doctor { return }
+    if cmd == "start" {
+        if reply.ok {
+            s.state = move reply.snapshot
+            desk_doctor_request(mut s)
+        } else {
+            s.sync_failed = true
+            desk_alert(mut s, "Сервер не запустився. Повторіть перевірку.", true)
+        }
+        return
+    }
+    if !reply.ok || !desk_doctor_safe(reply.check) {
+        s.check = UiCheck {}
+        desk_alert(mut s, "Не вдалося отримати звіт. Повторіть перевірку.", true)
+        return
+    }
+    s.check = move reply.check
+    // Busy, missing and unreadable profiles do not return a full snapshot.
+    // Never wipe the open session or display a raw adapter error in the report.
+    s.sync_failed = s.check.profile != "ok"
+    if !s.sync_failed { s.state = move reply.snapshot }
+    desk_alert(mut s, "", false)
+}

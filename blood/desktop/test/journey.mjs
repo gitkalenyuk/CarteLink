@@ -75,7 +75,7 @@ for (const client of ['codex', 'opencode']) {
     if (client === 'opencode') expected.unshift(['GET', '/v1/models', true, undefined])
     assert.deepEqual(received, expected)
     const selection = client === 'opencode' ? 'model lookup before save' : 'manual model'
-    console.log('PASS headless Blood • ' + client + ' • ' + selection + ', add, pin, commit, test, exact undo')
+    console.log('PASS headless Blood • ' + client + ' • first frame, detect, ' + selection + ', add, pin, commit, test, diagnostics, exact undo')
   } finally {
     await invoke(cli, ['stop']).catch(() => {})
     await delay(300)

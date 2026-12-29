@@ -8,7 +8,7 @@ enum DeskPage {
     CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
     Routes, RouteGrant,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, Grant, Revoke, Delete, Policy, Activity, Clients, Client, Manual, Guide,
-    Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Notice, Import, ImportReview
+    Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
 }
 
 @derive(Copy, Eq)
@@ -33,6 +33,7 @@ struct Desk {
     page: DeskPage = .Programs
     back: Vec<DeskPage> = Vec.new<DeskPage>()
     topic: DeskTopic = .Setup
+    check: UiCheck = UiCheck {}
     page_scroll: Option<bool> = .None
     can_scroll_up: bool = false
     can_scroll_down: bool = false
@@ -319,6 +320,8 @@ priv fn desk_has_accounts_for_resume(state: UiState) -> bool {
 
 fn desk_home(mut s: Desk) {
     desk_clear_import(mut s)
+    if desk_doctor_page(s.page) { desk_alert(mut s, "", false) }
+    s.check = UiCheck {}
     s.codex = DeskCodex {}
     s.vertex = DeskVertex {}
     s.gitlab = DeskGitLab {}
@@ -346,6 +349,9 @@ fn desk_home(mut s: Desk) {
 
 fn desk_go(mut s: Desk, to: DeskPage) {
     if s.page == to { return }
+    if to == .Doctor && !desk_doctor_entry(s) { return }
+    if to == .DoctorApps && (s.page != .Doctor || !desk_doctor_safe(s.check) || s.check.profile != "ok") { return }
+    if desk_doctor_page(s.page) && to != .Notice { desk_alert(mut s, "", false) }
     if to == .GitLab && !desk_gitlab_begin(mut s) { return }
     if to == .GitLabToken && (s.page != .GitLab || !desk_gitlab_validate(mut s)) { return }
     if (s.page == .GitLab || s.page == .GitLabToken) && to != .Notice && to != .GitLabToken { return }
@@ -370,7 +376,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if to == .VertexReview && (s.page != .VertexFile || !desk_vertex_ready(s)) { return }
     if s.page == .VertexReview && to != .Notice { desk_back(mut s) }
     if to == .KeyChanged || (to == .RotateKey && (s.page != .Server || !desk_stopped(s))) { return }
-    if to == .PickAccount && (s.page == .Home || s.page == .Account || s.page == .Accounts || s.page == .Guide) { s.setup = false }
+    if to == .PickAccount && (s.page == .Home || s.page == .Account || s.page == .Accounts || s.page == .Guide || s.page == .Doctor) { s.setup = false }
     if to == .Notice && s.notice.is_empty() {
         s.notice = desk_footer_text(s)
         s.problem = !s.state.error.is_empty() || (s.page == .Models && !desk_discovery_ok(s))
@@ -390,6 +396,8 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 }
 
 fn desk_back(mut s: Desk) {
+    if s.page == .Doctor { s.check = UiCheck {}; desk_alert(mut s, "", false) }
+    if s.page == .DoctorApps { desk_alert(mut s, "", false) }
     if s.page == .Activity && !s.logging_choice.is_empty() { s.logging_choice = ""; return }
     if s.page == .KeyModels { s.key_models.clear(); s.search = ""; s.notice = ""; s.problem = false }
     if s.page == .Key && !s.more_key.id.is_empty() { desk_more_key_cancel(mut s) }
@@ -409,6 +417,7 @@ fn desk_back(mut s: Desk) {
     if s.page == .VertexReview { desk_vertex_clear_file(mut s) }
     if s.page == .VertexFile { s.vertex = DeskVertex {}; s.renew = false }
     if s.back.is_empty() { desk_home(mut s) } else { s.page = s.back.pop() ?? .Programs }
+    if desk_doctor_page(s.page) { desk_alert(mut s, "", false) }
 }
 
 fn desk_alert(mut s: Desk, text: str, problem: bool) {

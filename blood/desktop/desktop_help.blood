@@ -16,7 +16,11 @@ priv fn desk_topic(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, icon: DeskIc
 }
 
 priv fn desk_help(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
-    desk_title(mut v, p, "Допомога", 30.0)
+    v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Допомога", 30.0)
+        desk_button(mut v, p, "doctor", "Діагностика · безкоштовно", .Primary, .Run("doctor"))
+        v.describe_label("Перевірити локальні налаштування без запитів до моделей")
+    }
     v.col("topics", ui.Box { gap: if v.height() < 588.0 { 6.0 } else { 9.0 } }) { mut v =>
         desk_topic(mut v, p, "setup", .Terminal, "Як підключити програму й додати акаунти?", .Setup)
         desk_topic(mut v, p, "chat", .Account, "Як відкрити Codex із профілем ChatGPT?", .ChatGPT)
@@ -71,11 +75,10 @@ priv fn desk_help_detail(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
         }
         .Troubleshoot => {
             title = "Як відновити зв’язок"
-            first = "У розділі «Сервер» запустіть сервер або натисніть «Перевірити сервер». Після зміни порту підключіть програму повторно."
+            first = "Запустіть безкоштовну діагностику. CarteLink перевірить сервер, програми та доступність акаунтів без запитів до моделей."
             second = "Статус «Підключено локально» означає, що локальна частина працює. Перша успішна відповідь моделі підтвердить зв’язок із сервісом."
             third = "Перевірте інтернет, модель і стан акаунта. За потреби поновіть вхід або ключ API. Після зміни налаштувань перезапустіть програму."
-            action = "До сервера"
-            page = .Server
+            action = "Запустити діагностику"
         }
         .Update => {
             title = "Перед оновленням"
@@ -97,7 +100,8 @@ priv fn desk_help_detail(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
         desk_paragraph(mut v, "part-${i}", text, p.ink, if v.height() < 588.0 { 14.0 } else { 15.5 }, width - 16.0)
     }
     v.row("actions", ui.Box.row(9.0)) { mut v =>
-        desk_button(mut v, p, "go", action, .Normal, .Tab(page))
+        if s.topic == .Troubleshoot { desk_button(mut v, p, "go", action, .Primary, .Run("doctor")) }
+        else { desk_button(mut v, p, "go", action, .Normal, .Tab(page)) }
         desk_button(mut v, p, "questions", "Усі питання", .Link, .Back)
     }
 }

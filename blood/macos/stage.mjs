@@ -37,7 +37,9 @@ for (const part of ['core', 'clients', 'shared', 'identity', 'desktop', 'engine'
     if (file.endsWith('_tests.blood') && !part.startsWith('macos/') &&
         !['entra_tests.blood', 'macos_paths_tests.blood', 'client_tests.blood', 'usage_tests.blood',
           'gitlab_tests.blood', 'desktop_fixtures_tests.blood', 'desktop_gitlab_tests.blood',
-          'desktop_hosted_tests.blood', 'hosted_catalog_tests.blood'].includes(file)) continue
+          'desktop_hosted_tests.blood', 'hosted_catalog_tests.blood', 'doctor_tests.blood',
+          'desktop_doctor_tests.blood', 'private_fields_tests.blood', 'desktop_private_tests.blood',
+          'desktop_open_tests.blood', 'client_scan_tests.blood'].includes(file)) continue
     include(folder, file)
   }
 }

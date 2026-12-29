@@ -1,0 +1,279 @@
+namespace cartelink
+
+// These tests route synthetic replies through the real desk update logic.
+// Neither the clipboard nor a live doctor, server, client or provider is run.
+priv fn desk_doctor_fixture() -> UiState {
+    let view = desk_test_connected()
+    view.policy = "round-robin"
+    view.upcoming = "one|two|one|two".split("|")
+    view.clients[0].backup = true
+    view.clients[1].connected = true
+    view.clients[1].account_id = "two"
+    view.accounts[1].grant = true
+    view.clients.push(ClientInfo { id: "claude" })
+    view.clients.push(ClientInfo { id: "qwen" })
+    move view
+}
+
+priv fn desk_doctor_dispatch(mut s: Desk, move view: UiState) {
+    let check = doctor_check(view, true)
+    let _ = desk_accept(mut s, "doctor", UiReply { ok: true, check, snapshot: move view })
+}
+
+test "desktop doctor one keyboard action from Help runs only a local check and copies the public report on request" {
+    let s = Desk { state: desk_test_state() }
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let surface = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    scene.input_with(mut s, .Key { key: .F { n: 1 } }, desk_draw, desk_on)
+    assert s.page == .Help && s.job.cmd.is_empty()
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    let launch = desk_scroller(s).child("title").child("doctor")
+    assert desk_test_tab_enter(mut scene, mut s, launch)
+    assert s.page == .Doctor && s.job.cmd == "doctor" && s.job.args.is_empty()
+    assert !desk_on_window("doctor") && desk_on_window("copy-report")
+    assert !desk_accept(mut s, "state", UiReply { ok: true, snapshot: desk_test_state() })
+    assert s.job.cmd == "doctor" && desk_doctor_report(s).is_empty()
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    let root = desk_scroller(s)
+    assert scene.rect_of(root.child("waiting")) is .Some(_)
+    assert scene.rect_of(root.child("title").child("copy")) is .None
+    desk_doctor_dispatch(mut s, desk_doctor_fixture())
+    assert desk_doctor_advice(s).tone == .Good && s.job.cmd.is_empty()
+    scene.invalidate()
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    let .Some(box) = scene.rect_of(root.child("checks").child("codex")) else { assert false; return }
+    assert box.y + box.h < 438.0 && box.x + box.w <= 717.0
+    assert desk_test_tab_enter(mut scene, mut s, root.child("title").child("copy"))
+    assert s.job.cmd == "copy-report" && s.job.args.is_empty()
+    assert desk_doctor_report(s) == std.json.encode(s.check)
+    s.job = DeskJob {}
+    scene.input_with(mut s, .Key { key: .F { n: 5 } }, desk_draw, desk_on)
+    assert s.job.cmd == "doctor" && s.job.args.is_empty() && desk_doctor_report(s).is_empty()
+    desk_update(mut s, .Run("copy-report"))
+    assert s.job.cmd == "doctor"
+    desk_doctor_dispatch(mut s, desk_doctor_fixture())
+    desk_update(mut s, .Back)
+    assert s.page == .Help && s.job.cmd.is_empty() && !desk_doctor_safe(s.check)
+}
+
+test "desktop doctor keeps private fields and unrecognised values off the clipboard, screen and job arguments" {
+    let s = Desk { page: .Help, state: desk_test_state() }
+    desk_update(mut s, .Run("doctor"))
+    let hidden = "local-private-fixture"
+    let view = desk_doctor_fixture()
+    view.accounts[0].name = hidden.clone()
+    view.accounts[0].base = "https://example.invalid"
+    view.clients[0].path = "/demo/user/config"
+    view.error = hidden.clone()
+    s.key = hidden.clone()
+    let report = doctor_check(view, true)
+    desk_reply(mut s, "doctor", UiReply {
+        ok: true, check: report.clone(), snapshot: move view, message: hidden.clone(), detail: hidden.clone()
+    })
+    s.job = DeskJob {}
+    let text = desk_doctor_report(s)
+    assert !text.is_empty() && text == std.json.encode(report)
+    assert !text.contains(hidden) && !text.contains("example.invalid") && !text.contains("/demo/user")
+    assert !desk_footer_text(s).contains(hidden) && s.notice.is_empty()
+    for field in 0..10 {
+        s.check = report.clone()
+        if field == 0 { s.check.version = hidden.clone() }
+        if field == 1 { s.check.platform = hidden.clone() }
+        if field == 2 { s.check.profile = hidden.clone() }
+        if field == 3 { s.check.server = hidden.clone() }
+        if field == 4 { s.check.policy = hidden.clone() }
+        if field == 5 { s.check.codex = hidden.clone() }
+        if field == 6 { s.check.opencode = hidden.clone() }
+        if field == 7 { s.check.claude = hidden.clone() }
+        if field == 8 { s.check.gemini = hidden.clone() }
+        if field == 9 { s.check.qwen = hidden.clone() }
+        assert desk_doctor_report(s).is_empty()
+        desk_update(mut s, .Run("copy-report"))
+        assert s.job.cmd.is_empty()
+    }
+    let bad = s.check.clone()
+    desk_reply(mut s, "doctor", UiReply { ok: true, check: move bad, message: hidden.clone() })
+    assert s.problem && !s.notice.contains(hidden) && desk_doctor_report(s).is_empty()
+    desk_update(mut s, .Back)
+    s.check = move report
+    desk_update(mut s, .Run("copy-report"))
+    assert s.job.cmd.is_empty() && desk_doctor_report(s).is_empty()
+}
+
+test "desktop doctor missing, busy and unreadable profiles never start anything, overwrite current data or show a false success" {
+    let s = Desk { page: .Help, state: desk_doctor_fixture() }
+    let current = std.json.encode(s.state)
+    for kind in ["missing", "busy", "unreadable"] {
+        desk_update(mut s, .Run("doctor"))
+        let report = UiCheck { platform: app_platform_label(), profile: kind.clone() }
+        let reply = UiReply { ok: true, check: report.clone(), snapshot: UiState { error: "private-profile-path" } }
+        assert desk_accept(mut s, "doctor", move reply)
+        assert s.page == .Doctor && !desk_doctor_can_start(s) && desk_doctor_advice(s).tone != .Good
+        assert s.sync_failed && std.json.encode(s.state) == current && !desk_footer_text(s).contains("private-profile-path")
+        assert desk_doctor_report(s) == std.json.encode(report)
+        desk_update(mut s, .Go(.DoctorApps))
+        assert s.page == .Doctor
+        for cmd in ["start", "resume", "test", "verify", "connect", "grant-create"] {
+            desk_update(mut s, .Run(cmd.clone()))
+            assert s.job.cmd.is_empty()
+        }
+    }
+    desk_update(mut s, .Run("doctor"))
+    assert desk_accept(mut s, "doctor", UiReply { ok: false, message: "private-profile-path" })
+    assert s.problem && !s.notice.contains("private-profile-path") && desk_doctor_report(s).is_empty()
+    desk_update(mut s, .Run("doctor"))
+    desk_doctor_dispatch(mut s, desk_doctor_fixture())
+    assert !s.sync_failed && !s.problem && desk_doctor_advice(s).tone == .Good
+}
+
+test "desktop doctor server start is explicit and requires its own second local check before success" {
+    let s = Desk { page: .HelpDetail, topic: .Troubleshoot, state: desk_test_state() }
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let surface = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, desk_scroller(s).child("actions").child("go"))
+    assert s.page == .Doctor && s.job.cmd == "doctor" && s.job.args.is_empty()
+    let stopped = desk_doctor_fixture()
+    stopped.running = false
+    desk_doctor_dispatch(mut s, stopped.clone())
+    assert s.job.cmd.is_empty() && desk_doctor_can_start(s) && desk_doctor_advice(s).tone == .Action
+    scene.invalidate()
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    let fix = desk_scroller(s).child("summary").child("top").child("fix")
+    let .Some(box) = scene.rect_of(fix) else { assert false; return }
+    assert box.x + box.w <= 717.0 && box.y + box.h < 438.0
+    assert desk_test_tab_enter(mut scene, mut s, fix)
+    assert s.job.cmd == "start" && s.job.args.is_empty() && !s.state.running
+    assert desk_accept(mut s, "start", UiReply { ok: true, snapshot: desk_doctor_fixture() })
+    assert s.job.cmd == "doctor" && s.job.args.is_empty() && s.page == .Doctor
+    assert !desk_doctor_safe(s.check) && !desk_doctor_can_start(s)
+    desk_doctor_dispatch(mut s, desk_doctor_fixture())
+    assert s.state.running && desk_doctor_advice(s).tone == .Good && !desk_doctor_can_start(s)
+    desk_update(mut s, .Run("start"))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Run("doctor"))
+    desk_doctor_dispatch(mut s, move stopped)
+    desk_update(mut s, .Run("start"))
+    assert s.job.cmd == "start" && desk_accept(mut s, "start", UiReply { message: "private-error" })
+    assert s.sync_failed && s.problem && s.job.cmd.is_empty() && !desk_footer_text(s).contains("private-error")
+    assert !desk_doctor_can_start(s) && desk_doctor_advice(s).tone != .Good
+}
+
+test "desktop doctor compact blocked route leads to its account and preserves the shared queue" {
+    let s = Desk { page: .Help, state: desk_test_state() }
+    desk_update(mut s, .Run("doctor"))
+    let state = desk_doctor_fixture()
+    state.accounts[1].private_only = true
+    state.accounts[1].daily_blocked = true
+    state.upcoming = "one".split("|")
+    desk_doctor_dispatch(mut s, move state)
+    assert s.check.blocked == 1 && s.check.opencode == "blocked" && s.check.shared_ready
+    assert s.check.limited == 1 && desk_doctor_advice(s).tone == .Problem
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let fix = desk_scroller(s).child("summary").child("top").child("fix")
+    assert desk_test_tab_enter(mut scene, mut s, fix)
+    assert s.page == .Account && s.account == "two" && s.job.cmd.is_empty() && s.state.accounts[0].active
+    desk_update(mut s, .Back)
+    assert s.page == .Doctor
+    desk_update(mut s, .Run("doctor"))
+    let pinned = desk_doctor_fixture()
+    pinned.clients[0].connected = false
+    pinned.accounts[1].private_only = true
+    pinned.accounts[0].enabled = false
+    pinned.accounts[0].active = false
+    pinned.upcoming.clear()
+    desk_doctor_dispatch(mut s, move pinned)
+    assert !s.check.shared_ready && s.check.opencode == "pinned" && s.check.ready == 1
+    assert desk_doctor_advice(s).tone == .Good
+}
+
+test "desktop doctor program breakdown is navigable by keyboard and never reconnects automatically" {
+    let view = desk_doctor_fixture()
+    view.clients[0].stale_route = true
+    view.clients[2].found = true
+    view.clients[3].error = "private-error"
+    let s = Desk { state: desk_test_state(), page: .Help }
+    desk_update(mut s, .Run("doctor"))
+    desk_doctor_dispatch(mut s, move view)
+    assert s.check.conflicts == 2 && s.check.codex == "changed" && s.check.claude == "conflict"
+    assert s.check.gemini == "available" && s.check.opencode == "pinned" && s.check.qwen == "missing"
+    assert !desk_doctor_report(s).contains("private-error") && !desk_doctor_can_start(s)
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    let win = ui.Window.headless(.Light)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut win, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, desk_scroller(s).child("checks").child("apps"))
+    assert s.page == .DoctorApps && s.job.cmd.is_empty()
+    let _ = scene.step_with(s, mut win, ui.OutlineText {}, desk_draw)
+    let apps = desk_scroller(s).child("checks")
+    for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+        let .Some(control) = scene.rect_of(apps.child(id)) else { assert false; return }
+        assert control.y + control.h < 438.0 && control.x + control.w <= 717.0
+    }
+    assert desk_test_tab_enter(mut scene, mut s, apps.child("claude"))
+    assert s.page == .Client && s.client == "claude" && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .DoctorApps
+    desk_update(mut s, .Back)
+    assert s.page == .Doctor && s.job.cmd.is_empty()
+    let advice = desk_doctor_advice(s)
+    desk_update(mut s, move advice.next)
+    assert s.page == .Client && s.client == "codex" && s.job.cmd.is_empty()
+}
+
+test "desktop doctor clean setup and manual queue routes have no automatic side effects" {
+    let s = Desk { state: desk_test_state(), page: .Programs }
+    desk_update(mut s, .Run("doctor"))
+    desk_update(mut s, .Run("copy-report"))
+    assert s.page == .Programs && s.job.cmd.is_empty()
+    desk_update(mut s, .Go(.Help))
+    desk_update(mut s, .Run("doctor"))
+    desk_doctor_dispatch(mut s, desk_test_state())
+    assert s.check.accounts == 0 && !desk_doctor_can_start(s) && s.job.cmd.is_empty()
+    let setup = desk_doctor_advice(s)
+    desk_update(mut s, move setup.next)
+    assert s.page == .Programs && s.job.cmd.is_empty()
+    desk_update(mut s, .Go(.Help))
+    desk_update(mut s, .Run("doctor"))
+    let manual = desk_doctor_fixture()
+    manual.policy = "manual"
+    manual.accounts[0].active = false
+    manual.upcoming.clear()
+    desk_doctor_dispatch(mut s, move manual)
+    assert s.check.codex == "blocked" && s.check.opencode == "pinned" && s.check.blocked == 1
+    s.setup = true
+    let pick = desk_doctor_advice(s)
+    desk_update(mut s, move pick.next)
+    assert s.page == .PickAccount && !s.setup && s.job.cmd.is_empty()
+}
+
+test "desktop doctor native pointer path returns from the report to Home without using the clipboard" {
+    let s = Desk { page: .Home, state: desk_doctor_fixture() }
+    let scene = ui.Scene.new<DeskMsg>(1120.0, 700.0)
+    let surface = ui.Window.headless(.Light)
+    scene.prefer(.Instant)
+    let top = ui.Id.root().child("app").child("top")
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    assert desk_test_click(mut scene, mut s, top.child("help")) && s.page == .Help
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    assert desk_test_click(mut scene, mut s, desk_scroller(s).child("title").child("doctor"))
+    assert s.page == .Doctor && s.job.cmd == "doctor" && s.job.args.is_empty()
+    desk_doctor_dispatch(mut s, desk_doctor_fixture())
+    scene.invalidate()
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    assert desk_doctor_status(s.check, "opencode") == "pinned"
+    assert desk_test_click(mut scene, mut s, desk_scroller(s).child("checks").child("apps"))
+    assert s.page == .DoctorApps
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    assert desk_test_click(mut scene, mut s, desk_scroller(s).child("title").child("overview"))
+    assert s.page == .Doctor && s.job.cmd.is_empty()
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    assert desk_test_click(mut scene, mut s, top.child("close")) && s.page == .Home
+    assert s.job.cmd.is_empty() && !desk_doctor_safe(s.check)
+}

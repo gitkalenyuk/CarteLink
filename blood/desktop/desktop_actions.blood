@@ -23,6 +23,18 @@ priv fn desk_secret_field(s: Desk) -> bool {
     s.page == .Key || s.page == .GitLabToken || (s.page == .AuthFields && identity_google(s.preset))
 }
 
+priv fn desk_bad_paste(mut s: Desk, value: str) -> bool {
+    if gitlab_secret(value) {
+        desk_gitlab_public_field(mut s)
+        return true
+    }
+    if app_credential_like(value) || app_embeds_key(value, s.key) {
+        desk_alert(mut s, app_private_field_issue(), true)
+        return true
+    }
+    false
+}
+
 fn desk_secret_append(mut s: Desk, value: str) {
     if !desk_secret_field(s) { return }
     if value.len() > 16384 || s.key.len() + value.len() > 16384 {
@@ -174,6 +186,7 @@ fn desk_save_key(mut s: Desk) {
 }
 
 fn desk_run(mut s: Desk, cmd: str) {
+    if desk_doctor_command(mut s, cmd) { return }
     if cmd == "gitlab" { desk_gitlab_save(mut s); return }
     if (s.page == .GitLab || s.page == .GitLabToken) && cmd != "state" { return }
     if desk_codex_page(s.page) && cmd != "state" && cmd != "login" && cmd != "limits" && !cmd.starts_with("codex-") {
@@ -327,9 +340,18 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             }
         }
         .Browser(enabled) => { s.via_browser = enabled; s.search = "" }
-        .OAuthClient(value) => s.oauth_client = move value
-        .OAuthProject(value) => s.oauth_project = move value
-        .OAuthTenant(value) => s.oauth_tenant = move value
+        .OAuthClient(value) => {
+            if desk_bad_paste(mut s, value) { s.oauth_client = ""; return }
+            s.oauth_client = move value
+        }
+        .OAuthProject(value) => {
+            if desk_bad_paste(mut s, value) { s.oauth_project = ""; return }
+            s.oauth_project = move value
+        }
+        .OAuthTenant(value) => {
+            if desk_bad_paste(mut s, value) { s.oauth_tenant = ""; return }
+            s.oauth_tenant = move value
+        }
         .Portal(id) => { desk_queue(mut s, "portal"); s.job.args.push(move id) }
         .CodexAccess => {
             if s.page != .Login || !s.setup || s.client != "codex" { return }
@@ -341,11 +363,15 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .CodexProfile(id) => desk_codex_choose(mut s, id)
         .CodexName(value) => {
             if s.page == .CodexProfile || (s.page == .CodexLogin && s.codex.id.is_empty()) {
+                if desk_bad_paste(mut s, value) { s.codex.name = ""; return }
                 s.codex.name = move value
             }
         }
         .CodexModel(value) => {
-            if s.page == .CodexModels { s.codex.model = move value }
+            if s.page == .CodexModels {
+                if desk_bad_paste(mut s, value) { s.codex.model = ""; return }
+                s.codex.model = move value
+            }
         }
         .UseCodexModel(value) => desk_codex_select_model(mut s, value)
         .Account(id) => {
@@ -357,12 +383,12 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         }
         .Name(value) => {
             if s.page == .GitLabToken { return }
-            if gitlab_secret(value) { s.name = ""; desk_gitlab_public_field(mut s); return }
+            if desk_bad_paste(mut s, value) { s.name = ""; return }
             s.name = move value
         }
         .Base(value) => {
             if s.page == .GitLab || s.page == .GitLabToken { return }
-            if gitlab_secret(value) { s.base = ""; s.key = ""; desk_gitlab_public_field(mut s); return }
+            if desk_bad_paste(mut s, value) { s.base = ""; s.key = ""; return }
             if !s.key.is_empty() && value.trim() != s.base.trim() {
                 s.key = ""
                 desk_alert(mut s, "Адресу змінено. Щоб не передати ключ іншому сервісу, введіть його знову.", true)
@@ -371,7 +397,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         }
         .Model(value) => {
             if s.page == .GitLabToken { return }
-            if gitlab_secret(value) { s.model = ""; desk_gitlab_public_field(mut s); return }
+            if desk_bad_paste(mut s, value) { s.model = ""; return }
             s.model = move value
         }
         .PickModel(value) => {
@@ -383,9 +409,13 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
                 desk_back(mut s)
             }
         }
-        .Port(value) => s.port = move value
+        .Port(value) => {
+            if desk_bad_paste(mut s, value) { s.port = ""; return }
+            s.port = move value
+        }
         .DailyLimit(value) => {
             if s.page == .Usage && s.usage.owner == s.account {
+                if desk_bad_paste(mut s, value) { s.usage.value = ""; return }
                 s.usage.value = move value
                 if !s.sync_failed { desk_alert(mut s, "", false) }
             }
@@ -396,11 +426,12 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .ImportPath(value) => {
             if s.page == .Import {
                 desk_clear_import(mut s)
+                if desk_bad_paste(mut s, value) { s.import_path = ""; return }
                 s.import_path = move value
             }
         }
         .Search(value) => {
-            if gitlab_secret(value) { s.search = ""; desk_gitlab_public_field(mut s); return }
+            if desk_bad_paste(mut s, value) { s.search = ""; return }
             s.search = move value
         }
         .SecretFocus(active) => s.typing_key = active
@@ -471,6 +502,18 @@ fn desk_finished_login(mut s: Desk) {
 }
 
 fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd == "open-profile" {
+        desk_begin(mut s, move reply.snapshot)
+        if !reply.ok {
+            s.sync_failed = true
+            desk_alert(mut s, reply.message, true)
+        }
+        return
+    }
+    if cmd == "doctor" || (cmd == "start" && s.page == .Doctor) {
+        desk_doctor_reply(mut s, cmd, move reply)
+        return
+    }
     desk_motion_reply(mut s, cmd, reply)
     let signing_in = s.state.signing_in
     let testing = s.state.testing

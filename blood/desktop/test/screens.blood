@@ -204,6 +204,43 @@ priv fn public_gitlab(mut win: ui.Window, dark: bool, art: DeskArt) -> bool need
     true
 }
 
+// Exercise the real aggregate builder on synthetic states only. Never invoke
+// the doctor command, clipboard or a server from the screenshot generator.
+priv fn public_doctor(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
+    let s = public_wizard(dark, art)
+    s.setup = false
+    s.check = UiCheck { platform: app_platform_label(), profile: "missing" }
+    if !public_frame(mut win, mut s, .Doctor, "compact-doctor-missing") { return false }
+    s.check = doctor_check(s.state, false)
+    if !public_frame(mut win, mut s, .Doctor, "compact-doctor-first") { return false }
+    public_accounts(mut s)
+    public_queue(mut s)
+    s.state.accounts[2].grant = true
+    s.state.accounts[2].private_only = true
+    s.state.upcoming = "personal|work|personal|work".split("|")
+    s.state.clients[0].connected = true
+    s.state.clients[0].backup = true
+    s.state.clients[1].connected = true
+    s.state.clients[1].backup = true
+    s.state.clients[1].account_id = "spare"
+    s.state.codex_profiles.push(UiAccount { id: "separate", name: "Окремий профіль", kind: "codex" })
+    s.check = doctor_check(s.state, false)
+    if !desk_doctor_can_start(s) || !public_frame(mut win, mut s, .Doctor, "compact-doctor-stopped") { return false }
+    s.state.running = true
+    s.check = doctor_check(s.state, true)
+    if !public_frame(mut win, mut s, .Doctor, "compact-doctor") { return false }
+    s.state.accounts[2].daily_blocked = true
+    s.check = doctor_check(s.state, true)
+    if !public_frame(mut win, mut s, .Doctor, "compact-doctor-blocked") { return false }
+    s.state.clients[2].found = true
+    s.state.clients[2].stale_route = true
+    s.check = doctor_check(s.state, true)
+    if !public_frame(mut win, mut s, .Doctor, "compact-doctor-conflict") { return false }
+    if !public_frame(mut win, mut s, .DoctorApps, "compact-doctor-apps") { return false }
+    s.check = UiCheck { platform: app_platform_label(), profile: "unreadable" }
+    public_frame(mut win, mut s, .Doctor, "compact-doctor-unreadable")
+}
+
 priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !win.is_open() { return 12 }
@@ -211,7 +248,10 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     let art = desk_assets(mut win)
     defer desk_release(mut win, art)
     if art.portal.is_none() || art.account.is_none() || art.backup.is_none() || art.ready.is_none() { return 13 }
+    let boot = Desk { state: UiState { dark }, art, job: DeskJob { cmd: "open-profile" } }
+    if !public_frame(mut win, mut boot, .Programs, "compact-startup") { return 106 }
     if !public_gitlab(mut win, dark, art) { return 98 }
+    if !public_doctor(mut win, dark, art) { return 105 }
     let s = public_wizard(dark, art)
     s.state.presets = app_catalog()
     s.state.clients[0].found = false

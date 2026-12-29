@@ -497,6 +497,8 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .Theme => desk_theme(s, mut v, p, width)
             .Help => desk_help(mut v, p, width)
             .HelpDetail => desk_help_detail(s, mut v, p, width)
+            .Doctor => desk_doctor(s, mut v, p, width)
+            .DoctorApps => desk_doctor_apps(s, mut v, p, width)
             _ => ()
         }
     }

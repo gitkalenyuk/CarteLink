@@ -1,0 +1,37 @@
+namespace cartelink
+
+test "desktop first frame never offers setup before profile and application detection finish" {
+    let s = Desk { job: DeskJob { cmd: "open-profile" } }
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let surface = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    let intro = ui.Id.root().child("startup")
+    assert scene.rect_of(intro.child("status")) is .Some(_)
+    assert scene.rect_of(ui.Id.root().child("app")) is .None
+    desk_update(mut s, .Run("start"))
+    assert s.job.cmd == "open-profile" && desk_backend_command(s.job.cmd) == "state"
+    assert desk_scan_command(s.job.cmd) && !desk_on_window(s.job.cmd)
+    let view = desk_test_connected()
+    view.start_on_open = true
+    view.running = false
+    assert desk_accept(mut s, "open-profile", UiReply { ok: true, snapshot: view })
+    assert s.page == .Home && s.job.cmd == "resume"
+    scene.invalidate()
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(intro) is .None
+}
+
+test "desktop profile load errors preserve advice and cannot auto-start the server" {
+    let s = Desk { job: DeskJob { cmd: "open-profile" } }
+    assert desk_accept(mut s, "open-profile", UiReply { message: "Помилка читання" })
+    assert s.sync_failed && s.problem && s.notice == "Помилка читання" && s.job.cmd.is_empty()
+    let view = desk_test_state()
+    let ctx = ClientContext {}
+    desk_cache_clients(mut ctx, view)
+    assert ctx.found.len() == 2 && ctx.found.contains("opencode")
+    view.clients[1].found = false
+    desk_cache_clients(mut ctx, view)
+    desk_cache_clients(mut ctx, UiState {})
+    assert ctx.found.len() == 1 && ctx.found[0] == "codex"
+}

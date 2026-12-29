@@ -1,0 +1,33 @@
+namespace cartelink
+
+test "desktop common credential patterns never remain in visible controls" {
+    let s = Desk { page: .Key }
+    let marker = "fixture-secret-for-tests"
+    let fake = "sk-$marker"
+    desk_update(mut s, .Name(fake.clone()))
+    assert s.name.is_empty() && s.problem && !s.notice.contains(marker)
+    desk_update(mut s, .Model("provider/$fake"))
+    assert s.model.is_empty()
+    desk_update(mut s, .Base("https://example.invalid/$fake"))
+    assert s.base.is_empty()
+    desk_update(mut s, .Search(fake.clone()))
+    assert s.search.is_empty()
+    desk_update(mut s, .OAuthClient(fake.clone()))
+    desk_update(mut s, .OAuthProject(fake.clone()))
+    desk_update(mut s, .OAuthTenant(fake.clone()))
+    assert s.oauth_project.is_empty() && s.oauth_client.is_empty() && s.oauth_tenant.is_empty()
+    s.page = .CodexModels
+    desk_update(mut s, .CodexModel(fake.clone()))
+    assert s.codex.model.is_empty()
+    s.page = .CodexLogin
+    desk_update(mut s, .CodexName(fake.clone()))
+    assert s.codex.name.is_empty() && s.job.cmd.is_empty()
+    s.page = .Key
+    desk_key_from_clipboard(mut s, fake)
+    assert s.key == fake && !s.problem
+    desk_key_from_clipboard(mut s, marker)
+    desk_update(mut s, .Name("Work $marker"))
+    assert s.name.is_empty() && s.problem && s.key == marker && !s.notice.contains(marker)
+    desk_update(mut s, .Name("My account"))
+    assert s.name == "My account"
+}

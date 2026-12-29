@@ -1,0 +1,176 @@
+namespace cartelink
+
+priv fn desk_doctor_ink(p: DeskPaint, tone: DeskCheckTone) -> ui.Color {
+    match tone {
+        .Good => p.good
+        .Action => p.link
+        .Problem => p.danger
+        .Quiet => p.muted
+    }
+}
+
+priv fn desk_doctor_summary(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, compact: bool) {
+    let advice = desk_doctor_advice(s)
+    let ink = desk_doctor_ink(p, advice.tone)
+    let fill = if advice.tone == .Good { p.good_bg } else if advice.tone == .Problem { p.danger_bg } else { p.tint }
+    let style = v.style(ui.Style { bg: .Some(fill), radius: 16.0 })
+    v.col("summary", ui.Box {
+        style, gap: 4.0, pad: ui.Insets.xy(14.0, if compact { 9.0 } else { 14.0 })
+    }) { mut v =>
+        v.row("top", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+            let icon: DeskIcon = if advice.tone == .Good { .Check } else if advice.tone == .Problem { .Warning } else { .Help }
+            desk_icon(mut v, "icon", icon, ink)
+            desk_label(mut v, "result", advice.title, ink, if compact { 18.0 } else { 20.0 }, ui.FACE_BOLD)
+            v.describe_live_polite()
+            if !advice.action.is_empty() {
+                v.space()
+                desk_button(mut v, p, "fix", advice.action, .Primary, advice.next.clone())
+            }
+        }
+        desk_paragraph(mut v, "note", advice.note, p.ink, if compact { 14.0 } else { 15.0 }, width - 44.0)
+    }
+}
+
+priv fn desk_doctor_row(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, key: str, icon: DeskIcon,
+                        title: str, detail: str, tone: DeskCheckTone, active: bool, move msg: DeskMsg) {
+    let compact = v.height() < 588.0 || width < 525.0
+    let style = v.style(ui.Style {
+        hover_bg: .Some(if active { p.soft } else { p.card }),
+        pressed_bg: .Some(if active { p.tint } else { p.card }), radius: 11.0
+    })
+    let text = if active { detail.clone() } else { "Не перевірено" }
+    let size = if compact { 14.5 } else { 15.5 }
+    let label = v.measure_text(title, ui.Font { size_pt: size, face: ui.FACE_SEMIBOLD })
+    v.row(key, ui.Box {
+        h: .Fixed(if compact { 38.0 } else { 51.0 }), style, gap: 9.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0)
+    }) { mut v =>
+        desk_icon(mut v, "icon", icon, p.muted)
+        desk_label(mut v, "label", title, p.ink, size, ui.FACE_SEMIBOLD)
+        v.space()
+        desk_line(mut v, "state", text, if active { desk_doctor_ink(p, tone) } else { p.muted },
+            if compact { 13.5 } else { 14.5 }, ui.FACE_SEMIBOLD, width - label - 120.0)
+        if active { desk_icon(mut v, "arrow", .Arrow, p.muted) }
+    }
+    if active { v.on_click(move msg) }
+    v.describe_label("$title. $text")
+}
+
+priv fn desk_doctor_server(c: UiCheck) -> str {
+    match c.server {
+        "ok" => "Відповідає"
+        "starting" => "Запускається"
+        "stopping" => "Зупиняється"
+        "off" => "Зупинено"
+        "unreachable" => "Не відповідає"
+        _ => "Стан невідомий"
+    }
+}
+
+priv fn desk_doctor_accounts(c: UiCheck) -> str {
+    if c.accounts == 0 { return "Ще не додано" }
+    let ready = "Доступно ${c.ready} з ${c.accounts}"
+    if c.paused > 0 { return "$ready · на паузі ${c.paused}" }
+    if c.disabled > 0 { return "$ready · вимкнено ${c.disabled}" }
+    if c.personal > 0 { return "$ready · поза чергою ${c.personal}" }
+    ready
+}
+
+priv fn desk_doctor_policy(c: UiCheck) -> str {
+    if c.accounts == 0 { return "Немає акаунтів" }
+    if c.personal == c.accounts { return "Лише окремі акаунти" }
+    if c.policy == "unknown" { return "Стан невідомий" }
+    let policy = desk_policy_name(c.policy)
+    if c.shared_ready { "$policy · готова" } else { "$policy · недоступна" }
+}
+
+priv fn desk_doctor_programs(c: UiCheck) -> str {
+    if c.conflicts > 0 || c.blocked > 0 {
+        let affected = c.conflicts + c.blocked
+        if affected == 1 { return "1 потребує уваги" }
+        return "$affected потребують уваги"
+    }
+    if !desk_doctor_find(c, "absent").is_empty() { return "Потрібна перевірка" }
+    "Знайдено ${c.detected} · підключено ${c.connected}"
+}
+
+priv fn desk_doctor_checks(c: UiCheck, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let valid = c.profile == "ok"
+    let card = desk_card(mut v, p, false, false)
+    v.col("checks", ui.Box { style: card, gap: 1.0, pad: ui.Insets.all(3.0) }) { mut v =>
+        let server: DeskCheckTone = if c.server == "ok" { .Good } else if c.server == "unreachable" { .Problem }
+                                    else if c.connected > 0 { .Action } else { .Quiet }
+        desk_doctor_row(mut v, p, width, "server", .Server, "Сервер", desk_doctor_server(c), server, valid, .Tab(.Server))
+        let accounts: DeskCheckTone = if c.accounts == 0 { .Quiet } else if c.ready > 0 { .Good } else { .Problem }
+        desk_doctor_row(mut v, p, width, "accounts", .Key, "Акаунти API", desk_doctor_accounts(c), accounts, valid, .Tab(.Accounts))
+        let queue: DeskCheckTone = if c.shared_ready { .Good } else if c.personal == c.accounts { .Quiet } else { .Action }
+        desk_doctor_row(mut v, p, width, "policy", .Loop, "Спільна черга", desk_doctor_policy(c), queue, valid, .Tab(.Policy))
+        let needs_help = c.conflicts > 0 || c.blocked > 0 || !desk_doctor_find(c, "absent").is_empty()
+        let apps: DeskCheckTone = if needs_help { .Problem } else if c.connected > 0 { .Good } else { .Quiet }
+        desk_doctor_row(mut v, p, width, "apps", .Terminal, "Програми", desk_doctor_programs(c), apps, valid, .Go(.DoctorApps))
+        let profiles = if c.codex_profiles > 0 { "${c.codex_profiles} · окремо від API" } else { "Ще не додано" }
+        desk_doctor_row(mut v, p, width, "codex", .Account, "Профілі Codex", profiles, .Quiet, valid, .Tab(.CodexProfiles))
+    }
+}
+
+priv fn desk_doctor(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let compact = v.height() < 588.0 || width < 525.0
+    let ready = desk_doctor_safe(s.check)
+    let pending = s.job.cmd == "doctor" || s.job.cmd == "start"
+    v.row("title", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        desk_title(mut v, p, "Діагностика", if compact { 27.0 } else { 30.0 })
+        if !pending {
+            v.space()
+            if ready { desk_button(mut v, p, "copy", "Скопіювати звіт", .Link, .Run("copy-report")) }
+            desk_button(mut v, p, "retry", "Повторити", .Normal, .Run("doctor"))
+            v.describe_label("Повторити локальну діагностику, F5")
+        }
+    }
+    if pending {
+        desk_paragraph(mut v, "waiting", "Перевіряємо локальні налаштування. Запитів до моделей не буде.", p.muted, 15.0, width - 20.0)
+        return
+    }
+    if !ready {
+        desk_paragraph(mut v, "empty", "Перевірка не завершилася. Спробуйте ще раз за кілька секунд.", p.muted, 16.0, width - 20.0)
+        return
+    }
+    desk_doctor_summary(s, mut v, p, width, compact)
+    desk_doctor_checks(s.check, mut v, p, width)
+}
+
+priv fn desk_doctor_app_label(status: str) -> str {
+    match status {
+        "missing" => "Не знайдено"
+        "available" => "Можна підключити"
+        "linked" => "Спільна черга"
+        "pinned" => "Окремий акаунт"
+        "blocked" => "Акаунт недоступний"
+        "conflict" => "Помилка налаштувань"
+        "changed" => "Підключіть програму знову"
+        "absent" => "Є налаштування, немає програми"
+        _ => "Не перевірено"
+    }
+}
+
+priv fn desk_doctor_apps(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let c = s.check
+    v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Перевірка програм", 26.0)
+        desk_button(mut v, p, "overview", "←  До звіту", .Link, .Back)
+    }
+    if c.profile != "ok" || !desk_doctor_safe(c) { return }
+    let total = "Знайдено ${c.detected}    ·    Підключено ${c.connected}    ·    Резервних копій ${c.backups}"
+    desk_paragraph(mut v, "counts", total, p.muted, 14.5, width - 16.0)
+    let card = desk_card(mut v, p, false, false)
+    v.col("checks", ui.Box { style: card, gap: 2.0, pad: ui.Insets.all(4.0) }) { mut v =>
+        for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+            let status = desk_doctor_status(c, id)
+            let tone: DeskCheckTone = if status == "linked" || status == "pinned" { .Good }
+                                      else if status == "available" { .Action }
+                                      else if status == "missing" || status == "unknown" { .Quiet } else { .Problem }
+            let icon: DeskIcon = if tone == .Good { .Check } else if tone == .Problem { .Warning } else { .Terminal }
+            desk_doctor_row(mut v, p, width, id, icon, desk_client_title(id), desk_doctor_app_label(status),
+                tone, true, desk_doctor_client(s, id))
+        }
+    }
+    desk_paragraph(mut v, "hint", "Виберіть програму, щоб переглянути або змінити підключення.", p.muted, 14.0, width - 18.0)
+}

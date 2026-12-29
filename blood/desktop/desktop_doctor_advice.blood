@@ -1,0 +1,130 @@
+namespace cartelink
+
+@derive(Copy, Eq)
+priv enum DeskCheckTone { Good, Action, Problem, Quiet }
+
+priv struct DeskCheckAdvice {
+    title: str
+    note: str
+    tone: DeskCheckTone = .Action
+    action: str = ""
+    next: DeskMsg = .Back
+}
+
+priv fn desk_doctor_client(s: Desk, id: str) -> DeskMsg {
+    if !id.is_empty() && desk_client_id(s.state, id) is .Some(_) { .Client(id.clone()) }
+    else { .Tab(.Clients) }
+}
+
+priv fn desk_doctor_choice(state: UiState) -> bool {
+    for a in state.accounts {
+        if a.enabled && !a.private_only && a.cooldown == 0 && !a.daily_blocked { return true }
+    }
+    false
+}
+
+priv fn desk_doctor_blocked(s: Desk) -> DeskCheckAdvice {
+    let c = s.check
+    let id = desk_doctor_find(c, "blocked")
+    let name = if id.is_empty() { "Програма" } else { desk_client_title(id) }
+    if c.accounts == 0 {
+        return DeskCheckAdvice { title: "Бракує акаунта API", note: "Для запитів через CarteLink додайте ключ API або увійдіть у сервіс.",
+            action: "Додати акаунт", next: .StartAdd }
+    }
+    // A client pinned to one account must never be repaired by selecting a
+    // different shared account. Opening the account does not enable it.
+    if desk_client_id(s.state, id) is .Some(i) {
+        let target = s.state.clients[i].account_id
+        if !target.is_empty() && desk_account_id(s.state, target) is .Some(index) {
+            let a = s.state.accounts[index]
+            let note = if !a.enabled { "Для $name вибрано вимкнений акаунт. Відкрийте його, щоб увімкнути." }
+                       else if a.daily_blocked { "$name використовує акаунт, що вичерпав денний ліміт спроб." }
+                       else { "Акаунт для $name на паузі. Перевірте, коли він стане доступним." }
+            return DeskCheckAdvice { title: "Акаунт недоступний", note, tone: .Problem,
+                action: "До акаунта", next: .Account(target.clone()) }
+        }
+    }
+    if c.ready > 0 && !c.shared_ready && c.personal > 0 && !desk_doctor_choice(s.state) {
+        return DeskCheckAdvice { title: "Спільна черга порожня", note: "Доступні лише акаунти поза чергою. Виберіть окремий акаунт для програми.",
+            action: "До програми", next: desk_doctor_client(s, id) }
+    }
+    if c.ready > 0 && !c.shared_ready && c.policy == "manual" && desk_doctor_choice(s.state) {
+        return DeskCheckAdvice { title: "Виберіть акаунт API", note: "У ручному режимі потрібен доступний акаунт для спільної черги.",
+            action: "Вибрати", next: .Go(.PickAccount) }
+    }
+    let note = if c.disabled == c.accounts { "Усі акаунти вимкнено. Увімкніть той, яким хочете користуватися." }
+               else if c.limited > 0 { "Денний ліміт спроб вичерпано. Перевірте решту акаунтів." }
+               else { "Для $name немає доступного акаунта. Перевірте паузи й налаштування черги." }
+    DeskCheckAdvice { title: "Перевірте акаунти", note, tone: .Problem,
+        action: "До акаунтів", next: .Tab(.Accounts) }
+}
+
+priv fn desk_doctor_advice(s: Desk) -> DeskCheckAdvice {
+    let c = s.check
+    if c.profile == "busy" {
+        return DeskCheckAdvice { title: "Профіль зайнятий", note: "Зачекайте, поки інша дія CarteLink завершиться, і натисніть «Повторити»." }
+    }
+    if c.profile == "unreadable" {
+        return DeskCheckAdvice { title: "Профіль недоступний", tone: .Problem,
+            note: "Перевірте, чи ви увійшли до системи під тим самим користувачем. Не видаляйте файли профілю.",
+            action: "Про дані", next: .Topic(.Privacy) }
+    }
+    if c.profile == "missing" {
+        return DeskCheckAdvice { title: "Профілю ще немає", note: "Почніть із майстра підключення. Перевірка не створює профіль.",
+            action: "До майстра", next: .Programs }
+    }
+    if c.conflicts > 0 {
+        let changed = desk_doctor_find(c, "changed")
+        let id = if changed.is_empty() { desk_doctor_find(c, "conflict") } else { changed.clone() }
+        let name = if id.is_empty() { "Програма" } else { desk_client_title(id) }
+        let note = if changed.is_empty() { "Відкрийте картку $name і перевірте налаштування програми." }
+                   else { "Оновіть підключення $name після зміни ключа або адреси." }
+        return DeskCheckAdvice { title: "Перевірте підключення", note, tone: .Problem,
+            action: "До програми", next: desk_doctor_client(s, id) }
+    }
+    if c.blocked > 0 { return desk_doctor_blocked(s) }
+    let absent = desk_doctor_find(c, "absent")
+    if !absent.is_empty() {
+        let name = desk_client_title(absent)
+        return DeskCheckAdvice { title: "Програму не знайдено", note: "$name уже налаштовано. Перевірте, чи програму встановлено.",
+            action: "До програми", next: desk_doctor_client(s, absent) }
+    }
+    if c.server == "unreachable" {
+        return DeskCheckAdvice { title: "Сервер не відповідає", tone: .Problem,
+            note: "Перевірте стан локального сервера й чи його порт не зайняла інша програма.",
+            action: "До сервера", next: .Tab(.Server) }
+    }
+    if c.connected == 0 {
+        if c.codex_profiles > 0 && c.accounts == 0 {
+            if c.codex == "missing" {
+                return DeskCheckAdvice { title: "Установіть Codex CLI", note: "Для запуску з профілем ChatGPT потрібна офіційна програма Codex CLI.",
+                    action: "До програми", next: desk_doctor_client(s, "codex") }
+            }
+            return DeskCheckAdvice { title: "Є профілі Codex", note: "Відкрийте Codex із профілю ChatGPT. Для цього локальний сервер не потрібен.",
+                action: "До профілів", next: .Tab(.CodexProfiles) }
+        }
+        if c.detected == 0 {
+            return DeskCheckAdvice { title: "Програм не знайдено", note: "Установіть програму або перегляньте інструкції для ручного підключення.",
+                action: "До програм", next: .Tab(.Clients) }
+        }
+        return DeskCheckAdvice { title: "Виберіть програму", note: "Майстер допоможе додати акаунт і підключити програму.",
+            action: "До майстра", next: .Programs }
+    }
+    if c.ready == 0 { return desk_doctor_blocked(s) }
+    if !desk_doctor_has_route(c) {
+        return DeskCheckAdvice { title: "Перевірте програми", note: "Виберіть програму й перевірте, чи їй доступний потрібний акаунт.",
+            action: "До програм", next: .Go(.DoctorApps) }
+    }
+    if desk_doctor_can_start(s) {
+        return DeskCheckAdvice { title: "Сервер зупинено", note: "Підключення збережено. Запустіть сервер, щоб програми працювали через CarteLink.",
+            action: "Запустити сервер", next: .Run("start") }
+    }
+    if c.server != "ok" {
+        let changing = c.server == "starting" || c.server == "stopping"
+        let note = if changing { "Зачекайте кілька секунд і повторіть перевірку." }
+                   else { "Відкрийте налаштування сервера й перевірте його стан." }
+        return DeskCheckAdvice { title: "Перевірте сервер", note, action: "До сервера", next: .Tab(.Server) }
+    }
+    DeskCheckAdvice { title: "Локально все гаразд", tone: .Good,
+        note: "Профіль доступний, сервер відповідає. Моделі не перевіряли." }
+}
