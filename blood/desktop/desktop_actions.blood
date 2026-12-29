@@ -472,7 +472,13 @@ fn desk_on(mut s: Desk, move msg: DeskMsg, move cmds: ui.Cmds<DeskMsg>) -> ui.Cm
 fn desk_after_add(mut s: Desk) {
     s.key = ""
     s.more_key = DeskMoreKey {}
+    let choose = desk_entered_from_ready(s) && desk_connected_queue(s) > 1
     s.back.clear()
+    if choose {
+        s.page = .Ready
+        desk_go(mut s, .Policy)
+        return
+    }
     if s.setup && s.client != "" {
         s.page = .Programs
         if desk_active(s.state) is .Some(_) { desk_preview(mut s) }

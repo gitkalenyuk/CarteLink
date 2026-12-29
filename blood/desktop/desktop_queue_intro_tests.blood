@@ -1,0 +1,86 @@
+namespace cartelink
+
+priv fn desk_ready_fixture() -> Desk {
+    let s = desk_more_key_fixture()
+    s.page = .Ready
+    s.setup = true
+    s.client = "codex"
+    s.back.clear()
+    s.account = ""
+    s.state.accounts[1].enabled = false
+    move s
+}
+
+test "desktop a new connection can add a second API credential and choose rotation without reconnecting" {
+    let s = desk_ready_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let ready = desk_test_body(.Ready).child("queue")
+    assert desk_key_enter(mut v, mut s, mut win, ready.child("add"))
+    assert desk_queue_intro(s) && desk_queue_template(s) == "one"
+    let chooser = desk_test_body(.Login)
+    assert desk_key_enter(mut v, mut s, mut win, chooser.child("same").child("key"))
+    assert s.page == .Key && s.key == "" && !s.setup && !s.renew && s.account == ""
+    assert s.model == "chosen-by-user" && s.name == "API 3"
+    desk_update(mut s, .SecretText("second-demo-key"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Key).child("actions").child("save"))
+    assert s.job.cmd == "add-key" && s.job.args[3] == "second-demo-key" && s.key == ""
+    let state = s.state.clone()
+    state.accounts.push(UiAccount { id: "another", name: "API 3", kind: "api", model: "chosen-by-user" })
+    s.job = DeskJob {}
+    desk_reply(mut s, "add-key", UiReply { ok: true, snapshot: move state })
+    assert s.page == .Policy && s.job.cmd == "" && s.state.clients[0].connected
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("round-robin"))
+    assert s.job.cmd == "policy" && s.job.args[0] == "round-robin"
+    s.job = DeskJob {}
+    let after = s.state.clone()
+    after.policy = "round-robin"
+    desk_reply(mut s, "policy", UiReply { ok: true, snapshot: move after })
+    desk_update(mut s, .Back)
+    assert s.page == .Ready && desk_connected_queue(s) == 2 && s.job.cmd == ""
+    assert desk_key_enter(mut v, mut s, mut win, ready.child("policy"))
+    assert s.page == .Policy && s.state.policy == "round-robin" && s.job.cmd == ""
+}
+
+test "desktop returning from a second API key clears it and still offers other services" {
+    let s = desk_ready_fixture()
+    desk_update(mut s, .StartAdd)
+    desk_update(mut s, .MoreKey)
+    desk_update(mut s, .SecretText("not-retained"))
+    desk_update(mut s, .Back)
+    assert desk_queue_intro(s) && s.account.is_empty() && s.key.is_empty() && s.more_key.id.is_empty()
+    desk_update(mut s, .Go(.Providers))
+    assert s.page == .Providers && !s.setup && s.job.cmd == ""
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Back)
+    assert s.page == .Ready && s.client == "codex" && s.job.cmd == ""
+}
+
+test "desktop second account recommendations do not cross a pinned connection or copy unsupported methods" {
+    for mode in ["pinned", "missing", "private", "unlinked", "stale", "sync", "disabled"] {
+        let s = desk_ready_fixture()
+        match mode {
+            "pinned" => s.state.clients[0].account_id = "one"
+            "missing" => s.state.clients[0].found = false
+            "private" => s.state.accounts[0].private_only = true
+            "unlinked" => s.state.clients[0].connected = false
+            "stale" => s.state.clients[0].stale_route = true
+            "sync" => s.sync_failed = true
+            _ => s.state.accounts[0].enabled = false
+        }
+        assert desk_connected_queue(s) == 0
+    }
+    let s = desk_ready_fixture()
+    desk_update(mut s, .StartAdd)
+    s.state.accounts[0].oauth_kind = "openrouter"
+    assert desk_connected_queue(s) == 1 && desk_queue_template(s) == ""
+    desk_update(mut s, .MoreKey)
+    assert s.page == .Login && s.job.cmd == ""
+    s.state.accounts[0].oauth_kind = ""
+    desk_update(mut s, .MoreKey)
+    assert s.page == .Key
+    desk_update(mut s, .SecretText("removed-key"))
+    s.state.clients[0].account_id = "one"
+    desk_update(mut s, .SaveKey)
+    assert s.problem && s.key.is_empty() && s.job.cmd.is_empty()
+}

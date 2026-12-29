@@ -1,0 +1,65 @@
+namespace cartelink
+
+// A client with a dedicated key must never be presented as a member of the
+// shared queue. Recheck the latest snapshot after every asynchronous update.
+priv fn desk_connected_queue(s: Desk) -> u64 {
+    if s.sync_failed || s.state.signing_in { return 0 }
+    let .Some(i) = desk_client_id(s.state, s.client) else { return 0 }
+    let c = s.state.clients[i]
+    if !c.found || !c.connected || !c.account_id.is_empty() || !desk_client_issue(s.state, c).is_empty() { return 0 }
+    let count = 0u64
+    for a in s.state.accounts {
+        if a.enabled && !a.private_only { count = count + 1 }
+    }
+    count
+}
+
+priv fn desk_queue_intro(s: Desk) -> bool {
+    s.page == .Login && !s.setup && s.back.len() == 1 && s.back[0] == .Ready
+}
+
+priv fn desk_entered_from_ready(s: Desk) -> bool {
+    !s.setup && !s.renew && s.back.len() >= 2 && s.back[0] == .Ready && s.back[1] == .Login
+}
+
+priv fn desk_queue_template(s: Desk) -> str {
+    if !desk_queue_intro(s) || desk_connected_queue(s) != 1 { return "" }
+    let .Some(i) = desk_active(s.state) else { return "" }
+    let a = s.state.accounts[i]
+    if !desk_more_key_allowed(s.state, a) { return "" }
+    // Local servers often have no key. Don't request one for the built-in
+    // local presets. A user-configured API may still use distinct credentials.
+    for item in s.state.presets {
+        if item.id == a.preset && item.base.starts_with("http://") { return "" }
+    }
+    a.id.clone()
+}
+
+priv fn desk_queue_add(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    desk_title(mut v, p, "Додати до черги", 30.0)
+    if desk_connected_queue(s) != 1 {
+        desk_paragraph(mut v, "changed", "Підключення змінилося. Перегляньте чергу ще раз.",
+            p.muted, 15.0, m.column - 18.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    desk_paragraph(mut v, "explain",
+        "Новий акаунт зможе отримувати запити всіх програм зі спільної черги. Файли програм залишаться без змін.",
+        p.muted, 15.0, m.column - 18.0)
+    let id = desk_queue_template(s)
+    if !id.is_empty() && desk_account_id(s.state, id) is .Some(i) {
+        let a = s.state.accounts[i]
+        let card = desk_card(mut v, p, false, false)
+        v.col("same", ui.Box { style: card, pad: ui.Insets.all(14.0), gap: 7.0 }) { mut v =>
+            desk_line(mut v, "name", "Зараз · ${a.name}", p.ink, 17.0, ui.FACE_SEMIBOLD, m.column - 52.0)
+            desk_line(mut v, "service", a.base, p.muted, 14.0, ui.FACE_REGULAR, m.column - 52.0)
+            desk_line(mut v, "model", a.model, p.muted, 14.0, ui.FACE_REGULAR, m.column - 52.0)
+            desk_button(mut v, p, "key", "Ще один ключ цього сервісу", .Primary, .MoreKey)
+        }
+    }
+    v.row("choices", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_back_button(mut v, p)
+        if id.is_empty() { desk_button(mut v, p, "other", "Вибрати сервіс", .Primary, .Go(.Providers)) }
+        else { desk_button(mut v, p, "other", "Інші способи  →", .Link, .Go(.Providers)) }
+    }
+}

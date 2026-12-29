@@ -85,7 +85,14 @@ fn desk_ready(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         desk_button(mut v, p, "done", "Готово", .Primary, .Home)
         desk_button(mut v, p, "test", "Перевірити модель", .Normal, .Go(.Test))
     }
-    desk_button(mut v, p, "undo", "Скасувати зміни", .Link, .Go(.Undo))
+    let count = desk_connected_queue(s)
+    if count > 0 {
+        v.row("queue", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            if count == 1 { desk_button(mut v, p, "add", "Додати ще один акаунт", .Link, .StartAdd) }
+            else { desk_button(mut v, p, "policy", "Налаштувати чергу", .Link, .Go(.Policy)) }
+            desk_button(mut v, p, "undo", "Скасувати зміни", .Link, .Go(.Undo))
+        }
+    } else { desk_button(mut v, p, "undo", "Скасувати зміни", .Link, .Go(.Undo)) }
 }
 
 fn desk_undo_shortcut(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {

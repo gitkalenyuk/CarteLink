@@ -264,6 +264,19 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_frame(mut win, mut help, .Programs, "compact-install-list") { return 107 }
     help.client = "opencode"
     if !public_frame(mut win, mut help, .Client, "compact-install") { return 108 }
+    let queue = public_wizard(dark, art)
+    queue.state.presets = app_catalog()
+    public_accounts(mut queue)
+    queue.state.running = true
+    queue.state.clients[0].connected = true
+    queue.state.clients[0].backup = true
+    queue.state.accounts[2].enabled = false
+    queue.state.accounts[1].enabled = false
+    if !public_frame(mut win, mut queue, .Ready, "compact-ready-pair") { return 109 }
+    desk_update(mut queue, .StartAdd)
+    if !public_frame(mut win, mut queue, .Login, "compact-second") { return 110 }
+    queue.state.accounts[0].oauth_kind = "openrouter"
+    if !public_frame(mut win, mut queue, .Login, "compact-second-other") { return 111 }
     s.state.clients[0].found = true
     s.state.clients[1].found = true
     if !public_frame(mut win, mut s, .Providers, "compact-providers") { return 15 }

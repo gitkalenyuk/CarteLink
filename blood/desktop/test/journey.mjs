@@ -28,11 +28,12 @@ async function listen(server) {
   await once(server, 'listening')
   return server.address().port
 }
-for (const client of ['codex', 'opencode']) {
+for (const shared of [false, true]) for (const client of ['codex', 'opencode']) {
   const home = await mkdtemp(join(target, 'journey-check-'))
   const env = { ...await sandboxEnvironment(home), CARTELINK_HOME: join(home, 'profile') }
   env.PATH = join(home, '.local', 'bin')
   env.CARTELINK_QA_CPU = cpu ? '1' : '0'
+  env.CARTELINK_QA_QUEUE = shared ? '1' : '0'
   if (mac) {
     for (const key of ['APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'USERNAME', 'HOMEDRIVE', 'HOMEPATH']) delete env[key]
     Object.assign(env, { TMPDIR: env.TEMP + '/', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', SHELL: '/bin/sh',
@@ -43,7 +44,8 @@ for (const client of ['codex', 'opencode']) {
   const upstream = createServer(async (req, res) => {
     let data = ''
     for await (const chunk of req) data += chunk
-    received.push([req.method, req.url, req.headers.authorization === 'Bearer qa-fixture-123', JSON.parse(data || '{}').model])
+    const key = ['Bearer qa-fixture-123', 'Bearer qa-fixture-456'].indexOf(req.headers.authorization) + 1
+    received.push([req.method, req.url, key, JSON.parse(data || '{}').model])
     await delay(120)
     res.writeHead(200, { 'Content-Type': 'application/json' })
     if (req.url === '/v1/models') {
@@ -64,7 +66,7 @@ for (const client of ['codex', 'opencode']) {
     child.stderr.on('data', b => data.push(b))
     const [exit] = await once(child, 'close')
     const out = Buffer.concat(data).toString('utf8')
-    assert(!out.includes('qa-fixture-123') && !out.includes('cl-api-'), 'Fixture key leaked')
+    assert(!out.includes('qa-fixture-') && !/cl-(?:api-)?[a-f0-9]{64}/i.test(out), 'Fixture key leaked')
     assert.equal(exit, 0, client + ' ' + args[0] + ' failed at journey step ' + exit + (exe === app ? ' ' + out.slice(-240) : ''))
     return control ? JSON.parse(out).snapshot : out
   }
@@ -87,16 +89,21 @@ for (const client of ['codex', 'opencode']) {
     assert(!fresh.running && fresh.accounts.length === 0)
     await invoke(app, [client, String(port)])
     const result = await invoke(cli, ['state'])
-    assert.equal(result.accounts.length, 1)
-    assert.equal(result.accounts[0].requests, 1)
-    assert.equal(result.accounts[0].grant, true)
+    assert.equal(result.accounts.length, shared ? 2 : 1)
+    assert.deepEqual(result.accounts.map(a => a.requests), shared ? [2, 1] : [1])
+    assert.equal(result.accounts[0].grant, !shared)
+    if (shared) {
+      assert.equal(result.accounts[1].grant, false)
+      assert.equal(result.policy, 'round-robin')
+    }
     assert(!result.clients.some(c => c.backup || c.connected))
     assert.deepEqual(await readFile(file), before)
-    const expected = [['POST', '/v1/responses', true, 'journey']]
-    if (client === 'opencode') expected.unshift(['GET', '/v1/models', true, undefined])
+    const expected = (shared ? [1, 2, 1] : [1]).map(n => ['POST', '/v1/responses', n, 'journey'])
+    if (client === 'opencode') expected.unshift(['GET', '/v1/models', 1, undefined])
     assert.deepEqual(received, expected)
     const selection = client === 'opencode' ? 'model lookup before save' : 'manual model'
-    console.log('PASS headless Blood • ' + (cpu ? 'CPU layout' : 'native render') + ' • ' + client + ' • first frame, detect, ' + selection + ', add, pin, commit, test, diagnostics, exact undo')
+    const mode = shared ? 'second account and round robin 1→2→1' : 'pin to one account'
+    console.log('PASS headless Blood • ' + (cpu ? 'CPU layout' : 'native render') + ' • ' + client + ' • first frame, detect, ' + selection + ', add, ' + mode + ', commit, test, diagnostics, exact undo')
   } finally {
     await invoke(cli, ['stop']).catch(() => {})
     await delay(300)

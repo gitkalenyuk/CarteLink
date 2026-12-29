@@ -113,50 +113,76 @@ priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Preview || s.revision.is_empty() { return 24 }
     if s.state.accounts.len() != 1 || s.state.running || s.changes.contains(secret) { return 25 }
     let account = s.state.accounts[0].id.clone()
-    if !journey_click(mut v, mut s, mut win, "plan/route") || s.page != .Routes { return 26 }
-    if !journey_click(mut v, mut s, mut win, "options/$account") || s.page != .RouteGrant { return 27 }
-    if !journey_click(mut v, mut s, mut win, "actions/create") || s.job.cmd != "grant-create" { return 28 }
-    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Preview || s.binding.owner != account { return 29 }
+    let shared = platform_env("CARTELINK_QA_QUEUE") == "1"
+    if !shared {
+        if !journey_click(mut v, mut s, mut win, "plan/route") || s.page != .Routes { return 26 }
+        if !journey_click(mut v, mut s, mut win, "options/$account") || s.page != .RouteGrant { return 27 }
+        if !journey_click(mut v, mut s, mut win, "actions/create") || s.job.cmd != "grant-create" { return 28 }
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Preview || s.binding.owner != account { return 29 }
+    }
     if (std.sys.Fs.read_text(path) ?? "") != original || s.state.clients[index].backup { return 30 }
     if !journey_click(mut v, mut s, mut win, "actions/connect") || s.job.cmd != "connect" { return 31 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Ready { return 32 }
     let configured = std.sys.Fs.read_text(path) ?? return 33
     if !s.state.running || !s.state.clients[index].backup || !s.state.clients[index].connected ||
-       s.state.clients[index].account_id != account || configured == original || configured.contains(secret) ||
-       !configured.contains("cl-api-") || s.state.test_ok { return 34 }
-    if !journey_click(mut v, mut s, mut win, "actions/test") || s.page != .Test { return 35 }
-    if !journey_click(mut v, mut s, mut win, "actions/send") || s.job.cmd != "test" { return 36 }
-    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Result { return 37 }
-    let start = std.sys.Clock.now()
-    while s.state.testing {
-        if std.sys.Clock.now() - start > 20_000_000_000 { return 38 }
-        std.sys.Clock.sleep(std.time.millis(40))
-        s.job.cmd = "state"
-        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 39 }
+       s.state.clients[index].account_id != (if shared { "" } else { account }) || configured == original || configured.contains(secret) ||
+       !configured.contains("cl-") || configured.contains("cl-api-") == shared || s.state.test_ok { return 34 }
+    if shared {
+        if desk_connected_queue(s) != 1 || !journey_click(mut v, mut s, mut win, "queue/add") { return 68 }
+        if !desk_queue_intro(s) || !journey_click(mut v, mut s, mut win, "same/key") { return 69 }
+        if s.page != .Key || !s.key.is_empty() || s.model != "journey" || s.base != endpoint || s.renew || s.setup { return 70 }
+        if !journey_type(mut v, mut s, mut win, "fields/secret/masked", "qa-fixture-456") { return 71 }
+        if !journey_click(mut v, mut s, mut win, "actions/save") || s.job.cmd != "add-key" || !s.key.is_empty() { return 72 }
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Policy ||
+           s.state.accounts.len() != 2 || s.state.accounts[0].id != account || s.state.accounts[1].id == account { return 73 }
+        if !journey_click(mut v, mut s, mut win, "round-robin") || s.job.cmd != "policy" { return 74 }
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.state.policy != "round-robin" { return 75 }
+        let forecast = s.state.upcoming
+        if forecast.len() != 4 || forecast[0] != account || forecast[1] != s.state.accounts[1].id ||
+           forecast[0] != forecast[2] || forecast[1] != forecast[3] { return 76 }
+        if !journey_click(mut v, mut s, mut win, "app/settings/navigation/back") || s.page != .Ready { return 77 }
+        if (std.sys.Fs.read_text(path) ?? "") != configured || desk_connected_queue(s) != 2 { return 78 }
     }
-    if !s.state.test_ok || s.state.test_client != client || s.state.accounts[0].requests != 1 { return 40 }
-    for _n in 0..2 {
-        if s.page == .Ready { break }
-        let back = if s.page == .Test { "actions/back" } else { "back" }
-        if !journey_click(mut v, mut s, mut win, back) { return 41 }
+    let attempts = if shared { 3u64 } else { 1u64 }
+    for attempt in 0..attempts {
+        if !journey_click(mut v, mut s, mut win, "actions/test") || s.page != .Test { return 35 }
+        if !journey_click(mut v, mut s, mut win, "actions/send") || s.job.cmd != "test" { return 36 }
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Result { return 37 }
+        let start = std.sys.Clock.now()
+        while s.state.testing {
+            if std.sys.Clock.now() - start > 20_000_000_000 { return 38 }
+            std.sys.Clock.sleep(std.time.millis(40))
+            s.job.cmd = "state"
+            if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 39 }
+        }
+        if !s.state.test_ok || s.state.test_client != client { return 40 }
+        for _n in 0..2 {
+            if s.page == .Ready { break }
+            let back = if s.page == .Test { "actions/back" } else { "back" }
+            if !journey_click(mut v, mut s, mut win, back) { return 41 }
+        }
+        if s.state.accounts[0].requests != attempt / 2 + 1 { return 79 }
+        if shared && s.state.accounts[1].requests != (attempt + 1) / 2 { return 80 }
     }
+    if (std.sys.Fs.read_text(path) ?? "") != configured { return 81 }
     // Inspect the exact saved client using real button events. Never invoke
     // the clipboard operation or touch an application on the user's desktop.
     if s.page != .Ready || !journey_click(mut v, mut s, mut win, "app/top/help") || s.page != .Help { return 59 }
     if !journey_click(mut v, mut s, mut win, "title/doctor") { return 60 }
     if s.page != .Doctor || s.job.cmd != "doctor" { return 67 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.check.profile != "ok" ||
-       s.check.server != "ok" || desk_doctor_status(s.check, client) != "pinned" { return 61 }
+       s.check.server != "ok" || desk_doctor_status(s.check, client) != (if shared { "linked" } else { "pinned" }) { return 61 }
     let report = desk_doctor_report(s)
     if report.is_empty() || report.contains(secret) || report.contains(path) || report.contains(account) ||
-       s.state.accounts[0].requests != 1 { return 62 }
+       s.state.accounts[0].requests != (if shared { 2u64 } else { 1u64 }) { return 62 }
     if !journey_click(mut v, mut s, mut win, "checks/apps") ||
        s.page != .DoctorApps { return 63 }
     if !journey_click(mut v, mut s, mut win, "title/overview") ||
        s.page != .Doctor { return 64 }
     if !journey_click(mut v, mut s, mut win, "app/settings/navigation/back") || s.page != .Help { return 65 }
     if !journey_click(mut v, mut s, mut win, "app/settings/navigation/back") || s.page != .Ready { return 66 }
-    if !journey_click(mut v, mut s, mut win, "undo") || s.page != .Undo { return 42 }
+    let undo = if shared { "queue/undo" } else { "undo" }
+    if !journey_click(mut v, mut s, mut win, undo) || s.page != .Undo { return 42 }
     if !journey_click(mut v, mut s, mut win, "actions/restore") || s.job.cmd != "undo" { return 43 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.state.clients[index].connected ||
        s.state.clients[index].backup || (std.sys.Fs.read_text(path) ?? "") != original { return 44 }

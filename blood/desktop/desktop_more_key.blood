@@ -24,11 +24,13 @@ fn desk_more_key_allowed(state: UiState, a: UiAccount) -> bool {
 }
 
 fn desk_more_key_begin(mut s: Desk) {
-    if s.page != .Account || s.sync_failed || !s.job.cmd.is_empty() { return }
-    let .Some(i) = desk_account_id(s.state, s.account) else { return }
+    if s.sync_failed || !s.job.cmd.is_empty() { return }
+    let id = if s.page == .Account { s.account.clone() } else { desk_queue_template(s) }
+    if id.is_empty() { return }
+    let .Some(i) = desk_account_id(s.state, id) else { return }
     if !desk_more_key_allowed(s.state, s.state.accounts[i]) { return }
     let source = DeskMoreKey {
-        id: s.account.clone(), base: s.state.accounts[i].base.clone(), model: s.state.accounts[i].model.clone()
+        id: id.clone(), base: s.state.accounts[i].base.clone(), model: s.state.accounts[i].model.clone()
     }
     let preset = s.state.accounts[i].preset.clone()
     s.setup = false
@@ -51,7 +53,8 @@ fn desk_more_key_begin(mut s: Desk) {
 // account ID for model lookup or save, even if a stale action is replayed.
 fn desk_more_key_check(mut s: Desk) -> bool {
     if s.more_key.id.is_empty() { return true }
-    if !s.renew && !s.setup && !s.sync_failed && s.account.is_empty() &&
+    let current = !desk_entered_from_ready(s) || desk_connected_queue(s) == 1
+    if current && !s.renew && !s.setup && !s.sync_failed && s.account.is_empty() &&
        desk_account_id(s.state, s.more_key.id) is .Some(i) {
         let a = s.state.accounts[i]
         if a.base == s.more_key.base && a.model == s.more_key.model && a.preset == s.preset &&
@@ -65,7 +68,7 @@ fn desk_more_key_check(mut s: Desk) -> bool {
 }
 
 fn desk_more_key_cancel(mut s: Desk) {
-    s.account = s.more_key.id.clone()
+    s.account = if desk_entered_from_ready(s) { "" } else { s.more_key.id.clone() }
     s.more_key = DeskMoreKey {}
     s.name = ""
     if desk_account_id(s.state, s.account) is .Some(i) { s.name = s.state.accounts[i].name.clone() }

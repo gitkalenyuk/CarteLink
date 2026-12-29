@@ -124,7 +124,7 @@
           </span>
           <span class="zoom-hint" aria-hidden="true"><svg class="icon"><use href="#expand"/></svg></span>
         </button>
-        <div class="caption"><span id="step-index">01 / 09</span><p id="step-info" aria-live="polite">Виберіть одну зі знайдених програм або відкрийте весь список.</p></div>
+        <div class="caption"><span id="step-index">01 / 09</span><p id="step-info" aria-live="polite">Виберіть знайдену програму. Якщо список порожній, відкрийте «Як установити».</p></div>
         <dialog id="viewer" aria-label="Екрани CarteLink">
           <div class="viewer-toolbar">
             <button type="button" class="icon-btn prev" aria-label="Попередній знімок"><svg class="icon"><use href="#arrow"/></svg></button>
@@ -175,6 +175,7 @@
     <section id="faq" class="faq wrap section" aria-labelledby="questions-title">
       <div><p class="kicker">Перед запуском</p><h2 id="questions-title">Часті питання</h2></div>
       <div class="answers">
+        <details id="second-account"><summary>Як додати другий чи третій акаунт?</summary><p>Після першого підключення до спільної черги натисніть «Додати ще один акаунт». Введіть новий ключ або виберіть інший спосіб входу. Потім виберіть режим перемикання. Щоб додати ще акаунти пізніше, відкрийте «Ще → Акаунти → Додати акаунт».</p></details>
         <details><summary>Чи потрібно платити?</summary><p>CarteLink має відкритий код і ліцензію MIT. Ваші підписки, тарифи API та ліміти провайдерів діють як завжди. Перевірка моделі в програмі надсилає справжній запит і може коштувати грошей.</p></details>
         <details><summary>Куди потрапляють запити та ключі?</summary><p>Сервер слухає лише <code>127.0.0.1</code> на вашому комп’ютері. Текст запиту надсилається вибраному провайдеру. У Windows профіль із ключами захищає DPAPI. На Mac для цього використовується в’язка ключів Keychain. У налаштуваннях клієнта зберігається окремий локальний ключ CarteLink.</p></details>
         <details><summary>Що буде, коли закінчиться ліміт?</summary><p>У двох автоматичних режимах CarteLink ставить акаунт на паузу після відповіді про ліміт. Якщо відповідь моделі ще не почалася, запит може перейти до наступного доступного акаунта. У ручному режимі треба вибрати інший акаунт самостійно.</p></details>

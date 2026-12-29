@@ -124,7 +124,7 @@ test "desktop compact keyboard wizard switches methods and confirms connect and 
     s.job = DeskJob {}
     desk_reply(mut s, "connect", UiReply { ok: true, snapshot: desk_test_connected() })
     assert s.page == .Ready
-    let undo = desk_test_body(.Ready).child("undo")
+    let undo = desk_test_body(.Ready).child("queue").child("undo")
     assert desk_key_enter(mut v, mut s, mut win, undo)
     assert s.page == .Undo && s.job.cmd == ""
     v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)

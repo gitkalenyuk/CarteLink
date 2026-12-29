@@ -138,6 +138,7 @@ fn desk_recommend(s: Desk) -> str {
 }
 
 fn desk_login(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    if desk_queue_intro(s) { desk_queue_add(s, mut v, p, m); return }
     let id = desk_recommend(s)
     let codex = s.setup && s.client == "codex"
     let router = id == "openrouter"
