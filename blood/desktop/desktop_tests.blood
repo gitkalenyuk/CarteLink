@@ -248,7 +248,7 @@ test "desktop empty and populated pages in both themes build accessible controls
         scene.prefer(.Instant)
         let shell = ui.Window.headless(if dark { .Dark } else { .Light })
         for page in [DeskPage.Programs, .Login, .Providers, .Authorization, .AuthFields, .Key, .Waiting, .Preview, .Changes, .Ready, .Home,
-                     .Change, .Models, .Accounts, .Account, .Delete, .Policy, .Clients, .Client, .Undo, .Test, .Result,
+                     .Change, .Models, .Accounts, .Account, .Usage, .Delete, .Policy, .Clients, .Client, .Undo, .Test, .Result,
                      .Manual, .Guide, .Server, .Theme, .Help, .HelpDetail, .Notice, .Import, .ImportReview,
                      .PickAccount, .Grant, .Revoke, .RotateKey, .KeyChanged, .VertexFile, .VertexReview] {
             s.page = page

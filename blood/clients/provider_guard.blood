@@ -1,0 +1,56 @@
+namespace cartelink
+
+// A provider ID alone is not evidence that the program owns its settings.
+// Recognize the local forms emitted by CarteLink 3 and 4, including an old
+// port. Extra auth, headers and custom provider options require user review.
+priv fn client_local_v1(endpoint: str, token: str) -> bool {
+    let base = endpoint.strip_suffix("/v1") ?? return false
+    client_local(base, token)
+}
+
+priv fn client_codex_owned(provider: toml.Value) -> bool {
+    let toml.Value.Table { entries } = provider else { return false }
+    if provider.get_str("name").unwrap_or("") != "CarteLink" ||
+        provider.get_str("wire_api").unwrap_or("") != "responses" { return false }
+    let endpoint = provider.get_str("base_url").unwrap_or("")
+    let legacy = provider.get_str("env_key").unwrap_or("")
+    if entries.len() == 4 && legacy == "CARTELINK_API_KEY" {
+        return client_local_v1(endpoint, legacy)
+    }
+    let token = provider.get_str("experimental_bearer_token").unwrap_or("")
+    entries.len() == 7 && client_local_v1(endpoint, token) &&
+        !provider.get_bool("supports_websockets").unwrap_or(true) &&
+        provider.get_int("request_max_retries").unwrap_or(1) == 0 &&
+        provider.get_int("stream_max_retries").unwrap_or(1) == 0
+}
+
+priv fn client_codex_checked(source: str, base: str, key: str) -> str fails { ClientProblem } {
+    let root = try { toml.parse(source)? } catch {
+        toml.Error { line, col, .. } => {
+            fail ClientProblem { message: "Помилка в config.toml. Перевірте рядок $line, стовпчик $col." }
+        }
+    }
+    // Recent Codex CLI versions reject the old root selector, even when a
+    // separate profile file exists. Named profile tables alone are harmless.
+    if root.get("profile") is .Some(_) {
+        fail ClientProblem { message: "Codex CLI 0.134+ не підтримує profile у config.toml. Перенесіть профіль у <назва>.config.toml і приберіть параметр profile." }
+    }
+    let refresh = false
+    if root.get("model_providers") is .Some(providers) {
+        if !(providers is toml.Value.Table { .. }) {
+            fail ClientProblem { message: "У config.toml параметр model_providers має бути таблицею. Перевірте її заголовок." }
+        }
+        if providers.get("cartelink") is .Some(existing) {
+            if !client_codex_owned(existing) {
+                fail ClientProblem { message: "У config.toml вже є власний [model_providers.cartelink]. Перейменуйте його разом із посиланнями або налаштуйте Codex вручну." }
+            }
+            refresh = existing.get_str("experimental_bearer_token") is .Some(_)
+        }
+    }
+    try { client_codex_edit(source, base, key, refresh)? } catch {
+        toml.EditError.Conflict { .. } | toml.EditError.NotFound { .. } | toml.EditError.Parse { .. } |
+        toml.Error { .. } | std.Malformed { .. } => {
+            fail ClientProblem { message: "Перевірте model, model_provider і таблицю model_providers у config.toml. Не вдалося безпечно внести зміни." }
+        }
+    }
+}

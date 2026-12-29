@@ -1,0 +1,202 @@
+namespace cartelink
+
+// OpenCode 1.x deep-merges these files in order, even with OPENCODE_CONFIG.
+// Only the selected file is writable. Never read a project or an auth cache.
+priv struct ClientOpenLayer {
+    name: str = ""
+    allowed: Option<bool> = .None
+    blocked: Option<bool> = .None
+    default_agent: str = ""
+    agent: str = ""
+    mode: str = ""
+    issue: str = ""
+}
+
+priv struct ClientOpenReview {
+    revision: str = ""
+    issue: str = ""
+}
+
+// Use the same byte-aligned JSONC view as the editor. Reject duplicate keys
+// after JSON escape decoding, including escaped provider IDs.
+priv fn client_open_fields(clean: str) -> Map<str, str> fails { std.Malformed, std.json.Bad } {
+    let c = std.json.Cursor.new(clean)
+    if !(c.kind()? is .Object) { fail std.Malformed { at: 0 } }
+    let fields = Map.new<str, str>()
+    while true {
+        let .Some(field) = c.next_field()? else { break }
+        let name = field.key_str()?
+        let end = c.offset()
+        let start = end - field.value.raw()?.len
+        if fields.contains(name) { fail std.Malformed { at: start } }
+        fields.insert(move name, clean[start..end].clone())
+    }
+    if !c.at_end() { fail std.Malformed { at: c.offset() } }
+    fields
+}
+
+priv fn client_open_string(fields: Map<str, str>, name: str) -> str fails { std.json.Bad } {
+    let raw = fields.get_str(name) ?? return ""
+    std.json.decode<str>(raw)?
+}
+
+priv fn client_open_owned(clean: str) -> bool fails { std.Malformed, std.json.Bad } {
+    let provider = client_open_fields(clean)?
+    if provider.len() != 4 || client_open_string(provider, "name")? != "CarteLink" { return false }
+    let options = client_open_fields(provider.get_str("options") ?? "{}")?
+    if options.len() != 2 || !client_local_v1(client_open_string(options, "baseURL")?,
+        client_open_string(options, "apiKey")?) { return false }
+    let models = client_open_fields(provider.get_str("models") ?? "{}")?
+    let npm = client_open_string(provider, "npm")?
+    if npm == "@ai-sdk/openai" {
+        if models.len() != 1 { return false }
+        let meta = client_open_fields(models.get_str("cartelink-main") ?? "{}")?
+        return meta.len() == 1 && client_open_string(meta, "name")? == "CarteLink"
+    }
+    // Version 3 generated one or two local aliases, each named after its ID.
+    if npm != "@ai-sdk/openai-compatible" || models.len() == 0 || models.len() > 2 { return false }
+    for id in models.keys_view() {
+        let meta = client_open_fields(models.get_str(id) ?? "{}")?
+        if meta.len() != 1 || client_open_string(meta, "name")? != id { return false }
+    }
+    true
+}
+
+priv fn client_open_layer(source: str, name: str, target: bool) -> ClientOpenLayer fails { std.Malformed, std.json.Bad } {
+    let fields = client_open_fields(client_json_view(client_json_doc(client_utf8(source)))?)?
+    let layer = ClientOpenLayer { name: name.clone() }
+    if fields.contains("providers") {
+        return ClientOpenLayer { issue: "Для OpenCode 1.x перевірте поле provider замість providers у $name." }
+    }
+    if fields.get_cloned_str("provider") is .Some(raw_provider) {
+        let providers = client_open_fields(raw_provider) ?? return ClientOpenLayer {
+            issue: "У $name поле provider має бути об’єктом без повторів назв провайдерів."
+        }
+        if providers.get_cloned_str("cartelink") is .Some(entry) {
+            if !target || !(client_open_owned(entry) ?? false) {
+                return ClientOpenLayer {
+                    issue: "У $name вже є інший provider.cartelink. OpenCode об’єднує налаштування. Перейменуйте запис і посилання на нього або підключіть програму вручну."
+                }
+            }
+        }
+    }
+    if fields.get_cloned_str("enabled_providers") is .Some(raw) {
+        let ids = std.json.decode<Vec<str>>(raw)?
+        layer.allowed = .Some(ids.contains("cartelink"))
+    }
+    if fields.get_cloned_str("disabled_providers") is .Some(raw) {
+        let ids = std.json.decode<Vec<str>>(raw)?
+        layer.blocked = .Some(ids.contains("cartelink"))
+    }
+    layer.default_agent = client_open_string(fields, "default_agent")?
+    layer.agent = fields.get_str("agent") ?? ""
+    layer.mode = fields.get_str("mode") ?? ""
+    layer
+}
+
+priv struct ClientOpenAgent {
+    custom_model: bool = false
+    disabled: bool = false
+    hidden: bool = false
+    subagent: bool = false
+    from_file: str = ""
+    field: str = ""
+}
+
+priv fn client_open_agent(layers: Vec<ClientOpenLayer>, id: str) -> ClientOpenAgent
+    fails { std.Malformed, std.json.Bad } {
+    let result = ClientOpenAgent {}
+    // Legacy "mode" overrides are folded into "agent" after the file merge.
+    for field in ["agent", "mode"] {
+        for layer in layers {
+            let group = if field == "agent" { layer.agent.clone() } else { layer.mode.clone() }
+            if group.is_empty() { continue }
+            let agents = client_open_fields(group)?
+            let .Some(settings) = agents.get_cloned_str(id) else { continue }
+            let item = client_open_fields(settings)?
+            if item.contains("model") {
+                result.custom_model = client_open_string(item, "model")? != "cartelink/cartelink-main"
+                result.from_file = layer.name.clone()
+                result.field = field.clone()
+            }
+            if item.get_cloned_str("disable") is .Some(raw) { result.disabled = std.json.decode<bool>(raw)? }
+            if item.get_cloned_str("hidden") is .Some(raw) { result.hidden = std.json.decode<bool>(raw)? }
+            if item.contains("mode") { result.subagent = client_open_string(item, "mode")? == "subagent" }
+        }
+    }
+    result
+}
+
+priv fn client_open_policy(layers: Vec<ClientOpenLayer>) -> str fails { std.Malformed, std.json.Bad } {
+    let allowed_issue = ""
+    let blocked_issue = ""
+    let active = ""
+    for layer in layers {
+        if !layer.issue.is_empty() { return layer.issue.clone() }
+        let name = layer.name
+        if layer.allowed is .Some(allowed) {
+            allowed_issue = if allowed { "" } else { "У $name немає cartelink у списку enabled_providers. Перевірте дозволені провайдери." }
+        }
+        if layer.blocked is .Some(blocked) {
+            blocked_issue = if blocked { "У $name OpenCode блокує cartelink через disabled_providers. Перевірте цей список." } else { "" }
+        }
+        if !layer.default_agent.is_empty() { active = layer.default_agent.clone() }
+    }
+    if !allowed_issue.is_empty() { return allowed_issue }
+    if !blocked_issue.is_empty() { return blocked_issue }
+    let agent = client_open_agent(layers, if active.is_empty() { "build" } else { active.clone() })?
+    if active.is_empty() && (agent.disabled || agent.hidden || agent.subagent) {
+        agent = client_open_agent(layers, "plan")?
+    }
+    if agent.disabled || agent.hidden || agent.subagent {
+        return "Перевірте default_agent у OpenCode. Виберіть доступного основного агента."
+    }
+    if agent.custom_model {
+        let file = agent.from_file
+        let group = agent.field
+        return "У $file агент за замовчуванням має власну модель. Перевірте default_agent та $group.<агент>.model, щоб запити йшли через CarteLink."
+    }
+    let title = client_open_agent(layers, "title")?
+    if title.custom_model && !title.disabled {
+        let file = title.from_file
+        let group = title.field
+        return "У $file поле $group.title.model спрямовує назви чатів до іншої моделі. Перевірте цей параметр перед підключенням."
+    }
+    ""
+}
+
+priv fn client_open_review(ctx: ClientContext, path: str, source: str) -> ClientOpenReview needs { std.sys.Fs } {
+    let config = client_directory(ctx.xdg_config_home, ctx.home, ".config")
+    let flavor = std.path.host_flavor()
+    if !std.path.is_abs_in(flavor, config) || !app_plain(config, true, false) {
+        return ClientOpenReview { issue: "Для OpenCode вкажіть абсолютний шлях XDG_CONFIG_HOME або залиште його порожнім." }
+    }
+    let dir = client_join(config, "opencode")
+    let layers = Vec.new<ClientOpenLayer>()
+    let state = ""
+    for name in ["config.json", "opencode.json", "opencode.jsonc"] {
+        let file = std.path.normalize_in(flavor, client_join(dir, name))
+        if path == file || (flavor is .Windows && std.text.ascii_lower_str(path) == std.text.ascii_lower_str(file)) { continue }
+        // A newly appeared higher-priority file is handled by the dedicated
+        // shadow/Undo checks. For an explicit path all three defaults apply.
+        if name == "opencode.jsonc" && ctx.opencode_config.is_empty() { continue }
+        let saved = client_read_file(file, CLIENT_MAX_CONFIG, false) ?? return ClientOpenReview {
+            issue: "OpenCode також читає $name. Перевірте доступ, розмір і формат UTF-8 цього файлу."
+        }
+        state.push(client_hash(file))
+        state.push(client_stamp(saved))
+        if !saved.exists { continue }
+        let lower = client_open_layer(saved.text, name, false) ?? return ClientOpenReview {
+            issue: "Перевірте JSON у $name. OpenCode також читає цей файл."
+        }
+        layers.push(move lower)
+    }
+    let label = if !ctx.opencode_config.is_empty() { "OPENCODE_CONFIG" }
+        else if path.ends_with(".jsonc") { "opencode.jsonc" } else { "opencode.json" }
+    let selected = client_open_layer(source, label, true) ?? return ClientOpenReview {
+        issue: "Перевірте $label. Потрібен один об’єкт JSON без повторів полів, із парними дужками й лапками."
+    }
+    layers.push(move selected)
+    let issue = client_open_policy(layers) ?? "Перевірте об’єкти agent і mode та поля model у налаштуваннях OpenCode."
+    ClientOpenReview { issue, revision: client_hash(state) }
+}

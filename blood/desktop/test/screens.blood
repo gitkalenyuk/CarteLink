@@ -32,6 +32,22 @@ priv fn public_accounts(mut s: Desk) {
     desk_binding_reset(mut s)
 }
 
+priv fn public_usage_details(mut s: Desk) -> bool {
+    s.account = "work"
+    s.name = s.state.accounts[1].name.clone()
+    s.state.accounts[1].daily_reset = 19980
+    s.state.accounts[1].daily_used = 64
+    s.state.accounts[1].daily_limit = 100
+    s.state.accounts[1].requests = 1342
+    s.state.accounts[1].failures = 5
+    s.state.accounts[1].measured = 1253
+    s.state.accounts[1].input_tokens = 1542306
+    s.state.accounts[1].output_tokens = 254018
+    s.state.accounts[1].cached_tokens = 49342
+    s.state.accounts[1].reasoning_tokens = 27280
+    desk_usage_reset(mut s)
+}
+
 priv fn public_frame(mut surface: ui.Window, mut s: Desk, page: DeskPage, label: str) -> bool needs { ui.WindowHost } {
     let compact = label.starts_with("compact-")
     let scene = ui.Scene.new<DeskMsg>(if compact { 738.0 } else { 1120.0 }, if compact { 488.0 } else { 700.0 })
@@ -68,6 +84,8 @@ priv fn public_series(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys
     if !public_frame(mut win, mut s, .Home, "home") { return 7 }
     if !public_frame(mut win, mut s, .Accounts, "accounts") { return 8 }
     if !public_frame(mut win, mut s, .Policy, "policy") { return 9 }
+    if !public_usage_details(mut s) { return 10 }
+    if !public_frame(mut win, mut s, .Usage, "usage") { return 11 }
     0
 }
 
@@ -259,6 +277,26 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     r.state.running = false
     if !public_frame(mut win, mut r, .Grant, "compact-private-revoked") { return 66 }
     if !public_frame(mut win, mut r, .Account, "compact-private-account") { return 67 }
+    let usage = public_wizard(dark, art)
+    public_accounts(mut usage)
+    usage.account = "work"
+    usage.name = usage.state.accounts[1].name.clone()
+    usage.state.accounts[1].daily_reset = 19980
+    usage.state.accounts[1].daily_used = 6
+    if !desk_usage_reset(mut usage) { return 68 }
+    if !public_frame(mut win, mut usage, .Usage, "compact-usage-empty") { return 69 }
+    if !public_usage_details(mut usage) { return 70 }
+    if !public_frame(mut win, mut usage, .Usage, "compact-usage") { return 71 }
+    desk_update(mut usage, .DailyLimit("40"))
+    if !public_frame(mut win, mut usage, .Usage, "compact-usage-warning") { return 72 }
+    usage.state.accounts[1].daily_limit = 40
+    usage.state.accounts[1].daily_blocked = true
+    usage.state.accounts[1].cooldown = 28800
+    usage.state.accounts[1].error = "Денний ліміт вичерпано"
+    if !desk_usage_reset(mut usage) { return 73 }
+    if !public_frame(mut win, mut usage, .Usage, "compact-usage-exhausted") { return 74 }
+    if !public_frame(mut win, mut usage, .Account, "compact-usage-paused") { return 75 }
+    if !public_frame(mut win, mut usage, .Accounts, "compact-usage-list") { return 76 }
     0
 }
 

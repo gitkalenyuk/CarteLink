@@ -1,0 +1,122 @@
+namespace cartelink
+
+// Only numeric usage snapshots live on a request. SSE counters are cumulative,
+// so replace each reported field and retain fields absent from a later event.
+const GATE_TOKEN_LIMIT: u64 = 1_000_000_000_000
+
+struct GateTokenMeter {
+    reported: bool = false
+    anthropic: bool = false
+    gemini: bool = false
+    input: u64 = 0
+    output: u64 = 0
+    cached: u64 = 0
+    reasoning: u64 = 0
+    tool_input: u64 = 0
+    written: u64 = 0
+    written_known: bool = false
+    written_short: u64 = 0
+    written_long: u64 = 0
+}
+
+priv fn gate_token_read(mut count: u64, usage: std.json.DocNode, key: str) -> bool {
+    let .Some(field) = usage.get(key) else { return false }
+    let .Some(number) = field.as_u64() else { return false }
+    count = std.num.min(number, GATE_TOKEN_LIMIT)
+    true
+}
+
+priv fn gate_read_usage(mut meter: GateTokenMeter, wire: str, usage: std.json.DocNode) {
+    if !usage.is_object() || usage.len() > 128 { return }
+    if wire == "gemini" {
+        meter.gemini = true
+        if gate_token_read(mut meter.input, usage, "promptTokenCount") { meter.reported = true }
+        if gate_token_read(mut meter.output, usage, "candidatesTokenCount") { meter.reported = true }
+        let _read = gate_token_read(mut meter.cached, usage, "cachedContentTokenCount")
+        let _thoughts = gate_token_read(mut meter.reasoning, usage, "thoughtsTokenCount")
+        let _tools = gate_token_read(mut meter.tool_input, usage, "toolUsePromptTokenCount")
+        return
+    }
+    if wire == "anthropic" {
+        meter.anthropic = true
+        if gate_token_read(mut meter.input, usage, "input_tokens") { meter.reported = true }
+        if gate_token_read(mut meter.output, usage, "output_tokens") { meter.reported = true }
+        let _read = gate_token_read(mut meter.cached, usage, "cache_read_input_tokens")
+        if gate_token_read(mut meter.written, usage, "cache_creation_input_tokens") {
+            meter.written_known = true
+        } else if !meter.written_known && usage.get("cache_creation") is .Some(creation) {
+            let _five = gate_token_read(mut meter.written_short, creation, "ephemeral_5m_input_tokens")
+            let _hour = gate_token_read(mut meter.written_long, creation, "ephemeral_1h_input_tokens")
+            meter.written = std.num.min(meter.written_short + meter.written_long, GATE_TOKEN_LIMIT)
+        }
+        return
+    }
+    let chat = wire == "chat" || wire == "embeddings"
+    if !chat && wire != "responses" { return }
+    // Compatible servers sometimes return Responses field names on Chat
+    // endpoints, or the reverse. Only fall back when a native field is absent.
+    let primary = if chat { "prompt_tokens" } else { "input_tokens" }
+    let generated = if chat { "completion_tokens" } else { "output_tokens" }
+    let other_input = if chat { "input_tokens" } else { "prompt_tokens" }
+    let other_output = if chat { "output_tokens" } else { "completion_tokens" }
+    if usage.get(primary) is .None && usage.get(other_input) is .Some(_) { primary = other_input }
+    if usage.get(generated) is .None && usage.get(other_output) is .Some(_) { generated = other_output }
+    if gate_token_read(mut meter.input, usage, primary) { meter.reported = true }
+    if gate_token_read(mut meter.output, usage, generated) { meter.reported = true }
+    // Some compatible endpoints report cache hits separately. A standard
+    // detailed count takes precedence, never add these two representations.
+    let _hit = gate_token_read(mut meter.cached, usage, "prompt_cache_hit_tokens")
+    if usage.get("${primary}_details") is .Some(input) {
+        let _cached = gate_token_read(mut meter.cached, input, "cached_tokens")
+        let _written = gate_token_read(mut meter.written, input, "cache_write_tokens")
+    }
+    if usage.get("${generated}_details") is .Some(output) {
+        let _thoughts = gate_token_read(mut meter.reasoning, output, "reasoning_tokens")
+    }
+}
+
+// Read the original upstream protocol before either pass-through or conversion.
+// Never inspect text, function arguments, generated annotations or client input.
+priv fn gate_meter_packet(mut meter: GateTokenMeter, wire: str, packet: std.json.DocNode, event: str) {
+    if wire == "gemini" {
+        if packet.get("usageMetadata") is .Some(usage) { gate_read_usage(mut meter, wire, usage) }
+        return
+    }
+    if wire == "responses" {
+        if event.starts_with("response.") {
+            if event != "response.completed" && event != "response.done" && event != "response.incomplete" { return }
+            if packet.get("response") is .Some(response) && response.get("usage") is .Some(usage) {
+                gate_read_usage(mut meter, wire, usage)
+                return
+            }
+        } else {
+            let status = gate_text(packet, "status")
+            if status == "queued" || status == "in_progress" { return }
+        }
+    }
+    if wire == "anthropic" && event == "message_start" {
+        if packet.get("message") is .Some(message) && message.get("usage") is .Some(usage) {
+            gate_read_usage(mut meter, wire, usage)
+            return
+        }
+    }
+    if packet.get("usage") is .Some(usage) { gate_read_usage(mut meter, wire, usage) }
+}
+
+priv fn gate_measurement(meter: GateTokenMeter, status: u64) -> EngineUsage {
+    if status < 200 || status >= 300 || !meter.reported { return EngineUsage {} }
+    let input = meter.input
+    let output = meter.output
+    if meter.anthropic { input += meter.cached + meter.written }
+    if meter.gemini {
+        input += meter.tool_input
+        output += meter.reasoning
+    }
+    input = std.num.min(input, GATE_TOKEN_LIMIT)
+    output = std.num.min(output, GATE_TOKEN_LIMIT)
+    EngineUsage {
+        reported: true, input, output,
+        cached: std.num.min(meter.cached, input),
+        reasoning: std.num.min(meter.reasoning, output)
+    }
+}

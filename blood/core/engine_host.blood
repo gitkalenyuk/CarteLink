@@ -80,7 +80,8 @@ priv fn app_refresh_once(id: str, gateway: bool, grant: str) -> bool needs { Pla
     if gate == 0 { return false }
     defer platform_unlock(gate)
     let current = current_identity(id, gateway)
-    if current.id.is_empty() || !current.enabled || current.cooldown_until > app_now() { return false }
+    let now = app_now()
+    if current.id.is_empty() || !current.enabled || current.cooldown_until > now || (gateway && daily_blocked(current.usage, now)) { return false }
     if gateway && ((grant.is_empty() && current.private_only) || (!grant.is_empty() && grant != current.grant_id)) { return false }
     if !refresh_due(current, app_now()) { return true }
     let renewed = if current.kind == "codex" {
@@ -126,7 +127,7 @@ pub fn engine_route_for(want: str, exclude: Vec<str>, grant: str) -> EngineRoute
     EngineRoute { error: "Sign in again in CarteLink." }
 }
 
-pub fn engine_result(id: str, status: u64, retry_after: u64, revision: u64, pinned: bool) -> bool needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+pub fn engine_measured_result(id: str, status: u64, retry_after: u64, revision: u64, pinned: bool, usage: EngineUsage) -> bool needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return false }
     defer platform_unlock(lock)
@@ -143,6 +144,8 @@ pub fn engine_result(id: str, status: u64, retry_after: u64, revision: u64, pinn
         read.config.accounts[i].expires = now
         if delay == 0 { delay = 15 }
     }
+    let total = usage_result(read.config.accounts[i].usage, status, usage)
+    read.config.accounts[i].usage = total
     let should_retry = record_attempt(mut read.config, id, status, delay, now, pinned)
     if !save_profile(read.config) { return false }
     read.config.active && should_retry

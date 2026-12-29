@@ -60,7 +60,7 @@ priv fn next_route(p: Profile, want: str, exclude: Vec<str>, now: u64) -> u64 {
         let index = (start + offset) % count
         if p.policy == "manual" && index != selected { continue }
         let a = p.accounts[index]
-        if !a.enabled || a.private_only || a.cooldown_until > now || exclude.contains(a.id) { continue }
+        if !a.enabled || a.private_only || account_wait(a, now) != 0 || exclude.contains(a.id) { continue }
         if !alias && want != a.model { continue }
         return index
     }
@@ -73,14 +73,15 @@ priv fn unavailable_route(p: Profile, want: str, now: u64, grant: str) -> Engine
     let delay = 0u64
     let limited = false
     for a in p.accounts {
-        if !a.enabled || a.cooldown_until <= now || (!route_alias(want) && a.model != want) { continue }
+        if !a.enabled || (!route_alias(want) && a.model != want) { continue }
         if grant.is_empty() {
             if a.private_only || (p.policy == "manual" && a.id != p.selected) { continue }
         } else if a.grant_id != grant || a.grant_key.is_empty() { continue }
-        let remaining = a.cooldown_until - now
+        let remaining = account_wait(a, now)
+        if remaining == 0 { continue }
         if delay == 0 || remaining < delay {
             delay = remaining
-            limited = a.status == 429
+            limited = a.status == 429 || (daily_blocked(a.usage, now) && remaining == daily_reset(now))
         }
     }
     if delay == 0 {
@@ -103,13 +104,17 @@ priv fn reserve_for(mut p: Profile, index: u64, now: u64, pinned: bool) -> Engin
     if index >= p.accounts.len() || !p.accounts[index].enabled || (!pinned && p.accounts[index].private_only) {
         return EngineRoute { error: "No available account for this model." }
     }
+    let wait = account_wait(p.accounts[index], now)
+    if wait != 0 {
+        return EngineRoute { error: "Account temporarily unavailable.", retry_after: wait,
+            limited: p.accounts[index].status == 429 || daily_blocked(p.accounts[index].usage, now) }
+    }
     let id = p.accounts[index].id.clone()
     if !pinned {
         p.cursor = id.clone()
         p.selected = id.clone()
     }
-    p.accounts[index].requests += 1
-    p.accounts[index].last_used = now
+    count_reservation(mut p, index, now)
     let a = p.accounts[index]
     EngineRoute {
         revision: a.revision,
@@ -171,6 +176,7 @@ priv fn record_attempt(mut p: Profile, id: str, code: u64, retry_after: u64, now
 
 priv fn identity_problem(a: Identity, now: u64) -> str {
     if !a.enabled { return "Вимкнено" }
+    if daily_blocked(a.usage, now) { return "Денний ліміт вичерпано" }
     if a.cooldown_until <= now { return "" }
     match a.status {
         429 => "Досягнуто ліміту",
@@ -194,7 +200,16 @@ priv fn identity_snapshot(a: Identity, active: bool, now: u64) -> UiAccount {
         private_only: a.private_only,
         active,
         grant: !a.grant_id.is_empty() && !a.grant_key.is_empty(),
-        cooldown: if a.cooldown_until > now { a.cooldown_until - now } else { 0 },
+        cooldown: account_wait(a, now),
+        daily_limit: a.usage.limit,
+        daily_used: daily_used(a.usage, now),
+        daily_reset: daily_reset(now),
+        daily_blocked: daily_blocked(a.usage, now),
+        measured: a.usage.measured,
+        input_tokens: a.usage.input,
+        output_tokens: a.usage.output,
+        cached_tokens: a.usage.cached,
+        reasoning_tokens: a.usage.reasoning,
         requests: a.requests,
         failures: a.failures,
         status: a.status,

@@ -1,5 +1,6 @@
 namespace cartelink
 
+@derive(Copy)
 priv struct DeskClock {
     last: u64 = 0
     pulse: u64 = 0

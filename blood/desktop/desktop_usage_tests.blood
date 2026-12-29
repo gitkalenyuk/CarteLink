@@ -1,0 +1,203 @@
+namespace cartelink
+
+// Use a non-selected account throughout. A rotation must never redirect a
+// pending limit edit to a different account. No backend requests are run.
+priv fn desk_usage_fixture() -> Desk {
+    let s = Desk { page: .Accounts, state: desk_test_connected() }
+    s.state.accounts[1].daily_used = 42
+    s.state.accounts[1].daily_reset = 19980
+    desk_update(mut s, .Account("two"))
+    move s
+}
+
+test "desktop daily limits accept only whole numbers in range and preserve attempts" {
+    let s = desk_usage_fixture()
+    desk_update(mut s, .Run("daily-limit"))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Go(.Usage))
+    assert s.page == .Usage && s.usage.value == "0" && s.usage.owner == "two"
+    assert desk_daily_remaining(s.state.accounts[1]) == "Без ліміту"
+    for bad in ["", " ", "+1", "-1", "1.5", "1e2", "1 000", "1000001", "18446744073709551616", "два", "４"] {
+        desk_update(mut s, .DailyLimit(bad.clone()))
+        desk_update(mut s, .Run("daily-limit"))
+        assert s.job.cmd == "" && s.problem
+        assert s.state.accounts[1].daily_limit == 0 && s.state.accounts[1].daily_used == 42
+    }
+    desk_update(mut s, .DailyLimit(" 01000000 "))
+    desk_update(mut s, .Run("daily-limit"))
+    assert s.job.cmd == "daily-limit" && s.job.args.len() == 2
+    assert s.job.args[0] == "two" && s.job.args[1] == "1000000"
+    assert s.state.accounts[1].daily_limit == 0
+    let saved = s.state.clone()
+    saved.accounts[1].daily_limit = 1000000
+    s.job = DeskJob {}
+    desk_reply(mut s, "daily-limit", UiReply { ok: true, snapshot: move saved })
+    assert s.page == .Usage && s.usage.value == "1000000" && s.usage.saved == 1000000
+    assert desk_daily_remaining(s.state.accounts[1]) == "Залишилось 999 958"
+    assert s.state.accounts[1].daily_used == 42 && s.state.accounts[0].daily_limit == 0
+    desk_update(mut s, .Run("daily-limit"))
+    assert s.job.cmd == "" && !s.problem
+    desk_update(mut s, .DailyLimit("0"))
+    desk_update(mut s, .Run("daily-limit"))
+    assert s.job.cmd == "daily-limit" && s.job.args[0] == "two" && s.job.args[1] == "0"
+}
+
+test "desktop limit drafts survive refresh and reject stale edits or missing accounts" {
+    let s = desk_usage_fixture()
+    desk_update(mut s, .Go(.Usage))
+    desk_update(mut s, .DailyLimit("100"))
+    let next = s.state.clone()
+    next.accounts[0].active = false
+    next.accounts[1].active = true
+    next.accounts[1].daily_used = 48
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move next })
+    assert s.usage.value == "100" && s.state.accounts[1].daily_used == 48
+    let changed = s.state.clone()
+    changed.accounts[1].daily_limit = 85
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move changed })
+    desk_update(mut s, .Run("daily-limit"))
+    assert s.job.cmd == "" && s.problem
+    desk_update(mut s, .ResetLimit)
+    assert s.usage.saved == 85 && s.usage.value == "85" && !s.problem
+    desk_update(mut s, .DailyLimit("120"))
+    s.sync_failed = true
+    desk_update(mut s, .Run("daily-limit"))
+    assert s.job.cmd == ""
+    s.sync_failed = false
+    s.account = "one"
+    desk_update(mut s, .Run("daily-limit"))
+    assert s.job.cmd == ""
+    s.account = "two"
+    s.state.accounts.clear()
+    desk_update(mut s, .Run("daily-limit"))
+    assert s.job.cmd == ""
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Go(.Usage))
+    assert s.page == .Account
+}
+
+test "desktop exhausted accounts stay editable and cannot be selected as healthy" {
+    let s = desk_usage_fixture()
+    s.state.accounts[1].daily_limit = 10
+    s.state.accounts[1].daily_blocked = true
+    s.state.accounts[1].status = 200
+    assert desk_daily_remaining(s.state.accounts[1]) == "Вичерпано"
+    assert desk_account_note(s.state.accounts[1], "drain") == "Денний ліміт вичерпано"
+    desk_update(mut s, .Select("two"))
+    assert s.job.cmd == ""
+    s.state.accounts[0].active = false
+    s.state.accounts[1].active = true
+    assert !desk_verified(s.state) && desk_upstream_issue(s.state)
+    s.state.accounts[1].grant = true
+    s.state.clients[0].account_id = "two"
+    assert !desk_client_verified(s.state, s.state.clients[0])
+    s.state.accounts[1].enabled = false
+    desk_update(mut s, .Go(.Usage))
+    assert s.page == .Usage && s.usage.value == "10"
+    desk_update(mut s, .DailyLimit("0"))
+    desk_update(mut s, .Run("daily-limit"))
+    assert s.job.cmd == "daily-limit" && s.job.args[0] == "two" && s.job.args[1] == "0"
+    assert s.state.accounts[1].daily_blocked && !s.state.accounts[1].enabled
+    let unchanged = s.state.clone()
+    s.job = DeskJob {}
+    desk_reply(mut s, "daily-limit", UiReply { ok: false, message: "Помилка запису", snapshot: move unchanged })
+    assert s.problem && s.usage.value == "0" && s.usage.saved == 10 && s.state.accounts[1].daily_blocked
+}
+
+test "desktop compact keyboard edits the exact paused account and escapes without extra commands" {
+    let s = desk_usage_fixture()
+    s.state.accounts[1].cooldown = 28800
+    s.state.accounts[1].daily_limit = 30
+    s.state.accounts[1].daily_blocked = true
+    s.state.accounts[1].measured = 1253
+    s.state.accounts[1].input_tokens = 1542306
+    s.state.accounts[1].cached_tokens = 49342
+    s.state.accounts[1].output_tokens = 254018
+    s.state.accounts[1].reasoning_tokens = 27280
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let usage = desk_scroller(s).child("actions").child("usage")
+    assert desk_test_tab_enter(mut scene, mut s, usage)
+    assert s.page == .Usage && s.usage.value == "30" && s.job.cmd == ""
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let page = desk_scroller(s)
+    let editor = page.child("editor")
+    let field = editor.child("limit")
+    let save = editor.child("save")
+    let card = page.child("tokens")
+    assert scene.rect_of(page.child("day").child("pause")) is .Some(_)
+    assert scene.rect_of(card.child("details").child("reasoning")) is .Some(_)
+    assert scene.rect_of(card.child("details").child("cache")) is .Some(_)
+    if scene.rect_of(save) is .Some(r) { assert r.x + r.w <= 717.0 && r.y + r.h < 438.0 }
+    else { assert false }
+    for _i in 0..28u64 {
+        if scene.focused() == field { break }
+        scene.input_with(mut s, .Key { key: .Tab }, desk_draw, desk_on)
+    }
+    assert scene.focused() == field
+    // Blood's platform shortcut modifier maps to Ctrl on Windows.
+    scene.input_with(mut s, .Key { key: .Char { ch: 97 }, mods: ui.Mods { cmd: true } }, desk_draw, desk_on)
+    scene.input_with(mut s, .Commit { text: "120" }, desk_draw, desk_on)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert s.usage.value == "120" && s.job.cmd == ""
+    assert desk_test_tab_enter(mut scene, mut s, save)
+    assert s.job.cmd == "daily-limit" && s.job.args.len() == 2
+    assert s.job.args[0] == "two" && s.job.args[1] == "120"
+    let changed = s.state.clone()
+    changed.accounts[1].daily_blocked = false
+    changed.accounts[1].daily_limit = 120
+    s.job = DeskJob {}
+    desk_reply(mut s, "daily-limit", UiReply { ok: true, snapshot: move changed })
+    scene.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Account && s.account == "two" && s.job.cmd == ""
+}
+
+test "desktop usage counts preserve full precision and UTC reset timing" {
+    assert desk_count(0) == "0"
+    assert desk_count(1000) == "1 000"
+    assert desk_count(18446744073709551615u64) == "18 446 744 073 709 551 615"
+    assert desk_until(59) == "59 с" && desk_until(60) == "1 хв"
+    assert desk_until(86400) == "24 год" && desk_until(19980) == "5 год 33 хв"
+    let s = desk_usage_fixture()
+    desk_update(mut s, .Go(.Usage))
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let page = desk_scroller(s)
+    assert scene.rect_of(page.child("day").child("bar")) is .None
+    assert scene.rect_of(page.child("tokens").child("empty")) is .Some(_)
+    assert scene.rect_of(page.child("tokens").child("counts")) is .None
+}
+
+test "desktop manual and pinned daily limits block model tests while automatic queues retain fallback" {
+    let s = Desk { page: .Home, client: "codex", state: desk_test_connected() }
+    s.state.accounts[0].daily_limit = 5
+    s.state.accounts[0].daily_used = 5
+    s.state.accounts[0].daily_blocked = true
+    s.state.accounts[0].status = 200
+    s.state.policy = "manual"
+    desk_update(mut s, .Go(.Test))
+    assert desk_test_limited(s) && !desk_can_test(s)
+    desk_update(mut s, .Run("test"))
+    assert s.job.cmd == "" && s.problem
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(desk_test_body(.Test).child("accounts")) is .Some(_)
+    s.state.policy = "round-robin"
+    assert !desk_test_limited(s) && desk_can_test(s)
+    s.state.accounts[1].private_only = true
+    assert desk_test_limited(s) && !desk_can_test(s)
+    s.state.accounts[1].private_only = false
+    s.state.accounts[0].grant = true
+    s.state.clients[0].account_id = "one"
+    s.test_for = "one"
+    assert desk_test_limited(s) && !desk_can_test(s)
+    s.state.accounts[0].daily_limit = 15
+    s.state.accounts[0].daily_blocked = false
+    assert !desk_test_limited(s) && desk_can_test(s)
+}

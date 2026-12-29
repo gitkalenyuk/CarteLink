@@ -5,6 +5,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
     match cmd {
         "state" => app_ok(""),
         "add-key" | "edit-key" => app_key_change(mut p, args, cmd == "edit-key"),
+        "daily-limit" => app_daily_limit(mut p, args, now),
         "login" => login_begin(mut p, args, now),
         "vertex-preview" | "vertex-add" => vertex_file_action(mut p, cmd, args),
         "import-preview" => {
@@ -103,7 +104,7 @@ priv fn app_locked_with(cmd: str, args: Vec<str>, generation: str, ctx: ClientCo
         if !save_profile(read.config) { return app_serialize_error() }
     }
     let result = app_apply(mut read.config, cmd, args, now, ctx)
-    if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" ||
+    if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" ||
        cmd == "edit-key" || cmd == "model" || cmd == "policy" || cmd == "login" || cmd == "identity" ||
        cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "rotate-key" || cmd == "stop" || cmd == "scope") {
         app_forget_test(mut read.config)

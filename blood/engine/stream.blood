@@ -5,6 +5,7 @@ struct GateRelay {
     wire: str = ""
     model: str = ""
     stream: bool = false
+    upstream_sse: bool = false
     started: bool = false
     completed: bool = false
     status: u64 = 0
@@ -98,6 +99,8 @@ priv fn gate_stream_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateR
     let kind = gate_text(node, "type")
     if kind.is_empty() { kind = name.clone() }
     if gate_detect_error(mut relay, node, kind) { return false }
+    relay.upstream_sse = true
+    if !relay.completed { gate_meter_packet(mut relay.bridge.meter, relay.wire, node, kind) }
     if relay.wire != relay.want || (!relay.stream && relay.wire != "responses") {
         return gate_bridge_event(fd, halt, mut relay, kind, node)
     }
@@ -111,8 +114,13 @@ priv fn gate_stream_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateR
         }
     } else if kind == "message_stop" {
         relay.completed = true
-    } else if relay.wire == "gemini" && data.contains("\"finishReason\"") {
-        relay.completed = true
+    } else if relay.wire == "gemini" {
+        if node.get("candidates") is .Some(candidates) && candidates.at(0) is .Some(first) {
+            gate_stopped(mut relay.bridge, gate_text(first, "finishReason"))
+        }
+        // A provider can send its cumulative usage in a trailing event.
+        // Without such an event the normal end of the HTTP body completes it.
+        if relay.bridge.stopped && node.get("usageMetadata") is .Some(_) { relay.completed = true }
     } else if relay.wire == "chat" && node.get("choices") is .Some(choices) {
         if choices.at(0) is .Some(choice) {
             if !gate_text(choice, "finish_reason").is_empty() { relay.bridge.stopped = true }

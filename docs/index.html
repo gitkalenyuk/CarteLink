@@ -36,6 +36,8 @@
     <symbol id="battery" viewBox="0 0 24 24"><rect x="2" y="6" width="17" height="12" rx="3"/><path d="M22 10v4M6 10v4m4-4v4"/></symbol>
     <symbol id="pick" viewBox="0 0 24 24"><path d="M6 3.5 21 13l-7 1-3.5 6.5ZM15 15l4 5"/></symbol>
     <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
+    <symbol id="dismiss" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
     <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V3H4v13h1"/></symbol>
   </svg>
   <a class="skip" href="#content">Перейти до змісту</a>
@@ -106,18 +108,34 @@
         </div>
         <div class="screen-options" role="group" aria-label="Екрани CarteLink">
           <button type="button" data-screen="first" aria-pressed="true">Програма</button>
-          <button type="button" data-screen="login" aria-pressed="false">Акаунт</button>
+          <button type="button" data-screen="login" aria-pressed="false">Вхід</button>
           <button type="button" data-screen="preview" aria-pressed="false">Перевірка</button>
           <button type="button" data-screen="home" aria-pressed="false">Головна</button>
           <button type="button" data-screen="accounts" aria-pressed="false">Акаунти</button>
+          <button type="button" data-screen="policy" aria-pressed="false">Перемикання</button>
+          <button type="button" data-screen="usage" aria-pressed="false">Використання</button>
         </div>
-        <div class="screen-stage">
-          <div class="window">
-            <div class="window-bar" aria-hidden="true"><img src="assets/brand/cartelink-128.webp" width="15" height="15" alt="">CarteLink<span>—　 □　 ×</span></div>
+        <button type="button" class="screen-stage" aria-haspopup="dialog" aria-controls="viewer" aria-label="CarteLink — збільшити знімок програми">
+          <span class="window">
+            <span class="window-bar" aria-hidden="true"><img src="assets/brand/cartelink-128.webp" width="15" height="15" alt="">CarteLink<span>—　 □　 ×</span></span>
             <img id="screen" src="assets/screens/light-first.png" alt="Майстер CarteLink показує знайдені програми" width="1120" height="700" loading="lazy">
+          </span>
+          <span class="zoom-hint" aria-hidden="true"><svg class="icon"><use href="#expand"/></svg></span>
+        </button>
+        <div class="caption"><span id="step-index">01 / 07</span><p id="step-info" aria-live="polite">Виберіть одну зі знайдених програм або відкрийте весь список.</p></div>
+        <dialog id="viewer" aria-label="Екрани CarteLink">
+          <div class="viewer-toolbar">
+            <button type="button" class="icon-btn prev" aria-label="Попередній знімок"><svg class="icon"><use href="#arrow"/></svg></button>
+            <strong id="viewer-title" aria-live="polite"></strong>
+            <button type="button" class="icon-btn next" aria-label="Наступний знімок"><svg class="icon"><use href="#arrow"/></svg></button>
+            <button type="button" class="zoom" aria-label="100% — переглянути в повному розмірі">100%</button>
+            <button type="button" class="icon-btn dismiss" aria-label="Закрити перегляд" autofocus><svg class="icon"><use href="#dismiss"/></svg></button>
           </div>
-        </div>
-        <div class="caption"><span id="step-index">01 / 05</span><p id="step-info" aria-live="polite">Виберіть одну зі знайдених програм або відкрийте весь список.</p></div>
+          <div class="pan" tabindex="0" role="region" aria-label="Знімок програми">
+            <img id="enlarged" width="1120" height="700" alt="">
+          </div>
+          <p id="viewer-caption"></p>
+        </dialog>
       </div>
     </section>
     <section id="install" class="setup wrap section" aria-labelledby="install-title">
@@ -147,6 +165,7 @@
         <details><summary>Чи потрібно платити?</summary><p>CarteLink має відкритий код і ліцензію MIT. Ваші підписки, тарифи API та ліміти провайдерів діють як завжди. Перевірка моделі в програмі надсилає справжній запит і може коштувати грошей.</p></details>
         <details><summary>Куди потрапляють запити та ключі?</summary><p>Сервер слухає лише <code>127.0.0.1</code> на вашому комп’ютері. Текст запиту надсилається вибраному провайдеру. Профіль із ключами захищає Windows DPAPI. У налаштуваннях клієнта зберігається окремий локальний ключ CarteLink.</p></details>
         <details><summary>Що буде, коли закінчиться ліміт?</summary><p>У двох автоматичних режимах CarteLink ставить акаунт на паузу після відповіді про ліміт. Якщо відповідь моделі ще не почалася, запит може перейти до наступного доступного акаунта. У ручному режимі треба вибрати інший акаунт самостійно.</p></details>
+        <details><summary>Чи можу я сам обмежити кількість запитів?</summary><p>Так. Відкрийте акаунт і виберіть «Використання». Вкажіть кількість спроб за добу. Повторні запити та перевірка моделі враховуються. Лічильник починається з нуля о 00:00 UTC. Тут також видно кількість токенів, якщо її повідомляє провайдер. Вартість запитів залежить від тарифу.</p></details>
         <details><summary>Як розділити робочі й особисті запити?</summary><p>Під час підключення робочої програми натисніть «Спільна черга» та виберіть робочий акаунт. Тепер програма не переходить на інші акаунти після ліміту. Щоб особисті програми теж не використовували робочий акаунт, у його картці виберіть «Окремий ключ» → «Вивести з черги».</p></details>
         <details><summary>Чи можу я повернути попередні налаштування?</summary><p>Так. Перед підключенням можна побачити зміни. Кнопка «Скасувати зміни» відновлює попередній стан. Якщо інша програма вже змінила файл, CarteLink попередить про це.</p></details>
         <details><summary>Чи підтримується моя програма?</summary><p>Для Codex CLI, OpenCode, Claude Code, Gemini CLI та Qwen Code є автоматичне налаштування. Іншим сумісним клієнтам можна вказати локальну адресу, ключ CarteLink та модель <code>cartelink-main</code> вручну.</p></details>

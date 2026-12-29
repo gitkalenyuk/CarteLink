@@ -1,0 +1,223 @@
+namespace cartelink
+
+// Keep the editor tied to the account that the user opened, even as the
+// shared queue rotates. F5 updates live counters without erasing a draft.
+struct DeskUsage {
+    owner: str = ""
+    saved: u64 = 0
+    value: str = ""
+}
+
+priv fn desk_usage_reset(mut s: Desk) -> bool {
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    let saved = s.state.accounts[i].daily_limit
+    s.usage = DeskUsage { owner: s.account.clone(), saved, value: "${saved}" }
+    true
+}
+
+priv fn desk_daily_value(raw: str) -> Option<u64> {
+    let text = raw.trim()
+    if text.is_empty() || text.len() > 20 { return .None }
+    for i in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { return .None }
+    }
+    let n = text.parse_u64() ?? return .None
+    if n > 1000000 { return .None }
+    .Some(n)
+}
+
+priv fn desk_usage_save(mut s: Desk) {
+    if s.page != .Usage || s.usage.owner != s.account || s.sync_failed { return }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return }
+    if s.state.accounts[i].daily_limit != s.usage.saved {
+        desk_alert(mut s, "Ліміт змінився. Перегляньте нове значення.", true)
+        return
+    }
+    let .Some(n) = desk_daily_value(s.usage.value) else {
+        desk_alert(mut s, "Введіть ціле число від 0 до 1 000 000 без пробілів.", true)
+        return
+    }
+    if n == s.usage.saved {
+        s.usage.value = "${n}"
+        desk_alert(mut s, if n == 0 { "Денний ліміт уже вимкнено." } else { "Цей ліміт уже діє." }, false)
+        return
+    }
+    desk_queue(mut s, "daily-limit")
+    s.job.args.push(s.account.clone())
+    s.job.args.push("${n}")
+}
+
+priv fn desk_count(n: u64) -> str {
+    let digits = "${n}"
+    let result = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { std.text.push(mut result, " ") }
+        std.text.push(mut result, digits[i..i + 1])
+    }
+    move result
+}
+
+priv fn desk_until(seconds: u64) -> str {
+    if seconds < 60 { return "${seconds} с" }
+    let hours = seconds / 3600
+    let minutes = (seconds % 3600) / 60
+    if hours == 0 { "${minutes} хв" }
+    else if minutes == 0 { "${hours} год" }
+    else { "${hours} год ${minutes} хв" }
+}
+
+priv fn desk_daily_remaining(a: UiAccount) -> str {
+    if a.daily_limit == 0 { return "Без ліміту" }
+    if a.daily_blocked || a.daily_used >= a.daily_limit { return "Вичерпано" }
+    "Залишилось ${desk_count(a.daily_limit - a.daily_used)}"
+}
+
+// A pinned client and manual selection cannot fall through to another
+// account. A shared automatic queue may still have usable alternatives.
+priv fn desk_test_limited(s: Desk) -> bool {
+    let .Some(ci) = desk_client_id(s.state, s.client) else { return false }
+    let client = s.state.clients[ci]
+    if s.test_for != client.account_id { return false }
+    let .Some(i) = desk_client_owner(s.state, client) else { return false }
+    if !s.state.accounts[i].daily_blocked { return false }
+    if !client.account_id.is_empty() || s.state.policy == "manual" { return true }
+    for a in s.state.accounts {
+        if a.enabled && !a.private_only && !a.daily_blocked { return false }
+    }
+    true
+}
+
+priv fn desk_daily_summary(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, width: f32) {
+    let style = desk_card(mut v, p, false, false)
+    let used = desk_count(a.daily_used)
+    let limited = a.daily_limit != 0
+    let blocked = limited && (a.daily_blocked || a.daily_used >= a.daily_limit)
+    let count = if limited && a.daily_used > a.daily_limit { "${used} · ліміт ${desk_count(a.daily_limit)}" }
+                else if limited { "${used} із ${desk_count(a.daily_limit)}" } else { used.clone() }
+    let reset = if a.daily_reset == 0 { "Нова доба о 00:00 UTC" }
+                else { "Нова доба о 00:00 UTC · за ${desk_until(a.daily_reset)}" }
+    let gap = if v.height() < 588.0 { 5.0 } else { 10.0 }
+    v.col("day", ui.Box { style, gap, pad: ui.Insets.xy(14.0, gap + 3.0) }) { mut v =>
+        v.row("summary", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            let badge = desk_daily_remaining(a)
+            let available = width - 63.0 - v.measure_text(badge, ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD })
+            let title = "Спроб сьогодні — ${count}"
+            let font = ui.Font { size_pt: 16.0, face: ui.FACE_SEMIBOLD }
+            let label = if v.measure_text(title, font) > available { "Спроб — ${count}" } else { title.clone() }
+            let size = if v.measure_text(label, font) > available { 13.0 } else { 16.0 }
+            desk_label(mut v, "used", label, p.ink, size, ui.FACE_SEMIBOLD)
+            desk_badge(mut v, "remaining", badge,
+                if blocked { p.danger } else if limited { p.link } else { p.muted },
+                if blocked { p.danger_bg } else if limited { p.tint } else { p.soft })
+        }
+        if limited {
+            let track = v.style(ui.Style { bg: .Some(p.rule), radius: 3.0, clip_children: true })
+            let ink = v.style(ui.Style { bg: .Some(if blocked { p.danger } else { p.action }), radius: 3.0 })
+            let portion = if blocked { 1.0 } else { a.daily_used.to_f32() / a.daily_limit.to_f32() }
+            v.row("bar", ui.Box { h: .Fixed(6.0), style: track }) { mut v =>
+                if portion > 0.0 {
+                    let fill = desk_max(3.0, portion * (width - 36.0))
+                    v.rect("used", ui.Box { w: .Fixed(fill), h: .Fixed(6.0), style: ink })
+                }
+            }
+        }
+        desk_label(mut v, "reset", reset, p.muted, 13.5, ui.FACE_REGULAR)
+        if blocked && a.daily_reset > 0 && a.cooldown > a.daily_reset {
+            desk_label(mut v, "pause", "Пауза сервісу триватиме довше — ще ${desk_until(a.cooldown)}.",
+                p.danger, 13.0, ui.FACE_REGULAR)
+        }
+    }
+}
+
+priv fn desk_daily_edit(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, width: f32) {
+    if s.usage.saved != a.daily_limit {
+        v.row("changed", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            desk_label(mut v, "note", "Ліміт змінився в іншому вікні.", p.danger, 14.0, ui.FACE_SEMIBOLD)
+            desk_button(mut v, p, "reset", "Оновити поле", .Normal, .ResetLimit)
+        }
+        return
+    }
+    let field = desk_field_style(mut v, p)
+    v.row("editor", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        desk_label(mut v, "title", "Ліміт на добу", p.ink, 15.0, ui.FACE_SEMIBOLD)
+        v.field("limit", "0", s.usage.value, field) { move value => .DailyLimit(move value) }
+        v.describe_label("Денний ліміт спроб. Нуль вимикає ліміт.")
+        desk_button(mut v, p, "save", "Зберегти", .Primary, .Run("daily-limit"))
+    }
+    let parsed = desk_daily_value(s.usage.value)
+    let note = if parsed is .Some(n) {
+        if n > 0 && n <= a.daily_used && n != a.daily_limit {
+            "Цей ліміт одразу зупинить запити до нової доби."
+        } else { "0 вимикає ліміт. Зміна ліміту не обнуляє лічильник." }
+    } else { "Допустимі цілі числа від 0 до 1 000 000 без пробілів." }
+    v.col("rules", ui.Box { gap: 3.0 }) { mut v =>
+        desk_paragraph(mut v, "limit", note, if parsed is .None { p.danger } else { p.muted }, 13.5, width - 18.0)
+        desk_paragraph(mut v, "attempts", "Враховуються також помилки, повтори й тести моделі.",
+            p.muted, 13.5, width - 18.0)
+    }
+}
+
+priv fn desk_token_value(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, name: str, n: u64, w: f32) {
+    let count = desk_count(n)
+    v.col(key, ui.Box { w: .Fixed(w), gap: 2.0 }) { mut v =>
+        if count.len() > 14 && w < 336.0 {
+            desk_label(mut v, "label", name, p.muted, 13.0, ui.FACE_REGULAR)
+            desk_label(mut v, "value", count, p.ink, 13.5, ui.FACE_SEMIBOLD)
+        } else {
+            v.row("line", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                desk_label(mut v, "label", name, p.muted, 14.0, ui.FACE_REGULAR)
+                desk_label(mut v, "value", count, p.ink, 14.5, ui.FACE_SEMIBOLD)
+            }
+        }
+    }
+}
+
+priv fn desk_usage_tokens(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, width: f32) {
+    let style = desk_card(mut v, p, false, false)
+    let gap = if v.height() < 588.0 { 6.0 } else { 10.0 }
+    let half = (width - 64.0) * 0.5
+    v.col("tokens", ui.Box { style, gap, pad: ui.Insets.xy(14.0, gap + 3.0) }) { mut v =>
+        v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "title", "Токени за весь час", p.ink, 16.0, ui.FACE_SEMIBOLD)
+            if a.measured > 0 {
+                let measured = desk_count(a.measured)
+                let label = if measured.len() > 14 && width < 610.0 { "Відповідей — ${measured}" }
+                            else { "Відповідей зі статистикою — ${measured}" }
+                desk_label(mut v, "responses", label,
+                    p.muted, 13.0, ui.FACE_REGULAR)
+            }
+        }
+        if a.measured == 0 {
+            desk_paragraph(mut v, "empty", "Поки що немає відповідей із даними про токени.",
+                p.muted, 14.0, width - 42.0)
+        } else {
+            v.row("counts", ui.Box { justify: .SpaceBetween }) { mut v =>
+                desk_token_value(mut v, p, "in", "Вхідні", a.input_tokens, half)
+                desk_token_value(mut v, p, "out", "Вихідні", a.output_tokens, half)
+            }
+            v.row("details", ui.Box { justify: .SpaceBetween }) { mut v =>
+                desk_token_value(mut v, p, "cache", "Кешовані", a.cached_tokens, half)
+                desk_token_value(mut v, p, "reasoning", "Міркування", a.reasoning_tokens, half)
+            }
+        }
+    }
+    desk_paragraph(mut v, "billing",
+        "Дані можуть бути неповними. Точна сума — у кабінеті сервісу.",
+        p.muted, 13.5, width - 16.0)
+}
+
+fn desk_usage(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let .Some(i) = desk_account_id(s.state, s.account) else {
+        desk_title(mut v, p, "Акаунт недоступний", 28.0)
+        desk_button(mut v, p, "accounts", "До списку акаунтів", .Normal, .Tab(.Accounts))
+        return
+    }
+    let a = s.state.accounts[i]
+    v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Використання", 29.0)
+        desk_line(mut v, "account", a.name, p.muted, 15.0, ui.FACE_SEMIBOLD, width - 246.0)
+    }
+    desk_daily_summary(mut v, p, a, width)
+    desk_daily_edit(s, mut v, p, a, width)
+    desk_usage_tokens(mut v, p, a, width)
+}

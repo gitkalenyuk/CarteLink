@@ -22,10 +22,7 @@ struct GateBridge {
     begun: bool = false
     limited: bool = false
     stopped: bool = false
-    input: u64 = 0
-    output: u64 = 0
-    cached: u64 = 0
-    reasoning: u64 = 0
+    meter: GateTokenMeter = GateTokenMeter {}
     total_args: u64 = 0
     text: str = ""
     calls: Vec<GatePending> = Vec.new<GatePending>()
@@ -84,19 +81,25 @@ priv fn gate_custom_input(args: str) -> str {
 }
 
 priv fn gate_counts(bridge: GateBridge, wire: str) -> str {
-    let i = bridge.input
-    let o = bridge.output
+    let usage = gate_measurement(bridge.meter, 200)
+    let i = usage.input
+    let o = usage.output
     let total = i + o
-    let cached = bridge.cached
-    let thought = bridge.reasoning
+    let cached = usage.cached
+    let thought = usage.reasoning
     if wire == "gemini" {
-        return "{\"promptTokenCount\":$i,\"candidatesTokenCount\":$o,\"totalTokenCount\":$total,\"cachedContentTokenCount\":$cached}"
+        let visible = o - thought
+        let tools = std.num.min(bridge.meter.tool_input, i - cached)
+        let prompt = i - tools
+        return "{\"promptTokenCount\":$prompt,\"toolUsePromptTokenCount\":$tools,\"candidatesTokenCount\":$visible,\"thoughtsTokenCount\":$thought,\"totalTokenCount\":$total,\"cachedContentTokenCount\":$cached}"
     }
     if wire == "chat" {
         return "{\"prompt_tokens\":$i,\"completion_tokens\":$o,\"total_tokens\":$total,\"prompt_tokens_details\":{\"cached_tokens\":$cached},\"completion_tokens_details\":{\"reasoning_tokens\":$thought}}"
     }
     if wire == "anthropic" {
-        return "{\"input_tokens\":$i,\"output_tokens\":$o}"
+        let written = std.num.min(bridge.meter.written, i - cached)
+        let uncached = i - cached - written
+        return "{\"input_tokens\":$uncached,\"cache_read_input_tokens\":$cached,\"cache_creation_input_tokens\":$written,\"output_tokens\":$o}"
     }
     "{\"input_tokens\":$i,\"output_tokens\":$o,\"total_tokens\":$total,\"input_tokens_details\":{\"cached_tokens\":$cached},\"output_tokens_details\":{\"reasoning_tokens\":$thought}}"
 }

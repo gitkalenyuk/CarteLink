@@ -14,6 +14,12 @@ const project = resolve(dirname(fileURLToPath(import.meta.url)),'../..')
 const target = join(project,'target')
 const exe = resolve(process.argv[2]||join(target,'blood','Release','CarteLink-CLI.exe'))
 await stat(exe)
+// Optionally open a profile written by an earlier *local* Windows build.
+const previous = process.argv[3] ? resolve(process.argv[3]) : exe
+await stat(previous)
+// Keep UTC rollover deterministic. The Blood unit suite exercises midnight.
+const dayLeft = 86_400_000 - (Date.now() % 86_400_000)
+if (dayLeft < 30_000) await delay(dayLeft + 100)
 const dir = await mkdtemp(join(target,'profile-tests-'))
 const user = join(dir,'Окремий клієнт 👋')
 const root = join(dir,'Власний профіль')
@@ -72,8 +78,8 @@ async function close(s){
   s.closeAllConnections()
   await new Promise(resolve=>s.close(resolve))
 }
-async function run(args,{input='',ok=true,other={}}={}){
-  const child=spawn(exe,args,{cwd:dir,env:{...env,...other},windowsHide:true,stdio:'pipe',timeout:16000})
+async function run(args,{input='',ok=true,other={},program=exe}={}){
+  const child=spawn(program,args,{cwd:dir,env:{...env,...other},windowsHide:true,stdio:'pipe',timeout:16000})
   const out=[],err=[]
   child.stdout.on('data',chunk=>out.push(chunk))
   child.stderr.on('data',chunk=>err.push(chunk))
@@ -119,7 +125,7 @@ try {
   await run(['add-key','Неприпустимо',`http://localhost:${localPort}/v1`,'alpha'],{ok:false,input:keys[0]})
   await run(['add-key','Не TLS','http://example.test/v1','alpha'],{ok:false,input:keys[0]})
   await run(['add-key','Заголовок',base,'alpha'],{ok:false,input:'a\r\nX-Injected: yes'})
-  const alice=(await run(['add-key','Робочий 👋',base,'alpha','custom'],{input:keys[0]})).snapshot.accounts[0]
+  const alice=(await run(['add-key','Робочий 👋',base,'alpha','custom'],{input:keys[0],program:previous})).snapshot.accounts[0]
   assert.equal(alice.name,'Робочий 👋')
   assert.equal(alice.active,true)
   await run(['add-key','Duplicate',base,'alpha'],{ok:false,input:keys[0]})
@@ -194,6 +200,41 @@ try {
   assert.equal(await request('next'),200)
   assert.equal(seen.at(-1).i,4,'current key was not picked up without restart')
 
+  // Model tests, failed upstream calls and a key change all belong to the
+  // same account. Enabling a guard late must not buy another day's allowance.
+  const currentUser = async() => (await run(['state'])).snapshot.accounts.find(a=>a.id===alice.id)
+  const before=await currentUser()
+  assert.equal(before.daily_limit,0)
+  assert.equal(before.daily_used,3)
+  assert.equal(before.requests,3)
+  assert.equal(before.failures,1)
+  await run(['daily-limit',alice.id,'-2'],{ok:false})
+  await run(['daily-limit',alice.id,'1000001'],{ok:false})
+  await run(['daily-limit',alice.id,'6'])
+  const startCount=seen.length
+  const responses=await Promise.all(Array.from({length:8},(_,i)=>request(`parallel-${i}`)))
+  assert.deepEqual(responses.sort(),[200,200,200,429,429,429,429,429])
+  assert.equal(seen.length,startCount+3,'daily cap must be checked inside the reservation lock')
+  const spent=await currentUser()
+  assert.equal(spent.daily_used,6)
+  assert.equal(spent.daily_blocked,true)
+  assert.equal(spent.cooldown,spent.daily_reset)
+  assert.ok(spent.daily_reset>=1&&spent.daily_reset<=86400)
+  assert.equal(spent.failures,1)
+  await run(['choose',alice.id],{ok:false})
+  const block=await fetch(`http://127.0.0.1:${localPort}/v1/responses`,{
+    method:'POST',headers:{Authorization:`Bearer ${access}`,'Content-Type':'application/json'},
+    body:JSON.stringify({input:'not-forwarded',model:'cartelink-main'}),signal:AbortSignal.timeout(5000)
+  })
+  assert.equal(block.status,429)
+  assert.ok(Math.abs(Number(block.headers.get('Retry-After'))-spent.daily_reset)<=5)
+  await block.arrayBuffer()
+  assert.equal(seen.length,startCount+3)
+  await run(['daily-limit',alice.id,'0'])
+  assert.equal((await currentUser()).daily_used,6)
+  assert.equal((await currentUser()).daily_blocked,false)
+  await run(['choose',alice.id])
+
   // Switch a real client configuration from the queue to a pinned account.
   // Observe only the key this test explicitly issued to a synthetic client.
   await run(['toggle',b.id])
@@ -249,6 +290,15 @@ try {
   assert.equal(tested.test_client,'codex')
   assert.equal(seen.at(-1).model,'beta')
   assert.equal(seen.at(-1).i,discovered.at(-1).i)
+
+  assert.equal(item(tested).daily_used,1,'connect and model discovery must not reserve inference attempts')
+  await run(['daily-limit',b.id,'1'])
+  const hitsBeforePause=seen.length
+  assert.equal(await request('pin-spent',scoped),429)
+  await run(['test','codex'],{ok:false})
+  await run(['preview','codex',b.id],{ok:false})
+  assert.equal(seen.length,hitsBeforePause,'private daily limit must not fall through to shared accounts')
+  await run(['daily-limit',b.id,'0'])
   const disabled=(await run(['toggle',b.id])).snapshot
   assert.equal(codex(disabled).account_id,b.id)
   assert(!codex(disabled).connected&&!codex(disabled).stale_route)
@@ -355,7 +405,8 @@ try {
   await writeFile(profile,sealed)
   assert.equal((await run(['state'])).snapshot.accounts.length,4)
   assert.deepEqual(await readdir(decoy),[])
-  console.log('PASS profile • 4 accounts • Unicode • rollback • encrypted persistence • scoped discovery and model test • shared → pinned → revoke → shared • isolation • reload • redaction')
+  console.log('PASS profile • 4 accounts • Unicode • rollback • encrypted persistence • 8 concurrent daily-limit attempts • pinned cap • scoped discovery and model test • shared → pinned → revoke → shared • isolation • reload • redaction')
+  if (previous!==exe) console.log('PASS earlier local build → profile with usage ledger')
 }finally{
   await run(['stop'],{ok:null}).catch(()=>{})
   await Promise.all([close(server),close(busy)])

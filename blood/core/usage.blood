@@ -1,0 +1,85 @@
+namespace cartelink
+
+// Only numeric aggregates are retained. The per-day guard counts reservations
+// (including retries and requests without usage data) under the profile lock.
+// The lifetime token counters advance only on completed, measured successes.
+@derive(Copy, std.Json)
+priv struct UsageLedger {
+    day: u64 = 0
+    attempts: u64 = 0
+    limit: u64 = 0
+    measured: u64 = 0
+    input: u64 = 0
+    output: u64 = 0
+    cached: u64 = 0
+    reasoning: u64 = 0
+}
+
+priv fn daily_used(data: UsageLedger, now: u64) -> u64 {
+    if data.day == now / 86_400 { data.attempts } else { 0 }
+}
+
+priv fn daily_reset(now: u64) -> u64 { 86_400 - now % 86_400 }
+
+priv fn daily_blocked(data: UsageLedger, now: u64) -> bool {
+    data.limit != 0 && daily_used(data, now) >= data.limit
+}
+
+priv fn account_wait(a: Identity, now: u64) -> u64 {
+    let provider = if a.cooldown_until > now { a.cooldown_until - now } else { 0u64 }
+    if daily_blocked(a.usage, now) { std.num.max(provider, daily_reset(now)) } else { provider }
+}
+
+// Stay in the exact integer range of common JSON consumers even for extreme
+// provider telemetry. Cap every component before adding to avoid overflow.
+priv fn usage_plus(total: u64, delta: u64) -> u64 {
+    let ceiling = 9_007_199_254_740_991u64
+    std.num.min(ceiling, std.num.min(total, ceiling) + std.num.min(delta, 1_000_000_000_000))
+}
+
+priv fn usage_result(data: UsageLedger, status: u64, usage: EngineUsage) -> UsageLedger {
+    if status < 200 || status >= 300 || !usage.reported { return data }
+    let next = data
+    next.measured = usage_plus(data.measured, 1)
+    next.input = usage_plus(data.input, usage.input)
+    next.output = usage_plus(data.output, usage.output)
+    next.cached = usage_plus(data.cached, std.num.min(usage.input, usage.cached))
+    next.reasoning = usage_plus(data.reasoning, std.num.min(usage.output, usage.reasoning))
+    next
+}
+
+priv fn advance_spent(mut p: Profile, i: u64, now: u64) {
+    if p.policy != "drain" || p.selected != p.accounts[i].id || !daily_blocked(p.accounts[i].usage, now) { return }
+    let next = next_route(p, "", Vec.new<str>(), now)
+    if next < p.accounts.len() { p.selected = p.accounts[next].id.clone() }
+}
+
+priv fn count_reservation(mut p: Profile, i: u64, now: u64) {
+    let used = daily_used(p.accounts[i].usage, now)
+    p.accounts[i].usage.day = now / 86_400
+    p.accounts[i].usage.attempts = usage_plus(used, 1)
+    p.accounts[i].requests = usage_plus(p.accounts[i].requests, 1)
+    p.accounts[i].last_used = now
+    advance_spent(mut p, i, now)
+}
+
+priv fn app_daily_limit(mut p: Profile, args: Vec<str>, now: u64) -> UiReply {
+    if args.len() != 2 { return app_bad_args() }
+    let i = account_index(p, args[0])
+    if i == p.accounts.len() { return app_bad_id() }
+    let text = args[1].trim()
+    let message = "Введіть ціле число від 1 до 1 000 000 або 0, щоб вимкнути денний ліміт."
+    if text.is_empty() || text.len() > 7 { return app_error(message) }
+    for i in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { return app_error(message) }
+    }
+    let n = text.parse_u64() ?? return app_error(message)
+    if n > 1_000_000 { return app_error(message) }
+    p.accounts[i].usage.limit = n
+    advance_spent(mut p, i, now)
+    if n == 0 { return app_ok("Денний ліміт вимкнено.") }
+    if daily_blocked(p.accounts[i].usage, now) {
+        return app_ok("Ліміт збережено. Сьогодні його вже вичерпано.")
+    }
+    app_ok("Денний ліміт збережено.")
+}

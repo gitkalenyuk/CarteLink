@@ -2,7 +2,7 @@ namespace cartelink
 
 fn desk_settings_page(page: DeskPage) -> bool {
     match page {
-        .Accounts | .Account | .Grant | .Clients | .Client | .Manual | .Guide | .Policy | .Server | .Theme | .Help | .HelpDetail => true
+        .Accounts | .Account | .Usage | .Grant | .Clients | .Client | .Manual | .Guide | .Policy | .Server | .Theme | .Help | .HelpDetail => true
         _ => false
     }
 }
@@ -50,6 +50,7 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "import" { "Зберігаю вимкнені акаунти…" }
     else if cmd == "discover" || cmd == "discover-for" { "Запитую список моделей…" }
     else if cmd == "limits" { "Запитую ліміти ChatGPT…" }
+    else if cmd == "daily-limit" { "Зберігаю денний ліміт…" }
     else if cmd == "rotate-key" { "Замінюю спільний ключ…" }
     else if cmd == "grant-create" { "Створюю окремий ключ…" }
     else if cmd == "scope" { "Змінюю доступ спільної черги…" }
@@ -132,7 +133,7 @@ fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 
 fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, current: DeskPage, key: str,
                  icon: DeskIcon, title: str, to: DeskPage) {
-    let chosen = current == to || ((current == .Account || current == .Grant) && to == .Accounts) ||
+    let chosen = current == to || ((current == .Account || current == .Usage || current == .Grant) && to == .Accounts) ||
                  (current == .HelpDetail && to == .Help) ||
                  ((current == .Client || current == .Manual || current == .Guide) && to == .Clients)
     let color = if chosen { p.link } else { p.muted }

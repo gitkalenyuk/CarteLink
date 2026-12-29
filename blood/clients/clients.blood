@@ -1,10 +1,21 @@
 namespace cartelink
 
 priv fn client_codex(source: str, base: str, key: str) -> str fails { toml.EditError, toml.Error, std.Malformed } {
+    client_codex_edit(source, base, key, false)?
+}
+
+priv fn client_codex_edit(source: str, base: str, key: str, refresh: bool) -> str fails { toml.EditError, toml.Error, std.Malformed } {
     let v1 = "$base/v1"
-    // A provider table can contain its own auth command, env headers or old
-    // credentials. Replace just CarteLink's table so none can take precedence.
-    let edited = toml.edit(source, [
+    // Refresh a known current table in place so inline comments and custom
+    // key ordering survive a port change or credential rotation.
+    let edited = if refresh {
+        toml.edit(source, [
+            .Set { path: "model", raw_value: "cartelink-main", as_string: true },
+            .Set { path: "model_provider", raw_value: "cartelink", as_string: true },
+            .Set { path: "model_providers.cartelink.base_url", raw_value: v1.clone(), as_string: true },
+            .Set { path: "model_providers.cartelink.experimental_bearer_token", raw_value: key.clone(), as_string: true }
+        ])?
+    } else { toml.edit(source, [
         .Set { path: "model", raw_value: "cartelink-main", as_string: true },
         .Set { path: "model_provider", raw_value: "cartelink", as_string: true },
         .Del { path: "model_providers.cartelink", if_exists: true },
@@ -17,7 +28,7 @@ priv fn client_codex(source: str, base: str, key: str) -> str fails { toml.EditE
         .Set { path: "model_providers.cartelink.request_max_retries", raw_value: "0", as_string: false },
         .Set { path: "model_providers.cartelink.stream_max_retries", raw_value: "0", as_string: false },
         .Set { path: "model_providers.cartelink.experimental_bearer_token", raw_value: key.clone(), as_string: true }
-    ])?
+    ])? }
     let root = toml.parse(edited)?
     let .Some(providers) = root.get_table("model_providers") else { fail std.Malformed { at: 0 } }
     let .Some(provider) = providers.get_table("cartelink") else { fail std.Malformed { at: 0 } }
@@ -31,23 +42,9 @@ priv fn client_codex(source: str, base: str, key: str) -> str fails { toml.EditE
 }
 
 priv fn client_opencode_conflict(source: str) -> str fails { std.Malformed, std.json.Bad } {
-    let root = client_json_doc(source)
-    if !client_json_get(root, "providers", "")?.is_empty() {
-        return "Потрібні налаштування OpenCode 1.x із полем provider. Перевірте версію OpenCode."
-    }
-    let allowed = client_json_get(root, "enabled_providers", "")?
-    if !allowed.is_empty() {
-        let ids = std.json.decode<Vec<str>>(client_json_view(allowed)?)?
-        if !ids.contains("cartelink") {
-            return "OpenCode не дозволяє цей провайдер. Перевірте, чи є cartelink у списку enabled_providers."
-        }
-    }
-    let excluded = client_json_get(root, "disabled_providers", "[]")?
-    let blocked = std.json.decode<Vec<str>>(client_json_view(excluded)?)?
-    if blocked.contains("cartelink") {
-        return "OpenCode блокує cartelink у списку disabled_providers. Перевірте цей список."
-    }
-    ""
+    let layers = Vec.new<ClientOpenLayer>()
+    layers.push(client_open_layer(source, "opencode.json", true)?)
+    client_open_policy(layers)?
 }
 
 priv fn client_opencode(source: str, base: str, key: str) -> str fails { std.Malformed, std.json.Bad } {
@@ -61,12 +58,21 @@ priv fn client_opencode(source: str, base: str, key: str) -> str fails { std.Mal
         fail std.Malformed { at: 0 }
     }
     let providers = client_json_get(root, "provider", "{}")?
-    let options = client_json_put("{}", "baseURL", "$base/v1")?
+    let existing = client_json_get(providers, "cartelink", "")?
+    if !existing.is_empty() && !client_open_owned(client_json_view(existing)?)? {
+        fail std.Malformed { at: 0 }
+    }
+    let refresh = !existing.is_empty() &&
+        std.json.decode<str>(client_json_get(existing, "npm", "")?)? == "@ai-sdk/openai"
+    let options = if refresh { client_json_get(existing, "options", "{}")? } else { "{}" }
+    options = client_json_put(options, "baseURL", "$base/v1")?
     options = client_json_put(options, "apiKey", key)?
-    let link = client_json_put("{}", "name", "CarteLink")?
-    link = client_json_put(link, "npm", "@ai-sdk/openai")?
+    let link = if refresh { existing.clone() } else { client_json_put("{}", "name", "CarteLink")? }
+    if !refresh {
+        link = client_json_put(link, "npm", "@ai-sdk/openai")?
+        link = client_json_set(link, "models", r#"{"cartelink-main":{"name":"CarteLink"}}"#)?
+    }
     link = client_json_set(link, "options", options)?
-    link = client_json_set(link, "models", r#"{"cartelink-main":{"name":"CarteLink"}}"#)?
     providers = client_json_set(providers, "cartelink", link)?
     root = client_json_set(root, "provider", providers)?
     root = client_json_put(root, "small_model", "cartelink/cartelink-main")?
@@ -85,7 +91,7 @@ priv fn client_utf8(source: str) -> str {
 
 priv fn client_merge(id: str, source: str, base: str, key: str) -> str {
     let text = client_utf8(source)
-    if id == "codex" { return client_codex(text, base, key) ?? "" }
+    if id == "codex" { return client_codex_checked(text, base, key) ?? "" }
     if id == "opencode" { return client_opencode(text, base, key) ?? "" }
     if id == "claude" { return client_claude(text, base, key) ?? "" }
     if id == "gemini" { return client_gemini_env(text, base, key) ?? "" }

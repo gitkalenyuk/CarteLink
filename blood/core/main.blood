@@ -16,6 +16,7 @@ priv fn console_usage() -> str {
     text.push("  vertex-preview <absolute-json> [id] | vertex-add <absolute-json> <revision> [id]\n")
     text.push("  choose <id> | toggle <id> | move <id> <up|down> | delete <id>\n")
     text.push("  rename <id> <name> | policy <drain|round-robin|manual>\n")
+    text.push("  daily-limit <id> <0..1000000>  Daily attempts per account. Resets at 00:00 UTC. Set 0 to disable.\n")
     text.push("  discover [expected-id] | limits <codex-id> | model <model> [expected-id] | port <port>\n")
     text.push("  discover-for <account-id> | model-for <account-id> <model>\n")
     text.push("  grant-create <id> | grant-copy <id> | grant-revoke <id>\n")

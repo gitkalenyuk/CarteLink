@@ -262,6 +262,7 @@ priv fn gate_inspect_reply(mut relay: GateRelay, target: GateTarget, reply: Http
            !gate_text(feedback, "blockReason").is_empty() { return 400 }
         if !gate_reply_shape(node, relay.wire) { return 502 }
     }
+    if !target.count { gate_meter_packet(mut relay.bridge.meter, relay.wire, node, gate_text(node, "type")) }
     reply.status
 }
 
@@ -340,10 +341,14 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         let local_epoch = if wall > 0 { wall.to_u64() / 1_000_000_000 } else { 0u64 }
         let session = gate_session_for(mut sessions, route, endpoint.secure)
         let reply = gate_http(GateCall { method: "POST", url, headers, body, local_epoch, session }, fd, halt, mut relay)
-        if gate_cancelled(fd, halt) { return }
+        // A client can close immediately after the final SSE event. Keep a
+        // completed upstream report, but never count an interrupted request.
+        let finished = relay.completed && reply.error.is_empty() && reply.status >= 200 && reply.status < 300
+        if !finished && gate_cancelled(fd, halt) { return }
         let status = gate_inspect_reply(mut relay, target, reply)
         if status >= 200 && status < 300 { gate_cache_signatures(memo, route, relay) }
-        let retry = engine_result(route.id, status, relay.retry_after, route.revision, !req.grant_id.is_empty())
+        let usage = gate_measurement(relay.bridge.meter, status)
+        let retry = engine_measured_result(route.id, status, relay.retry_after, route.revision, !req.grant_id.is_empty(), usage)
         if status >= 200 && status < 300 {
             if !relay.started {
                 if !relay.response.is_empty() {

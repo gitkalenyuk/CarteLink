@@ -77,6 +77,32 @@ CarteLink поверне час до першого доступного у `Ret
 ключа враховується лише його акаунт. Для спільного ключа час і назви моделей
 акаунтів поза чергою не розкриваються.
 
+## Як рахуємо токени
+
+`measured` показує кількість успішних відповідей, де провайдер явно вказав
+вхідні або вихідні токени. Це окремий лічильник від добового ліміту спроб.
+Якщо звіту немає або відомий лише загальний підсумок без поділу, значення
+не змінюються. Явний нуль враховується. CarteLink не оцінює кількість
+токенів за довжиною тексту.
+
+| Протокол | `input_tokens` | `output_tokens` |
+| --- | --- | --- |
+| [OpenAI Responses](https://developers.openai.com/api/docs/guides/prompt-caching) | `input_tokens` | `output_tokens` |
+| OpenAI Chat Completions | `prompt_tokens` | `completion_tokens` |
+| [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) | `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens` | `output_tokens` |
+| [Gemini](https://aistudio.google.com/api-reference/generate-content) | `promptTokenCount` + `toolUsePromptTokenCount` | `candidatesTokenCount` + `thoughtsTokenCount` |
+
+`cached_tokens` охоплює лише прочитане з кешу й уже входить у вхідні токени.
+`reasoning_tokens` — відома частина вихідних токенів на міркування. Обидві
+деталізації окремо до підсумку не додаються. За одну відповідь кожний
+напрямок обмежено 10¹² токенів. Вартість залежить від тарифу провайдера.
+
+Шлюз читає звіт перед перетворенням формату. У потоці SSE кожне нове
+кумулятивне значення замінює попереднє, а пропущені поля зберігаються.
+Після завершення запиту зберігається один числовий підсумок без тексту
+й ключів. Перервані потоки, невдалі спроби та запити підрахунку токенів
+не збільшують ці лічильники. Це може відрізнятися від рахунку провайдера.
+
 ## Перевірка
 
 Після збірки Release запустіть із кореня репозиторію під Node.js 22 або новішим.
@@ -86,6 +112,7 @@ node blood/engine/test/wire-matrix.mjs
 node blood/engine/test/wire-matrix.mjs --threads 1
 node blood/engine/test/cli-matrix.mjs
 node blood/engine/test/tool-loop.mjs
+node blood/engine/test/usage.mjs
 ```
 
 Перші дві команди перевіряють 32 комбінації форматів і режимів, зміни ключів,
@@ -93,13 +120,17 @@ node blood/engine/test/tool-loop.mjs
 Claude Code, Gemini CLI й Qwen Code з кожним форматом. Для двох основних
 клієнтів додайте `--clients codex,opencode`.
 
-Остання команда перевіряє багатокрокову розмову в Codex CLI та OpenCode.
+`tool-loop.mjs` перевіряє багатокрокову розмову в Codex CLI та OpenCode.
 Локальний MCP-інструмент читає чотири секції одного тестового файла. Після
 кожного читання поточний акаунт отримує `429`. Наступний має отримати всі
 попередні виклики та результати у своєму форматі. Маршрут проходить через
 Responses → Chat → Anthropic → Gemini → Responses. Останній провайдер
-формує відповідь лише з отриманої історії. Для іншої збірки додайте до
-`tool-loop.mjs` параметр `--cli target/core-dev/CarteLink-CLI.exe`.
+формує відповідь лише з отриманої історії.
+
+`usage.mjs` звіряє всі п’ять лічильників акаунтів у стані інтерфейсу для
+JSON і SSE з перетворенням і без нього, включно з паралельними запитами,
+повторними звітами, скасуванням і зміною акаунта. Для іншої збірки додайте
+до `tool-loop.mjs` або `usage.mjs` параметр `--cli target/core-dev/CarteLink-CLI.exe`.
 
 Тести використовують тимчасові профілі в `target/engine-dev`, тестові ключі
 та локальні імітатори провайдерів. Реальну авторизацію й тарифікацію

@@ -56,9 +56,15 @@ function installShowcase() {
     login: 'Увійдіть у рекомендований сервіс або виберіть «Інші способи» й додайте свій ключ API.',
     preview: 'Перегляньте файли, які змінить CarteLink. Налаштування застосовуються після підтвердження.',
     home: 'Перевірте стан локального зв’язку. Кнопка «Змінити» відкриває вибір моделі.',
-    accounts: 'Додавайте акаунти, змінюйте їхню чергу й вимикайте ті, які зараз не потрібні.'
+    accounts: 'Додавайте акаунти, змінюйте їхню чергу й вимикайте ті, які зараз не потрібні.',
+    policy: 'Виберіть, коли переходити на інший акаунт. Для окремої програми можна закріпити один акаунт.',
+    usage: 'Задайте власний денний ліміт спроб і подивіться, скільки токенів нарахував провайдер.'
   }
   const screen = get('#screen')
+  const viewer = get('#viewer')
+  const enlarged = get('#enlarged')
+  const pan = get('#viewer .pan')
+  const zoom = get('#viewer .zoom')
   const theme = get('.theme')
   let current = 'first'
   const buttons = all('[data-screen]')
@@ -74,7 +80,9 @@ function installShowcase() {
     buttons.forEach(b => b.setAttribute('aria-pressed',String(b.dataset.screen === current)))
     screen.src = `assets/screens/${tone}-${current}.png`
     screen.alt = `CarteLink. ${buttons.find(b => b.dataset.screen === current).textContent}. ${screens[current]}`
-    get('#step-index').textContent = '0' + (Object.keys(screens).indexOf(current) + 1) + ' / 05'
+    const index = Object.keys(screens).indexOf(current)+1
+    get('#step-index').textContent = String(index).padStart(2,'0') + ' / ' + String(buttons.length).padStart(2,'0')
+    if (viewer.open) showScreen()
     get('#step-info').textContent = screens[current]
   }
   buttons.forEach(b => b.addEventListener('click',() => {
@@ -85,6 +93,56 @@ function installShowcase() {
     preference = {system:'light',light:'dark',dark:'system'}[preference]
     try { localStorage.setItem('cartelink-tone',preference) } catch {}
     draw()
+  })
+  function alignImage() {
+    // At 100% start beside the sidebar on the three settings screens.
+    const inset = ['usage','accounts','policy'].includes(current) ? 294 : 32
+    pan.scrollTo(viewer.dataset.zoom === 'true' ? inset : 0,0)
+  }
+  const showScreen = () => {
+    const label = buttons.find(button => button.dataset.screen === current).textContent
+    get('#viewer-title').textContent = label
+    get('#viewer-caption').textContent = screens[current]
+    enlarged.src = screen.src
+    enlarged.alt = screen.alt
+    alignImage()
+  }
+  function resize(full) {
+    viewer.dataset.zoom = String(full)
+    zoom.textContent = full ? 'Умістити' : '100%'
+    zoom.setAttribute('aria-label',full ? 'Умістити весь знімок' : '100% — переглянути в повному розмірі')
+    alignImage()
+  }
+  function step(delta) {
+    const list = Object.keys(screens)
+    current = list[(list.indexOf(current) + delta + list.length) % list.length]
+    draw()
+  }
+  function toggle() { resize(viewer.dataset.zoom !== 'true') }
+  get('.screen-stage').addEventListener('click',() => {
+    if (!viewer.showModal) { location.href = screen.src; return }
+    showScreen()
+    resize(window.innerWidth < 740)
+    viewer.showModal()
+    alignImage()
+  })
+  get('#viewer .dismiss').addEventListener('click',() => viewer.close())
+  get('#viewer .prev').addEventListener('click',() => step(-1))
+  get('#viewer .next').addEventListener('click',() => step(1))
+  zoom.addEventListener('click',toggle)
+  enlarged.addEventListener('click',toggle)
+  viewer.addEventListener('keydown',event => {
+    // When the image is at full size the arrows scroll its viewport.
+    if (event.target === pan && viewer.dataset.zoom === 'true') return
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      step(event.key === 'ArrowRight' ? 1 : -1)
+    }
+  })
+  viewer.addEventListener('click',event => {
+    if (event.target !== viewer) return
+    const box=viewer.getBoundingClientRect()
+    if (event.clientX<box.left || event.clientX>box.right || event.clientY<box.top || event.clientY>box.bottom) viewer.close()
   })
   system.addEventListener('change',draw)
   draw()

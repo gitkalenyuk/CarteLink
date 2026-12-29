@@ -5,7 +5,7 @@ namespace cartelink
 priv fn desk_route_attention(state: UiState, c: ClientInfo) -> bool {
     let .Some(i) = desk_client_owner(state, c) else { return true }
     let a = state.accounts[i]
-    a.status >= 400 || a.cooldown > 0 || !a.error.is_empty() || !c.error.is_empty()
+    a.daily_blocked || a.status >= 400 || a.cooldown > 0 || !a.error.is_empty() || !c.error.is_empty()
 }
 
 priv fn desk_route_home_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize, c: ClientInfo) {
@@ -48,8 +48,12 @@ priv fn desk_route_home_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: D
 fn desk_route_home(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let verified = desk_verified(s.state)
     let needs_attention = false
+    let exhausted = false
     for c in s.state.clients {
         if desk_client_known(c) && desk_route_attention(s.state, c) { needs_attention = true }
+        if desk_client_owner(s.state, c) is .Some(i) {
+            if s.state.accounts[i].daily_blocked { exhausted = true }
+        }
     }
     v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_title(mut v, p, "Мої програми", if m.compact { 27.0 } else { 32.0 })
@@ -61,6 +65,8 @@ fn desk_route_home(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) 
         desk_button(mut v, p, "start", "Запустити сервер", .Primary, .Run("start"))
     } else if s.sync_failed || !s.state.error.is_empty() {
         desk_button(mut v, p, "inspect", "Перевірити сервер  →", .Link, .Go(.Server))
+    } else if exhausted {
+        desk_status(mut v, p, false, "Денний ліміт акаунта вичерпано")
     } else if needs_attention {
         desk_status(mut v, p, false, "Перевірте підключення")
     } else {

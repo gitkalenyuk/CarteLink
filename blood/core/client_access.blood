@@ -18,6 +18,9 @@ priv fn app_access(p: Profile, id: str, now: u64) -> AppAccess {
     if a.grant_id.is_empty() || a.grant_key.is_empty() {
         return AppAccess { error: "Спершу створіть окремий ключ для вибраного акаунта." }
     }
+    if daily_blocked(a.usage, now) {
+        return AppAccess { error: "Денний ліміт вичерпано. Зачекайте до 00:00 UTC або виберіть інший акаунт." }
+    }
     if a.cooldown_until > now {
         return AppAccess { error: "Цей акаунт на паузі. Зачекайте або виберіть інший." }
     }

@@ -1,23 +1,5 @@
 namespace cartelink
 
-priv fn gate_usage(mut bridge: GateBridge, source: std.json.DocNode) {
-    for name in ["input_tokens", "prompt_tokens", "promptTokenCount"] {
-        let n = gate_number(source, name)
-        if n > 0 { bridge.input = std.num.min(n, 1_000_000_000_000) }
-    }
-    for name in ["output_tokens", "completion_tokens", "candidatesTokenCount"] {
-        let n = gate_number(source, name)
-        if n > 0 { bridge.output = std.num.min(n, 1_000_000_000_000) }
-    }
-    for name in ["input_tokens_details", "prompt_tokens_details"] {
-        if source.get(name) is .Some(details) { bridge.cached = gate_number(details, "cached_tokens") }
-    }
-    for name in ["output_tokens_details", "completion_tokens_details"] {
-        if source.get(name) is .Some(details) { bridge.reasoning = gate_number(details, "reasoning_tokens") }
-    }
-    if source.get("cachedContentTokenCount") is .Some(_) { bridge.cached = gate_number(source, "cachedContentTokenCount") }
-}
-
 priv fn gate_stopped(mut bridge: GateBridge, reason: str) {
     if reason.is_empty() { return }
     bridge.stopped = true
@@ -45,7 +27,9 @@ priv fn gate_collect_call(mut bridge: GateBridge, source: u64, id: str, name: st
 }
 
 priv fn gate_chat_record(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, node: std.json.DocNode) -> bool needs { GatewayWin } {
-    let .Some(choices) = node.get("choices") else { return false }
+    let .Some(choices) = node.get("choices") else {
+        return relay.upstream_sse && relay.bridge.stopped && node.get("usage") is .Some(_)
+    }
     let .Some(choice) = choices.at(0) else { return true }
     let full = choice.get("message") is .Some(_)
     let key = if full { "message" } else { "delta" }
@@ -79,7 +63,6 @@ priv fn gate_response_item(mut bridge: GateBridge, index: u64, item: std.json.Do
 }
 
 priv fn gate_response_final(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, node: std.json.DocNode) -> bool needs { GatewayWin } {
-    if node.get("usage") is .Some(usage) { gate_usage(mut relay.bridge, usage) }
     gate_stopped(mut relay.bridge, gate_text(node, "status"))
     let need_text = relay.bridge.text.is_empty()
     if node.get("output") is .Some(output) {
@@ -150,9 +133,6 @@ priv fn gate_anthropic_record(fd: u64, halt: std.sync.Atomic<bool>, mut relay: G
         gate_stopped(mut relay.bridge, gate_text(node, "stop_reason"))
         return gate_bridge_end(fd, halt, mut relay)
     }
-    if kind == "message_start" && node.get("message") is .Some(message) {
-        if message.get("usage") is .Some(usage) { gate_usage(mut relay.bridge, usage) }
-    }
     if kind == "content_block_start" || kind == "content_block_delta" {
         let key = if kind == "content_block_start" { "content_block" } else { "delta" }
         let .Some(block) = node.get(key) else { return false }
@@ -166,8 +146,9 @@ priv fn gate_anthropic_record(fd: u64, halt: std.sync.Atomic<bool>, mut relay: G
 }
 
 priv fn gate_gemini_record(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, node: std.json.DocNode) -> bool needs { GatewayWin } {
-    if node.get("usageMetadata") is .Some(usage) { gate_usage(mut relay.bridge, usage) }
-    let .Some(candidates) = node.get("candidates") else { return false }
+    let usage = node.get("usageMetadata") is .Some(_)
+    if usage && relay.bridge.stopped { return gate_bridge_end(fd, halt, mut relay) }
+    let .Some(candidates) = node.get("candidates") else { return relay.upstream_sse && usage }
     let .Some(first) = candidates.at(0) else { return true }
     if first.get("content") is .Some(content) && content.get("parts") is .Some(parts) {
         let entries = parts.elems()
@@ -183,13 +164,12 @@ priv fn gate_gemini_record(fd: u64, halt: std.sync.Atomic<bool>, mut relay: Gate
         }
     }
     gate_stopped(mut relay.bridge, gate_text(first, "finishReason"))
-    if relay.bridge.stopped { return gate_bridge_end(fd, halt, mut relay) }
+    if relay.bridge.stopped && (!relay.upstream_sse || usage) { return gate_bridge_end(fd, halt, mut relay) }
     true
 }
 
 priv fn gate_bridge_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, kind: str, node: std.json.DocNode) -> bool needs { GatewayWin } {
     if relay.completed { return true }
-    if node.get("usage") is .Some(usage) { gate_usage(mut relay.bridge, usage) }
     if relay.wire == "chat" { return gate_chat_record(fd, halt, mut relay, node) }
     if relay.wire == "responses" { return gate_response_record(fd, halt, mut relay, kind, node) }
     if relay.wire == "anthropic" { return gate_anthropic_record(fd, halt, mut relay, kind, node) }

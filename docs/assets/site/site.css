@@ -142,6 +142,35 @@ h2 { font-size: clamp(34px, 3.8vw, 56px); line-height: 1.12; margin-left: -.038e
 .window-bar { height: 30px; padding: 0 12px; font-size: 12px; font-weight: 550; gap: 7px }
 .window-bar span { margin-left: auto; font-size: 14px; letter-spacing: .16em }
 .window>img { width: 100%; height: auto; aspect-ratio: 1.6; display: block }
+.screen-stage { position: relative; isolation: isolate }
+.screen-stage { cursor: zoom-in; text-align: left }
+.zoom-hint { display: grid; position: absolute; right: 15px; bottom: 15px; width: 42px; height: 42px; place-items: center; border-radius: 50%; background: #222320; color: white; pointer-events: none }
+.screen-stage:is(:hover, :focus-visible) .zoom-hint { color: #242420; background: white }
+html:has(#viewer[open]) { overflow: hidden }
+#viewer { padding: 0; border: 0; border-radius: 18px; width: min(1160px, 96vw); max-width: 100vw; max-height: 96vh; max-height: 96dvh; background: #222320; color: #faf8f3; font: inherit; overscroll-behavior: contain }
+#viewer::backdrop { background: rgb(10 10 8 / .82) }
+.viewer-toolbar { display: flex; padding: 10px 12px; align-items: center; gap: 6px }
+.viewer-toolbar strong { font-size: 15px; text-align: center; min-width: 172px }
+.viewer-toolbar .icon-btn { flex: none }
+.viewer-toolbar .prev svg { transform: rotate(180deg) }
+.viewer-toolbar .zoom { margin-left: auto; border: 1px solid #6f6f65; padding: 9px 14px; border-radius: 32px; font-size: 14px; font-weight: 650 }
+.viewer-toolbar .zoom:hover { background: #393932 }
+.viewer-toolbar :focus-visible { outline-offset: 0 }
+#viewer-caption { padding: 16px 22px 18px; color: #d3d2c8; font-size: 15px; line-height: 1.5 }
+#viewer .pan { display: flex; margin: 0 20px; overflow: auto; max-height: calc(96vh - 146px); max-height: max(120px, calc(96dvh - 146px)); overscroll-behavior: contain; background: #161715; border-radius: 8px; align-items: flex-start }
+#enlarged { margin: auto; flex: none; width: 100%; height: auto; max-width: calc((96vh - 146px) * 1.6); max-width: max(192px, calc((96dvh - 146px) * 1.6)); cursor: zoom-in }
+#viewer[data-zoom=true] #enlarged { width: 1120px; max-width: none; cursor: zoom-out }
+@media (max-width: 740px) {
+  .zoom-hint { right: 4px; bottom: 4px; width: 34px; height: 34px }
+  .zoom-hint .icon { width: 17px; height: 17px }
+  #viewer { width: 100vw; border-radius: 0; max-height: 100dvh }
+  .viewer-toolbar { gap: 0; padding: 8px 4px }
+  .viewer-toolbar strong { font-size: 13px; min-width: 0; overflow-wrap: anywhere }
+  .viewer-toolbar .zoom { padding: 9px; font-size: 12px }
+  #viewer .pan { margin: 0; border-radius: 0 }
+  #viewer .pan:focus-visible { outline-offset: -3px }
+  #viewer-caption { padding: 12px; font-size: 13px }
+}
 .caption { gap: 18px; padding-top: 23px; justify-content: center; font-size: 15px; color: #d3d2c8; line-height: 1.6 }
 .caption span { color: var(--rust); font: 600 14px var(--mono); white-space: nowrap }
 .setup { align-items: start; border-bottom: 1px solid var(--hair) }

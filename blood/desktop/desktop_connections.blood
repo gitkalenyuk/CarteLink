@@ -111,7 +111,9 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
     let issue = desk_upstream_issue(s.state)
     let local = s.state.running && active is .Some(_) && s.state.error == "" && linked
     let online = desk_verified(s.state)
-    let status = if online { "Модель відповіла" } else if local && issue { "Останній запит не вдався" }
+    let exhausted = if active is .Some(i) { s.state.accounts[i].daily_blocked } else { false }
+    let status = if online { "Модель відповіла" } else if local && exhausted { "Денний ліміт вичерпано" }
+                 else if local && issue { "Останній запит не вдався" }
                  else if local { "Підключено локально" } else if s.state.starting { "Запуск" }
                  else if s.state.stopping { "Зупинка" }
                  else if s.state.error != "" { "Потрібна увага" }
@@ -119,7 +121,8 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
                  else if active is .None { "Немає активних акаунтів" } else { "Сервер зупинено" }
     desk_status(mut v, p, local && !issue, status)
     let programs = desk_program_names(s.state)
-    let title = if online { "Готово до роботи" } else if local && issue { "Перевірте акаунт" }
+    let title = if online { "Готово до роботи" } else if local && exhausted { "Перевірте ліміт" }
+                else if local && issue { "Перевірте акаунт" }
                 else if local && programs.contains(" і ") { "Програми підключено" }
                 else if local { "Програму підключено" } else if s.state.starting { "Запуск сервера" }
                 else if s.state.stopping { "Сервер зупиняється" }
@@ -149,6 +152,8 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
         desk_button(mut v, p, "start", "Запустити сервер", .Primary, .Run("start"))
     } else if s.state.error != "" {
         desk_button(mut v, p, "inspect", "Відкрити сервер", .Normal, .Go(.Server))
+    } else if exhausted {
+        desk_button(mut v, p, "inspect", "Переглянути акаунт", .Normal, .Account(desk_active_id(s.state)))
     } else if issue {
         desk_button(mut v, p, "inspect", "Переглянути стан акаунтів", .Normal, .Go(.Accounts))
     }
@@ -218,15 +223,16 @@ fn desk_switch_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskS
     v.col("switch", ui.Box { gap: 8.0 }) { mut v =>
         for a in s.state.accounts {
             if a.enabled && !a.private_only {
-                let ready = a.cooldown == 0
+                let ready = !a.daily_blocked && a.cooldown == 0
                 let style = desk_card(mut v, p, ready, a.active)
                 v.row(a.id, ui.Box {
                     h: .Fixed(52.0), style, align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0)
                 }) { mut v =>
                     desk_icon(mut v, "active", if a.active { .Check } else { .Circle }, if a.active { p.good } else { p.muted })
-                    desk_line(mut v, "name", a.name, if ready { p.ink } else { p.muted }, 15.5, ui.FACE_SEMIBOLD, m.column - 214.0)
+                    let room = if a.daily_blocked { m.column - 254.0 } else { m.column - 214.0 }
+                    desk_line(mut v, "name", a.name, if ready { p.ink } else { p.muted }, 15.5, ui.FACE_SEMIBOLD, room)
                     v.space()
-                    let color = if a.status >= 400 || a.cooldown > 0 || !a.error.is_empty() { p.danger }
+                    let color = if a.status >= 400 || !ready || !a.error.is_empty() { p.danger }
                                 else if a.active { p.good } else { p.muted }
                     desk_label(mut v, "state", desk_account_note(a, s.state.policy), color, 13.0, ui.FACE_REGULAR)
                 }
@@ -304,8 +310,12 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         if !desk_can_test(s) {
             desk_title(mut v, p, "Перевірка недоступна", 28.0)
             let note = if s.state.testing { "Дочекайтеся завершення перевірки моделі." }
+                       else if desk_test_limited(s) { "Денний ліміт спроб вичерпано. Дочекайтеся 00:00 UTC або змініть ліміт у розділі «Використання»." }
                        else { "Підключення ${client} змінилося або немає доступного акаунта. Перевірте налаштування програми." }
             desk_paragraph(mut v, "reason", note, p.muted, 15.0, m.column - 18.0)
+            if !s.state.testing && desk_test_limited(s) {
+                desk_button(mut v, p, "accounts", "До акаунтів", .Normal, .Go(.Accounts))
+            }
             desk_back_button(mut v, p)
             return
         }

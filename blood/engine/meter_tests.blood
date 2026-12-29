@@ -1,0 +1,106 @@
+namespace cartelink
+
+test "gateway meters direct JSON even when no adapter renders the reply" {
+    let source = r#"{"output":[],"usage":{"input_tokens":43,"input_tokens_details":{"cached_tokens":17,"cache_write_tokens":5},"output_tokens":19,"output_tokens_details":{"reasoning_tokens":8},"total_tokens":62}}"#
+    let relay = GateRelay { wire: "responses", want: "responses" }
+    let status = gate_inspect_reply(mut relay, GateTarget { wire: "responses" }, HttpReply { status: 200, body: source })
+    let report = gate_measurement(relay.bridge.meter, status)
+    assert status == 200 && report.reported
+    assert report.input == 43 && report.output == 19 && report.cached == 17 && report.reasoning == 8
+    let anthropic = gate_document(gate_counts(relay.bridge, "anthropic"))?
+    assert gate_number(anthropic.root(), "input_tokens") == 21
+    assert gate_number(anthropic.root(), "cache_creation_input_tokens") == 5
+    assert gate_number(anthropic.root(), "cache_read_input_tokens") == 17
+    let gemini = gate_document(gate_counts(relay.bridge, "gemini"))?
+    assert gate_number(gemini.root(), "candidatesTokenCount") == 11
+    assert gate_number(gemini.root(), "thoughtsTokenCount") == 8
+    assert gate_number(gemini.root(), "totalTokenCount") == 62
+}
+
+test "gateway meters terminal Responses usage once and ignores client text and errors" {
+    let meter = GateTokenMeter {}
+    let created = gate_document(r#"{"response":{"usage":{"input_tokens":99}}}"#)?
+    gate_meter_packet(mut meter, "responses", created.root(), "response.created")
+    let delta = gate_document(r#"{"delta":"private","usage":{"input_tokens":999}}"#)?
+    gate_meter_packet(mut meter, "responses", delta.root(), "response.output_text.delta")
+    assert !gate_measurement(meter, 200).reported
+    let done = gate_document(r#"{"response":{"usage":{"input_tokens":10,"output_tokens":6,"input_tokens_details":{"cached_tokens":4},"output_tokens_details":{"reasoning_tokens":2}}}}"#)?
+    gate_meter_packet(mut meter, "responses", done.root(), "response.completed")
+    gate_meter_packet(mut meter, "responses", done.root(), "response.done")
+    let usage = gate_measurement(meter, 200)
+    assert usage.reported && usage.input == 10 && usage.output == 6
+    assert usage.cached == 4 && usage.reasoning == 2
+    for status in [0u64, 400u64, 429u64, 502u64] {
+        assert !gate_measurement(meter, status).reported
+    }
+}
+
+test "gateway keeps the latest cumulative chat counters and respects explicit zero" {
+    let meter = GateTokenMeter {}
+    let first = gate_document(r#"{"usage":{"prompt_tokens":12,"completion_tokens":3,"prompt_cache_hit_tokens":7}}"#)?
+    gate_meter_packet(mut meter, "chat", first.root(), "")
+    let second = gate_document(r#"{"usage":{"completion_tokens":8,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens_details":{"reasoning_tokens":6}}}"#)?
+    gate_meter_packet(mut meter, "chat", second.root(), "")
+    gate_meter_packet(mut meter, "chat", second.root(), "")
+    let usage = gate_measurement(meter, 200)
+    assert usage.reported && usage.input == 12 && usage.output == 8
+    assert usage.cached == 5 && usage.reasoning == 6
+    let zero = gate_document(r#"{"usage":{"completion_tokens":0,"prompt_tokens":0}}"#)?
+    gate_meter_packet(mut meter, "chat", zero.root(), "")
+    let updated = gate_measurement(meter, 200)
+    assert updated.reported && updated.input == 0 && updated.output == 0
+    assert updated.cached == 0 && updated.reasoning == 0
+    let compat = gate_document(r#"{"usage":{"input_tokens":19,"input_tokens_details":{"cached_tokens":8},"completion_tokens":9,"output_tokens":22}}"#)?
+    gate_meter_packet(mut meter, "chat", compat.root(), "")
+    let hybrid = gate_measurement(meter, 200)
+    assert hybrid.input == 19 && hybrid.cached == 8 && hybrid.output == 9
+}
+
+test "gateway combines only distinct Anthropic input components and retains message start data" {
+    let meter = GateTokenMeter {}
+    let start = gate_document(r#"{"message":{"usage":{"input_tokens":12,"output_tokens":1,"cache_read_input_tokens":9,"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":2}}}}"#)?
+    gate_meter_packet(mut meter, "anthropic", start.root(), "message_start")
+    let delta = gate_document(r#"{"usage":{"output_tokens":13}}"#)?
+    gate_meter_packet(mut meter, "anthropic", delta.root(), "message_delta")
+    gate_meter_packet(mut meter, "anthropic", delta.root(), "message_delta")
+    let usage = gate_measurement(meter, 200)
+    assert usage.reported && usage.input == 26 && usage.output == 13 && usage.cached == 9
+    let legacy = GateTokenMeter {}
+    let data = gate_document(r#"{"usage":{"input_tokens":2,"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":4}}}"#)?
+    gate_meter_packet(mut legacy, "anthropic", data.root(), "message")
+    assert gate_measurement(legacy, 200).input == 9
+}
+
+test "gateway combines Gemini tool prompt and thought counters once across usage snapshots" {
+    let meter = GateTokenMeter {}
+    let start = gate_document(r#"{"usageMetadata":{"promptTokenCount":13,"cachedContentTokenCount":7,"candidatesTokenCount":1}}"#)?
+    gate_meter_packet(mut meter, "gemini", start.root(), "")
+    let final = gate_document(r#"{"usageMetadata":{"toolUsePromptTokenCount":5,"candidatesTokenCount":8,"thoughtsTokenCount":9,"totalTokenCount":35}}"#)?
+    gate_meter_packet(mut meter, "gemini", final.root(), "")
+    gate_meter_packet(mut meter, "gemini", final.root(), "")
+    let usage = gate_measurement(meter, 200)
+    assert usage.reported && usage.input == 18 && usage.output == 17
+    assert usage.cached == 7 && usage.reasoning == 9
+}
+
+test "gateway rejects unmeasured totals and malformed provider counts then bounds every component" {
+    let meter = GateTokenMeter {}
+    let invalid = gate_document(r#"{"usage":{"input_tokens":"42","output_tokens":-1,"total_tokens":99,"input_tokens_details":{"cached_tokens":1234}}}"#)?
+    gate_meter_packet(mut meter, "responses", invalid.root(), "")
+    assert !gate_measurement(meter, 200).reported
+    let count = GateRelay { wire: "anthropic" }
+    let docs = HttpReply { status: 200, body: r#"{"input_tokens":13,"usage":{"input_tokens":13}}"# }
+    assert gate_inspect_reply(mut count, GateTarget { wire: "anthropic", count: true }, docs) == 200
+    assert !gate_measurement(count.bridge.meter, 200).reported
+    let input = GateTokenMeter {}
+    let embeddings = gate_document(r#"{"usage":{"prompt_tokens":23,"total_tokens":23}}"#)?
+    gate_meter_packet(mut input, "embeddings", embeddings.root(), "")
+    let vectors = gate_measurement(input, 200)
+    assert vectors.reported && vectors.input == 23 && vectors.output == 0
+    let large = GateTokenMeter {}
+    let data = gate_document(r#"{"usageMetadata":{"promptTokenCount":9000000000000,"toolUsePromptTokenCount":123,"cachedContentTokenCount":9000000000000,"candidatesTokenCount":200,"thoughtsTokenCount":9000000000000}}"#)?
+    gate_meter_packet(mut large, "gemini", data.root(), "")
+    let capped = gate_measurement(large, 200)
+    assert capped.input == GATE_TOKEN_LIMIT && capped.output == GATE_TOKEN_LIMIT
+    assert capped.cached == GATE_TOKEN_LIMIT && capped.reasoning == GATE_TOKEN_LIMIT
+}

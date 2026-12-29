@@ -46,7 +46,7 @@ fn desk_client_owner(state: UiState, c: ClientInfo) -> Option<u64> {
 fn desk_can_test(s: Desk) -> bool {
     let .Some(i) = desk_client_id(s.state, s.client) else { return false }
     let c = s.state.clients[i]
-    !s.sync_failed && !s.state.testing && c.account_id == s.test_for &&
+    !s.sync_failed && !s.state.testing && !desk_test_limited(s) && c.account_id == s.test_for &&
         desk_client_owner(s.state, c) is .Some(_)
 }
 
@@ -54,7 +54,7 @@ fn desk_client_verified(state: UiState, c: ClientInfo) -> bool {
     let .Some(i) = desk_client_owner(state, c) else { return false }
     let a = state.accounts[i]
     state.running && state.error.is_empty() && c.error.is_empty() && a.status >= 200 && a.status < 300 &&
-        a.enabled && a.cooldown == 0 && a.error.is_empty() && !a.model.is_empty() &&
+        a.enabled && !a.daily_blocked && a.cooldown == 0 && a.error.is_empty() && !a.model.is_empty() &&
         (!c.account_id.is_empty() || a.model == state.model)
 }
 

@@ -146,7 +146,7 @@ priv fn client_binding(s: ClientSession, base: str, p: Profile) -> ClientInfo {
     let info = ClientInfo { backup: s.saved.exists }
     let pending = client_has_pending(s)
     if !pending && !client_matches_last(s) {
-        if s.saved.exists && !client_matches_original(s) { info.error = client_changed().message }
+        if s.saved.exists && !client_matches_original(s) { info.error = client_edited_after_connect().message }
         return info
     }
     let route = if pending { s.journal.next_route.clone() } else { s.journal.route.clone() }
@@ -182,10 +182,17 @@ priv fn client_scoped_for(id: str, ctx: ClientContext, base: str, p: Profile) ->
     let path = ""
     let info = try {
         path = client_path_for(id, ctx)?
-        let current = client_binding(client_load(path, id)?, base, p)
+        let session = client_load(path, id)?
+        let current = client_binding(session, base, p)
         if client_shadowed_for(id, path, ctx)? {
             current.connected = false
             current.error = client_shadow_warning()
+        } else if id == "opencode" && current.connected {
+            let review = client_open_review(ctx, path, session.file.text)
+            if !review.issue.is_empty() {
+                current.connected = false
+                current.error = review.issue.clone()
+            }
         }
         current
     } catch {
@@ -202,7 +209,7 @@ priv fn client_scoped_for(id: str, ctx: ClientContext, base: str, p: Profile) ->
 
 // Keep the single-key check for the verify/commit transaction and callers
 // which intentionally know only the selected local key.
-pub fn client_info(id: str, home: str, base: str, key: str) -> ClientInfo needs { std.sys.Fs, std.sys.Env, Platform } {
+priv fn client_info(id: str, home: str, base: str, key: str) -> ClientInfo needs { std.sys.Fs, std.sys.Env, Platform } {
     client_scoped_info(id, home, base, Profile { key: key.clone() })
 }
 
@@ -251,10 +258,10 @@ priv fn client_restore(s: ClientSession, undo: bool, receipt: str) -> ClientResu
     let main_stamp = client_stamp(s.file)
     let extra_stamp = client_stamp(s.extra)
     if !client_same(s.file, next) && main_stamp != journal.pending && !(undo && main_stamp == journal.last) {
-        fail client_changed()
+        fail client_edited_after_connect()
     }
     if !client_same(s.extra, extra) && extra_stamp != journal.pending_extra && !(undo && extra_stamp == journal.last_extra) {
-        fail client_changed()
+        fail client_edited_after_connect()
     }
     let remaining = if undo { ClientFile {} } else { client_unstage(journal)? }
     if !client_same(s.saved, client_read(s.backup, CLIENT_MAX_BACKUP)?) { fail client_changed() }
@@ -278,7 +285,7 @@ priv fn client_commit(s: ClientSession, expected: str) -> ClientResult
     ClientResult { ok: true, message: "Підключення збережено. Перезапустіть програму." }
 }
 
-priv fn client_prepare(action: str, id: str, s: ClientSession, base: str, key: str, expected: str) -> ClientResult
+priv fn client_prepare(action: str, id: str, s: ClientSession, base: str, key: str, expected: str, ctx: ClientContext) -> ClientResult
     needs { std.sys.Fs, Platform } fails { std.sys.IoError, std.Malformed, ClientProblem } {
     if !client_local(base, key) {
         fail ClientProblem { message: "Перевірте локальну адресу та ключ CarteLink." }
@@ -287,12 +294,16 @@ priv fn client_prepare(action: str, id: str, s: ClientSession, base: str, key: s
         fail ClientProblem { message: "Спершу завершіть перевірку або скасуйте попередні зміни." }
     }
     let before = client_stamp(s.file)
-    if s.saved.exists && !client_matches_last(s) && !client_matches_original(s) { fail client_changed() }
+    if s.saved.exists && !client_matches_last(s) && !client_matches_original(s) { fail client_edited_after_connect() }
+    let layers = ""
     if id == "opencode" {
-        let warning = client_opencode_conflict(client_utf8(s.file.text)) ?? "Перевірте формат налаштувань OpenCode."
-        if !warning.is_empty() { fail ClientProblem { message: move warning } }
+        let review = client_open_review(ctx, s.path, s.file.text)
+        if !review.issue.is_empty() { fail ClientProblem { message: review.issue.clone() } }
+        layers = review.revision.clone()
     }
-    let text = client_merge(id, s.file.text, base, key)
+    let text = if id == "codex" {
+        client_codex_checked(client_utf8(s.file.text), base, key)?
+    } else { client_merge(id, s.file.text, base, key) }
     if text.is_empty() {
         fail ClientProblem { message: "Не вдалося безпечно об’єднати налаштування. Перевірте формат файлу. Змін немає." }
     }
@@ -310,6 +321,7 @@ priv fn client_prepare(action: str, id: str, s: ClientSession, base: str, key: s
     let saved = client_stamp(s.saved)
     let path = s.path
     let revision = client_hash("$id\n$path\n$before\n$after\n$before_extra\n$after_extra\n$saved\n$route")
+    if !layers.is_empty() { revision = client_hash("$revision\n$layers") }
     if action == "preview" {
         return ClientResult { ok: true, message: "Перевірте майбутні зміни.", detail: client_description(id, s, base), revision: move revision }
     }
@@ -348,14 +360,20 @@ priv fn client_run(action: str, id: str, ctx: ClientContext, base: str, key: str
         return client_restore(s, action == "undo", expected)?
     }
     if client_shadowed_for(id, path, ctx)? { fail ClientProblem { message: client_shadow_warning() } }
-    if action == "commit" { return client_commit(s, expected)? }
+    if action == "commit" {
+        if id == "opencode" {
+            let review = client_open_review(ctx, path, s.file.text)
+            if !review.issue.is_empty() { fail ClientProblem { message: review.issue.clone() } }
+        }
+        return client_commit(s, expected)?
+    }
     if action == "preview" || action == "apply" {
-        return client_prepare(action, id, s, base, key, expected)?
+        return client_prepare(action, id, s, base, key, expected, ctx)?
     }
     fail ClientProblem { message: "Невідома дія." }
 }
 
-pub fn client_action(action: str, id: str, home: str, base: str, key: str, expected: str) -> ClientResult
+priv fn client_action(action: str, id: str, home: str, base: str, key: str, expected: str) -> ClientResult
     needs { std.sys.Fs, std.sys.Env, Platform } {
     client_action_for(action, id, client_paths(home, id), base, key, expected)
 }

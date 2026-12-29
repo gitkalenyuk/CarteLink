@@ -17,6 +17,16 @@ pub struct EngineSettings {
     pub generation: str = ""
 }
 
+// Provider-reported usage for one completed inference, never the prompt or reply.
+@derive(Copy)
+pub struct EngineUsage {
+    pub reported: bool = false
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub cached: u64 = 0
+    pub reasoning: u64 = 0
+}
+
 pub struct EngineRoute {
     pub revision: u64 = 0
     pub id: str = ""
@@ -76,6 +86,15 @@ pub struct UiAccount {
     pub requests: u64 = 0
     pub failures: u64 = 0
     pub status: u64 = 0
+    pub daily_limit: u64 = 0
+    pub daily_used: u64 = 0
+    pub daily_reset: u64 = 0
+    pub daily_blocked: bool = false
+    pub measured: u64 = 0
+    pub input_tokens: u64 = 0
+    pub output_tokens: u64 = 0
+    pub cached_tokens: u64 = 0
+    pub reasoning_tokens: u64 = 0
     pub error: str = ""
 }
 

@@ -75,7 +75,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Native rendering failed with code $LASTEXITCODE." }
     } finally { Pop-Location }
     $images = Get-ChildItem -LiteralPath $work -File -Filter '*.png'
-    $expectedCount = if ($Motion) { 162 } elseif ($Compact) { 102 } else { 12 }
+    $expectedCount = if ($Motion) { 162 } elseif ($Compact) { 114 } else { 14 }
     if ($images.Count -ne $expectedCount) { throw "Expected $expectedCount images, got $($images.Count)." }
     if ($Motion) { & (Join-Path $PSScriptRoot 'motion-review.ps1') -Source $work -OutputPath $OutputPath }
     foreach ($file in $images) { Copy-Item -LiteralPath $file.FullName -Destination $OutputPath -Force }

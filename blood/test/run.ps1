@@ -48,6 +48,7 @@ try {
     Invoke-CarteNode 'Vertex AI service account' @('blood/test/vertex.mjs')
     Invoke-CarteNode 'import from v3' @('blood/clients/test/import-v3.mjs')
     Invoke-CarteNode 'gateway' @('blood/engine/test/wire-matrix.mjs')
+    Invoke-CarteNode 'provider usage across JSON and SSE' @('blood/engine/test/usage.mjs')
     Invoke-CarteNode 'gateway on one worker' @('blood/engine/test/wire-matrix.mjs','--threads','1')
     if ($checkClients) {
         Invoke-CarteNode 'installed clients and fallback' @('blood/clients/test/round-trip.mjs','--clients',$clientList,'--from-v3','--rotation','--backup')
@@ -61,7 +62,11 @@ try {
         Invoke-CarteScript 'headless wizard, backend, model and undo' (@('blood/desktop/test/render.ps1','-Journey') + $extra)
         Invoke-CarteScript 'native connection, success and error motion' (@('blood/desktop/test/render.ps1','-Motion') + $extra)
         $screenFiles = Get-ChildItem -LiteralPath 'docs/assets/screens' -Filter '*.png' -File
-        if ($screenFiles.Count -ne 12) { throw 'Missing standard screenshots' }
+        foreach ($tone in @('light','dark')) {
+            foreach ($screen in @('first','login','preview','home','accounts','policy','usage')) {
+                if ($screenFiles.Name -notcontains "$tone-$screen.png") { throw "Missing $tone-$screen.png" }
+            }
+        }
         foreach ($file in $screenFiles) {
             $fresh = Join-Path 'target/desktop-dev/screens' $file.Name
             if ((Get-FileHash -LiteralPath $fresh).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {

@@ -69,7 +69,7 @@ priv fn app_choose_remaining(mut p: Profile, now: u64) {
     for a in p.accounts {
         if a.enabled && !a.private_only {
             if p.selected.is_empty() { p.selected = a.id.clone() }
-            if a.cooldown_until <= now {
+            if account_wait(a, now) == 0 {
                 p.selected = a.id.clone()
                 return
             }
@@ -177,6 +177,7 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
         "choose" => {
             if p.accounts[i].private_only { return app_error("Акаунт поза чергою. Поверніть його до спільної черги для вибору.") }
             if !p.accounts[i].enabled { return app_error("Спершу ввімкніть цей акаунт.") }
+            if daily_blocked(p.accounts[i].usage, now) { return app_error("Денний ліміт вичерпано. Змініть його у «Використанні» або виберіть інший акаунт.") }
             if p.accounts[i].cooldown_until > now { return app_error("Цей акаунт ще на паузі. Виберіть інший.") }
             app_activate(mut p, args[0])
             app_ok("Акаунт вибрано.")

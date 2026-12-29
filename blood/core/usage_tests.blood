@@ -1,0 +1,116 @@
+namespace cartelink
+
+test "daily limit counts prior attempts including failures and moves the shared drain selection" {
+    let p = route_fixture("drain")
+    let skip = Vec.new<str>()
+    let n = 120_000u64
+    assert reserve_route(mut p, 0, n).id == "a"
+    assert !record_route(mut p, "a", 400, 0, n)
+    assert app_daily_limit(mut p, "a|2".split("|"), n).ok
+    assert next_route(p, "", skip, n) == 0
+    assert reserve_route(mut p, 0, n).id == "a"
+    assert p.selected == "b"
+    assert !record_route(mut p, "a", 200, 0, n)
+    let view = identity_snapshot(p.accounts[0], false, n)
+    assert view.daily_used == 2 && view.daily_blocked && view.daily_limit == 2
+    assert view.cooldown == 52_800 && view.daily_reset == 52_800 && !view.error.is_empty()
+    assert reserve_route(mut p, 0, n).limited
+    assert !app_account_action(mut p, "choose", "a".split("|"), n).ok
+    assert next_route(p, "", skip, n) == 1
+    assert p.accounts[0].requests == 2 && p.accounts[0].failures == 1
+    assert app_daily_limit(mut p, "a|0".split("|"), n).ok
+    assert daily_used(p.accounts[0].usage, n) == 2
+    assert app_account_action(mut p, "choose", "a".split("|"), n).ok
+    assert app_daily_limit(mut p, "a|1".split("|"), n).ok
+    assert p.selected == "b" && daily_blocked(p.accounts[0].usage, n)
+}
+
+test "manual account waits through the final second of UTC day then resets lazily" {
+    let p = route_fixture("manual")
+    let none = Vec.new<str>()
+    let n = 1_800_057_599u64
+    let at = n - n % 86_400 + 86_399
+    assert app_daily_limit(mut p, "a|1".split("|"), at).ok
+    assert reserve_route(mut p, 0, at).id == "a"
+    assert p.selected == "a" && next_route(p, "", none, at) == p.accounts.len()
+    let unavailable = unavailable_route(p, "", at, "")
+    assert unavailable.limited && unavailable.retry_after == 1
+    assert daily_used(p.accounts[0].usage, at + 1) == 0
+    assert daily_reset(at + 1) == 86_400
+    assert next_route(p, "", none, at + 1) == 0
+    assert reserve_route(mut p, 0, at + 1).id == "a"
+    assert p.accounts[0].usage.attempts == 1
+    assert p.accounts[0].requests == 2 && daily_blocked(p.accounts[0].usage, at + 1)
+}
+
+test "shared and private grants use the same local limit without consulting another account" {
+    let p = route_fixture("round-robin")
+    let none = Vec.new<str>()
+    p.accounts[0].grant_id = "pin"
+    p.accounts[0].grant_key = "private"
+    assert app_daily_limit(mut p, "a|2".split("|"), 200).ok
+    assert reserve_route(mut p, 0, 200).id == "a"
+    assert account_for_grant(p, "same", none, 200, "pin") == 0
+    assert reserve_for(mut p, 0, 200, true).id == "a"
+    assert !app_access(p, "a", 200).error.is_empty()
+    assert account_for_grant(p, "same", none, 200, "pin") == 3
+    assert next_route(p, "", none, 200) == 1
+    assert reserve_route(mut p, 1, 200).id == "b"
+    assert reserve_route(mut p, 2, 200).id == "c"
+    assert next_route(p, "", none, 200) == 1
+    assert app_account_action(mut p, "scope", "a|private".split("|"), 200).ok
+    assert unavailable_route(p, "", 200, "").retry_after == 0
+    assert unavailable_route(p, "", 200, "pin").retry_after == 86_200
+    assert unavailable_route(p, "", 200, "revoked").retry_after == 0
+}
+
+test "both a provider pause and local daily limit must elapse" {
+    let p = route_fixture("manual")
+    let n = 86_390u64
+    assert app_daily_limit(mut p, "a|1".split("|"), n).ok
+    assert reserve_route(mut p, 0, n).id == "a"
+    assert !record_route(mut p, "a", 503, 60, n)
+    let wait = unavailable_route(p, "", n, "")
+    assert wait.retry_after == 60 && !wait.limited
+    assert !daily_blocked(p.accounts[0].usage, n + 10)
+    assert account_wait(p.accounts[0], n + 10) == 50
+    assert app_daily_limit(mut p, "a|0".split("|"), n + 10).ok
+    assert account_wait(p.accounts[0], n + 10) == 50
+    assert account_wait(p.accounts[0], n + 60) == 0
+}
+
+test "daily limit validates decimal counts and rejects unknown identities" {
+    let p = route_fixture("manual")
+    assert app_daily_limit(mut p, "b|1000000".split("|"), 8).ok
+    for value in ["-1", "+1", "1.5", "1e2", "1 000", "1000001", "99999999", "2x", "два", " "] {
+        assert !app_daily_limit(mut p, "b|$value".split("|"), 8).ok
+        assert p.accounts[1].usage.limit == 1_000_000
+    }
+    assert !app_daily_limit(mut p, "b".split("|"), 8).ok
+    assert !app_daily_limit(mut p, "gone|2".split("|"), 8).ok
+    assert app_daily_limit(mut p, "b|0".split("|"), 8).ok
+    assert p.accounts[1].usage.limit == 0
+}
+
+test "usage counters ignore missing and failed responses and never add detail subsets twice" {
+    let sample = EngineUsage { reported: true, input: 58, output: 22, cached: 18, reasoning: 8 }
+    let d = UsageLedger { day: 14, attempts: 19, limit: 34 }
+    d = usage_result(d, 429, sample)
+    d = usage_result(d, 200, EngineUsage {})
+    assert d.measured == 0 && d.output == 0
+    d = usage_result(d, 200, sample)
+    d = usage_result(d, 200, sample)
+    assert d.input == 116 && d.output == 44 && d.cached == 36 && d.reasoning == 16 && d.measured == 2
+    assert d.day == 14 && d.attempts == 19 && d.limit == 34
+    let big = 18_446_744_073_709_551_615u64
+    d = usage_result(d, 200, EngineUsage { reported: true, input: big, output: 1, cached: big, reasoning: big })
+    assert d.input == 1_000_000_000_116 && d.reasoning == 17
+    assert usage_plus(big, big) == 9_007_199_254_740_991
+}
+
+test "profiles from earlier Windows builds can omit the numeric ledger" {
+    let old = try { std.json.decode<Identity>("{\"id\":\"before\",\"requests\":25,\"enabled\":true}")? }
+              catch { std.json.Bad { .. } => Identity {} }
+    assert old.id == "before" && old.requests == 25
+    assert old.usage.limit == 0 && old.usage.attempts == 0 && old.usage.input == 0
+}

@@ -83,11 +83,15 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         let a = s.state.accounts[i]
         let in_use = a.active && a.enabled && !a.private_only
         let card = desk_card(mut v, p, true, in_use)
-        let issue = a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400)
+        let issue = a.daily_blocked || (a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400))
         let color = if issue { p.danger } else if in_use { p.good } else { p.muted }
         let bg = if issue { p.danger_bg } else if in_use { p.good_bg } else { p.soft }
         let note = desk_account_note(a, s.state.policy)
-        let subtitle = if a.private_only && !a.enabled { "Вимкнено  ·  ${a.model}" }
+        let label_width = if a.daily_blocked && a.enabled && !a.private_only { width - 318.0 }
+                          else { width - 276.0 }
+        let subtitle = if a.daily_blocked && a.private_only && !a.enabled { "Вимкнено · Ліміт вичерпано" }
+                       else if a.daily_blocked && (a.private_only || !a.enabled) { "Денний ліміт вичерпано" }
+                       else if a.private_only && !a.enabled { "Вимкнено  ·  ${a.model}" }
                        else { "${desk_account_kind(a)}  ·  ${a.model}" }
         v.row(a.id, ui.Box {
             h: .Fixed(72.0), style: card, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0)
@@ -96,8 +100,8 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             desk_icon_tile(mut v, "account", if a.kind == "codex" { .Account } else { .Key },
                 if a.enabled { p.ink } else { p.muted }, if in_use { p.card } else { p.soft }, 37.0)
             v.col("name", ui.Box { gap: 3.0 }) { mut v =>
-                desk_line(mut v, "label", a.name, p.ink, 16.5, ui.FACE_SEMIBOLD, width - 276.0)
-                desk_line(mut v, "model", subtitle, p.muted, 13.5, ui.FACE_REGULAR, width - 276.0)
+                desk_line(mut v, "label", a.name, p.ink, 16.5, ui.FACE_SEMIBOLD, label_width)
+                desk_line(mut v, "model", subtitle, p.muted, 13.5, ui.FACE_REGULAR, label_width)
             }
             desk_badge(mut v, "status", note, color, bg)
             desk_icon(mut v, "arrow", .Arrow, p.muted)
@@ -105,7 +109,7 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         v.on_click(.Account(a.id.clone()))
         v.describe_label("${a.name}. ${note}. ${subtitle}")
     }
-    desk_paragraph(mut v, "hint", "Відкрийте акаунт, щоб змінити його місце в черзі, оновити дані або вимкнути.",
+    desk_paragraph(mut v, "hint", "Відкрийте акаунт, щоб змінити порядок або денний ліміт.",
         p.muted, 13.5, width - 16.0)
 }
 
@@ -144,11 +148,15 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     }
     let a = s.state.accounts[i]
     v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-        desk_title(mut v, p, desk_account_kind(a), 29.0)
-        if a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400) {
-            desk_badge(mut v, "issue", desk_account_note(a, s.state.policy), p.danger, p.danger_bg)
+        let title = desk_account_kind(a)
+        let note = desk_account_note(a, s.state.policy)
+        let needed = v.measure_text(title, ui.Font { size_pt: 29.0, face: ui.FACE_BOLD }) +
+                     v.measure_text(note, ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD })
+        desk_title(mut v, p, title, if needed > width - 38.0 { 25.0 } else { 29.0 })
+        if a.daily_blocked || (a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400)) {
+            desk_badge(mut v, "issue", note, p.danger, p.danger_bg)
         } else if a.active && a.enabled && !a.private_only { desk_badge(mut v, "active", "Активний", p.good, p.good_bg) }
-        else { desk_badge(mut v, "status", desk_account_note(a, s.state.policy), p.muted, p.soft) }
+        else { desk_badge(mut v, "status", note, p.muted, p.soft) }
     }
     let field = desk_field_style(mut v, p)
     v.col("alias", ui.Box { gap: 5.0 }) { mut v =>
@@ -180,7 +188,11 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             }
             desk_label(mut v, "stats", stats, p.muted, 14.0, ui.FACE_REGULAR)
         }
-        if a.error != "" { desk_paragraph(mut v, "error", a.error, p.danger, 14.0, width - 16.0) }
+        if a.daily_blocked {
+            let hint = if a.private_only || !a.enabled { "Денний ліміт вичерпано. Нова доба о 00:00 UTC." }
+                       else { "Лічильник спроб обнулиться о 00:00 UTC." }
+            desk_paragraph(mut v, "error", hint, p.danger, 14.0, width - 16.0)
+        } else if a.error != "" { desk_paragraph(mut v, "error", a.error, p.danger, 14.0, width - 16.0) }
         else if a.status >= 400 {
             let hint = if a.status == 401 || a.status == 403 { "Перевірте доступ або оновіть дані для входу." }
                        else if a.status == 429 { "Сервіс обмежив запити. Спробуйте пізніше." }
@@ -194,19 +206,22 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         if !a.enabled {
             desk_button(mut v, p, "enable", "Увімкнути", .Primary, .Run("toggle"))
             if s.state.policy == "manual" && desk_active(s.state) is .None && desk_any_enabled(s.state) {
-                desk_button(mut v, p, "pick", "Вибрати інший акаунт", .Normal, .Go(.PickAccount))
+                desk_button(mut v, p, "pick", if width < 525.0 { "Інший акаунт" } else { "Вибрати інший акаунт" },
+                    .Normal, .Go(.PickAccount))
             }
         }
         else {
             if a.private_only {
                 desk_button(mut v, p, "share", "Повернути в чергу", .Normal, .Scope("shared"))
-            } else if !a.active && a.cooldown == 0 {
+            } else if !a.active && a.cooldown == 0 && !a.daily_blocked {
                 desk_button(mut v, p, "choose", "Вибрати акаунт", .Primary, .Select(a.id.clone()))
             } else if a.active {
                 desk_button(mut v, p, "model", "Змінити модель", .Normal, .Go(.Change))
             }
             desk_button(mut v, p, "disable", "Вимкнути", .Normal, .Run("toggle"))
         }
+        v.space()
+        desk_button(mut v, p, "usage", "Використання  →", .Link, .Go(.Usage))
     }
     if s.state.accounts.len() > 1 && !a.private_only {
         v.row("queue", ui.Box.row(10.0)) { mut v =>
@@ -441,11 +456,12 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 }
 
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
-    let gap = if v.height() >= 588.0 { 14.0 } else if s.page == .Account { 7.0 } else { 9.0 }
+    let gap = if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage { 7.0 } else { 9.0 }
     v.scroll("settings-${s.page}", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
         match s.page {
             .Accounts => desk_accounts(s, mut v, p, width)
             .Account => desk_account(s, mut v, p, width)
+            .Usage => desk_usage(s, mut v, p, width)
             .Grant => desk_grant(s, mut v, p, width)
             .Policy => desk_policy(s, mut v, p, width)
             .Clients => desk_clients(s, mut v, p, width)
