@@ -8,6 +8,7 @@ struct GateRelay {
     upstream_sse: bool = false
     chat_choice: bool = false
     started: bool = false
+    generated: bool = false
     completed: bool = false
     blocked: bool = false
     status: u64 = 0
@@ -96,6 +97,9 @@ priv fn gate_stream_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateR
         relay.chat_choice = choices.is_array() && choices.len() > 0
     }
     if !relay.completed { gate_meter_packet(mut relay.bridge.meter, relay.wire, node, kind) }
+    if !relay.started && !relay.generated {
+        relay.generated = gate_generation_event(relay.wire, kind, node)
+    }
     if relay.wire != relay.want || (!relay.stream && relay.wire != "responses") {
         return gate_bridge_event(fd, halt, mut relay, kind, node)
     }

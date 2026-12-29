@@ -160,14 +160,13 @@ pub fn gateway_models(account: Identity) -> GatewayModels needs { GatewayWin } {
     if !gate_public_url(account.preset, account.base).is_empty() {
         return gateway_public_models(account.preset, account.base)
     }
-    let kind = account.kind.clone()
     if account.base.contains("?") || account.base.contains("#") || gate_endpoint(account.base).port == 0 ||
        gate_contains_secret(account.base, account.grant_key) || gate_contains_secret(account.base, account.token) ||
        gate_contains_secret(account.base, account.oauth_refresh) || gate_contains_secret(account.base, account.oauth_secret) {
         return GatewayModels { error: "Перевірте адресу сервісу. Для зовнішнього сервісу потрібен HTTPS." }
     }
     let route = EngineRoute {
-        kind: kind.clone(), preset: account.preset.clone(), base: account.base.clone(), token: account.token.clone(),
+        kind: account.kind.clone(), preset: account.preset.clone(), base: account.base.clone(), token: account.token.clone(),
         oauth_project: if account.oauth_kind == "gemini-native" { account.oauth_project.clone() } else { "" }
     }
     let headers = gate_upstream_headers(GateRequest {}, GateTarget {}, route)

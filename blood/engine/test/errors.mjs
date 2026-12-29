@@ -85,6 +85,33 @@ function preface(wire) {
   if (wire === 'anthropic') return event('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } })
   return event('', { candidates: [{ content: { role: 'model', parts: [{ text }] }, finishReason: 'FINISH_REASON_UNSPECIFIED' }], usageMetadata })
 }
+function bufferedCall(wire) {
+  const name = 'read_fixture', id = 'call_fixture'
+  if (wire === 'responses') return event('response.output_item.added', {
+    type: 'response.output_item.added', output_index: 0,
+    item: { type: 'function_call', call_id: id, name, arguments: '', status: 'in_progress' }
+  })
+  if (wire === 'chat') return event('', { choices: [{ index: 0, delta: { tool_calls: [
+    { index: 0, id, type: 'function', function: { name, arguments: '{"key":' } }
+  ] }, finish_reason: null }] })
+  if (wire === 'anthropic') return event('content_block_start', { type: 'content_block_start', index: 0,
+    content_block: { type: 'tool_use', id, name, input: {} } })
+  return event('', { candidates: [{ content: { role: 'model', parts: [
+    { functionCall: { id, name, args: { key: 'one' } } }
+  ] } }] })
+}
+
+// The provider has acknowledged the request, without producing output.
+function setupEvent(wire) {
+  if (wire === 'responses') return event('response.created', {
+    type: 'response.created', response: { status: 'in_progress', output: [] }
+  })
+  if (wire === 'chat') return event('', { choices: [{ index: 0, delta: { role: 'assistant', content: '' } }] })
+  if (wire === 'anthropic') return event('message_start', { type: 'message_start',
+    message: { role: 'assistant', content: [], usage: { input_tokens: 0, output_tokens: 0 } } })
+  return event('', { candidates: [], usageMetadata: { candidatesTokenCount: 0 } })
+}
+
 function limit(wire, stream, message) {
   const error = { code: 'rate_limit_exceeded', message, retry_after_ms: 2300 }
   if (wire === 'responses') {
@@ -134,7 +161,7 @@ const provider = createServer(async (req, res) => {
     const alternate = auth === alternateKey
     seen.push(alternate ? 'alternate' : 'primary')
     if (alternate) return sendProviderReply(req.url.includes('chat/completions') ? 'chat' : 'responses', stream, res, 'alternate-ok')
-    const sse = stream && !json
+    const sse = Boolean(stream || scenario.buffered) && !json
     const privateText = [token, activeKey, prompt].join(' ')
     const body = refused ? rejection(wire, sse) : shape ? shape(privateText) : limit(wire, sse, privateText)
     const headers = { 'Content-Type': sse ? 'text/event-stream; charset=utf-8' : 'application/json' }
@@ -145,6 +172,15 @@ const provider = createServer(async (req, res) => {
     }
     res.writeHead(200, headers)
     if (!sse) return res.end(JSON.stringify(body))
+    if (scenario.buffered) {
+      const first = scenario.buffered === 'tool' ? bufferedCall(wire) : scenario.buffered === 'setup'
+        ? setupEvent(wire) : scenario.buffered === 'server'
+        ? event('response.web_search_call.in_progress', { type: 'response.web_search_call.in_progress', output_index: 0 })
+        : preface(wire)
+      res.write(first)
+      await sleep(12)
+      if (scenario.endEarly) return res.end()
+    }
     if (late || hold || cutoff || reset) {
       res.write(preface(wire))
       if (hold) {
@@ -177,7 +213,8 @@ function check(condition, label) {
 async function run(label, wire, options = {}) {
   const stream = Boolean(options.stream || options.late || options.cutoff || options.hold || options.reset)
   const client = options.bridge ? (wire === 'responses' ? 'anthropic' : 'responses') : wire
-  const auto = Boolean(options.fallback || options.late || options.cutoff || options.hold || options.refused || options.blocked || options.reset)
+  const auto = Boolean(options.auto || options.buffered || options.fallback || options.late || options.cutoff ||
+    options.hold || options.refused || options.blocked || options.reset)
   const expected = options.status ?? (options.refused || options.partial ? 200 : options.blocked ? 400 : options.cutoff || options.reset ? 502 : 429)
   scenario = { wire, stream, ...options, label }
   const nextPolicy = auto ? 'drain' : 'manual'
@@ -211,6 +248,9 @@ async function run(label, wire, options = {}) {
       if (client === 'responses') check(last?.type === 'error' && typeof last.code === 'string' && Number.isInteger(last.sequence_number), 'invalid Responses error')
       if (client === 'gemini') check(Boolean(last?.error?.status), 'missing Google error status')
       check(!data.includes('[DONE]') && !data.includes('response.completed') && !data.includes('message_stop'), 'false terminal success')
+    } else if (options.limitedCall) {
+      check(res.status === 200 && data.includes(text) && data.includes('response.incomplete'), 'lost output limit or earlier text')
+      check(!data.includes('function_call') && !data.includes('read_fixture'), 'emitted a partial tool call')
     } else if (options.refused) {
       check(res.status === 200 && (wire === 'anthropic' ? /declined|refusal/i.test(data) : data.includes(refusal)), 'lost model refusal')
     } else if (options.partial) {
@@ -283,7 +323,28 @@ try {
       await run(wire + '/refusal', wire, { bridge: true, refused: true })
       await run(wire + '/stream-refusal', wire, { bridge: true, stream: true, refused: true })
     }
+    await run(wire + '/tool-limit', wire, { stream: true, bridge: true, buffered: 'tool' })
+    await run(wire + '/tool-cutoff', wire, { stream: true, bridge: true, buffered: 'tool', endEarly: true, status: 502 })
+    await run(wire + '/text-buffered', wire, { buffered: 'text' })
+    await run(wire + '/setup-retry', wire, { stream: true, bridge: true, buffered: 'setup', fallback: true })
   }
+  await run('responses/hosted-tool', 'responses', { stream: true, bridge: true, buffered: 'server' })
+  await run('chat/failed-conversion', 'chat', { bridge: true, auto: true, status: 502, shape: () => ({
+    choices: [{ message: { tool_calls: [{ id: 'one', type: 'function', function: { arguments: '{}' } }] },
+      finish_reason: 'tool_calls' }]
+  }) })
+  const invoke = (index, id, args = '{"section":"north"}') => ({ index, type: 'function', id,
+    function: { name: 'read_fixture', arguments: args } })
+  const delta = calls => event('', { choices: [{ index: 0, delta: { tool_calls: calls }, finish_reason: null }] })
+  const stop = reason => event('', { choices: [{ index: 0, delta: {}, finish_reason: reason }] }) + 'data: [DONE]\n\n'
+  await run('chat/duplicate-id', 'chat', { stream: true, bridge: true, auto: true, status: 502,
+    shape: () => delta([invoke(0, 'same'), invoke(1, 'same')]) + stop('tool_calls') })
+  await run('chat/conflicting-id', 'chat', { stream: true, bridge: true, auto: true, status: 502,
+    shape: () => delta([invoke(0, 'one', '{"section":')]) + delta([invoke(0, 'two', '"north"}')]) + stop('tool_calls') })
+  await run('chat/invalid-arguments', 'chat', { stream: true, bridge: true, auto: true, status: 502,
+    shape: () => delta([invoke(0, 'one', '{"section":"nor')]) + stop('tool_calls') })
+  await run('chat/truncated-input', 'chat', { stream: true, bridge: true, auto: true, limitedCall: true, status: 200,
+    shape: () => preface('chat') + delta([invoke(0, 'one', '{"section":"nor')]) + stop('length') })
   await run('responses/wrapped', 'responses', { stream: true, shape: message => ({
     type: 'response.done', response: { status: 'failed', error: { code: 'rate_limit_exceeded', retry_after: 3, message }, output: [], usage }
   }) })

@@ -4,10 +4,23 @@ namespace cartelink
 // middle of a JSON escape or in separate chunks from the tool's name.
 // Assemble each call before translating it to its destination event pair.
 priv fn gate_finalize_calls(mut relay: GateRelay) -> bool {
+    // Keep the text and the limit reason. A truncated instruction must
+    // never become an executable tool call when converting protocols.
+    if relay.bridge.limited {
+        relay.bridge.calls.clear()
+        return true
+    }
+    let seen = Vec.new<str>()
     for call in mut relay.bridge.calls {
         if call.name.is_empty() { return false }
         if call.id.is_empty() { call.id = "call_${relay.bridge.uid}_${call.source}" }
+        for id in seen {
+            if id == call.id { return false }
+        }
+        seen.push(call.id.clone())
         if call.args.is_empty() { call.args = "{}" }
+        let args = gate_document(call.args) ?? return false
+        if !args.root().is_object() { return false }
     }
     true
 }

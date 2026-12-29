@@ -12,7 +12,7 @@ export const stages = [
   ['responses', 'custom', '/v1']
 ]
 
-export function declaration(body, marker) {
+export function declaration(body, marker, allowedSections = sections) {
   const found = []
   function visit(tool, namespace = '') {
     if (tool.type === 'namespace') {
@@ -24,7 +24,7 @@ export function declaration(body, marker) {
     } else if (tool.description?.includes(marker)) {
       const schema = tool.parameters || tool.parametersJsonSchema || tool.input_schema
       assert.equal(schema?.type, 'object')
-      assert.deepEqual(schema.properties?.section?.enum, sections, 'Changed tool argument schema')
+      assert.deepEqual(schema.properties?.section?.enum, allowedSections, 'Changed tool argument schema')
       assert(schema.required?.includes('section'))
       assert(tool.name?.includes('read_fixture'), 'Unexpected operation in fixture declaration')
       found.push({ name: tool.name, namespace })

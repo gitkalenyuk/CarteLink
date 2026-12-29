@@ -14,7 +14,11 @@ priv fn gate_collect_call(mut bridge: GateBridge, source: u64, id: str, name: st
     bridge.total_args += args.len()
     for call in mut bridge.calls {
         if call.source != source { continue }
-        if !id.is_empty() { call.id = id.clone() }
+        if !id.is_empty() {
+            // Fragments for one output index must refer to the same call.
+            if !call.id.is_empty() && call.id != id { return false }
+            call.id = id.clone()
+        }
         if !name.is_empty() && name != call.name {
             if complete { call.name = name.clone() } else { call.name.push(name) }
         }

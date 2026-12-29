@@ -93,6 +93,7 @@ try {
         Invoke-CarteNode 'installed clients across wire formats' @('blood/engine/test/cli-matrix.mjs','--clients',$clientList)
         Invoke-CarteNode 'Command Code headers and formats' @('blood/engine/test/cli-matrix.mjs','--clients','codex,opencode','--command-code')
         Invoke-CarteNode 'tool calls across providers' @('blood/engine/test/tool-loop.mjs','--clients','codex,opencode')
+        Invoke-CarteNode 'resume long tool conversations through account rotation' @('blood/engine/test/tool-loop.mjs','--dialog','--clients','codex,opencode')
     }
     if ($Screens) {
         Invoke-CarteScript 'native screens' (@('blood/desktop/test/render.ps1') + $extra)

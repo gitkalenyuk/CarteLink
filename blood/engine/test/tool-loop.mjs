@@ -1,6 +1,6 @@
 // Real Codex and OpenCode sessions. All model replies and the only callable
 // fixture operation are local. Run from the repository root with Node 22+.
-// node blood/engine/test/tool-loop.mjs [--cli path/to/CarteLink-CLI.exe]
+// node blood/engine/test/tool-loop.mjs [--dialog] [--cli path/to/CarteLink-CLI.exe]
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -13,16 +13,20 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { launchPrivate, sandboxEnvironment } from '../../clients/test/cli-smoke.mjs'
 import { sendProviderReply } from './wire-fixtures.mjs'
-import { declaration, sections, sendTool, stages, transcript } from './tool-wire.mjs'
+import { declaration, sections as compass, sendTool, stages as chain, transcript } from './tool-wire.mjs'
 
 const { values } = parseArgs({ options: {
-  cli: { type: 'string' }, clients: { type: 'string', default: 'codex,opencode' }
+  cli: { type: 'string' }, clients: { type: 'string', default: 'codex,opencode' }, dialog: { type: 'boolean' }
 } })
+const dialog = Boolean(values.dialog)
+const prompts = dialog ? 3 : 1
+const sections = dialog ? Array.from({ length: 24 }, (_, i) => 'part_' + i) : compass
+const stages = dialog ? [chain[0], chain[1], chain[3]] : chain
 const ids = values.clients.split(',')
 assert(ids.every(id => ['codex', 'opencode'].includes(id)) && new Set(ids).size === ids.length)
 const target = fileURLToPath(new URL('../../../target/', import.meta.url))
 const source = path.resolve(values.cli || path.join(target, 'blood', 'Release', 'CarteLink-CLI.exe'))
-const scratch = path.join(target, 'engine-dev')
+const scratch = path.join(target, dialog ? 'gateway-dialog-lab' : 'engine-dev')
 const nonce = () => randomBytes(10).toString('hex')
 const toolName = 'read_fixture'
 
@@ -35,31 +39,49 @@ async function listen(server) {
   return server.address().port
 }
 
-async function launch(id, env, cwd, prompt) {
+async function launch(id, env, cwd, prompt, session) {
+  // Only resume the exact ID returned by this disposable profile. Using
+  // --last could silently pick a new session if a client lost the old one.
   const args = id === 'codex'
-    ? ['exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '--json', prompt]
-    : ['run', '--format', 'json', prompt]
-  const { stdout } = await launchPrivate(id, args, env, cwd)
-  return stdout
+    ? ['exec', '--skip-git-repo-check', ...(dialog ? [] : ['--ephemeral']), '--sandbox', 'read-only',
+      '--json', ...(session ? ['resume', session] : []), prompt]
+    : ['run', '--format', 'json', ...(session ? ['--session', session] : []), prompt]
+  const { stdout, version } = await launchPrivate(id, args, env, cwd)
+  const events = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line))
+  const answer = id === 'codex'
+    ? events.filter(e => e.type === 'item.completed' && e.item.type === 'agent_message').map(e => e.item.text).join('')
+    : events.filter(e => e.type === 'text').map(e => e.part.text).join('')
+  const current = id === 'codex' ? events.find(e => e.type === 'thread.started')?.thread_id
+    : events.find(e => e.sessionID)?.sessionID
+  if (dialog) {
+    assert(current && /^[a-zA-Z0-9_-]{10,100}$/.test(current), 'Missing test session ID')
+    assert(!session || current === session, 'Unexpected new session during resume')
+  }
+  return { answer: answer.trim(), session: current, version }
 }
 
 async function run(id) {
   const root = await mkdtemp(path.join(scratch, 'tool-loop-'))
   const home = path.join(root, 'home')
-  const work = path.join(root, 'work')
+  const work = path.join(home, 'work')
   const app = path.join(root, 'CarteLink-CLI.exe')
   const env = await sandboxEnvironment(home)
   env.CARTELINK_HOME = path.join(root, 'profile')
   const data = Object.fromEntries(sections.map(section => [section, 'READ_' + nonce()]))
+  const fixtureValues = Object.fromEntries(sections.map(section => [
+    section, data[section] + (dialog ? ' Стенд '.repeat(280) + 'END_' + section + ';' : '')
+  ]))
   const keys = stages.map(() => 'synthetic-' + nonce())
   const calls = sections.map(() => 'call_' + nonce())
   const marker = 'fixture_' + nonce()
-  const task = 'task_' + nonce()
   const signature = 'signature_' + nonce()
   const mcpPath = '/mcp/' + nonce()
   const fixture = path.join(work, 'synthetic.json')
-  const prompt = task + '. Use only the read_fixture tool on the local CarteLink fixture. ' +
-    'Read north, east, south, west once each in order. Return the four values joined by spaces.'
+  const tasks = []
+  const replies = []
+  const toolSources = []
+  const limits = new Map([[5, 429], [11, 503]])
+  const statuses = []
   const reads = []
   const accepted = []
   const rejected = []
@@ -67,6 +89,8 @@ async function run(id) {
   let fault
   let started = false
   let connected = false
+  let boundary = 0
+  let largest = 0
 
   function cli(args, input = '') {
     const proc = spawnSync(app, args, { cwd: root, env, input, windowsHide: true, timeout: 30000, encoding: 'utf8' })
@@ -101,7 +125,7 @@ async function run(id) {
       const expected = sections[reads.length]
       assert(expected && body.params.name === toolName, 'Unexpected MCP operation')
       assert.deepEqual(body.params.arguments, { section: expected }, 'Wrong or duplicated MCP invocation')
-      assert.equal(accepted.length, reads.length + 1, 'Tool executed without a matching provider call')
+      assert.equal(toolSources.length, reads.length + 1, 'Tool executed without a matching provider call')
       // The tool cannot select a path or run a command. Its input is a single enum.
       const content = JSON.parse(await readFile(fixture, 'utf8'))
       reads.push(expected)
@@ -129,7 +153,7 @@ async function run(id) {
     }
     assert.equal(req.url.split('?')[0], expected[wire], 'Unexpected provider route')
     if (wire !== 'gemini') assert.equal(body.model, model)
-    const tool = declaration(body, marker)
+    const tool = declaration(body, marker, sections)
     const stream = wire === 'gemini' || !!body.stream
     if (!tool && id === 'opencode' && !body.tools?.length) {
       // OpenCode can title the session concurrently with the main request.
@@ -138,16 +162,18 @@ async function run(id) {
     assert(tool, 'Missing local read tool, declared tools=' + (body.tools?.length || 0))
     assert(stream, 'Main tool request must be streamed')
     const request = JSON.stringify(body)
-    assert(request.includes(task), 'Lost the original user request')
+    largest = Math.max(largest, Buffer.byteLength(request))
+    assert(tasks.every(task => request.includes(task)), 'Lost a user prompt')
+    assert(replies.every(reply => request.includes(reply)), 'Lost an earlier assistant reply')
     const history = transcript(wire, body)
     const turn = reads.length
     // The issuing account needs the signature on its own continuation.
     // The retry through a different identity must not receive it.
-    assert.equal(request.includes(signature), wire === 'gemini' && turn === sections.length,
-      'Incorrect Gemini signature scope')
     assert.equal(history.length, turn * 2, 'Missing or repeated tool history')
     const received = []
     for (let i = 0; i < turn; i++) {
+      assert.equal(request.includes(signature + ':' + i + ';'), wire === 'gemini' && toolSources[i] === 'gemini',
+        'Incorrect Gemini signature scope')
       const call = history[i * 2]
       const output = history[i * 2 + 1]
       assert.equal(call.id, calls[i], 'Call id changed')
@@ -158,27 +184,38 @@ async function run(id) {
       if (wire === 'gemini') assert.equal(output.name, tool.name)
       const values = output.output?.match(/READ_[a-f0-9]{20}/g)
       assert(values?.length === 1 && values[0] === data[sections[i]], 'Missing or mismatched tool result')
+      if (dialog) assert(output.output.includes('END_' + sections[i] + ';'), 'Truncated a long tool result')
       received.push(values[0])
     }
     for (const section of sections.slice(turn)) {
       assert(!request.includes(data[section]), 'Client received data before the tool was called')
     }
-    if (index < turn) {
-      assert.equal(index, turn - 1, 'Reused an exhausted account')
-      assert.equal(index, rejected.length, 'Repeated a quota rejection')
+    const failure = dialog ? limits.get(turn) : index < turn ? 429 : 0
+    assert(!rejected.includes(index), 'Reused an exhausted account')
+    if (failure) {
+      if (dialog) limits.delete(turn)
+      else assert.equal(index, turn - 1, 'Unexpected quota handoff')
       rejected.push(index)
-      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '180' })
-      return res.end('{"error":{"code":"rate_limit_exceeded","message":"fixture exhausted"}}')
+      statuses.push(failure)
+      res.writeHead(failure, { 'Content-Type': 'application/json', 'Retry-After': '600' })
+      const code = failure === 429 ? 'rate_limit_exceeded' : 'server_error'
+      return res.end(JSON.stringify({ error: { code, message: 'fixture unavailable' } }))
     }
-    assert.equal(index, turn)
-    assert.equal(rejected.length, turn, 'Changed account before reaching the quota')
-    assert.equal(accepted.length, turn, 'Duplicated an accepted turn')
+    if (!dialog) {
+      assert.equal(index, turn)
+      assert.equal(rejected.length, turn, 'Changed account before reaching the quota')
+    }
+    assert.equal(accepted.length, turn + replies.length, 'Duplicated an accepted turn')
     accepted.push(wire)
-    if (turn === sections.length) {
-      // Build the answer only from the last account's actual request.
-      return sendProviderReply(wire, true, res, received.join(' '))
+    if (turn === boundary) {
+      // Reconstruct from the actual request. An unpredictable suffix proves
+      // that the next process resumed the assistant's part of the dialog.
+      const suffix = dialog ? ' reply_' + nonce() : ''
+      replies.push(suffix)
+      return sendProviderReply(wire, true, res, received.join(' ') + suffix)
     }
-    sendTool(res, wire, model, tool, calls[turn], sections[turn], signature)
+    toolSources.push(wire)
+    sendTool(res, wire, model, tool, calls[turn], sections[turn], signature + ':' + turn + ';')
   }
 
   const server = createServer(async (req, res) => {
@@ -209,7 +246,8 @@ async function run(id) {
     await copyFile(source, app)
     await mkdir(env.CARTELINK_HOME)
     await mkdir(work)
-    await writeFile(fixture, JSON.stringify(data), { flag: 'wx' })
+    await mkdir(path.join(work, '.git')) // Stop repository discovery at the test boundary.
+    await writeFile(fixture, JSON.stringify(fixtureValues), { flag: 'wx' })
     const origin = 'http://127.0.0.1:' + await listen(server)
     const pathToConfig = id === 'codex' ? path.join(home, '.codex/config.toml')
       : path.join(home, '.config/opencode/opencode.json')
@@ -231,7 +269,7 @@ async function run(id) {
       const reply = cli(['add-key', 'account ' + i, origin + suffix, 'fixture-' + i, preset], keys[i])
       first ||= reply.snapshot.accounts[0].id
     }
-    cli(['policy', 'drain'])
+    cli(['policy', dialog ? 'round-robin' : 'drain'])
     cli(['choose', first])
     started = true
     cli(['start'])
@@ -242,24 +280,43 @@ async function run(id) {
     const config = await readFile(pathToConfig, 'utf8')
     assert(config.includes(url) && config.includes('http://127.0.0.1:' + port) && config.includes('cartelink-main'))
     assert(!existsSync(path.join(home, '.codex/auth.json')))
-    const output = await launch(id, env, work, prompt)
-    if (fault) throw fault
-    const events = output.trim().split(/\r?\n/).map(line => JSON.parse(line))
-    const answer = id === 'codex'
-      ? events.filter(e => e.type === 'item.completed' && e.item.type === 'agent_message').map(e => e.item.text).join('')
-      : events.filter(e => e.type === 'text').map(e => e.part.text).join('')
+    let session, version
+    for (let i = 0; i < prompts; i++) {
+      const task = 'task_' + nonce()
+      tasks.push(task)
+      const stop = sections.length * (i + 1) / prompts
+      const prompt = task + '. Use only the read_fixture tool on the local CarteLink fixture. Read ' +
+        sections.slice(boundary, stop).join(', ') + ' once each in order. Return all READ markers so far joined by spaces.'
+      boundary = stop
+      const turn = await launch(id, env, work, prompt, session)
+      if (fault) throw fault
+      session = turn.session
+      version = turn.version
+      assert.equal(reads.length, boundary)
+      assert.equal(replies.length, i + 1)
+      const expected = Object.values(data).slice(0, boundary).join(' ') + replies[i]
+      assert(turn.answer === expected, 'CLI did not receive the combined file values exactly once')
+    }
     assert.deepEqual(reads, sections)
-    assert.deepEqual(accepted, stages.map(([wire]) => wire))
-    assert.deepEqual(rejected, [0, 1, 2, 3])
-    assert(answer.trim() === Object.values(data).join(' '), 'CLI did not receive the combined file values')
-    assert(await readFile(fixture, 'utf8') === JSON.stringify(data), 'Tool modified its read-only fixture')
+    if (dialog) {
+      assert.equal(accepted.length, sections.length + prompts)
+      assert.equal(new Set(accepted).size, stages.length)
+      assert.deepEqual(statuses, [429, 503])
+      assert(largest > 65536, 'Expected a long conversation')
+    } else {
+      assert.deepEqual(accepted, stages.map(([wire]) => wire))
+      assert.deepEqual(rejected, [0, 1, 2, 3])
+    }
+    assert(await readFile(fixture, 'utf8') === JSON.stringify(fixtureValues), 'Tool modified its read-only fixture')
     const accounts = cli(['state']).snapshot.accounts
-    assert(accounts.slice(0, 4).every(row => row.cooldown > 0) && accounts[4].cooldown === 0)
+    assert.equal(accounts.length, stages.length)
+    assert(accounts.every((row, i) => (row.cooldown > 0) === rejected.includes(i)))
     cli(['undo', id])
     connected = false
     assert(await readFile(pathToConfig, 'utf8') === initial, 'Client configuration was not restored')
     assert(!existsSync(pathToConfig + '.cartelink.v2.bak'), 'Undo left a stale client backup')
-    console.log(JSON.stringify({ client: id, accepted, reads, handoffs: rejected.length, restored: true, ok: true }))
+    console.log(JSON.stringify({ client: id, version, prompts, accepted, reads, handoffs: rejected.length,
+      statuses, maxInputBytes: largest, restored: true, ok: true }))
   } catch (error) {
     console.error(JSON.stringify({ client: id, mcp: [...mcpMethods], accepted, reads, rejected }))
     throw fault || error

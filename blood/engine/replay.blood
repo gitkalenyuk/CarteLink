@@ -1,0 +1,50 @@
+namespace cartelink
+
+// Output can be buffered while translating a tool call or converting SSE
+// to one JSON document. The provider may already have run a hosted tool.
+// A local write is therefore not the only signal that rules out a replay.
+priv fn gate_nonempty_field(node: std.json.DocNode, key: str) -> bool {
+    let .Some(value) = node.get(key) else { return false }
+    if value.is_str() { return !(value.as_str() ?? "").is_empty() }
+    (value.is_array() || value.is_object()) && value.len() > 0
+}
+
+priv fn gate_generation_event(wire: str, event: str, node: std.json.DocNode) -> bool {
+    if wire == "responses" {
+        if event == "response.output_item.added" && node.get("item") is .Some(item) {
+            return gate_text(item, "type") != "message" || gate_nonempty_field(item, "content")
+        }
+        // Includes custom and hosted tools as well as reasoning deltas.
+        return event.contains("_call.") || event.ends_with(".done") ||
+            (event.ends_with(".delta") && gate_nonempty_field(node, "delta"))
+    }
+    if wire == "chat" && node.get("choices") is .Some(choices) {
+        let entries = choices.elems()
+        while entries.next(choices) is .Some(choice) {
+            let key = if choice.get("message") is .Some(_) { "message" } else { "delta" }
+            let .Some(delta) = choice.get(key) else { continue }
+            for field in ["content", "refusal", "tool_calls", "function_call", "reasoning", "reasoning_content", "audio"] {
+                if gate_nonempty_field(delta, field) { return true }
+            }
+        }
+    }
+    if wire == "anthropic" {
+        if event == "content_block_start" && node.get("content_block") is .Some(block) {
+            return gate_text(block, "type") != "text" || gate_nonempty_field(block, "text")
+        }
+        return event == "content_block_delta" || event == "message_delta"
+    }
+    if wire == "gemini" && node.get("candidates") is .Some(candidates) {
+        let entries = candidates.elems()
+        while entries.next(candidates) is .Some(candidate) {
+            if candidate.get("content") is .Some(content) && gate_nonempty_field(content, "parts") { return true }
+            if gate_nonempty_field(candidate, "groundingMetadata") { return true }
+        }
+    }
+    false
+}
+
+priv fn gate_replay_safe(relay: GateRelay) -> bool {
+    !relay.started && !relay.generated && !relay.completed && relay.bridge.text.is_empty() &&
+        relay.bridge.calls.len() == 0 && relay.bridge.meter.output == 0 && relay.bridge.meter.reasoning == 0
+}

@@ -1,0 +1,50 @@
+namespace cartelink
+
+test "gateway distinguishes early metadata from provider work during rotation" {
+    let chat = gate_document(r#"{"choices":[{"delta":{"content":"","role":"assistant"}}]}"#)?
+    assert !gate_generation_event("chat", "", chat.root())
+    let calls = gate_document(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{"}}]}}]}"#)?
+    assert gate_generation_event("chat", "", calls.root())
+    let progress = gate_document(r#"{"item":{"type":"message","content":[]}}"#)?
+    assert !gate_generation_event("responses", "response.output_item.added", progress.root())
+    assert !gate_generation_event("responses", "response.created", progress.root())
+    assert gate_generation_event("responses", "response.web_search_call.in_progress", progress.root())
+    let tool = gate_document(r#"{"item":{"type":"function_call","arguments":""}}"#)?
+    assert gate_generation_event("responses", "response.output_item.added", tool.root())
+    let start = gate_document(r#"{"content_block":{"type":"tool_use","input":{}}}"#)?
+    assert !gate_generation_event("anthropic", "ping", start.root())
+    assert gate_generation_event("anthropic", "content_block_start", start.root())
+    let google = gate_document(r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_fixture"}}]}}]}"#)?
+    assert gate_generation_event("gemini", "", google.root())
+}
+
+test "gateway never replays buffered text tools or metered generation" {
+    let relay = GateRelay { wire: "chat", want: "responses", stream: true, upstream_sse: true }
+    assert gate_replay_safe(relay)
+    relay.bridge.meter.output = 1
+    assert !gate_replay_safe(relay)
+    relay.bridge.meter.output = 0
+    relay.bridge.text = "partial"
+    assert !gate_replay_safe(relay)
+    relay.bridge.text = ""
+    relay.bridge.calls.push(GatePending { source: 0 })
+    assert !gate_replay_safe(relay)
+    assert !gate_replay_safe(GateRelay { generated: true })
+    assert !gate_replay_safe(GateRelay { started: true })
+}
+
+test "gateway refuses to merge or emit ambiguous and truncated tool calls" {
+    let relay = GateRelay { wire: "chat", want: "responses" }
+    assert gate_collect_call(mut relay.bridge, 0, "first", "read_fixture", "{", false)
+    assert !gate_collect_call(mut relay.bridge, 0, "second", "", "}", false)
+    assert !gate_finalize_calls(mut relay)
+    assert gate_collect_call(mut relay.bridge, 0, "first", "", "}", false)
+    assert gate_finalize_calls(mut relay)
+    assert gate_collect_call(mut relay.bridge, 1, "first", "read_fixture", "{}", true)
+    assert !gate_finalize_calls(mut relay)
+    relay.bridge.limited = true
+    relay.bridge.text = "partial"
+    assert gate_finalize_calls(mut relay)
+    assert relay.bridge.calls.len() == 0 && relay.bridge.text == "partial"
+    assert gate_output_reason(relay) == "incomplete"
+}

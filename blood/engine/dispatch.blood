@@ -423,6 +423,8 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         if status >= 200 && status < 300 && !relay.started && relay.response.is_empty() &&
            (relay.wire != relay.want || relay.stream) && !gate_bridge_reply(fd, halt, mut relay, reply.body) {
             if gate_cancelled(fd, halt) { return }
+            // A valid success envelope was received before conversion failed.
+            relay.generated = true
             status = 502
         }
         if status >= 200 && status < 300 { gate_cache_signatures(memo, route, relay) }
@@ -448,7 +450,7 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         }
         last = if status >= 400 && status <= 599 { status } else { 502 }
         retry_after = relay.retry_after
-        if !retry || rules.stateful { break }
+        if !retry || rules.stateful || !gate_replay_safe(relay) { break }
     }
     gate_failure(fd, halt, last, gate_message(last), retry_after)
 }
