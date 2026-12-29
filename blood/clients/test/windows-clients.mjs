@@ -1,6 +1,6 @@
 // Windows-only detection and NTFS transaction checks followed by one genuine
 // OpenCode run. All install stubs, profiles, API keys and endpoints are local
-// fixtures. Nothing in an installer directory or PATH is ever executed here.
+// fixtures. The installer stubs are only used for metadata checks.
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
