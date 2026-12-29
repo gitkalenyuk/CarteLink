@@ -1,6 +1,11 @@
 name: Build CarteLink for Apple Silicon
 
 on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: macos-15
   workflow_dispatch:
     inputs:
       runner:

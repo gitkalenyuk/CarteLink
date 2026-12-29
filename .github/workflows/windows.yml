@@ -1,6 +1,14 @@
 name: Build CarteLink for Windows
 
 on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: windows-2025
+      local_model:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       runner:

@@ -56,6 +56,7 @@ try {
         Invoke-CarteScript 'Blood and Windows x64' $build
     }
     Invoke-CarteScript 'portable ZIP' @('blood/test/portable.ps1')
+    Invoke-CarteScript 'package integrity checks with a synthetic Mac layout' @('blood/test/candidate.ps1')
     if ($PublicModels) { Invoke-CarteNode 'public API catalogs' @('blood/test/public-models.mjs') }
     Invoke-CarteNode 'profile, grants and rollback' @('blood/test/profile.mjs')
     Invoke-CarteNode 'isolated Codex sign-in' @('blood/test/signin.mjs')
