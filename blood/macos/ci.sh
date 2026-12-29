@@ -103,6 +103,9 @@ case "$mode" in
     arm64) node blood/macos/desktop/render.mjs --cli "$cli" ;;
 esac
 node blood/clients/test/macos-clients.mjs --cli "$cli"
+node blood/clients/test/queues.mjs --cli "$cli"
+node blood/clients/test/queues/weights.mjs --cli "$cli"
+node blood/clients/test/queues/payments.mjs --cli "$cli"
 node blood/macos/clients/live.mjs --cli "$cli" --rotation
 node blood/test/gitlab.mjs --cli "$cli"
 node blood/test/hosted.mjs --cli "$cli"

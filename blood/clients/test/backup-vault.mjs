@@ -1,5 +1,5 @@
-// Optional isolated Windows tests. All input is synthetic and constrained to
-// the temporary Codex profile created by round-trip.mjs.
+// Synthetic profiles only. The envelope check supports both system vaults.
+// DPAPI-specific scenarios below that check run only in the Windows suite.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -11,9 +11,10 @@ export const priorSecret = 'synthetic-old-config-credential'
 
 export async function assertProtectedBackup(config) {
   const contents = await readFile(config + '.cartelink.v2.bak', 'utf8')
-  assert(contents.startsWith(header), 'Expected a Windows-protected journal')
+  const prefix = process.platform === 'darwin' ? 'CarteLink macOS Vault v1\n' : header
+  assert(contents.startsWith(prefix), 'Expected a platform-protected journal')
   assert(!contents.includes(priorSecret) && !contents.includes('"original"'), 'Unsealed credentials in backup')
-  const body = contents.slice(header.length)
+  const body = contents.slice(prefix.length)
   assert(body && Buffer.from(body, 'base64').toString('base64') === body, 'Noncanonical journal encoding')
   return body
 }

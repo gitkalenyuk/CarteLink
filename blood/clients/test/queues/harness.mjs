@@ -16,6 +16,7 @@ import { close, listen, responsesFixture, sandboxCommand, seed } from '../client
 
 const target = fileURLToPath(new URL('../../../../target/', import.meta.url))
 const scratch = path.join(target, 'clients-dev')
+const mac = process.platform === 'darwin'
 const marker = 'QUEUE_' + randomBytes(10).toString('hex')
 const aliases = ['cartelink-main', 'cartelink-fast', 'cartelink-max']
 const models = ['fixture-global', 'fixture-overlap', 'fixture-code', 'fixture-chat']
@@ -112,22 +113,27 @@ function local(port, token, endpoint, model) {
 
 async function setup(session, cli, providers) {
   const home = path.join(session, 'home')
-  const exe = path.join(session, 'CarteLink-CLI.exe')
-  await copyFile(cli, exe)
-  const env = await sandboxEnvironment(home)
+  const exe = mac ? cli : path.join(session, 'CarteLink-CLI.exe')
+  if (!mac) await copyFile(cli, exe)
+  const env = mac ? {
+    HOME: home, CARTELINK_CLIENT_HOME: home, TMPDIR: path.join(session, 'tmp'),
+    LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8'
+  } : await sandboxEnvironment(home)
+  if (mac) await mkdir(env.TMPDIR, { mode: 0o700 })
   env.CARTELINK_HOME = path.join(session, 'server')
   env.PATH = path.join(session, 'detected')
-  await mkdir(env.CARTELINK_HOME)
-  await mkdir(env.PATH)
+  await mkdir(env.CARTELINK_HOME, { mode: 0o700 })
+  await mkdir(env.PATH, { mode: 0o700 })
   const configs = {}
   for (const id of ['codex', 'opencode']) {
     // Make doctor deterministic without searching the user's PATH. These
     // inert files are only used by detection, never passed to runClientSmoke.
-    await writeFile(path.join(env.PATH, id + '.exe'), 'detection only', { flag: 'wx' })
+    const markerFile = path.join(env.PATH, mac ? id : id + '.exe')
+    await writeFile(markerFile, mac ? '#!/bin/sh\nexit 78\n' : 'detection only', { flag: 'wx', mode: 0o700 })
     const [[relative, text]] = Object.entries(seed[id])
     const file = path.join(home, relative)
-    await mkdir(path.dirname(file), { recursive: true })
-    await writeFile(file, text, { flag: 'wx' })
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+    await writeFile(file, text, { flag: 'wx', mode: 0o600 })
     configs[id] = { file, text }
   }
   const upstreamPort = await listen(providers.server)
@@ -165,6 +171,11 @@ async function setup(session, cli, providers) {
     const keys = text.match(/cl-(?:api-)?[0-9a-f]{64}/g) ?? []
     assert(keys.length === 1 && keys[0].startsWith('cl-api-') === scoped, 'Wrong local grant in ' + id)
     if (!credentials.includes(keys[0])) credentials.push(keys[0])
+    if (mac) {
+      assert.equal(stat.mode & 0o7777, 0o600)
+      const journal = await lstat(file + '.cartelink.v2.bak')
+      assert(journal.isFile() && journal.nlink === 1 && (journal.mode & 0o7777) === 0o600)
+    }
     assert(!(await assertProtectedBackup(file)).includes(keys[0]), 'Plaintext key in client journal')
     return keys[0]
   }
@@ -238,6 +249,7 @@ async function setup(session, cli, providers) {
     await ask(token, [], aliases[0], [401])
   }
   async function smoke(id) {
+    assert(!mac, 'Use blood/macos/clients/live.mjs for the real macOS binaries')
     const [result] = await runClientSmoke({ home, port, clients: [id], expect: marker })
     const version = result.version.match(/\d+\.\d+\.\d+/)?.[0]
     assert(version)
@@ -247,16 +259,27 @@ async function setup(session, cli, providers) {
 }
 
 export async function inSandbox(cli, test) {
-  assert(process.platform === 'win32' && Number(process.versions.node.split('.')[0]) >= 24,
-    'Windows and Node.js 24+ required')
-  assert(cli && path.basename(cli).toLowerCase() === 'cartelink-cli.exe', 'Specify --cli <CarteLink-CLI.exe>')
+  assert((mac || process.platform === 'win32') && Number(process.versions.node.split('.')[0]) >= 24,
+    'Windows or an isolated GitHub Actions Mac and Node.js 24+ required')
+  if (mac) await import('../../../macos/isolated.mjs')
+  const name = mac ? 'CarteLink' : 'CarteLink-CLI.exe'
+  assert(cli && path.basename(cli) === name, 'Specify --cli followed by the built executable')
   const app = await realpath(cli)
-  assert(path.basename(app).toLowerCase() === 'cartelink-cli.exe' && (await lstat(app)).isFile())
-  for (const dir of [target, scratch]) {
-    await mkdir(dir, { recursive: true })
-    assert((await lstat(dir)).isDirectory() && await realpath(dir) === path.resolve(dir), 'Invalid sandbox directory')
+  assert(path.basename(app) === name && (await lstat(app)).isFile())
+  let root
+  if (mac) {
+    // All workers on a Mac must use the exact binary extracted and verified
+    // by ci.sh, with the original code signature and bundled resources.
+    assert(path.isAbsolute(cli) && cli === app && app.endsWith('/expanded/CarteLink.app/Contents/MacOS/CarteLink'))
+    assert((await lstat(app)).mode & 0o100)
+    root = await realpath(process.env.RUNNER_TEMP)
+  } else {
+    for (const dir of [target, scratch]) {
+      await mkdir(dir, { recursive: true })
+      assert((await lstat(dir)).isDirectory() && await realpath(dir) === path.resolve(dir), 'Invalid sandbox directory')
+    }
+    root = await realpath(scratch)
   }
-  const root = await realpath(scratch)
   const session = await mkdtemp(path.join(root, 'queues-'))
   const targets = providers()
   try {
