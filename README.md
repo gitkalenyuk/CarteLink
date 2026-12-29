@@ -79,6 +79,7 @@ pwsh -NoProfile -File .\blood\build.ps1 -Bootstrap -Release -Test -Package
 | Керування з термінала | `target\blood\Release\CarteLink-CLI.exe help` |
 | ZIP і контрольні суми | `target\blood\Release\CarteLink-Windows-x64.zip`, `SHA256SUMS.txt` |
 | Локальний сайт із ZIP | `target\site\index.html` |
+| [Статичний сайт для GitHub Pages](blood/docs/site.md) | `pwsh -NoProfile -File blood/packaging/pages.ps1` |
 
 Графічна програма і локальний сервер написані на Blood. Для запуску CarteLink достатньо розпакованого EXE. Йому не потрібні Go, Rust, Node.js або WebView. Для частини способів входу потрібен окремий клієнт. Альфа-збірка не підписана сертифікатом видавця.
 

@@ -1,0 +1,82 @@
+name: Check or publish the CarteLink site
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Use the matching published Windows release for both download buttons
+        type: boolean
+        default: false
+      publish:
+        description: Publish to the public GitHub Pages site from main
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Verify the static site in Chrome and Edge
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build the static site and test in both browsers
+        shell: pwsh
+        id: site
+        env:
+          CHECK_RELEASE: ${{ inputs.release }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if ($env:PUBLISH -eq 'true' -and ($env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_REPOSITORY -cne 'gitkalenyuk/CarteLink')) {
+            throw 'Choose the main branch of gitkalenyuk/CarteLink to publish.'
+          }
+          $review = & ./blood/packaging/pages.ps1 -Release:($env:CHECK_RELEASE -eq 'true')
+          if ($review.Path -cnotmatch '^target/pages/build-[a-zA-Z0-9_-]+/site$') { throw 'Site preparation failed.' }
+          "path=$($review.Path)" >> $env:GITHUB_OUTPUT
+      - name: Save the site for review without deploying
+        if: ${{ !inputs.publish }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CarteLink-site-${{ github.sha }}
+          path: ${{ steps.site.outputs.path }}
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: true
+      - name: Pass the verified site to Pages
+        if: ${{ inputs.publish && github.ref == 'refs/heads/main' && github.repository == 'gitkalenyuk/CarteLink' }}
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ steps.site.outputs.path }}
+          include-hidden-files: true
+
+  publish:
+    if: ${{ inputs.publish && github.ref == 'refs/heads/main' && github.repository == 'gitkalenyuk/CarteLink' }}
+    needs: preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: cartelink-pages
+      cancel-in-progress: false
+    steps:
+      - name: Confirm the existing Pages setup
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Publish the tested site
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
