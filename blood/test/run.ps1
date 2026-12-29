@@ -6,6 +6,7 @@ param(
     [switch]$SkipBuild,
     [switch]$Clients,
     [switch]$AllClients,
+    [switch]$PinnedClients,
     [switch]$Screens,
     [switch]$Site,
     [switch]$LocalModel,
@@ -17,10 +18,13 @@ if ($PublicModels -and $Offline) { throw 'Public model catalogs require internet
 if (-not $IsWindows) { throw 'PowerShell 7 and Windows x64 are required.' }
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $clientList = if ($AllClients) { 'codex,opencode,claude,gemini,qwen' } else { 'codex,opencode' }
-$checkClients = $AllClients -or $Clients -or $LocalModel
+$checkClients = $AllClients -or $Clients -or $LocalModel -or $PinnedClients
 $extra = if ($Offline) { @('-Offline') } else { @() }
 $timer = [Diagnostics.Stopwatch]::StartNew()
-$envBefore = [Environment]::GetEnvironmentVariable('PREVIEW_BROWSER','Process')
+$envBefore = @{}
+foreach ($key in 'PREVIEW_BROWSER','CARTELINK_TEST_CODEX','CARTELINK_TEST_OPENCODE','CARTELINK_CODEX_EXE') {
+    $envBefore[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
+}
 
 function Invoke-CarteCheck([string]$Label,[string]$Exe,[string[]]$Arguments) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -38,6 +42,12 @@ function Invoke-CarteScript([string]$Label,[string[]]$Arguments) {
 
 Push-Location -LiteralPath $root
 try {
+    if ($PinnedClients) {
+        $tools = & (Join-Path $PSScriptRoot 'client-tools.ps1') -Offline:$Offline
+        $env:CARTELINK_TEST_CODEX = $tools.Codex
+        $env:CARTELINK_CODEX_EXE = $tools.Codex
+        $env:CARTELINK_TEST_OPENCODE = $tools.OpenCode
+    }
     if (!$SkipBuild) {
         $build = @('blood/build.ps1','-Release','-Test','-Lint','-Package') + $extra
         if ($Bootstrap) { $build += '-Bootstrap' }
@@ -51,6 +61,7 @@ try {
     Invoke-CarteNode 'Vertex AI service account' @('blood/test/vertex.mjs')
     Invoke-CarteNode 'import from v3' @('blood/clients/test/import-v3.mjs')
     Invoke-CarteNode 'gateway' @('blood/engine/test/wire-matrix.mjs')
+    Invoke-CarteNode 'provider failures and interrupted streams' @('blood/engine/test/errors.mjs')
     Invoke-CarteNode 'stateful and cross-format requests' @('blood/engine/test/context.mjs')
     Invoke-CarteNode 'provider usage across JSON and SSE' @('blood/engine/test/usage.mjs')
     Invoke-CarteNode 'gateway on one worker' @('blood/engine/test/wire-matrix.mjs','--threads','1')
@@ -82,7 +93,7 @@ try {
     }
     if ($Site) {
         Invoke-CarteScript 'local web test tools' (@('blood/test/browser/install.ps1') + $extra)
-        $browsers = @($envBefore, (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
+        $browsers = @($envBefore.PREVIEW_BROWSER, (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
             (Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft\Edge\Application\msedge.exe'))
         $found = @($browsers | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Sort-Object -Unique)
         if ($found.Count -eq 0) { throw 'Set PREVIEW_BROWSER to a compatible Chromium executable' }
@@ -96,6 +107,6 @@ try {
     }
     Write-Host "PASS selected CarteLink checks ($([math]::Round($timer.Elapsed.TotalSeconds,1)) s)"
 } finally {
-    [Environment]::SetEnvironmentVariable('PREVIEW_BROWSER',$envBefore,'Process')
+    foreach ($key in $envBefore.Keys) { [Environment]::SetEnvironmentVariable($key,$envBefore[$key],'Process') }
     Pop-Location
 }

@@ -44,7 +44,8 @@ function command(id) {
   const special = process.env['CARTELINK_TEST_' + id.toUpperCase()]
   const moduleFiles = {
     codex: ['@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe', '@openai/codex/bin/codex.js'],
-    opencode: ['opencode-ai/bin/opencode.exe', 'opencode-ai/node_modules/opencode-windows-x64/bin/opencode.exe'],
+    opencode: ['@opencode/cli/bin/opencode.exe', '@opencode/cli-windows-' + process.arch + '/bin/opencode.exe',
+      'opencode-ai/bin/opencode.exe', 'opencode-ai/node_modules/opencode-windows-' + process.arch + '/bin/opencode.exe'],
     claude: ['@anthropic-ai/claude-code-win32-x64/claude.exe', '@anthropic-ai/claude-code/bin/claude.exe'],
     gemini: ['@google/gemini-cli/bundle/gemini.js', '@google/gemini-cli/dist/index.js'],
     qwen: ['@qwen-code/qwen-code/cli-entry.js']
@@ -91,8 +92,23 @@ export async function sandboxEnvironment(home) {
   })
 }
 
-function launch(id, args, env, cwd, timeout = 60000) {
-  const [file, ...prefix] = command(id)
+// Use the very same binary for the version check and the private session.
+// OpenCode 2 otherwise delegates to a server shared with other sessions.
+export async function launchPrivate (id, args, env, cwd, timeout = 60000) {
+  const cmd = command(id)
+  const version = (await launch(id, cmd, ['--version'], env, cwd)).trim().split('\n')[0]
+  const flags = [...args]
+  if (id === 'opencode') {
+    assert(flags[0] === 'run', 'Unexpected OpenCode command')
+    const release = version.match(/^(?:opencode\s+)?v?(\d+)\./i)
+    assert(release, 'Unexpected OpenCode version. Cannot ensure isolated execution.')
+    if (Number(release[1]) >= 2) flags.splice(1, 0, '--standalone')
+  }
+  return { version, stdout: await launch(id, cmd, flags, env, cwd, timeout) }
+}
+
+function launch(id, cmd, args, env, cwd, timeout = 60000) {
+  const [file, ...prefix] = cmd
   return new Promise((resolve, reject) => {
     const child = spawn(file, [...prefix, ...args], { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout })
     let stdout = ''
@@ -139,8 +155,7 @@ export async function runClientSmoke({ home, port, clients = ['codex', 'opencode
   const results = []
   for (const id of clients) {
     const work = await mkdtemp(path.join(root, 'work-'))
-    const version = (await launch(id, ['--version'], env, work)).trim().split('\n')[0]
-    const stdout = await launch(id, args[id], env, work, cpuInference ? 200000 : 60000)
+    const { version, stdout } = await launchPrivate(id, args[id], env, work, cpuInference ? 200000 : 60000)
     let actual
     try { actual = answer(id, stdout) } catch { throw new Error(id + ' produced invalid JSON') }
     const numeric = cpuInference && /^\d{1,6}$/.test(actual?.trim() ?? '')

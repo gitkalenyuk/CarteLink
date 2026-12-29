@@ -2,7 +2,7 @@
 // fixture operation are local. Run from the repository root with Node 22+.
 // node blood/engine/test/tool-loop.mjs [--cli path/to/CarteLink-CLI.exe]
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
@@ -11,7 +11,7 @@ import { createServer as tcpServer } from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { sandboxEnvironment } from '../../clients/test/cli-smoke.mjs'
+import { launchPrivate, sandboxEnvironment } from '../../clients/test/cli-smoke.mjs'
 import { sendProviderReply } from './wire-fixtures.mjs'
 import { declaration, sections, sendTool, stages, transcript } from './tool-wire.mjs'
 
@@ -26,20 +26,6 @@ const scratch = path.join(target, 'engine-dev')
 const nonce = () => randomBytes(10).toString('hex')
 const toolName = 'read_fixture'
 
-function executable(id) {
-  const relative = id === 'codex' ? [
-    '@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe',
-    '@openai/codex/bin/codex.js'
-  ] : ['opencode-ai/bin/opencode.exe', 'opencode-ai/node_modules/opencode-windows-x64/bin/opencode.exe']
-  const bases = [process.env.APPDATA && path.join(process.env.APPDATA, 'npm/node_modules'),
-    path.join(target, 'clients-dev/npm-clients/node_modules')].filter(Boolean)
-  const options = [process.env['CARTELINK_TEST_' + id.toUpperCase()],
-    ...bases.flatMap(base => relative.map(part => path.join(base, part))),
-    ...(process.env.PATH || '').split(path.delimiter).map(dir => path.join(dir, id + '.exe'))]
-  const file = options.find(file => file && path.isAbsolute(file) && existsSync(file))
-  assert(file, 'Missing ' + id + ' executable')
-  return file.endsWith('.js') ? [process.execPath, file] : [file]
-}
 
 async function listen(server) {
   await new Promise((resolve, reject) => {
@@ -49,25 +35,12 @@ async function listen(server) {
   return server.address().port
 }
 
-function launch(id, env, cwd, prompt) {
-  const [file, ...prefix] = executable(id)
+async function launch(id, env, cwd, prompt) {
   const args = id === 'codex'
     ? ['exec', '--skip-git-repo-check', '--ephemeral', '--sandbox', 'read-only', '--json', prompt]
     : ['run', '--format', 'json', prompt]
-  return new Promise((resolve, reject) => {
-    const child = spawn(file, [...prefix, ...args], { cwd, env, windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 })
-    let stdout = ''
-    child.stdout.setEncoding('utf8')
-    child.stdout.on('data', chunk => {
-      stdout += chunk
-      if (stdout.length > 4_194_304) child.kill()
-    })
-    // Client diagnostics might contain an authorization header.
-    child.stderr.resume()
-    child.once('error', reject)
-    child.once('close', code => code === 0 ? resolve(stdout) : reject(new Error(id + ' exit ' + (code ?? 'timeout'))))
-  })
+  const { stdout } = await launchPrivate(id, args, env, cwd)
+  return stdout
 }
 
 async function run(id) {
