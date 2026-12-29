@@ -32,6 +32,7 @@ button, a, summary { -webkit-tap-highlight-color: transparent; touch-action: man
 .icon.small { width: 16px; height: 16px }
 .ink-icon { filter: grayscale(1) brightness(.12) invert(var(--invert)) }
 .skip { position: fixed; top: -100px; left: 16px; padding: 12px 20px; background: var(--panel); z-index: 20 }
+.skip:not(:focus) { clip-path: inset(50%); pointer-events: none }
 .skip:focus { top: 10px }
 .mast, .tools, .brand, .mast nav, .source, .icon-btn, .hero-actions, .action, .edition, .partners, .partners ul, .partners li, .device-top, .device-top>div, .reset, .readout, .meter, .switch-copy button, .walk-head, .screen-options, .window-bar, .caption, .command, footer, footer nav { display: flex; align-items: center }
 .mast { position: relative; z-index: 2; justify-content: space-between; height: 94px; gap: 30px }
@@ -176,6 +177,16 @@ html:has(#viewer[open]) { overflow: hidden }
 .setup { align-items: start; border-bottom: 1px solid var(--hair) }
 .setup .action { margin: 30px 0 14px }
 .setup .body { max-width: 25em }
+.platforms:not([hidden]) { display: flex; padding: 4px; background: var(--field); width: fit-content; max-width: 100%; margin-top: 26px; border-radius: 14px; gap: 4px }
+.platforms button { color: var(--sub); border-radius: 11px; height: 44px; padding: 0 clamp(12px,2.4vw,22px); display: inline-flex; gap: 8px; align-items: center; justify-content: center; font-size: 15px; font-weight: 720; letter-spacing: -.025em }
+.platforms button:hover { color: var(--rust) }
+.platforms button[aria-pressed="true"] { color: var(--ink); background: var(--panel); box-shadow: var(--shadow), inset 0 0 0 1px var(--hair) }
+.setup [hidden] { display: none }
+.setup :is(#for-macos,#for-windows) .body { margin-top: 22px }
+#mac-build .icon { order: 2 }
+.artifact { margin-top: 12px; max-width: 22em; padding-bottom: 12px }
+.artifact summary { font-size: 14px; padding: 8px 30px 8px 0 }
+.artifact code { font-size: 13px; font-weight: 500; line-height: 1.6; display: block; color: var(--sub); user-select: all }
 .instructions ol { counter-reset: step; list-style: none }
 .instructions li { position: relative; display: flex; gap: 20px; counter-increment: step; padding-bottom: 34px }
 .instructions li::before { content: counter(step); color: var(--rust); border-radius: 50%; display: grid; place-items: center; font-size: 17px; font-weight: 800; width: 42px; height: 42px; flex: none; background: var(--peach) }
@@ -188,7 +199,7 @@ html:has(#viewer[open]) { overflow: hidden }
 .build .copied:empty { display: none }
 .command { padding: 14px 14px 14px 20px; margin: 18px 0 8px; border-radius: 12px; background: var(--panel); gap: 12px; justify-content: space-between }
 code { font-family: var(--mono); font-size: .94em; overflow-wrap: anywhere }
-.command code { line-height: 1.5; font-size: 14px }
+.command code { line-height: 1.5; font-size: 14px; hyphens: none; text-wrap: balance }
 .command .copy { flex: none }
 .faq { align-items: start }
 summary { cursor: pointer; list-style: none; position: relative; padding: 26px 36px 26px 0; font-size: 19px; font-weight: 700; line-height: 1.42; letter-spacing: -.03em }
@@ -299,6 +310,8 @@ footer nav { gap: 26px; margin-left: auto }
   .caption span { font-size: 12px }
   .instructions li { gap: 14px }
   .build { padding-inline: 18px }
+  .platforms:not([hidden]) { width: 100%; margin-top: 20px }
+  .platforms button { flex: 1; padding-inline: 6px; font-size: 14px }
   .build summary { padding-right: 28px }
   .answers summary { padding-block: 22px }
   footer { flex-wrap: wrap; gap: 20px; padding-block: 30px }

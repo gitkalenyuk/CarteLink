@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const repo = 'gitkalenyuk/CarteLink'
 const filename = 'CarteLink-Windows-x64.zip'
+const macFilename = 'CarteLink-macOS-arm64.zip'
 const releases = `https://github.com/${repo}/releases`
 const manifest = await readFile(path.join(root, 'blood/package.blood'), 'utf8')
 const version = manifest.match(/^\s*version:\s*"(\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?)"/m)?.[1]
@@ -26,16 +27,24 @@ const assets = [
   ...['light', 'dark'].flatMap(tone => screens.map(screen => `assets/screens/${tone}-${screen}.png`))
 ]
 
-function verifiedAsset(release) {
-  assert(release && release.tag_name === tag && release.draft === false && release.published_at, 'Expected a published release for this version')
-  assert.equal(release.html_url, `${releases}/tag/${tag}`, 'Wrong source repository')
-  const candidates = release.assets.filter(asset => asset.name === filename)
-  assert.equal(candidates.length, 1, 'Expected exactly one Windows ZIP')
+function publishedZip(release, name, optional = false) {
+  const candidates = release.assets.filter(asset => asset.name === name)
+  if (optional && candidates.length === 0) return null
+  assert.equal(candidates.length, 1, `Expected one ${name}`)
   const [asset] = candidates
   assert(asset.state === 'uploaded' && Number.isSafeInteger(asset.size) && asset.size > 0, 'Expected a complete upload')
   assert.match(asset.digest || '', /^sha256:[0-9a-f]{64}$/, 'Missing the public asset SHA-256')
-  assert.equal(asset.browser_download_url, `${releases}/download/${tag}/${filename}`, 'Unexpected download URL')
+  assert.equal(asset.browser_download_url, `${releases}/download/${tag}/${name}`, 'Unexpected download URL')
   return asset
+}
+
+function verifiedAsset(release) {
+  assert(release && release.tag_name === tag && release.draft === false && release.published_at, 'Expected a published release for this version')
+  assert.equal(release.html_url, `${releases}/tag/${tag}`, 'Wrong source repository')
+  const windows = publishedZip(release, filename)
+  const macOS = publishedZip(release, macFilename, true)
+  if (macOS) assert.notEqual(windows.digest, macOS.digest, 'The two platforms cannot use the same binary')
+  return {windows, macOS}
 }
 
 async function currentRelease() {
@@ -46,16 +55,38 @@ async function currentRelease() {
   return verifiedAsset(await response.json())
 }
 
+function packageNote(asset, arch) {
+  const size = (asset.size / 1048576).toFixed(1).replace('.', ',')
+  return `${version} · ZIP · ${arch} · ${size} МБ · <a href="${releases}/tag/${tag}">Про випуск</a></p>` +
+    `<details class="artifact"><summary>Контрольна сума SHA-256</summary><code>${asset.digest.slice(7)}</code></details>`
+}
+
 function distribution(html, asset) {
   assert(!html.includes('data-bundle') && !html.includes('file:///') && !html.includes('target/site'), 'Use docs/index.html as source')
   assert.equal(html.match(/ data-download /g)?.length, 2)
   assert(html.includes('data-download href="#install"') && html.includes(`data-download href="${releases}"`))
   if (!asset) return html
-  const prepared = html.replace(/(<a class="action primary" data-download )href="[^"]+"(>.*?<span>)[^<]+/g,
-    `$1href="${asset.browser_download_url}"$2Завантажити для Windows`)
-    .replace(/(<p class="fine" id="distribution">)[^<]+/, `$1${version} · ZIP · x64 · ${(asset.size / 1048576).toFixed(1).replace('.', ',')} МБ · <a href="${releases}/tag/${tag}">Про випуск</a>`)
-  assert.equal(prepared.split(asset.browser_download_url).length, 3)
+  const {windows, macOS} = asset
+  let prepared = html.replace(/(<a class="action primary" data-download )href="[^"]+"(>.*?<span>)[^<]+/g,
+    `$1href="${windows.browser_download_url}"$2Завантажити для Windows`)
+    .replace(/(<p class="fine" id="distribution">)[^<]+<\/p>/, `$1${packageNote(windows,'x64')}`)
+  assert.equal(prepared.split(windows.browser_download_url).length, 3)
   assert(!prepared.includes('На GitHub доступні попередні випуски.'))
+  if (!macOS) return prepared
+  prepared = prepared
+    .replace('ключів API для Windows</title>', 'ключів API для Windows і macOS</title>')
+    .replace('AI-інструментів у Windows.', 'AI-інструментів у Windows і macOS.')
+    .replace('<img class="ink-icon" src="assets/icons/windows.svg" width="15" height="15" alt=""><span id="platform-label">Windows 10 та 11</span>',
+      '<span id="platform-label">Windows і macOS</span>')
+    .replace('<span>Windows x64 · Blood</span>', '<span>Windows x64 · Apple Silicon · Blood</span>')
+    .replace(/<button type="button" class="action primary" id="mac-build".*?<\/button>/,
+      `<a class="action primary" data-mac-download href="${macOS.browser_download_url}"><svg class="icon"><use href="#download"/></svg><span>Завантажити для Mac</span></a>`)
+    .replace(/(<p class="fine" id="mac-distribution">)[^<]+<\/p>/, `$1${packageNote(macOS,'ARM64')}`)
+    .replace(/<p id="mac-status">.*?<\/p>/,
+      '<p id="mac-status">Так, для Mac з чипом Apple Silicon і macOS 15 або новішою. <a data-for-mac href="#install">Відкрити версію для Mac</a>.</p>')
+  assert.equal(prepared.split(macOS.browser_download_url).length, 2)
+  assert(prepared.includes('Windows і macOS</span>') && prepared.includes(macOS.digest.slice(7)))
+  assert(!prepared.includes('Публічної збірки') && !prepared.includes('mac-build'))
   return prepared
 }
 
@@ -105,7 +136,8 @@ async function buildPages(asset) {
     await writeFile(dest, data, { flag: 'wx' })
     files[relative] = createHash('sha256').update(data).digest('hex')
   }
-  const report = { version, tag: asset ? tag : null, zipSha256: asset?.digest?.slice(7) ?? null, files }
+  const report = { version, tag: asset ? tag : null, zipSha256: asset?.windows.digest.slice(7) ?? null,
+    macZipSha256: asset?.macOS?.digest.slice(7) ?? null, files }
   await writeFile(path.join(job, 'manifest.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' })
   return path.relative(root, output).replaceAll(path.sep, '/')
 }
@@ -116,4 +148,4 @@ if (path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   console.log(await buildPages(asset))
 }
 
-export { assets, distribution, verifiedAsset, filename, version, tag, releases, publicFile }
+export { assets, distribution, verifiedAsset, filename, macFilename, version, tag, releases, publicFile }

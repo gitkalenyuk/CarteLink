@@ -3,7 +3,7 @@ import { readFile, readdir, mkdtemp, writeFile, link, rm } from 'node:fs/promise
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
-import { assets, distribution, verifiedAsset, filename, version, tag, releases, publicFile } from '../packaging/pages.mjs'
+import { assets, distribution, verifiedAsset, filename, macFilename, version, tag, releases, publicFile } from '../packaging/pages.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const arg = process.argv[2] || ''
@@ -27,6 +27,15 @@ for (const file of actual) {
 const original = await readFile(path.join(root, 'docs/index.html'), 'utf8')
 const delivered = await readFile(path.join(output, 'index.html'), 'utf8')
 const publicZip = `${releases}/download/${tag}/${filename}`
+const publicMac = `${releases}/download/${tag}/${macFilename}`
+if (manifest.macZipSha256 === null) {
+  assert(delivered.includes('id="mac-build"') && !delivered.includes(publicMac))
+} else {
+  assert.equal(manifest.tag, tag)
+  assert.match(manifest.macZipSha256, /^[0-9a-f]{64}$/)
+  assert(delivered.includes(manifest.macZipSha256) && delivered.includes(publicMac))
+}
+if (manifest.zipSha256) assert(delivered.includes(manifest.zipSha256))
 if (manifest.tag === null) {
   assert.equal(delivered, original.replace(/\r\n/g, '\n'))
   assert(!delivered.includes(publicZip))
@@ -40,9 +49,20 @@ const release = { tag_name: tag, draft: false, published_at: '2026-01-01', html_
 const released = distribution(original, verifiedAsset(release))
 assert(released.includes(tag) && released.includes('12,0 МБ'))
 assert.equal(released.split(publicZip).length, 3)
+assert(released.includes('id="mac-build"') && !released.includes(publicMac))
+assert(released.includes(asset.digest.slice(7)))
+const mac = {name:macFilename, state:'uploaded', size:9 * 1048576,
+  digest:'sha256:' + 'b'.repeat(64), browser_download_url:publicMac}
+const both = distribution(original, verifiedAsset({...release, assets:[mac, asset]}))
+assert(both.includes('9,0 МБ') && both.includes(mac.digest.slice(7)))
+assert(both.includes('Завантажити для Mac') && !both.includes('Публічної збірки') && !both.includes('mac-build'))
+assert.equal(both.split(publicZip).length, 3)
+assert.equal(both.split(publicMac).length, 2)
 const changed = [
   { draft: true }, { published_at: null }, { tag_name: 'v3.0.0' }, { html_url: 'https://example.invalid' },
-  { assets: [] }, { assets: [asset, asset] },
+  { assets: [] }, { assets: [asset, asset] }, { assets: [asset, mac, mac] }, { assets: [mac] },
+  ...[{state:'starter'}, {size:0}, {digest:undefined}, {digest:asset.digest}, {browser_download_url:publicZip},
+    {browser_download_url:'https://example.invalid/' + macFilename}].map(p => ({assets:[asset,{...mac,...p}]})),
   ...[{ state: 'starter' }, { size: 0 }, { digest: undefined }, { digest: 'sha256:wrong' },
     { browser_download_url: 'https://example.invalid/fixture.zip' }, { name: '../' + filename }]
     .map(properties => ({ assets: [{ ...asset, ...properties }] }))

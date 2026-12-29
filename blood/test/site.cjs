@@ -51,6 +51,12 @@ async function evaluate(bundle, browser, base, mode, width, height){
   assert.equal(metrics.tone,mode)
   assert.ok(metrics.body<=width,`overflow ${width} rendered ${metrics.body}`)
   assert.ok(metrics.art>0)
+  if (width === 390 || width === 1440) {
+    await page.keyboard.press('Tab')
+    assert(await page.locator('.skip').evaluate(el=>document.activeElement===el && el.getBoundingClientRect().y >= 0))
+    await page.keyboard.press('Tab')
+    assert(await page.locator('.skip').evaluate(el=>getComputedStyle(el).pointerEvents==='none'))
+  }
   assert.equal(await page.locator('#meters .meter').count(),3)
   const active = () =>page.locator('.meter[aria-pressed=true] span').nth(1).textContent()
   const next=()=>page.locator('.send').click()
@@ -131,6 +137,7 @@ async function evaluate(bundle, browser, base, mode, width, height){
   assert.equal(await page.locator('details.build .command').isVisible(),true)
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'open build overflow')
   await page.locator('details.build summary').click()
+  await checkPlatforms(page,filename,width)
   await page.locator('.answers summary').first().click()
   await page.locator('.answers summary').first().click()
   await page.evaluate(()=>window.scrollTo(0,0))
@@ -153,6 +160,94 @@ async function evaluate(bundle, browser, base, mode, width, height){
   await context.close()
   return {width,...metrics}
 }
+async function checkPlatforms(page, filename, width) {
+  const apple = page.locator('[data-system="macos"]')
+  const windows = page.locator('[data-system="windows"]')
+  const selected = btn => btn.getAttribute('aria-pressed')
+  const command = page.locator('details.build .command code')
+  await windows.click()
+  assert.equal(await selected(windows),'true')
+  assert.match(await command.textContent(), /^pwsh -File /)
+  await apple.focus()
+  await page.keyboard.press('Space')
+  assert.equal(await selected(apple),'true')
+  assert(!await page.locator('#for-windows').isVisible())
+  assert(await page.locator('#for-macos').isVisible())
+  assert.equal(await command.textContent(),'bash blood/macos/build.sh --test')
+  assert.match(await page.locator('#first-step').textContent(),/CarteLink\.app/)
+  assert.equal(await page.locator('#build-path').textContent(),'target/macos/Release')
+  if (await page.locator('#mac-build').count()) {
+    assert.equal(await page.locator('[data-mac-download]').count(),0)
+    await page.locator('#mac-build').click()
+    assert(await page.locator('#build summary').evaluate(el => el === document.activeElement))
+  } else {
+    assert.equal(await page.locator('.hero [data-download]').getAttribute('href'),
+      await page.locator('[data-mac-download]').getAttribute('href'))
+    await page.locator('#build summary').click()
+  }
+  assert(await command.isVisible())
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth))
+  if([390,1440].includes(width)) {
+    await page.locator('#install').screenshot({path:join(output,filename+'-mac.png')})
+    const scan = await page.evaluate(async ()=>(await window.axe.run(document.querySelector('#install'),
+      {runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa']}})).violations.map(v=>v.id))
+    if(scan.length) issues.push([filename+'-mac',scan])
+  }
+  await windows.click()
+  assert.equal(await selected(apple),'false')
+  assert.match(await command.textContent(), /^pwsh -File /)
+  assert.match(await page.locator('#first-step').textContent(),/CarteLink\.exe/)
+  await page.locator('#build summary').click()
+  await page.locator('#mac-status').evaluate(el=>{el.closest('details').open=true})
+  await page.locator('[data-for-mac]').click()
+  assert.equal(await selected(apple),'true')
+  await windows.click()
+  await page.locator('#mac-status').evaluate(el=>{el.closest('details').open=false})
+}
+
+// In-memory HTML only. No fake distribution is written to the public site
+// and no request is ever sent to the simulated release URLs.
+async function checkReleased(browser, origin) {
+  const {distribution, verifiedAsset, filename, macFilename, releases, tag} = await import('../packaging/pages.mjs')
+  const zip = (name, digit) => ({name, size:9*1048576, digest:'sha256:'+digit.repeat(64), state:'uploaded',
+    browser_download_url:`${releases}/download/${tag}/${name}`})
+  const win = zip(filename,'1'), mac = zip(macFilename,'2')
+  const original = fs.readFileSync(join(root,'docs','index.html'),'utf8')
+  for (const dual of [false,true]) {
+    const html = distribution(original,verifiedAsset({tag_name:tag, draft:false, published_at:'2026-01-01',
+      html_url:`${releases}/tag/${tag}`, assets:dual?[win,mac]:[win]}))
+    const page = await browser.newPage({viewport:{width:320,height:780},reducedMotion:'reduce'})
+    const external = []
+    page.on('pageerror',e=>errors.push(String(e)))
+    await page.addInitScript(()=>{
+      Object.defineProperty(navigator,'platform',{value:'MacIntel'})
+      Object.defineProperty(navigator,'userAgentData',{value:{platform:'macOS'}})
+    })
+    await page.route('**/*',route=>{
+      const url = route.request().url()
+      if(url===origin) return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:html})
+      if(url.startsWith(origin)||url.startsWith('data:')) return route.continue()
+      external.push(url)
+      return route.abort()
+    })
+    await page.goto(origin)
+    const hero = page.locator('.hero [data-download]')
+    assert.equal(await hero.getAttribute('href'), (dual ? mac : win).browser_download_url)
+    const visible = dual ? '#for-macos' : '#for-windows'
+    assert(await page.locator(visible).isVisible())
+    await page.locator(visible+' .artifact summary').click()
+    assert.equal(await page.locator(visible+' .artifact code').textContent(),(dual?'2':'1').repeat(64))
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+    await page.locator('[data-system="windows"]').click()
+    assert.equal(await hero.getAttribute('href'),win.browser_download_url)
+    await page.locator('[data-system="macos"]').click()
+    assert.equal(await page.locator('#mac-build').isVisible(),!dual)
+    assert.equal(await hero.getAttribute('href'),(dual?mac:win).browser_download_url)
+    assert.equal(external.length,0)
+    await page.close()
+  }
+}
+
 async function checkPortable(browser){
   const folder=join(root,'target','site')
   const page=await browser.newPage({viewport:{width:1366,height:840},reducedMotion:'reduce'})
@@ -198,9 +293,10 @@ async function run(){
       }
     }
     const local=await evaluate(true,browser,pathToFileURL(join(dir,'index.html')).href,'dark',1366,800)
+    await checkReleased(browser,origin)
     const portable=process.argv.includes('--package')
     if(portable)await checkPortable(browser)
-    console.log(JSON.stringify({scenarios:results.length+1+Number(portable),portable,local,issues,errors:[...new Set(errors)].slice(0,5)}))
+    console.log(JSON.stringify({scenarios:results.length+3+Number(portable),portable,local,releaseFixtures:2,issues,errors:[...new Set(errors)].slice(0,5)}))
     assert.deepEqual(issues,[])
     assert.deepEqual(errors,[])
   } finally {await browser.close();server.close()}

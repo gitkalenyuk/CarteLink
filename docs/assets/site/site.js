@@ -31,11 +31,11 @@ function installNavigation() {
     } catch {
       const selection = getSelection()
       selection.selectAllChildren(command)
-      get('.copied').textContent = 'Команду виділено. Натисніть Ctrl+C.'
+      const shortcut = /mac/i.test(navigator.userAgentData?.platform || navigator.platform) ? '⌘C' : 'Ctrl+C'
+      get('.copied').textContent = 'Команду виділено. Натисніть ' + shortcut + '.'
     }
   })
-  // No v4 release is published. Only the local, packaged preview links to
-  // a local bundle. The public page always goes to the real releases page.
+  // Only an explicitly packaged Windows preview can link to the local ZIP.
   if (location.protocol === 'file:' && document.documentElement.hasAttribute('data-bundle')) {
     all('[data-download]').forEach(link => {
       link.setAttribute('href','./CarteLink-Windows-x64.zip')
@@ -43,6 +43,54 @@ function installNavigation() {
       link.querySelector('span').textContent = 'Завантажити для Windows'
     })
     get('#distribution').textContent = 'Локальна збірка 4.0.0-alpha.1 · ZIP · x64'
+  }
+}
+
+function installPlatforms() {
+  const os = get('.platforms')
+  const buttons = all('[data-system]')
+  const guide = get('#build')
+  const macFile = get('[data-mac-download]')
+  const windowsFile = get('#for-windows [data-download]')
+  const hero = get('.hero-actions [data-download]')
+  const fields = ['#first-step','#first-hint','#build-hint','#build-path','.command code']
+  const windows = fields.map(key => get(key).textContent)
+  const mac = [
+    'Відкрийте CarteLink.app',
+    'Розпакуйте ZIP, перенесіть CarteLink до «Програм» і відкрийте звідти.',
+    'На Mac з Apple Silicon відкрийте Термінал у теці з кодом версії 4. Потрібні інструменти Xcode з Apple SDK, Git і Node.js 24. Скрипт завантажить і перевірить Blood.',
+    'target/macos/Release',
+    'bash blood/macos/build.sh --test'
+  ]
+  function choose(system) {
+    const apple = system === 'macos'
+    for (const button of buttons) {
+      const current = button.dataset.system === system
+      button.setAttribute('aria-pressed', String(current))
+      document.getElementById(button.getAttribute('aria-controls')).hidden = !current
+    }
+    const values = apple ? mac : windows
+    fields.forEach((key, index) => { get(key).textContent = values[index] })
+    get('.copied').textContent = ''
+    if (macFile) {
+      const link = apple ? macFile : windowsFile
+      hero.setAttribute('href', link.getAttribute('href'))
+      hero.querySelector('span').textContent = link.querySelector('span').textContent
+    }
+  }
+  for (const button of buttons) button.addEventListener('click', () => choose(button.dataset.system))
+  get('[data-for-mac]').addEventListener('click', () => choose('macos'))
+  hero.addEventListener('click', () => {
+    if (hero.getAttribute('href') === '#install') choose('windows')
+  })
+  get('#mac-build')?.addEventListener('click', () => {
+    guide.open = true
+    guide.querySelector('summary').focus({preventScroll:true})
+    guide.scrollIntoView({block:'center'})
+  })
+  os.hidden = false
+  if (macFile && /mac/i.test(navigator.userAgentData?.platform || navigator.platform) && !navigator.maxTouchPoints) {
+    choose('macos')
   }
 }
 
@@ -225,5 +273,6 @@ function installSwitchboard() {
 }
 
 installNavigation()
+installPlatforms()
 installShowcase()
 installSwitchboard()

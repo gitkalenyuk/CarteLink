@@ -55,7 +55,7 @@
   <main id="content">
     <section class="hero wrap" aria-labelledby="headline">
       <div class="hero-copy">
-        <p class="edition"><img class="ink-icon" src="assets/icons/windows.svg" width="15" height="15" alt="">Windows 10 та 11 <span class="division"></span> <span>4.0 <b>Альфа</b></span></p>
+        <p class="edition"><img class="ink-icon" src="assets/icons/windows.svg" width="15" height="15" alt=""><span id="platform-label">Windows 10 та 11</span> <span class="division"></span> <span>4.0 <b>Альфа</b></span></p>
         <h1 id="headline">Кілька акаунтів.<br>Один перемикач<span class="dot">.</span></h1>
         <p class="intro">Додайте акаунти з доступом до API та власні ключі. Коли один досягне ліміту, CarteLink передасть наступний запит іншому.</p>
         <div class="hero-actions">
@@ -143,21 +143,32 @@
     <section id="install" class="setup wrap section" aria-labelledby="install-title">
       <div>
         <p class="kicker">CarteLink 4.0 · Альфа</p>
-        <h2 id="install-title">Запуск у Windows</h2>
-        <p class="body">Для Windows 10 і 11 на процесорах x64. Збірку перевірено на Windows 11. Розпакуйте архів і запустіть CarteLink. Для входу через ChatGPT знадобиться Codex CLI.</p>
-        <a class="action primary" data-download href="https://github.com/gitkalenyuk/CarteLink/releases"><svg class="icon"><use href="#download"/></svg><span>Публічні випуски</span></a>
-        <p class="fine" id="distribution">Версія 4 ще в розробці. На GitHub доступні попередні випуски.</p>
+        <h2 id="install-title">Як запустити</h2>
+        <div class="platforms" role="group" aria-label="Операційна система" hidden>
+          <button type="button" aria-controls="for-windows" aria-pressed="true" data-system="windows"><img class="ink-icon" src="assets/icons/windows.svg" width="15" height="15" alt="">Windows</button>
+          <button type="button" aria-controls="for-macos" aria-pressed="false" data-system="macos"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4.5" width="16" height="12" rx="1.8"/><path stroke-linecap="round" d="M1.5 19.5h21M11 7h2"/></svg>macOS</button>
+        </div>
+        <div id="for-windows">
+          <p class="body">Для Windows 10 і 11 на процесорах x64. Перевірено на Windows 11. Для входу через ChatGPT знадобиться Codex CLI.</p>
+          <a class="action primary" data-download href="https://github.com/gitkalenyuk/CarteLink/releases"><svg class="icon"><use href="#download"/></svg><span>Публічні випуски</span></a>
+          <p class="fine" id="distribution">Версія 4 ще в розробці. На GitHub доступні попередні випуски.</p>
+        </div>
+        <div id="for-macos" hidden>
+          <p class="body">Для Mac з чипом Apple Silicon і macOS 15 або новішою. Для входу через ChatGPT знадобиться Codex CLI.</p>
+          <button type="button" class="action primary" id="mac-build" aria-controls="build"><svg class="icon"><use href="#arrow"/></svg><span>Як зібрати на Mac</span></button>
+          <p class="fine" id="mac-distribution">Версія для Mac проходить підготовку. Публічної збірки 4.0 ще немає.</p>
+        </div>
       </div>
       <div class="instructions">
         <ol>
-          <li><div><h3>Відкрийте CarteLink.exe</h3><p>Якщо ви отримали ZIP, спочатку розпакуйте його в окрему теку.</p></div></li>
+          <li><div><h3 id="first-step">Відкрийте CarteLink.exe</h3><p id="first-hint">Розпакуйте ZIP в окрему теку й запустіть програму звідти.</p></div></li>
           <li><div><h3>Виберіть програму й акаунт</h3><p>Увійдіть у сервіс або додайте ключ API. Для кожного акаунта можна вказати свою модель.</p></div></li>
           <li><div><h3>Підтвердьте зміни</h3><p>CarteLink створить резервну копію і перевірить локальний зв’язок. Перезапустіть підключену програму.</p></div></li>
         </ol>
-        <details class="build"><summary>Зібрати з коду</summary>
-          <p>У теці з вихідним кодом версії 4 відкрийте PowerShell 7. Потрібні інструменти C++ для x64 та Windows SDK. Перша збірка завантажить Blood і LLVM.</p>
+        <details class="build" id="build"><summary>Зібрати з коду</summary>
+          <p id="build-hint">У теці з кодом версії 4 відкрийте PowerShell 7. Потрібні Git, інструменти C++ для x64 та Windows SDK. Перша збірка завантажить Blood і LLVM.</p>
           <div class="command"><code>pwsh -File .\blood\build.ps1 -Bootstrap -Release -Test -Package</code><button type="button" class="icon-btn copy" aria-label="Копіювати команду"><svg class="icon"><use href="#copy"/></svg></button></div>
-          <p class="copied" role="status"></p><p>Результат буде в <code>target\blood\Release</code>.</p>
+          <p class="copied" role="status"></p><p>Результат буде в <code id="build-path">target\blood\Release</code>.</p>
         </details>
       </div>
     </section>
@@ -165,7 +176,7 @@
       <div><p class="kicker">Перед запуском</p><h2 id="questions-title">Часті питання</h2></div>
       <div class="answers">
         <details><summary>Чи потрібно платити?</summary><p>CarteLink має відкритий код і ліцензію MIT. Ваші підписки, тарифи API та ліміти провайдерів діють як завжди. Перевірка моделі в програмі надсилає справжній запит і може коштувати грошей.</p></details>
-        <details><summary>Куди потрапляють запити та ключі?</summary><p>Сервер слухає лише <code>127.0.0.1</code> на вашому комп’ютері. Текст запиту надсилається вибраному провайдеру. Профіль із ключами захищає Windows DPAPI. У налаштуваннях клієнта зберігається окремий локальний ключ CarteLink.</p></details>
+        <details><summary>Куди потрапляють запити та ключі?</summary><p>Сервер слухає лише <code>127.0.0.1</code> на вашому комп’ютері. Текст запиту надсилається вибраному провайдеру. У Windows профіль із ключами захищає DPAPI. На Mac для цього використовується в’язка ключів Keychain. У налаштуваннях клієнта зберігається окремий локальний ключ CarteLink.</p></details>
         <details><summary>Що буде, коли закінчиться ліміт?</summary><p>У двох автоматичних режимах CarteLink ставить акаунт на паузу після відповіді про ліміт. Якщо відповідь моделі ще не почалася, запит може перейти до наступного доступного акаунта. У ручному режимі треба вибрати інший акаунт самостійно.</p></details>
         <details><summary>Чи можу я сам обмежити кількість запитів?</summary><p>Так. Відкрийте акаунт і виберіть «Використання». Вкажіть кількість спроб за добу. Повторні запити та перевірка моделі враховуються. Лічильник починається з нуля о 00:00 UTC. Тут також видно кількість токенів, якщо її повідомляє провайдер. Вартість запитів залежить від тарифу.</p></details>
         <details><summary>Як розділити робочі й особисті запити?</summary><p>Під час підключення робочої програми натисніть «Спільна черга» та виберіть робочий акаунт. Тепер програма не переходить на інші акаунти після ліміту. Щоб особисті програми теж не використовували робочий акаунт, у його картці виберіть «Окремий ключ» → «Вивести з черги».</p></details>
@@ -173,7 +184,7 @@
         <details id="diagnostics"><summary>Що перевірити, якщо немає відповіді?</summary><p>Відкрийте «Допомога → Діагностика». Ви побачите, чи працює сервер на вашому комп’ютері, чи є доступний акаунт і яка програма потребує уваги. Перевірка не витрачає ліміти моделі. Для підтримки можна скопіювати звіт без імен, адрес і ключів.</p></details>
         <details><summary>Чи можу я повернути попередні налаштування?</summary><p>Так. Перед підключенням можна побачити зміни. Кнопка «Скасувати зміни» відновлює попередній стан. Якщо інша програма вже змінила файл, CarteLink попередить про це.</p></details>
         <details><summary>Чи підтримується моя програма?</summary><p>Для Codex CLI, OpenCode, Claude Code, Gemini CLI та Qwen Code є автоматичне налаштування. Іншим сумісним клієнтам можна вказати локальну адресу, ключ CarteLink та модель <code>cartelink-main</code> вручну.</p></details>
-        <details><summary>Чи є версія для macOS?</summary><p>Готуємо CarteLink 4 для Mac з Apple Silicon і macOS 15 або новішою. Збірки для завантаження ще немає. Попередні версії є у <a href="https://github.com/gitkalenyuk/CarteLink/releases">випусках на GitHub</a>.</p></details>
+        <details><summary>Чи є версія для macOS?</summary><p id="mac-status">Готуємо CarteLink 4 для Mac з Apple Silicon і macOS 15 або новішою. Публічної збірки 4.0 для Mac поки немає. <a data-for-mac href="#install">Як зібрати з коду</a>.</p></details>
       </div>
     </section>
   </main>
