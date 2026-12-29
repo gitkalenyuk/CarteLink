@@ -274,8 +274,8 @@ priv fn gate_reply_shape(node: std.json.DocNode, wire: str) -> bool {
 priv fn gate_inspect_reply(mut relay: GateRelay, target: GateTarget, reply: HttpReply) -> u64 {
     // A provider can label a billing response as USAGE_QUOTA_EXCEEDED.
     // Preserve the actual HTTP 402, even if an error body resembles a 429.
-    if reply.status == 402 { return 402 }
     relay.retry_after = std.num.max(relay.retry_after, reply.retry_after)
+    if reply.status == 402 { return 402 }
     if relay.status != 0 { return relay.status }
     if reply.status >= 300 {
         if !reply.body.is_empty() {
@@ -438,7 +438,9 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         if status >= 200 && status < 300 { gate_cache_signatures(memo, route, relay) }
         let usage = gate_measurement(relay.bridge.meter, status)
         let pinned = !req.grant_id.is_empty() && route.pool_id.is_empty()
-        let retry = engine_measured_result(route, status, relay.retry_after, pinned, usage, relay.rate)
+        let declined = status == 402 && reply.status == 402 && route.billing_version != 0 &&
+            !pinned && !rules.stateful && gate_replay_safe(relay) && gate_payment_refused(reply)
+        let retry = engine_measured_result(route, status, relay.retry_after, pinned, usage, relay.rate, declined)
         if status >= 200 && status < 300 {
             if !relay.started {
                 if !relay.response.is_empty() {

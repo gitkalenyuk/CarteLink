@@ -1,0 +1,190 @@
+namespace cartelink
+
+// Exercise only window-local messages and synthetic state. Never submit the
+// jobs to a worker, client or model, including the billing-resume action.
+priv fn desk_billing_fixture(allowed: bool, pause: u64) -> Desk {
+    let s = Desk { page: .Accounts, state: desk_test_connected() }
+    s.state.accounts[1].billing_supported = true
+    s.state.accounts[1].billing_enabled = allowed
+    s.state.accounts[1].billing_pause = pause
+    s.state.accounts[1].billing_revision = "review-1"
+    s.state.accounts[1].cooldown = pause
+    s.state.accounts[1].daily_limit = 100
+    s.state.accounts[1].daily_used = 42
+    s.state.accounts[1].daily_reset = 19980
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Go(.Usage))
+    move s
+}
+
+test "desktop billing compact keyboard requires explicit opt in for the reviewed nonactive account" {
+    let s = desk_billing_fixture(false, 0)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_update(mut s, .DailyLimit("350"))
+    let link = desk_scroller(s).child("billing-settings")
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    assert s.page == .Billing && s.job.cmd.is_empty() && desk_billing_current(s)
+    let page = desk_scroller(s)
+    let actions = page.child("actions")
+    assert v.rect_of(page.child("warning")) is .Some(_)
+    assert v.rect_of(actions.child("disable")) is .None && v.rect_of(actions.child("resume")) is .None
+    assert desk_key_enter(mut v, mut s, mut win, actions.child("cancel"))
+    assert s.page == .Usage && s.job.cmd.is_empty() && s.billing.id.is_empty()
+    assert s.usage.value == "350" && !s.state.accounts[1].billing_enabled
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Usage && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    desk_update(mut s, .BillingAction(s.billing.clone(), .Resume))
+    desk_update(mut s, .BillingAction(s.billing.clone(), .Disable))
+    desk_update(mut s, .Run("billing-fallback"))
+    desk_update(mut s, .Run("billing-resume"))
+    assert s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, actions.child("allow"))
+    assert s.job.cmd == "billing-fallback" && s.job.args.len() == 3
+    assert s.job.args[0] == "two" && s.job.args[1] == "on" && s.job.args[2] == "review-1"
+    assert desk_active_id(s.state) == "one" && !s.state.accounts[1].billing_enabled
+    let changed = s.state.clone()
+    changed.accounts[1].billing_enabled = true
+    changed.accounts[1].billing_revision = "review-2"
+    assert desk_accept(mut s, "billing-fallback", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .Usage && s.usage.value == "350" && s.billing.id.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    assert v.rect_of(actions.child("allow")) is .None && v.rect_of(actions.child("resume")) is .None
+    assert desk_key_enter(mut v, mut s, mut win, actions.child("disable"))
+    assert s.job.cmd == "billing-fallback" && s.job.args.len() == 3
+    assert s.job.args[0] == "two" && s.job.args[1] == "off" && s.job.args[2] == "review-2"
+}
+
+test "desktop billing paused keyboard clears only the local pause and preserves other limits" {
+    let s = desk_billing_fixture(true, 818)
+    s.state.dark = true
+    s.state.accounts[1].daily_used = 100
+    s.state.accounts[1].daily_blocked = true
+    s.state.accounts[1].daily_reset = 1000
+    s.state.accounts[1].cooldown = 1200
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let link = desk_scroller(s).child("billing-settings")
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    assert s.page == .Billing && desk_billing_status(s.state.accounts[1]) == "Пауза · 13 хв 38 с"
+    let page = desk_scroller(s)
+    assert v.rect_of(page.child("resume")) is .Some(_)
+    let actions = page.child("actions")
+    assert v.rect_of(actions.child("disable")) is .Some(_) && v.rect_of(actions.child("allow")) is .None
+    v.input_with(mut s, .Key { key: .F { n: 5 } }, desk_draw, desk_on)
+    assert s.job.cmd == "state" && s.job.args.is_empty()
+    s.job = DeskJob {}
+    let later = s.state.clone()
+    later.accounts[1].billing_pause = 59
+    assert desk_accept(mut s, "state", UiReply { ok: true, snapshot: move later })
+    assert s.job.cmd.is_empty() && s.page == .Billing && desk_billing_delay(59) == "59 с"
+    assert desk_key_enter(mut v, mut s, mut win, actions.child("resume"))
+    assert s.job.cmd == "billing-resume" && s.job.args.len() == 2
+    assert s.job.args[0] == "two" && s.job.args[1] == "review-1"
+    let resumed = s.state.clone()
+    resumed.accounts[1].billing_pause = 0
+    assert desk_accept(mut s, "billing-resume", UiReply { ok: true, snapshot: move resumed })
+    assert s.page == .Usage && s.job.cmd.is_empty() && s.state.accounts[1].billing_enabled
+    assert s.state.accounts[1].daily_blocked && s.state.accounts[1].cooldown == 1200 && s.state.accounts[1].daily_used == 100
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    assert v.rect_of(actions.child("resume")) is .None
+    desk_update(mut s, .BillingAction(s.billing.clone(), .Resume))
+    assert s.job.cmd.is_empty()
+}
+
+test "desktop billing unsupported missing or changed accounts cannot enable substitution" {
+    let s = desk_billing_fixture(false, 0)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let link = desk_scroller(s).child("billing-settings")
+    s.state.accounts[1].billing_supported = false
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(link) is .None
+    desk_update(mut s, .Go(.Billing))
+    assert s.page == .Usage && s.job.cmd.is_empty()
+    s.state.accounts[1].billing_supported = true
+    s.state.accounts[1].billing_revision = ""
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(link) is .None
+    desk_update(mut s, .Go(.Billing))
+    assert s.page == .Usage && s.job.cmd.is_empty()
+    s.state.accounts[1].billing_revision = "revision"
+    s.state.accounts[1].enabled = false
+    desk_update(mut s, .Go(.Billing))
+    let button = s.billing.clone()
+    assert s.page == .Billing && desk_billing_current(s)
+    s.account = "one"
+    desk_update(mut s, .BillingAction(button.clone(), .Allow))
+    assert s.job.cmd.is_empty()
+    s.account = "two"
+    s.sync_failed = true
+    desk_update(mut s, .BillingAction(button.clone(), .Allow))
+    assert s.job.cmd.is_empty()
+    s.sync_failed = false
+    let refreshed = s.state.clone()
+    refreshed.accounts[1].billing_revision = "different-queue"
+    assert desk_accept(mut s, "state", UiReply { ok: true, snapshot: move refreshed })
+    assert s.page == .Usage && s.job.cmd.is_empty() && s.billing.id.is_empty()
+    desk_update(mut s, .Go(.Billing))
+    desk_update(mut s, .BillingAction(button.clone(), .Allow))
+    assert s.page == .Billing && s.job.cmd.is_empty()
+    let closed = s.state.clone()
+    closed.accounts[1].billing_supported = false
+    assert desk_accept(mut s, "state", UiReply { ok: true, snapshot: move closed })
+    assert s.page == .Usage && s.job.cmd.is_empty()
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(link) is .None
+}
+
+test "desktop billing refresh never extends a pause or switches consent for ordinary model edits" {
+    let s = desk_billing_fixture(true, 900)
+    desk_update(mut s, .Go(.Billing))
+    assert desk_billing_delay(900) == "15 хв"
+    let old = s.billing.clone()
+    let current = s.state.clone()
+    current.accounts[1].billing_pause = 0
+    current.accounts[1].cooldown = 0
+    current.accounts[1].model = "new-model"
+    assert desk_accept(mut s, "state", UiReply { ok: true, snapshot: move current })
+    assert desk_billing_current(s) && s.state.accounts[1].billing_enabled
+    desk_update(mut s, .BillingAction(old.clone(), .Resume))
+    desk_update(mut s, .BillingAction(old.clone(), .Allow))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Back)
+    assert s.page == .Account
+    desk_update(mut s, .Renew)
+    assert s.page == .Key && desk_billing_reset_note(s)
+    s.renew = false
+    assert !desk_billing_reset_note(s)
+}
+
+test "desktop billing disabling during a pause sends one explicit off command only" {
+    let s = desk_billing_fixture(true, 900)
+    s.state.accounts[1].daily_reset = 30
+    s.state.accounts[1].daily_used = 100
+    s.state.accounts[1].daily_blocked = true
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_key_frame(mut v, mut s, mut win)
+    let day = desk_scroller(s).child("day")
+    assert v.rect_of(day.child("pause")) is .None
+    s.state.accounts[1].cooldown = 1300
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(day.child("pause")) is .Some(_)
+    desk_update(mut s, .Go(.Billing))
+    let button = s.billing.clone()
+    desk_update(mut s, .BillingAction(button.clone(), .Disable))
+    desk_update(mut s, .BillingAction(button.clone(), .Resume))
+    assert s.job.cmd == "billing-fallback" && s.job.args.len() == 3
+    assert s.job.args[0] == "two" && s.job.args[1] == "off" && s.job.args[2] == "review-1"
+    let changed = s.state.clone()
+    changed.accounts[1].billing_enabled = false
+    changed.accounts[1].billing_pause = 0
+    changed.accounts[1].billing_revision = "review-2"
+    assert desk_accept(mut s, "billing-fallback", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .Usage && s.job.cmd.is_empty()
+    assert s.state.accounts[1].cooldown == 1300 && s.state.accounts[1].daily_blocked
+}

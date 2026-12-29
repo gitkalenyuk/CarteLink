@@ -129,6 +129,10 @@ priv fn record_queue_attempt(mut p: Profile, route: EngineRoute, code: u64, retr
     // Even when a grant was revoked while waiting, an actual provider
     // attempt still belongs to the account that served the request.
     if !record_account_result(mut p, route.id, code, retry_after, now) || denied { return false }
+    advance_queue_retry(mut p, route, now)
+}
+
+priv fn advance_queue_retry(mut p: Profile, route: EngineRoute, now: u64) -> bool {
     let slot = pool_index(p, route.pool_id)
     if slot >= p.pools.len() || route.pool_grant.is_empty() || p.pools[slot].grant_id != route.pool_grant ||
        !route_grant_allows(p, account_index(p, route.id), route.pool_grant) { return false }

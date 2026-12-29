@@ -552,6 +552,27 @@ try {
     assert.deepEqual(await readFile(profile),reverted,'profile format silently downgraded')
     console.log('PASS profile schema 2 → 3 • earlier reader refuses restricted accounts even after later edits')
   }
+  const olderBilling=!Object.hasOwn(previousView.accounts[0],'billing_supported')
+  const allowSwitch=(await run(['billing-fallback',rejoin,'on'])).snapshot
+  assert.ok(allowSwitch.accounts.find(a=>a.id===rejoin).billing_enabled)
+  if(olderBilling) {
+    const protectedRule=await readFile(profile)
+    await run(['state'],{program:previous,ok:false})
+    await run(['theme','light'],{program:previous,ok:false})
+    assert.deepEqual(await readFile(profile),protectedRule,'old app rewrote an approved billing decision')
+  }
+  await run(['billing-fallback',rejoin,'off'])
+  await run(['scope',rejoin,'pools'])
+  await run(['default-scope','private'])
+  const locked=(await run(['state'])).snapshot
+  assert.equal(locked.new_scope,'private')
+  assert.equal(locked.accounts.find(a=>a.id===rejoin).billing_enabled,false)
+  if(olderBilling) {
+    const off=await readFile(profile)
+    await run(['state'],{program:previous,ok:false})
+    assert.deepEqual(await readFile(profile),off)
+    console.log('PASS profile schema 3 → 4 • previous executable leaves the payment preference untouched')
+  }
   await writeFile(profile,'intentionally corrupt')
   await run(['state'],{ok:false})
   assert.equal(await readFile(profile,'utf8'),'intentionally corrupt')

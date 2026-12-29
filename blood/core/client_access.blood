@@ -23,7 +23,7 @@ priv fn app_access(p: Profile, id: str, now: u64) -> AppAccess {
     if daily_blocked(a.usage, now) {
         return AppAccess { error: "Денний ліміт вичерпано. Зачекайте до 00:00 UTC або виберіть інший акаунт." }
     }
-    if a.cooldown_until > now {
+    if account_wait(a, now) > 0 {
         return AppAccess { error: "Цей акаунт на паузі. Зачекайте або виберіть інший." }
     }
     AppAccess { key: a.grant_key.clone(), grant: a.grant_id.clone(), account: a.id.clone() }

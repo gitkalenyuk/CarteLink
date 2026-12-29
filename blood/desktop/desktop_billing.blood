@@ -1,0 +1,144 @@
+namespace cartelink
+
+// The visible decision belongs to one account and one review. A normal
+// refresh may change the time left, but a change of credentials or queue
+// membership invalidates the consent screen and every queued button event.
+struct DeskBillingTarget {
+    id: str = ""
+    alias: str = ""
+    revision: str = ""
+    allowed: bool = false
+}
+
+@derive(Copy, Eq)
+enum DeskBillingAction { Allow, Disable, Resume }
+
+priv fn desk_billing_open(mut s: Desk) -> bool {
+    if s.page != .Usage || s.sync_failed || s.usage.owner != s.account || s.account.is_empty() { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    let a = s.state.accounts[i]
+    if !a.billing_supported || a.billing_revision.is_empty() { return false }
+    s.billing = DeskBillingTarget {
+        id: a.id.clone(), alias: a.name.clone(), revision: a.billing_revision.clone(), allowed: a.billing_enabled
+    }
+    true
+}
+
+priv fn desk_billing_current(s: Desk) -> bool {
+    if s.sync_failed || s.billing.id.is_empty() || s.billing.revision.is_empty() ||
+       s.billing.id != s.account || s.usage.owner != s.account { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    let a = s.state.accounts[i]
+    a.billing_supported && a.billing_revision == s.billing.revision &&
+        a.billing_enabled == s.billing.allowed && a.name == s.billing.alias
+}
+
+priv fn desk_billing_apply(mut s: Desk, target: DeskBillingTarget, action: DeskBillingAction) {
+    if s.page != .Billing || !desk_billing_current(s) || s.billing.id != target.id ||
+       s.billing.revision != target.revision || s.billing.alias != target.alias ||
+       s.billing.allowed != target.allowed { return }
+    let .Some(i) = desk_account_id(s.state, target.id) else { return }
+    if action == .Resume {
+        if !target.allowed || s.state.accounts[i].billing_pause == 0 { return }
+        desk_queue(mut s, "billing-resume")
+        s.job.args.push(target.id.clone())
+    } else {
+        let enable = action == .Allow
+        if target.allowed == enable { return }
+        desk_queue(mut s, "billing-fallback")
+        s.job.args.push(target.id.clone())
+        s.job.args.push(if enable { "on" } else { "off" })
+    }
+    s.job.args.push(target.revision.clone())
+}
+
+priv fn desk_billing_delay(seconds: u64) -> str {
+    if seconds < 60 || seconds % 60 == 0 { return desk_until(seconds) }
+    "${seconds / 60} хв ${seconds % 60} с"
+}
+
+priv fn desk_billing_status(a: UiAccount) -> str {
+    if a.billing_pause > 0 { return "Пауза · ${desk_billing_delay(a.billing_pause)}" }
+    if a.billing_enabled { "Перемикати" } else { "Не перемикати" }
+}
+
+priv fn desk_billing_link(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount) {
+    if !a.billing_supported || s.sync_failed || a.billing_revision.is_empty() || s.usage.owner != a.id { return }
+    let style = desk_card(mut v, p, true, false)
+    let label = "Відмова в оплаті (402)"
+    let value = desk_billing_status(a)
+    let color = if a.billing_pause > 0 { p.danger } else if a.billing_enabled { p.link } else { p.muted }
+    v.row("billing-settings", ui.Box {
+        h: .Fixed(if v.height() < 588.0 { 40.0 } else { 46.0 }), pad: ui.Insets.xy(14.0, 0.0),
+        align: .Center, gap: 8.0, style
+    }) { mut v =>
+        desk_label(mut v, "name", label, p.ink, 15.0, ui.FACE_SEMIBOLD)
+        v.space()
+        desk_label(mut v, "status", value, color, 14.0, ui.FACE_SEMIBOLD)
+        desk_icon(mut v, "open", .Arrow, p.muted)
+    }
+    v.on_click(.Go(.Billing))
+    v.describe_label("$label. $value. Налаштувати для ${a.name}.")
+}
+
+priv fn desk_billing_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_billing_current(s) {
+        desk_title(mut v, p, "Дані змінилися", 27.0)
+        desk_paragraph(mut v, "stale", "Поверніться до використання й перевірте акаунт знову.", p.muted, 15.0, width - 18.0)
+        desk_button(mut v, p, "return", "До використання", .Normal, .Back)
+        return
+    }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return }
+    let a = s.state.accounts[i]
+    let allowed = a.billing_enabled
+    let paused = allowed && a.billing_pause > 0
+    let compact = v.height() < 588.0
+    let inner = width - 18.0
+    v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Відмова в оплаті", 28.0)
+        if paused { desk_badge(mut v, "pause", desk_billing_status(a), p.danger, p.danger_bg) }
+        else if allowed { desk_badge(mut v, "enabled", "Увімкнено", p.link, p.tint) }
+        else { desk_badge(mut v, "disabled", "Вимкнено", p.muted, p.soft) }
+    }
+    desk_line(mut v, "owner", a.name, p.ink, 16.0, ui.FACE_SEMIBOLD, inner)
+    let style = desk_card(mut v, p, false, false)
+    v.col("rule", ui.Box { style, gap: 5.0, pad: ui.Insets.xy(14.0, if compact { 9.0 } else { 14.0 }) }) { mut v =>
+        desk_paragraph(mut v, "when",
+            "Якщо сервіс поверне HTTP 402 до початку відповіді, CarteLink з вашого дозволу призупинить цей акаунт на 15 хвилин і спробує наступний доступний у цій самій черзі.",
+            p.ink, if compact { 14.5 } else { 15.5 }, width - 42.0)
+        desk_paragraph(mut v, "limits", "Лише для автоматичних черг. У режимі «Вручну» й за окремим ключем акаунта заміни немає.",
+            p.muted, 14.0, width - 42.0)
+    }
+    if paused {
+        desk_paragraph(mut v, "resume",
+            "Поповнили рахунок? Зніміть локальну паузу без нового запиту. Денний ліміт і обмеження сервісу діятимуть далі.",
+            p.ink, 14.5, inner)
+        desk_paragraph(mut v, "disable", "Вимкнення перемикання теж зніме цю паузу.", p.muted, 13.5, inner)
+    } else {
+        desk_paragraph(mut v, "warning",
+            "Інший акаунт цієї черги отримає ваш запит. Сервіс може списати кошти за його обробку.",
+            p.link, 15.0, inner)
+        desk_paragraph(mut v, "reset", "Заміна даних входу скидає дозвіл. Зміна моделі його зберігає.", p.muted, 13.5, inner)
+    }
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        if !allowed {
+            desk_button(mut v, p, "cancel", "Скасувати", .Normal, .Back)
+            desk_button(mut v, p, "allow", "Дозволити перемикання", .Primary, .BillingAction(s.billing.clone(), .Allow))
+        } else {
+            if paused {
+                desk_button(mut v, p, "resume", "Зняти паузу", .Primary, .BillingAction(s.billing.clone(), .Resume))
+            } else {
+                desk_button(mut v, p, "cancel", "Залишити як є", .Normal, .Back)
+            }
+            desk_button(mut v, p, "disable", "Вимкнути перемикання", .Normal, .BillingAction(s.billing.clone(), .Disable))
+        }
+    }
+}
+
+// Credential replacement resets consent. An ordinary model edit never does.
+priv fn desk_billing_reset_note(s: Desk) -> bool {
+    if !s.renew || (s.page != .Key && s.page != .GitLabToken && s.page != .VertexReview &&
+                   s.page != .Authorization && s.page != .AuthFields) { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    s.state.accounts[i].billing_supported && s.state.accounts[i].billing_enabled
+}

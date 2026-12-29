@@ -31,6 +31,7 @@ priv struct Identity {
     cooldown_until: u64 = 0
     usage: UsageLedger = UsageLedger {}
     rate: ServiceRate = ServiceRate {}
+    billing: BillingRule = BillingRule {}
     rate_reservation: u64 = 0
     rate_revision: u64 = 0
     requests: u64 = 0

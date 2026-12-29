@@ -1,0 +1,97 @@
+namespace cartelink
+
+// Explicit opt-in. A refusal to pay is distinct from a rate limit, and retrying
+// against the next already authorized account can incur a charge there.
+@derive(Copy, std.Json)
+priv struct BillingRule {
+    enabled: bool = false
+    version: u64 = 0
+    until: u64 = 0
+}
+
+priv fn billing_forget(mut a: Identity) {
+    a.billing.enabled = false
+    a.billing.until = 0
+}
+
+priv fn billing_available(a: Identity) -> bool {
+    !a.id.is_empty() && !a.private_only && a.managed_auth.is_empty() &&
+        gate_provider_kind(a.kind) && !gitlab_marked(a)
+}
+
+priv fn billing_rule_valid(a: Identity, schema: u32) -> bool {
+    if a.billing.version == 0 { return !a.billing.enabled && a.billing.until == 0 }
+    if schema < 4 || a.billing.version > 9_007_199_254_740_991 { return false }
+    if !a.billing.enabled { return a.billing.until == 0 }
+    billing_available(a)
+}
+
+priv fn billing_pause(a: Identity, now: u64) -> u64 {
+    if a.billing.enabled && a.billing.until > now { a.billing.until - now } else { 0u64 }
+}
+
+priv fn billing_revision(a: Identity, scope_revision: str) -> str {
+    let ver = a.billing.version
+    let until = a.billing.until
+    let active = if a.billing.enabled { "on" } else { "off" }
+    client_hash("billing-v1\n$scope_revision\n$active\n$ver\n$until")
+}
+
+priv fn billing_change(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply {
+    let resume = cmd == "billing-resume"
+    if !resume && cmd != "billing-fallback" { return app_bad_args() }
+    let count = if resume { 1u64 } else { 2u64 }
+    if args.len() != count && args.len() != count + 1 { return app_bad_args() }
+    if !resume && args[1] != "on" && args[1] != "off" { return app_bad_args() }
+    let i = account_index(p, args[0])
+    if i == p.accounts.len() || args[0].is_empty() { return app_bad_id() }
+    let a = p.accounts[i]
+    if !billing_available(a) { return app_error("Для цього акаунта перехід після відмови оплати недоступний.") }
+    if args.len() == count + 1 && args[count] != billing_revision(a, account_scope_revision(p, a, true)) {
+        return app_error("Акаунт, доступ чи пауза змінилися. Перегляньте налаштування ще раз.")
+    }
+    if resume && billing_pause(a, now) == 0 { return app_error("Паузи після відмови оплати вже немає.") }
+    let enable = resume || args[1] == "on"
+    if !resume && enable == a.billing.enabled {
+        return app_ok("Цей режим уже вибрано.")
+    }
+    if a.billing.version >= 9_007_199_254_740_991 { return app_error("Не вдалося оновити налаштування.") }
+    let serial = a.billing.version + 1
+    p.schema = 4
+    p.accounts[i].billing = BillingRule { enabled: enable, version: serial }
+    if resume {
+        return app_ok("Локальну паузу знято. Ліміти сервісу й денна межа спроб залишилися чинними.")
+    }
+    if enable { app_ok("У разі відмови оплати дозволено перехід у цій черзі.") }
+    else { app_ok("Після відмови оплати запит зупиниться.") }
+}
+
+// A per-account decision is captured at reservation, then checked against the
+// current identity, queue and policy after the upstream call. Never authorize
+// a late response with a later opt-in or revive a revoked queue.
+priv fn billing_permitted(p: Profile, i: u64, route: EngineRoute) -> bool {
+    if i >= p.accounts.len() || route.billing_version == 0 { return false }
+    let a = p.accounts[i]
+    if !a.enabled || !billing_available(a) || !a.billing.enabled || a.id != route.id ||
+       a.revision != route.revision || a.billing.version != route.billing_version { return false }
+    if route.pool_id.is_empty() {
+        return route.pool_grant.is_empty() && account_shared(a) &&
+            (p.policy == "drain" || p.policy == "round-robin")
+    }
+    let slot = pool_index(p, route.pool_id)
+    slot < p.pools.len() && p.pools[slot].grant_id == route.pool_grant &&
+        !route.pool_grant.is_empty() && route_grant_allows(p, i, route.pool_grant)
+}
+
+priv fn billing_declined(mut p: Profile, route: EngineRoute, wait: u64, now: u64, replay: bool) -> bool {
+    let i = account_index(p, route.id)
+    if i == p.accounts.len() || p.accounts[i].revision != route.revision { return false }
+    // Preserve 402 in the activity and counters even when a replay is unsafe.
+    let _ = record_account_result(mut p, route.id, 402, 0, now)
+    if !replay || !billing_permitted(p, i, route) { return false }
+    let provider = now + std.num.min(wait, 2_592_000)
+    if wait != 0 && provider > p.accounts[i].cooldown_until { p.accounts[i].cooldown_until = provider }
+    p.accounts[i].billing.until = now + 900
+    if !route.pool_id.is_empty() { return advance_queue_retry(mut p, route, now) }
+    advance_shared_retry(mut p, route.id, now)
+}

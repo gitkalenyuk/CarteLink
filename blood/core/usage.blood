@@ -27,7 +27,8 @@ priv fn daily_blocked(data: UsageLedger, now: u64) -> bool {
 
 priv fn account_wait(a: Identity, now: u64) -> u64 {
     let provider = if a.cooldown_until > now { a.cooldown_until - now } else { 0u64 }
-    if daily_blocked(a.usage, now) { std.num.max(provider, daily_reset(now)) } else { provider }
+    let automatic = std.num.max(provider, billing_pause(a, now))
+    if daily_blocked(a.usage, now) { std.num.max(automatic, daily_reset(now)) } else { automatic }
 }
 
 // Stay in the exact integer range of common JSON consumers even for extreme

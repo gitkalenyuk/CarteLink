@@ -83,6 +83,10 @@ priv fn desk_access_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: De
     } else if d.selected == "shared" && (!d.memberships.is_empty() || d.grant) {
         desk_paragraph(mut v, "existing", "Наявні окремі черги й ключ акаунта не зміняться.", p.muted, 14.0, m.column - 16.0)
     }
+    if d.selected == "private" && !defaults && desk_account_id(s.state, d.owner) is .Some(i) &&
+       s.state.accounts[i].billing_supported && s.state.accounts[i].billing_enabled {
+        desk_paragraph(mut v, "billing", "Перемикання після HTTP 402 буде вимкнено.", p.muted, 14.0, m.column - 16.0)
+    }
     v.row("actions", ui.Box.row(10.0)) { mut v =>
         desk_button(mut v, p, "cancel", "Скасувати", .Normal, .Back)
         desk_button(mut v, p, "confirm", if defaults { "Зберегти" } else { "Змінити доступ" },

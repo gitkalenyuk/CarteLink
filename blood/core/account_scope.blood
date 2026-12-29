@@ -14,9 +14,10 @@ priv fn account_scope_valid(scope: str) -> bool {
 // account for a shared one. Never downgrade after deleting a pool or changing
 // the default back. Old readers must stop before considering credentials.
 priv fn account_scopes_valid(p: Profile) -> bool {
-    if p.schema < 1 || p.schema > 3 || !account_scope_valid(p.new_scope) { return false }
+    if p.schema < 1 || p.schema > 4 || !account_scope_valid(p.new_scope) { return false }
     if p.schema < 3 && p.new_scope != "shared" { return false }
     for a in p.accounts {
+        if !billing_rule_valid(a, p.schema) { return false }
         if a.pools_only && (a.private_only || p.schema < 3) { return false }
     }
     true
@@ -50,7 +51,7 @@ priv fn account_scope_default(mut p: Profile, args: Vec<str>) -> UiReply {
         return app_error("Спершу завершіть або скасуйте вхід. Потім змініть доступ нових акаунтів.")
     }
     p.new_scope = args[0].clone()
-    if p.new_scope != "shared" { p.schema = 3 }
+    if p.new_scope != "shared" && p.schema < 3 { p.schema = 3 }
     app_ok("Новий доступ діятиме для наступних акаунтів. Наявні акаунти без змін.")
 }
 
@@ -78,9 +79,10 @@ priv fn account_scope_set(mut p: Profile, i: u64, scope: str, now: u64) -> UiRep
     if p.selected == id { app_choose_remaining(mut p, now) }
     if p.cursor == id { p.cursor = "" }
     if scope == "pools" {
-        p.schema = 3
+        if p.schema < 3 { p.schema = 3 }
         return app_ok("Доступ лише через вибрані окремі черги або власний ключ акаунта.")
     }
+    billing_forget(mut p.accounts[i])
     pool_forget_account(mut p, id)
     app_ok("Акаунт поза всіма чергами. Доступ лише за його окремим ключем.")
 }

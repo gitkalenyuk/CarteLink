@@ -59,6 +59,7 @@ pub struct EngineRoute {
     pub pool_id: str = ""
     pub pool_grant: str = ""
     pub reservation: u64 = 0
+    pub billing_version: u64 = 0
     pub rejected: bool = false
     pub revision: u64 = 0
     pub activity_id: str = ""
@@ -100,6 +101,10 @@ pub struct ClientResult {
 @derive(std.Json)
 pub struct UiAccount {
     pub rate: ServiceRate = ServiceRate {}
+    pub billing_supported: bool = false
+    pub billing_enabled: bool = false
+    pub billing_pause: u64 = 0
+    pub billing_revision: str = ""
     pub id: str = ""
     pub balance_provider: str = ""
     pub balance_revision: u64 = 0

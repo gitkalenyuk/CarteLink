@@ -169,7 +169,7 @@ priv fn app_refresh_status(id: str, gateway: bool, grant: str) -> u64 needs { Pl
     defer platform_unlock(gate)
     let current = current_identity_for(id, gateway, grant)
     let now = app_now()
-    if current.id.is_empty() || !current.enabled || current.cooldown_until > now || (gateway && daily_blocked(current.usage, now)) { return 503 }
+    if current.id.is_empty() || !current.enabled || current.cooldown_until > now || (gateway && account_wait(current, now) > 0) { return 503 }
     let gitlab = gitlab_marked(current)
     if gitlab && (!gateway || !gitlab_bound(current)) { return 403 }
     if !refresh_due(current, app_now()) { return 200 }
@@ -241,7 +241,8 @@ pub fn engine_route_checked(want: str, exclude: Vec<str>, grant: str, allow: Rou
     EngineRoute { error: "Sign in again in CarteLink." }
 }
 
-pub fn engine_measured_result(route: EngineRoute, status: u64, retry_after: u64, pinned: bool, usage: EngineUsage, rate: ServiceRate) -> bool needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+pub fn engine_measured_result(route: EngineRoute, status: u64, retry_after: u64, pinned: bool, usage: EngineUsage, rate: ServiceRate,
+    payment_rejected: bool) -> bool needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let id = route.id
     let revision = route.revision
     let lock = platform_lock("profile", 8000)
@@ -266,10 +267,13 @@ pub fn engine_measured_result(route: EngineRoute, status: u64, retry_after: u64,
     read.config.accounts[i].usage = total
     service_rate_record(mut read.config.accounts[i], route, status, rate, now)
     let denied = read.config.accounts[i].oauth_kind == GITLAB_AUTH && (status == 401 || status == 402 || status == 403)
-    let should_retry = if pooled {
+    let authorized = route_grant_allows(read.config, i, "")
+    let should_retry = if status == 402 {
+        billing_declined(mut read.config, route, delay, now, payment_rejected && !pinned && !denied)
+    } else if pooled {
         record_queue_attempt(mut read.config, route, status, delay, now, denied)
     } else {
-        record_attempt(mut read.config, id, status, delay, now, pinned || denied)
+        record_attempt(mut read.config, id, status, delay, now, pinned || denied || !authorized)
     }
     if !save_profile(read.config) { return false }
     read.config.active && should_retry

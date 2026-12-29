@@ -187,7 +187,8 @@ fn desk_save_key(mut s: Desk) {
 
 fn desk_run(mut s: Desk, cmd: str) {
     // Only the explicit, revision-bound button can request financial data.
-    if cmd == "balance" || cmd == "scope" || cmd == "default-scope" { return }
+    if cmd == "balance" || cmd == "scope" || cmd == "default-scope" ||
+       cmd == "billing-fallback" || cmd == "billing-resume" { return }
     if desk_doctor_command(mut s, cmd) { return }
     if cmd == "gitlab" { desk_gitlab_save(mut s); return }
     if (s.page == .GitLab || s.page == .GitLabToken) && cmd != "state" { return }
@@ -431,6 +432,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             s.port = move value
         }
         .Balance(target) => desk_balance_request(mut s, move target)
+        .BillingAction(target, action) => desk_billing_apply(mut s, target, action)
         .DailyLimit(value) => {
             if s.page == .Usage && s.usage.owner == s.account {
                 if desk_bad_paste(mut s, value) { s.usage.value = ""; return }
@@ -583,6 +585,9 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if cmd == "state" {
         if !reply.ok {
             desk_alert(mut s, reply.message, true)
+        } else if s.page == .Billing && !desk_billing_current(s) {
+            desk_back(mut s)
+            desk_alert(mut s, "Акаунт або черги змінилися. Перегляньте налаштування ще раз.", true)
         } else if s.page == .GitLabToken && !desk_gitlab_target_ok(s) {
             s.key = ""
             s.typing_key = false
@@ -714,6 +719,8 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         desk_back(mut s)
     } else if cmd == "port" {
         s.port = "${s.state.port}"
+    } else if (cmd == "billing-fallback" || cmd == "billing-resume") && s.page == .Billing {
+        desk_back(mut s)
     } else if cmd == "daily-limit" && s.page == .Usage {
         let _ = desk_usage_reset(mut s)
     }

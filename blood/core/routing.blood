@@ -147,6 +147,7 @@ priv fn reserve_for(mut p: Profile, index: u64, now: u64, scoped: bool) -> Engin
     let a = p.accounts[index]
     EngineRoute {
         reservation: a.requests,
+        billing_version: if a.billing.enabled && (scoped || p.policy != "manual") { a.billing.version } else { 0u64 },
         revision: a.revision,
         id,
         kind: a.kind.clone(),
@@ -202,6 +203,10 @@ priv fn record_account_result(mut p: Profile, id: str, code: u64, retry_after: u
 
 priv fn record_attempt(mut p: Profile, id: str, code: u64, retry_after: u64, now: u64, pinned: bool) -> bool {
     if !record_account_result(mut p, id, code, retry_after, now) || pinned || p.policy == "manual" { return false }
+    advance_shared_retry(mut p, id, now)
+}
+
+priv fn advance_shared_retry(mut p: Profile, id: str, now: u64) -> bool {
     if p.policy == "drain" && p.selected == id {
         let next = next_route(p, "", Vec.new<str>(), now)
         if next < p.accounts.len() { p.selected = p.accounts[next].id.clone() }
@@ -220,6 +225,8 @@ priv fn identity_problem(a: Identity, now: u64) -> str {
             return "Виберіть групу Duo в GitLab → Preferences → AI assistance → Default group."
         }
     }
+    if billing_pause(a, now) != 0 { return "Пауза після відмови оплати. Перевірте «Використання»." }
+    if a.status == 402 { return "Сервіс відхилив оплату. Перевірте баланс і тариф." }
     if a.cooldown_until <= now { return "" }
     match a.status {
         429 => "Досягнуто ліміту",
@@ -236,6 +243,9 @@ priv fn identity_snapshot(a: Identity, active: bool, now: u64) -> UiAccount {
         balance_provider: balance_provider(a),
         balance_revision: a.revision,
         rate: service_rate_view(a, now),
+        billing_supported: billing_available(a),
+        billing_enabled: a.billing.enabled,
+        billing_pause: billing_pause(a, now),
         name: a.name.clone(),
         preset: a.preset.clone(),
         oauth_kind: a.oauth_kind.clone(),

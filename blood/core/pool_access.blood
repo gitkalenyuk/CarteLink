@@ -64,7 +64,7 @@ priv fn pool_forecast(p: Profile, slot: u64, now: u64) -> Vec<str> {
         if i >= p.accounts.len() { continue }
         let a = p.accounts[i]
         trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: queue_account(a),
-            cooldown_until: a.cooldown_until, usage: a.usage, status: a.status })
+            cooldown_until: a.cooldown_until, billing: a.billing, usage: a.usage, status: a.status })
     }
     let none = Vec.new<str>()
     for _ in 0..4 {

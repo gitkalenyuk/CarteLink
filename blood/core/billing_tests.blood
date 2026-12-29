@@ -1,0 +1,124 @@
+namespace cartelink
+
+test "billing accepts only complete early JSON payment refusals" {
+    let reply = HttpReply { status: 402 }
+    for body in [
+        r#"{"error":{"code":402,"message":"credits","metadata":{"limit_source":"api_key"}}}"#,
+        r#"{"user_id":"private","error":{"code":"402","message":"balance","metadata":{"provider_name":"a"}}}"#,
+        r#"{"error":{"message":"Insufficient Balance","type":"invalid_request_error","param":null,"code":"invalid_request_error"}}"#,
+        r#"{"type":"error","error":{"message":"Out","type":"insufficient_credits"}}"#
+    ] {
+        reply.body = body.clone()
+        assert gate_payment_refused(reply)
+    }
+    reply.error = "read_failed"
+    assert !gate_payment_refused(reply)
+    reply.error = ""
+    reply.status = 429
+    assert !gate_payment_refused(reply)
+    reply.status = 402
+    for bad in [
+        "", "{}", "[]", "data: { }", r#"{"error":"text"}"#, r#"{"error":{"message":" "}}"#,
+        r#"{"error":{"message":"payment","code":429}}"#,
+        r#"{"error":{"message":"payment","code":"forbidden"}}"#,
+        r#"{"error":{"message":"x","message":"y"}}"#,
+        r#"{"error":{"message":"x"},"output":[{}]}"#,
+        r#"{"error":{"message":"x"},"usage":{"output_tokens":22}}"#,
+        r#"{"error":{"message":"x","metadata":{"output":[{}]}}}"#,
+        r#"{"error":{"message":"x","tool_calls":[{}]}}"#,
+        r#"{"error":{"message":"x"},"choices":[{"delta":{"content":"yes"}}]}"#,
+        r#"{"error":{"message":"x"},"response":{"output":[]}}"#,
+        r#"{"error":{"message":"x"},"error":null}"#
+    ] {
+        reply.body = bad.clone()
+        assert !gate_payment_refused(reply)
+    }
+    assert gate_status_text(402) == "Payment Required"
+}
+
+test "billing automatic retry is opt in and the local pause survives a late successful completion" {
+    for policy in ["drain", "round-robin"] {
+        let p = route_fixture(policy)
+        let first = reserve_route(mut p, 0, 100)
+        assert !billing_declined(mut p, first, 0, 101, true)
+        assert p.accounts[0].status == 402 && account_wait(p.accounts[0], 101) == 0
+        assert p.accounts[0].failures == 1 && p.schema == 1
+        assert billing_change(mut p, "billing-fallback", "a|on".split("|"), 101).ok
+        assert p.schema == 4 && pool_profile_valid(p)
+        assert !billing_declined(mut p, first, 0, 102, true)
+        let allowed = reserve_route(mut p, 0, 102)
+        assert billing_declined(mut p, allowed, 0, 103, true)
+        assert billing_pause(p.accounts[0], 104) == 899
+        assert !record_account_result(mut p, "a", 200, 0, 104)
+        assert account_wait(p.accounts[0], 104) == 899 && next_route(p, "", Vec.new<str>(), 104) == 1
+        let view = UiState {}
+        app_queue_snapshot(p, mut view, 105)
+        assert !view.upcoming.contains("a") && view.fallback != "a"
+        assert !app_account_action(mut p, "choose", "a".split("|"), 105).ok
+        assert account_wait(p.accounts[0], 1003) == 0
+        assert !billing_change(mut p, "billing-resume", "a".split("|"), 1003).ok
+    }
+}
+
+test "billing named queue retry respects its own members and a changed permission" {
+    let p = queue_routing_fixture()
+    assert billing_change(mut p, "billing-fallback", "a|on".split("|"), 100).ok
+    let route = reserve_grant(mut p, 0, 100, "two")
+    assert !billing_declined(mut p, route, 0, 101, false)
+    let manual = reserve_route(mut p, 0, 102)
+    assert !billing_declined(mut p, manual, 0, 102, true)
+    p.selected = "c"
+    assert account_wait(p.accounts[0], 102) == 0
+    assert billing_declined(mut p, route, 0, 103, true)
+    assert p.selected == "c" && p.pools[1].selected == "b"
+    for slot in 0..2 {
+        let next = pool_forecast(p, slot, 104)
+        assert !next.is_empty() && next[0] == "b" && !next.contains("a")
+    }
+    assert billing_change(mut p, "billing-resume", "a".split("|"), 105).ok
+    assert account_wait(p.accounts[0], 105) == 0 && p.accounts[0].billing.enabled
+    assert !billing_declined(mut p, route, 0, 106, true)
+    let second = reserve_grant(mut p, 0, 106, "one")
+    p.pools[0].grant_id = "replaced"
+    assert !billing_declined(mut p, second, 0, 107, true)
+}
+
+test "billing resume never clears a provider pause or daily cap" {
+    let p = route_fixture("drain")
+    assert billing_change(mut p, "billing-fallback", "a|on".split("|"), 100).ok
+    let request = reserve_route(mut p, 0, 101)
+    assert billing_declined(mut p, request, 1250, 102, true)
+    assert billing_pause(p.accounts[0], 103) == 899 && account_wait(p.accounts[0], 103) == 1249
+    let before = p.accounts[0].requests
+    assert billing_change(mut p, "billing-resume", "a".split("|"), 104).ok
+    assert p.accounts[0].requests == before && account_wait(p.accounts[0], 104) == 1248
+    let second = reserve_route(mut p, 0, 1400)
+    assert billing_declined(mut p, second, 0, 1401, true)
+    assert app_daily_limit(mut p, "a|2".split("|"), 1402).ok
+    assert billing_change(mut p, "billing-fallback", "a|off".split("|"), 1403).ok
+    assert billing_pause(p.accounts[0], 1403) == 0 && account_wait(p.accounts[0], 1403) == daily_reset(1403)
+    assert !p.accounts[0].billing.enabled && p.schema == 4 && pool_profile_valid(p)
+}
+
+test "billing private credentials and GitLab do not participate and stale approval cannot transfer" {
+    let p = route_fixture("drain")
+    let a = p.accounts[0]
+    let rev = billing_revision(a, account_scope_revision(p, a, false))
+    assert !billing_change(mut p, "billing-fallback", "a|yes".split("|"), 101).ok
+    assert !billing_change(mut p, "billing-fallback", "b|on|$rev".split("|"), 101).ok
+    assert billing_change(mut p, "billing-fallback", "a|on|$rev".split("|"), 101).ok
+    assert !billing_change(mut p, "billing-fallback", "a|off|$rev".split("|"), 101).ok
+    let pending = reserve_route(mut p, 0, 102)
+    assert account_scope_set(mut p, 0, "private", 102).ok
+    assert !p.accounts[0].billing.enabled && !billing_change(mut p, "billing-fallback", "a|on".split("|"), 102).ok
+    assert account_scope_set(mut p, 0, "pools", 103).ok && p.schema == 4
+    assert account_scope_set(mut p, 0, "shared", 104).ok
+    assert billing_change(mut p, "billing-fallback", "a|on".split("|"), 105).ok
+    assert !billing_declined(mut p, pending, 0, 106, true)
+    p.accounts[1].oauth_kind = GITLAB_AUTH
+    assert !billing_available(p.accounts[1])
+    assert !billing_change(mut p, "billing-fallback", "b|on".split("|"), 107).ok
+    assert account_scope_default(mut p, "private".split("|")).ok && p.schema == 4
+    p.schema = 3
+    assert !pool_profile_valid(p)
+}

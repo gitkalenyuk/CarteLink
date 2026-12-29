@@ -54,7 +54,18 @@ function providers() {
       assert(JSON.parse(raw).model === models[account], 'Model mismatch on synthetic failure')
       fault.started()
       await fault.wait
-      res.writeHead(fault.status, { 'Content-Type': 'application/json', 'Retry-After': '60' })
+      const headers = { 'Content-Type': 'application/json' }
+      if (fault.status !== 402) headers['Retry-After'] = '60'
+      else if (fault.variant === 'provider-wait') headers['Retry-After'] = '480'
+      res.writeHead(fault.status, headers)
+      if (fault.status === 402) {
+        const refusal = { error: { code: 402, message: 'FixtureOnlyPayment', metadata: { limit_source: 'api_key' } } }
+        if (fault.variant === 'broken') return res.end('{"error":')
+        if (fault.variant === 'empty') return res.end()
+        if (fault.variant === 'output') refusal.output = [{ type:'function_call',name:'test_only' }]
+        if (fault.variant === 'policy') refusal.error.code = 'content_filter'
+        return res.end(JSON.stringify(refusal))
+      }
       res.end(JSON.stringify({ error: {
         code: fault.status === 429 ? 'rate_limit_exceeded' : 'service_unavailable', message: 'Synthetic pause'
       } }))
@@ -63,12 +74,12 @@ function providers() {
       res.end('{}')
     }
   })
-  function fail(account, status, hold = false) {
+  function fail(account, status, hold = false, variant = 'normal') {
     assert(!pending.has(account))
     const { promise: entered, resolve: started } = Promise.withResolvers()
     const { promise: wait, resolve: release } = Promise.withResolvers()
     if (!hold) release()
-    pending.set(account, { status, started, wait })
+    pending.set(account, { status, started, wait, variant })
     return { entered, release }
   }
   return { server, trace, fail }
@@ -217,7 +228,10 @@ async function setup(session, cli, providers) {
     assert.deepEqual(trace.slice(start), expected.map(v => typeof v === 'number'
       ? { account: v, code: 200 } : { account: v[0], code: v[1] }), 'Unexpected route for ' + model)
     if (code === 200) assert(body.output?.[0]?.content?.[0]?.text === marker, 'Wrong synthetic response')
-    else assert(body.error, 'Expected a structured failure')
+    else {
+      assert(body.error, 'Expected a structured failure')
+      assert(!JSON.stringify(body).includes('FixtureOnlyPayment'), 'Provider billing details were exposed')
+    }
   }
   async function revoked(token) {
     await catalog(token, null)

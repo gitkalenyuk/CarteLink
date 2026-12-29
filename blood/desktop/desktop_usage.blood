@@ -138,7 +138,8 @@ priv fn desk_daily_summary(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, 
             }
         }
         desk_label(mut v, "reset", reset, p.muted, 13.5, ui.FACE_REGULAR)
-        if blocked && a.daily_reset > 0 && a.cooldown > a.daily_reset {
+        if blocked && a.daily_reset > 0 && a.cooldown > a.daily_reset &&
+           (!a.billing_supported || a.cooldown > a.billing_pause) {
             desk_label(mut v, "pause", "Пауза сервісу триватиме довше — ще ${desk_until(a.cooldown)}.",
                 p.danger, 13.0, ui.FACE_REGULAR)
         }
@@ -236,6 +237,7 @@ fn desk_usage(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     desk_balance_view(s, mut v, p, a, width)
     desk_daily_summary(mut v, p, a, width)
     desk_daily_edit(s, mut v, p, a, width)
+    desk_billing_link(s, mut v, p, a)
     if a.enabled && !s.sync_failed { desk_rate_view(mut v, p, a.rate, width) }
     desk_usage_tokens(mut v, p, a, width)
 }

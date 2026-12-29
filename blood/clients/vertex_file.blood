@@ -159,6 +159,7 @@ priv fn vertex_store(mut p: Profile, candidate: Identity, replace: str) -> UiRep
         if index >= p.accounts.len() { return app_bad_id() }
         // Keep the user's grant, model, name, order, enabled flag and history.
         // The previous access token must never outlive a key rotation.
+        billing_forget(mut p.accounts[index])
         p.accounts[index].revision += 1
         p.accounts[index].oauth_secret = candidate.oauth_secret.clone()
         p.accounts[index].account_id = candidate.account_id.clone()

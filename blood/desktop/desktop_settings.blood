@@ -213,9 +213,13 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             let hint = if !desk_shared_account(a) || !a.enabled { "Денний ліміт вичерпано. Нова доба о 00:00 UTC." }
                        else { "Лічильник спроб обнулиться о 00:00 UTC." }
             desk_paragraph(mut v, "error", hint, p.danger, 14.0, width - 16.0)
+        } else if a.billing_supported && a.billing_pause > 0 {
+            desk_paragraph(mut v, "error", "Після HTTP 402 діє локальна пауза. Щоб зняти її, відкрийте «Використання».",
+                p.danger, 14.0, width - 16.0)
         } else if a.error != "" { desk_paragraph(mut v, "error", a.error, p.danger, 14.0, width - 16.0) }
         else if a.status >= 400 {
             let hint = if a.status == 401 || a.status == 403 { "Перевірте доступ або оновіть дані для входу." }
+                       else if a.status == 402 { "Сервіс відхилив запит через оплату. Перевірте рахунок." }
                        else if a.status == 429 { "Сервіс обмежив запити. Спробуйте пізніше." }
                        else if a.status >= 500 { "Сервіс тимчасово недоступний. Спробуйте пізніше." }
                        else { "Перевірте назву моделі та адресу API." }
@@ -514,12 +518,13 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 }
 
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
-    let gap = if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
+    let gap = if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .Billing || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
     v.scroll("settings-${s.page}", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
         match s.page {
             .Accounts => desk_accounts(s, mut v, p, width)
             .Account => desk_account(s, mut v, p, width)
             .Usage => desk_usage(s, mut v, p, width)
+            .Billing => desk_billing_review(s, mut v, p, width)
             .CodexProfiles => desk_codex_profiles(s, mut v, p, width)
             .CodexProfile => desk_codex_profile(s, mut v, p, width)
             .CodexModels => desk_codex_models(s, mut v, p, width)

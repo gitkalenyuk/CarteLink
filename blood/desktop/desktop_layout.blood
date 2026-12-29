@@ -3,7 +3,7 @@ namespace cartelink
 fn desk_settings_page(page: DeskPage) -> bool {
     match page {
         .CodexProfiles | .CodexProfile | .CodexModels | .Pools | .Pool | .PoolEdit | .PoolApps => true
-        .Accounts | .Account | .Usage | .Grant | .Access | .DefaultAccess | .Clients | .Client | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
+        .Accounts | .Account | .Usage | .Billing | .Grant | .Access | .DefaultAccess | .Clients | .Client | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
         _ => false
     }
 }
@@ -29,7 +29,9 @@ fn desk_header(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
         desk_mark(mut v)
         desk_label(mut v, "brand", "CarteLink", p.ink, 21.0, ui.FACE_BOLD)
         v.space()
-        if desk_show_new_access(s) {
+        if desk_billing_reset_note(s) {
+            desk_badge(mut v, "reset", "Заміна даних вимкне перемикання після HTTP 402", p.link, p.tint)
+        } else if desk_show_new_access(s) {
             desk_new_access(s, mut v, p)
         } else if desk_settings_page(s.page) {
             if v.height() < 355.0 { desk_back_button(mut v, p) }
@@ -64,6 +66,8 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "codex-logout" { "Завершую сеанс цього профілю…" }
     else if cmd == "balance" { "Отримую дані від сервісу…" }
     else if cmd == "daily-limit" { "Зберігаю денний ліміт…" }
+    else if cmd == "billing-fallback" { "Зберігаю дозвіл на перемикання…" }
+    else if cmd == "billing-resume" { "Знімаю локальну паузу…" }
     else if cmd == "rotate-key" { "Замінюю спільний ключ…" }
     else if cmd == "pool-new" || cmd == "pool-edit" { "Зберігаю окрему чергу…" }
     else if cmd == "pool-rotate" { "Замінюю ключ черги…" }
@@ -171,7 +175,7 @@ priv fn desk_nav_height(width: f32, height: f32) -> f32 {
 
 fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, current: DeskPage, key: str,
                  icon: DeskIcon, title: str, to: DeskPage) {
-    let chosen = current == to || ((current == .Account || current == .Usage || current == .Grant || current == .Access) && to == .Accounts) ||
+    let chosen = current == to || ((current == .Account || current == .Usage || current == .Billing || current == .Grant || current == .Access) && to == .Accounts) ||
                  ((current == .CodexProfile || current == .CodexModels) && to == .CodexProfiles) ||
                  ((current == .Activity || current == .Pools || current == .Pool || current == .PoolEdit || current == .PoolApps || current == .DefaultAccess) && to == .Policy) ||
                  ((current == .HelpDetail || desk_doctor_page(current)) && to == .Help) ||

@@ -517,6 +517,33 @@ priv fn public_rate(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs 
     public_bottom(mut win, mut large, .Usage, "rate-large")
 }
 
+priv fn public_billing(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
+    let source = public_wizard(dark, art)
+    public_accounts(mut source)
+    source.setup = false
+    source.page = .Account
+    if !public_usage_details(mut source) { return false }
+    source.state.accounts[1].billing_supported = true
+    source.state.accounts[1].billing_revision = "example-off"
+    desk_update(mut source, .Go(.Usage))
+    if source.page != .Usage || !source.job.cmd.is_empty() { return false }
+    if !public_frame(mut win, mut source, .Usage, "compact-billing") { return false }
+    for mode in ["off", "on", "pause"] {
+        let s = source.clone()
+        s.state.accounts[1].billing_enabled = mode != "off"
+        s.state.accounts[1].billing_revision = "example-$mode"
+        if mode == "pause" {
+            s.state.accounts[1].billing_pause = 818
+            s.state.accounts[1].cooldown = 818
+            s.state.accounts[1].status = 402
+        }
+        desk_update(mut s, .Go(.Billing))
+        if s.page != .Billing || !s.job.cmd.is_empty() { return false }
+        if !public_frame(mut win, mut s, .Billing, "compact-billing-$mode") { return false }
+    }
+    true
+}
+
 priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !win.is_open() { return 12 }
@@ -533,6 +560,7 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_balance(mut win, dark, art) { return 145 }
     if !public_scope(mut win, dark, art) { return 146 }
     if !public_rate(mut win, dark, art) { return 147 }
+    if !public_billing(mut win, dark, art) { return 148 }
     let s = public_wizard(dark, art)
     s.state.presets = app_catalog()
     s.state.clients[0].found = false

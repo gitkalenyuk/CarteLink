@@ -93,6 +93,7 @@ priv fn identity_complete(mut p: Profile, ticket: str, account: Identity, issue:
             p.login.note = "Акаунт змінився під час входу. Оновіть список."
             return true
         }
+        billing_forget(mut p.accounts[i])
         p.accounts[i].revision += 1
         p.accounts[i].token = account.token.clone()
         p.accounts[i].oauth_refresh = account.oauth_refresh.clone()
