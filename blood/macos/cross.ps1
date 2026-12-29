@@ -67,6 +67,25 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Blood could not emit $target code." }
     $shards = @(Get-ChildItem -LiteralPath 'apple.ir' -File -Filter '*.ll')
     if (!$shards.Count) { throw 'No generated IR modules.' }
+    # A header-only compile probe on the exact packages selected by Blood.
+    # No Apple SDK, object code or extra application source is involved.
+    $probe = @'
+#include "mac/ui_abi.h"
+#include "desktop_abi.h"
+#include "darwin/keychain_darwin.h"
+_Static_assert(sizeof(void*) == 8 && sizeof(long) == 8 && sizeof(_Float16) == 2, "Darwin LP64");
+typedef int32_t SelectOne(const uint8_t *, uint64_t, const uint8_t *, uint64_t, const uint8_t *, uint64_t,
+                          const uint8_t *, uint64_t, uint32_t, uint64_t *, uint64_t *);
+typedef int32_t ReadKey(const uint8_t *, uint64_t, const uint8_t *, uint64_t, uint8_t *, uint64_t, uint64_t *);
+_Static_assert(__builtin_types_compatible_p(typeof(blood_ui_desktop_open_files), SelectOne), "Picker ABI");
+_Static_assert(__builtin_types_compatible_p(typeof(blood_ui_desktop_cred_get), ReadKey), "Keychain ABI");
+'@
+    $headerFlags = @("--target=$platform", '-std=c23', '-fobjc-arc', '-ffreestanding', '-Werror',
+                     '-x', 'objective-c', '-Iapple.ir/native/p0000', '-Iapple.ir/native/p0001',
+                     '-Xclang', '-ast-dump', '-fsyntax-only', '-')
+    $checks = @($probe | & $clang @headerFlags | Select-String -Pattern '\bStaticAssertDecl\b').Count
+    if ($LASTEXITCODE -ne 0 -or $checks -lt 149) { throw "Apple UI ABI probe failed for $platform ($checks checks)." }
+    Write-Host "PASS $checks $target static checks in UI, picker and Keychain headers."
     $size = 0L
     foreach ($file in $shards) {
         if (-not (Get-Content -LiteralPath $file.FullName -TotalCount 6 | Select-String -Quiet -SimpleMatch ('target triple = "' + $irTarget + '"'))) {
@@ -89,6 +108,7 @@ try {
         compiler = $version
         files = @(Get-ChildItem -File -Filter '*.blood' | Where-Object Name -ne 'package.blood').Count
         modules = $shards.Count
+        staticUiChecks = $checks
         objectBytes = $size
         format = 'Mach-O MH_OBJECT'
         linked = $false
