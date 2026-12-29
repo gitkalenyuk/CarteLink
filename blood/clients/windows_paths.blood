@@ -43,47 +43,87 @@ priv fn client_command_file(path: str) -> bool needs { std.sys.Fs } {
     stat.kind is .File && stat.len > 0
 }
 
-priv fn client_windows_shim(folder: str, id: str) -> bool needs { std.sys.Fs } {
-    if !client_windows_path(folder) { return false }
-    for extension in [".exe", ".cmd", ".ps1"] {
-        if client_command_file(client_join(folder, "$id$extension")) { return true }
-        if id == "opencode" && client_command_file(client_join(folder, "opencode2$extension")) { return true }
-    }
-    false
+// Keep PATH once for all clients. Expanding every executable name and
+// extension in a long PATH belongs on the worker, not the UI thread.
+priv struct ClientWindowsSearch {
+    bins: Vec<str> = Vec.new<str>()
+    extensions: Vec<str> = Vec.new<str>()
+    shims: Vec<str> = Vec.new<str>()
+    codex_bins: Vec<str> = Vec.new<str>()
+    codex_exe: str = ""
 }
 
-priv fn client_windows_detected(id: str, home: str) -> bool needs { std.sys.Fs, std.sys.Env } {
-    if id == "codex" {
-        let specified = std.sys.Env.var_non_empty("CARTELINK_CODEX_EXE").unwrap_or("")
-        if client_windows_path(specified) && specified.ascii_lower_str().ends_with(".exe") &&
-            client_command_file(specified) { return true }
+priv fn client_windows_bin(mut bins: std.Set<str>, folder: str, subdir: str) {
+    if !client_windows_path(folder) { return }
+    let path = if subdir.is_empty() { folder.clone() } else { std.path.join_in(.Windows, folder, subdir) }
+    let _ = bins.insert(std.path.normalize_in(.Windows, path))
+}
+
+priv fn client_windows_plan(home: str) -> ClientWindowsSearch needs { std.sys.Env } {
+    let plan = ClientWindowsSearch {}
+    // Sets retain insertion order without quadratic scans on long PATHs.
+    let bins = std.Set.new<str>()
+    let path = std.sys.Env.var_non_empty("PATH") ?? std.sys.Env.var_non_empty("Path").unwrap_or("")
+    for folder in std.path.split_paths_in(.Windows, path) {
+        // Reject UNC paths, device namespaces, relative entries and data
+        // streams here, before any PATH entry can reach a filesystem call.
+        client_windows_bin(mut bins, folder, "")
     }
-    if std.sys.which(id, .AllowScripts) is .Some(path) {
-        if client_windows_path(path) && client_command_file(path) { return true }
+    plan.bins = bins.items()
+    let ext = std.sys.Env.var_non_empty("PATHEXT") ?? std.sys.Env.var_non_empty("PathExt").unwrap_or("")
+    for raw in std.sys.win_parse_pathext_for(ext, .AllowScripts) {
+        let suffix = raw.ascii_lower_str()
+        if suffix != ".exe" && suffix != ".com" && suffix != ".cmd" && suffix != ".bat" && suffix != ".ps1" { continue }
+        if !plan.extensions.contains(suffix) { plan.extensions.push(move suffix) }
+        if !plan.extensions.contains(raw) { plan.extensions.push(raw.clone()) }
     }
-    if id == "opencode" && std.sys.which("opencode2", .AllowScripts) is .Some(other) {
-        if client_windows_path(other) && client_command_file(other) { return true }
+    let specified = std.sys.Env.var_non_empty("CARTELINK_CODEX_EXE").unwrap_or("")
+    if client_windows_path(specified) && specified.ascii_lower_str().ends_with(".exe") {
+        plan.codex_exe = move specified
     }
     let local = std.sys.Env.var_non_empty("LOCALAPPDATA").unwrap_or("")
+    let install = std.sys.Env.var_non_empty("CODEX_INSTALL_DIR").unwrap_or("")
+    plan.codex_bins = client_codex_bins(install, local)
+    // A package manager updates the user's PATH, but a running desktop app
+    // can still have the PATH from before installation.
+    let shims = std.Set.new<str>()
+    let roaming = std.sys.Env.var_non_empty("APPDATA").unwrap_or("")
+    let prefix = std.sys.Env.var_non_empty("NPM_CONFIG_PREFIX").unwrap_or("")
+    client_windows_bin(mut shims, prefix, "")
+    client_windows_bin(mut shims, roaming, "npm")
+    let pnpm = std.sys.Env.var_non_empty("PNPM_HOME").unwrap_or("")
+    if pnpm.is_empty() && client_windows_path(local) { pnpm = std.path.join_in(.Windows, local, "pnpm") }
+    client_windows_bin(mut shims, pnpm, "bin")
+    client_windows_bin(mut shims, pnpm, "")
+    let bun = std.sys.Env.var_non_empty("BUN_INSTALL").unwrap_or("")
+    if bun.is_empty() && client_windows_path(home) { bun = std.path.join_in(.Windows, home, ".bun") }
+    client_windows_bin(mut shims, bun, "bin")
+    plan.shims = shims.items()
+    move plan
+}
+
+priv fn client_windows_probe(folder: str, id: str, suffix: str) -> bool needs { std.sys.Fs } {
+    if client_command_file(client_join(folder, "$id$suffix")) { return true }
+    id == "opencode" && client_command_file(client_join(folder, "opencode2$suffix"))
+}
+
+priv fn client_windows_found(plan: ClientWindowsSearch, id: str, home: str) -> bool needs { std.sys.Fs } {
+    if id == "codex" && !plan.codex_exe.is_empty() && client_command_file(plan.codex_exe) { return true }
+    for folder in plan.bins {
+        for suffix in plan.extensions {
+            if client_windows_probe(folder, id, suffix) { return true }
+        }
+    }
     if id == "codex" {
-        let install = std.sys.Env.var_non_empty("CODEX_INSTALL_DIR").unwrap_or("")
-        for folder in client_codex_bins(install, local) {
+        for folder in plan.codex_bins {
             if client_command_file(client_join(folder, "codex.exe")) { return true }
         }
     }
-    // A package manager updates the user's PATH, but a running desktop app
-    // can still have the PATH from before installation.
-    let roaming = std.sys.Env.var_non_empty("APPDATA").unwrap_or("")
-    let prefix = std.sys.Env.var_non_empty("NPM_CONFIG_PREFIX").unwrap_or("")
-    if client_windows_shim(prefix, id) { return true }
-    if client_windows_path(roaming) && client_windows_shim(client_join(roaming, "npm"), id) { return true }
-    let pnpm = std.sys.Env.var_non_empty("PNPM_HOME").unwrap_or("")
-    if pnpm.is_empty() && client_windows_path(local) { pnpm = client_join(local, "pnpm") }
-    if client_windows_path(pnpm) &&
-        (client_windows_shim(client_join(pnpm, "bin"), id) || client_windows_shim(pnpm, id)) { return true }
-    let bun = std.sys.Env.var_non_empty("BUN_INSTALL").unwrap_or("")
-    if bun.is_empty() && client_windows_path(home) { bun = client_join(home, ".bun") }
-    if client_windows_path(bun) && client_windows_shim(client_join(bun, "bin"), id) { return true }
+    for folder in plan.shims {
+        for suffix in [".exe", ".cmd", ".ps1"] {
+            if client_windows_probe(folder, id, suffix) { return true }
+        }
+    }
     if !client_windows_path(home) { return false }
     if id == "opencode" && client_command_file(client_join(home, ".opencode\\bin\\opencode.exe")) { return true }
     client_command_file(client_join(home, ".local\\bin\\$id.exe"))

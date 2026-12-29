@@ -1,0 +1,71 @@
+namespace cartelink
+
+// A scan is a one-shot request. Only owned, validated candidate locations
+// cross the channel. The worker does not need access to the environment.
+priv struct ClientProbe {
+    id: str = ""
+    exact: str = ""
+    folders: Vec<str> = Vec.new<str>()
+}
+
+priv struct ClientSearch {
+    targets: Vec<ClientProbe> = Vec.new<ClientProbe>()
+    windows: ClientWindowsSearch = ClientWindowsSearch {}
+}
+
+priv fn client_scan_for(home: str, only: str) -> ClientContext needs { std.sys.Env } {
+    let ctx = client_paths(home, only)
+    if std.path.host_flavor() is .Windows { ctx.scan.windows = client_windows_plan(home) }
+    for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+        if !only.is_empty() && id != only { continue }
+        let target = ClientProbe { id: id.clone() }
+        if std.os.macos() {
+            target = client_macos_probe(id, home)
+        } else if !(std.path.host_flavor() is .Windows) {
+            let path = std.sys.Env.var_non_empty("PATH").unwrap_or("")
+            for folder in std.path.split_paths_in(.Posix, path) {
+                if client_posix_path(folder) { target.folders.push(folder.clone()) }
+            }
+        }
+        ctx.scan.targets.push(move target)
+    }
+    move ctx
+}
+
+priv fn client_scan_plan(home: str) -> ClientContext needs { std.sys.Env } {
+    client_scan_for(home, "")
+}
+
+priv fn client_probe(target: ClientProbe, search: ClientSearch, home: str) -> bool needs { std.sys.Fs } {
+    if std.path.host_flavor() is .Windows {
+        return client_windows_found(search.windows, target.id, home)
+    }
+    if std.os.macos() { return !client_macos_probe_path(target).is_empty() }
+    for dir in target.folders {
+        let file = std.path.OsPath.from_str(client_join(dir, target.id))
+        let info = std.sys.Fs.stat_follow_os(file) ?? continue
+        if info.kind is .File && (info.mode & 73u16) != 0 { return true }
+    }
+    if !client_posix_path(home) { return false }
+    let id = target.id
+    std.sys.Fs.exists(client_join(home, ".local/bin/$id.exe")) ?? false
+}
+
+priv fn client_scan(move ctx: ClientContext) -> ClientContext needs { std.sys.Fs } {
+    if ctx.scan.targets.is_empty() { return move ctx }
+    let search = std.mem.replace(mut ctx.scan, ClientSearch {})
+    ctx.found.clear()
+    for target in search.targets {
+        if client_probe(target, search, ctx.home) { ctx.found.push(target.id.clone()) }
+    }
+    move ctx
+}
+
+priv fn client_context(home: str) -> ClientContext needs { std.sys.Fs, std.sys.Env } {
+    client_scan(client_scan_plan(home))
+}
+
+priv fn client_detected(id: str, home: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if !client_known(id) { return false }
+    client_scan(client_scan_for(home, id)).found.contains(id)
+}

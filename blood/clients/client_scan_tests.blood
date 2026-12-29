@@ -1,0 +1,157 @@
+namespace cartelink
+
+test "client scan prepares without Fs, drops private variables and crosses the channel without Env" {
+    let home = client_test_home()
+    let directory = client_join(home, "Tools")
+    let settings = client_join(home, "Personal")
+    let marker = "sensitive-fixture"
+    let plan = ClientContext {}
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PATH", directory)
+        std.sys.Env.Test.set("CODEX_HOME", settings)
+        std.sys.Env.Test.set("OPENCODE_CONFIG_CONTENT", "{\"apiKey\":\"$marker\"}")
+        for name in ["OPENAI_API_KEY", "OPENCODE_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GITHUB_TOKEN",
+                     "CARTELINK_CODEX_EXE", "NPM_CONFIG_PREFIX", "CODEX_INSTALL_DIR", "BUN_INSTALL"] {
+            std.sys.Env.Test.set(name, marker)
+        }
+        std.sys.Env.Test.set("PATHEXT", ".EXE;.$marker")
+        plan = client_scan_plan(home)
+    }
+    assert plan.home == home && plan.codex_home == settings && plan.opencode_inline
+    assert plan.opencode_config.is_empty() && plan.opencode_dir.is_empty() && plan.xdg_config_home.is_empty()
+    assert plan.claude_config_dir.is_empty() && plan.gemini_cli_home.is_empty() && plan.qwen_home.is_empty()
+    assert plan.scan.targets.len() == 5 && plan.found.is_empty()
+    for target in plan.scan.targets {
+        assert client_known(target.id) && target.exact.is_empty()
+        for folder in target.folders { assert !folder.contains(marker) }
+    }
+    assert plan.scan.windows.codex_exe.is_empty()
+    for path in plan.scan.windows.codex_bins { assert !path.contains(marker) }
+    for path in plan.scan.windows.shims { assert !path.contains(marker) }
+    for path in plan.scan.windows.bins { assert !path.contains(marker) }
+    for ext in plan.scan.windows.extensions { assert !ext.contains(marker) }
+
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let queue = std.sync.Channel.new<ClientContext>(1)
+        defer std.sync.Channel.release(move queue)
+        assert queue.try_send(move plan) is .Ok(_)
+        if std.path.host_flavor() is .Windows {
+            std.sys.Fs.make_dir_all(directory)?
+            std.sys.Fs.write_atomic(client_join(directory, "codex.exe"), "created after planning")?
+        }
+        scope {
+            let worker = fork {
+                let pending = queue.recv() ?? ClientContext {}
+                client_scan(move pending)
+            }
+            let found = std.tasks.Task.join_ok(move worker)
+            assert found.home == home && found.codex_home == settings && found.opencode_inline
+            assert found.found.contains("codex") == (std.path.host_flavor() is .Windows)
+            assert found.scan.targets.is_empty() && found.scan.windows.bins.is_empty()
+            assert found.scan.windows.codex_bins.is_empty() && found.scan.windows.codex_exe.is_empty()
+            assert found.scan.windows.extensions.is_empty() && found.scan.windows.shims.is_empty()
+        }
+    }
+}
+
+test "client scan uses the approved folders but current metadata exactly once" {
+    if !(std.path.host_flavor() is .Windows) { return }
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let home = client_test_home()
+        let original = client_join(home, "Old; CLI")
+        let next = client_join(home, "Other")
+        let removed = client_join(original, "codex.exe")
+        std.sys.Fs.make_dir_all(original)?
+        std.sys.Fs.make_dir_all(next)?
+        std.sys.Fs.write_atomic(removed, "old command")?
+        std.sys.Fs.write_atomic(client_join(next, "codex.exe"), "other command")?
+        std.sys.Env.Test.set("PATH", "\"$original\"")
+        std.sys.Env.Test.set("PATHEXT", ".EXE;.COM;.CMD;.BAT;.PS1")
+        std.sys.Env.Test.set("QWEN_HOME", original)
+        let plan = client_scan_plan(home)
+        plan.found.push("stale")
+        std.sys.Env.Test.set("PATH", next)
+        std.sys.Env.Test.set("PATHEXT", ".EXE")
+        std.sys.Env.Test.set("QWEN_HOME", next)
+        std.sys.Fs.remove(removed)?
+        for name in ["opencode2.cmd", "claude.EXE", "gemini.bat", "qwen.ps1"] {
+            std.sys.Fs.write_atomic(client_join(original, name), "fixture")?
+        }
+        let result = client_scan(move plan)
+        assert result.found.len() == 4 && !result.found.contains("codex")
+        assert result.found[0] == "opencode" && result.found[1] == "claude"
+        assert result.found[2] == "gemini" && result.found[3] == "qwen"
+        assert result.qwen_home == original && result.scan.targets.is_empty()
+        std.sys.Fs.remove(client_join(original, "gemini.bat"))?
+        std.sys.Fs.write_atomic(removed, "restored")?
+        let same = client_scan(move result)
+        assert same.found.len() == 4 && same.found.contains("gemini") && !same.found.contains("codex")
+        assert same.qwen_home == original && same.scan.targets.is_empty()
+        let fresh = client_context(home)
+        assert fresh.found.len() == 1 && fresh.found[0] == "codex" && fresh.qwen_home == next
+    }
+}
+
+test "client scan skips network and unsafe Windows candidates before worker IO" {
+    provide { std.sys.Env.Test } {
+        let home = "C:\\sandbox"
+        std.sys.Env.Test.set("Path", ";.;local;C:bin;\\\\host\\share;\\\\?\\C:\\tools;C:\\bad:stream;C:\\safe;C:\\safe\\;C:\\bad\\..\\bin;D:\\safe")
+        std.sys.Env.Test.set("PathExt", ".EXE;.TXT;.CMD;.vbs;.PS1;.js;.exe:stream;.bat;.com")
+        for key in ["CARTELINK_CODEX_EXE", "APPDATA", "LOCALAPPDATA", "CODEX_INSTALL_DIR",
+                    "NPM_CONFIG_PREFIX", "PNPM_HOME", "BUN_INSTALL"] {
+            std.sys.Env.Test.set(key, "\\\\host\\unreachable\\codex.exe")
+        }
+        let plan = client_windows_plan(home)
+        assert plan.bins.len() == 2 && plan.bins[0] == "C:\\safe" && plan.bins[1] == "D:\\safe"
+        assert plan.codex_exe.is_empty() && plan.codex_bins.is_empty() && plan.shims.is_empty()
+        for expected in [".exe", ".cmd", ".ps1", ".bat", ".com"] { assert plan.extensions.contains(expected) }
+        for rejected in [".TXT", ".txt", ".vbs", ".js", ".exe:stream"] { assert !plan.extensions.contains(rejected) }
+    }
+}
+
+test "client scan handles Windows installer fallbacks and ignores arbitrary associations for all clients" {
+    if !(std.path.host_flavor() is .Windows) { return }
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let home = client_test_home()
+        let bin = client_join(home, "npm")
+        let command = client_join(home, "custom.exe")
+        std.sys.Env.Test.set("CARTELINK_CODEX_EXE", command)
+        std.sys.Env.Test.set("NPM_CONFIG_PREFIX", bin)
+        std.sys.Env.Test.set("PATH", home)
+        std.sys.Env.Test.set("PATHEXT", ".exe;.txt;.js")
+        std.sys.Fs.make_dir_all(bin)?
+        for file in ["codex.txt", "claude.js", "gemini.txt", "opencode2.js", "qwen.js"] {
+            std.sys.Fs.write_atomic(client_join(home, file), "arbitrary file")?
+        }
+        assert client_context(home).found.is_empty()
+        let plan = client_scan_plan(home)
+        std.sys.Fs.write_atomic(command, "portable")?
+        for file in ["opencode2.cmd", "claude.ps1", "gemini.cmd", "qwen.exe"] {
+            std.sys.Fs.write_atomic(client_join(bin, file), "package launcher")?
+        }
+        let result = client_scan(move plan)
+        assert result.found.len() == 5 && result.scan.targets.is_empty()
+        for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+            assert result.found.contains(id) && client_detected(id, home)
+        }
+    }
+}
+
+test "client scan keeps explicit macOS Codex authoritative and captures OpenCode directories" {
+    provide { std.sys.Env.Test } {
+        let home = "/Users/Test"
+        std.sys.Env.Test.set("PATH", "/opt/cli:/usr/bin")
+        std.sys.Env.Test.set("CARTELINK_CODEX_EXE", "/opt/specific/codex")
+        let selected = client_macos_probe("codex", home)
+        assert selected.exact == "/opt/specific/codex" && selected.folders.is_empty()
+        std.sys.Env.Test.set("CARTELINK_CODEX_EXE", "invalid/relative")
+        let invalid = client_macos_probe("codex", home)
+        assert invalid.folders.is_empty() && invalid.exact.is_empty()
+        let open = client_macos_probe("opencode", home)
+        assert open.folders[0] == "/opt/cli" && open.folders.contains("$home/.opencode/bin")
+        std.sys.Env.Test.set("CARTELINK_CODEX_EXE", "")
+        std.sys.Env.Test.set("PATH", "/different")
+        let fallback = client_macos_probe("codex", home)
+        assert fallback.folders[0] == "/different" && open.folders[0] == "/opt/cli"
+    }
+}

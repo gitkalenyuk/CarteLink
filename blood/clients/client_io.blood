@@ -27,31 +27,16 @@ priv fn client_known(id: str) -> bool {
     id == "codex" || id == "opencode" || id == "claude" || id == "gemini" || id == "qwen"
 }
 
-priv fn client_detected(id: str, home: str) -> bool needs { std.sys.Fs, std.sys.Env } {
-    if !client_known(id) { return false }
-    if std.os.macos() {
-        return !client_macos_binary(id, home).is_empty()
-    }
-    if std.path.host_flavor() is .Windows && (id == "codex" || id == "opencode") {
-        return client_windows_detected(id, home)
-    }
-    if std.sys.which(id, .AllowScripts) is .Some(_) { return true }
-    // A native installation may already be available in ~/.local/bin even
-    // when the process started before Windows refreshed PATH.
-    if !std.path.is_abs_in(std.path.host_flavor(), home) { return false }
-    let exe = client_join(client_join(client_join(home, ".local"), "bin"), "$id.exe")
-    std.sys.Fs.exists(exe) ?? false
-}
-
 priv fn client_join(dir: str, file: str) -> str {
     std.path.join_in(std.path.host_flavor(), dir, file)
 }
 
-// This owned snapshot can cross a Blood fork. PATH is used for discovery
-// only. No process environment, account keys or file contents are retained.
+// Only the pending scan carries candidate locations. A completed context
+// keeps the detected IDs and settings overrides, with no executable paths.
 priv struct ClientContext {
     home: str = ""
     found: Vec<str> = Vec.new<str>()
+    scan: ClientSearch = ClientSearch {}
     codex_home: str = ""
     opencode_config: str = ""
     opencode_dir: str = ""
@@ -93,14 +78,6 @@ priv fn client_paths(home: str, only: str) -> ClientContext needs { std.sys.Env 
         // QWEN_HOME is the directory containing settings.json itself.
         // GEMINI_CLI_HOME, in contrast, is the parent of .gemini.
         ctx.qwen_home = std.sys.Env.var_non_empty("QWEN_HOME").unwrap_or("")
-    }
-    ctx
-}
-
-priv fn client_context(home: str) -> ClientContext needs { std.sys.Fs, std.sys.Env } {
-    let ctx = client_paths(home, "")
-    for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
-        if client_detected(id, home) { ctx.found.push(id.clone()) }
     }
     ctx
 }

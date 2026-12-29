@@ -91,19 +91,22 @@ priv fn client_macos_codex_with(home: str, path: str, install: str) -> str needs
     client_macos_resolve("codex", client_macos_default_bins("codex", home, path, install))
 }
 
-priv fn client_macos_codex(home: str) -> str needs { std.sys.Fs, std.sys.Env } {
-    if std.sys.Env.var_non_empty("CARTELINK_CODEX_EXE") is .Some(explicit) {
-        if client_macos_command(explicit) { return explicit.clone() }
-        return ""
+priv fn client_macos_probe(id: str, home: str) -> ClientProbe needs { std.sys.Env } {
+    if id == "codex" && std.sys.Env.var_non_empty("CARTELINK_CODEX_EXE") is .Some(explicit) {
+        // An explicit choice is authoritative, even when it is invalid.
+        let path = if client_posix_path(explicit) { explicit.clone() } else { "" }
+        return ClientProbe { id: id.clone(), exact: path }
     }
-    client_macos_codex_with(home, std.sys.Env.var_non_empty("PATH").unwrap_or(""),
-        std.sys.Env.var_non_empty("CODEX_INSTALL_DIR").unwrap_or(""))
+    ClientProbe { id: id.clone(), folders: client_macos_bins(id, home) }
 }
 
-priv fn client_macos_binary(id: str, home: str) -> str needs { std.sys.Fs, std.sys.Env } {
-    if !client_known(id) { return "" }
-    if id == "codex" { return client_macos_codex(home) }
-    client_macos_resolve(id, client_macos_bins(id, home))
+priv fn client_macos_probe_path(probe: ClientProbe) -> str needs { std.sys.Fs } {
+    if !probe.exact.is_empty() && client_macos_command(probe.exact) { return probe.exact.clone() }
+    client_macos_resolve(probe.id, probe.folders)
+}
+
+priv fn client_macos_codex(home: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    client_macos_probe_path(client_macos_probe("codex", home))
 }
 
 // APFS can be case-sensitive or case-insensitive. Only skip an OpenCode

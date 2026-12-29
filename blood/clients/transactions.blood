@@ -192,9 +192,7 @@ priv fn client_binding(s: ClientSession, base: str, p: Profile) -> ClientInfo {
 
 priv fn client_scoped_info(id: str, home: str, base: str, p: Profile) -> ClientInfo
     needs { std.sys.Fs, std.sys.Env, Platform } {
-    let ctx = client_paths(home, id)
-    if client_detected(id, home) { ctx.found.push(id.clone()) }
-    client_scoped_for(id, ctx, base, p)
+    client_scoped_for(id, client_scan(client_scan_for(home, id)), base, p)
 }
 
 priv fn client_scoped_for(id: str, ctx: ClientContext, base: str, p: Profile) -> ClientInfo
