@@ -104,6 +104,9 @@ priv fn gate_exchange(call: GateCall, ep: GateEndpoint, extra: str, limit: u64, 
     let rejection = if status >= 300 { status } else { 0u64 }
     let read_error = HttpReply { status: rejection, retry_after, error: "read_failed" }
     let received = std.bytes.Bytes.new()
+    // WinHTTP can report a failed read without delivering the partial
+    // JSON bytes already buffered when the provider reset the socket.
+    if client != 0 && !stream && status < 300 { relay.unverified = true }
     let started = std.perf.now_ns()
     loop {
         if std.perf.now_ns() - started > (if stream { 3_600_000_000_000u64 } else { timeout * 1_000_000_000 }) {
@@ -142,6 +145,7 @@ priv fn gate_exchange(call: GateCall, ep: GateEndpoint, extra: str, limit: u64, 
         let end = gate_http_end(req, call.local_epoch, client, halt, mut relay)
         if !end.error.is_empty() { return end }
     }
+    if !stream && received.len() == 0 { relay.unverified = false }
     let body = received.into_str() ?? return HttpReply { status: rejection, retry_after, error: "invalid_utf8" }
     HttpReply { status, body, retry_after }
 }

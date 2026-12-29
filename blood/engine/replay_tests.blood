@@ -31,6 +31,25 @@ test "gateway never replays buffered text tools or metered generation" {
     assert !gate_replay_safe(relay)
     assert !gate_replay_safe(GateRelay { generated: true })
     assert !gate_replay_safe(GateRelay { started: true })
+    assert !gate_replay_safe(GateRelay { unverified: true })
+}
+
+test "gateway replays an explicit early failure only without structured output" {
+    let quota = gate_document(r#"{"response":{"status":"failed","output":[],"error":{"code":"rate_limit_exceeded"}}}"#)?
+    let relay = GateRelay { wire: "responses", unverified: true }
+    assert gate_detect_error(mut relay, quota.root(), "response.failed")
+    assert gate_replay_safe(relay)
+    let tool = gate_document(r#"{"response":{"status":"failed","output":[{"type":"web_search_call"}]}}"#)?
+    assert gate_detect_error(mut relay, tool.root(), "response.failed")
+    assert !gate_replay_safe(relay)
+    let chat = gate_document(r#"{"choices":[{"message":{"content":"writing"},"finish_reason":"error"}]}"#)?
+    assert gate_failure_output("chat", chat.root())
+    let claude = gate_document(r#"{"message":{"content":[{"type":"tool_use"}]}}"#)?
+    assert gate_failure_output("anthropic", claude.root())
+    let google = gate_document(r#"{"candidates":[{"content":{"parts":[{"text":"writing"}]},"finishReason":"OTHER"}]}"#)?
+    assert gate_failure_output("gemini", google.root())
+    let rejection = gate_document(r#"{"error":{"message":"content field missing"}}"#)?
+    assert !gate_failure_output("anthropic", rejection.root())
 }
 
 test "gateway refuses to merge or emit ambiguous and truncated tool calls" {

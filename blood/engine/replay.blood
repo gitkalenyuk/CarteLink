@@ -44,7 +44,21 @@ priv fn gate_generation_event(wire: str, event: str, node: std.json.DocNode) -> 
     false
 }
 
+// A failed terminal envelope may include work without any earlier deltas.
+// Only inspect structured output. Error messages may echo user input.
+priv fn gate_failure_output(wire: str, node: std.json.DocNode) -> bool {
+    if wire == "responses" {
+        return gate_nonempty_field(node, "output") ||
+            (node.get("response") is .Some(response) && gate_nonempty_field(response, "output"))
+    }
+    if wire == "anthropic" {
+        return gate_nonempty_field(node, "content") ||
+            (node.get("message") is .Some(message) && gate_nonempty_field(message, "content"))
+    }
+    gate_generation_event(wire, "", node)
+}
+
 priv fn gate_replay_safe(relay: GateRelay) -> bool {
-    !relay.started && !relay.generated && !relay.completed && relay.bridge.text.is_empty() &&
+    !relay.started && !relay.generated && !relay.unverified && !relay.completed && relay.bridge.text.is_empty() &&
         relay.bridge.calls.len() == 0 && relay.bridge.meter.output == 0 && relay.bridge.meter.reasoning == 0
 }

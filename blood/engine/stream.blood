@@ -9,6 +9,7 @@ struct GateRelay {
     chat_choice: bool = false
     started: bool = false
     generated: bool = false
+    unverified: bool = false
     completed: bool = false
     blocked: bool = false
     status: u64 = 0
@@ -160,6 +161,9 @@ priv fn gate_stream_line(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRe
 }
 
 priv fn gate_stream_chunk(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateRelay, chunk: [u8]) -> bool needs { GatewayWin } {
+    // The first event can itself contain output. Until a whole event has
+    // been parsed, a disconnect or malformed frame is unsafe to replay.
+    relay.unverified = true
     let at = 0u64
     while at < chunk.len() {
         let end = std.bytes.find_byte(chunk, at, chunk.len(), '\n')
@@ -172,5 +176,6 @@ priv fn gate_stream_chunk(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateR
         if !gate_stream_line(fd, halt, mut relay, line) { return false }
         at = end + 1
     }
+    relay.unverified = !relay.data.is_empty() || !relay.event.is_empty()
     true
 }

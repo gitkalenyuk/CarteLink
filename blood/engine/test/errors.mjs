@@ -171,6 +171,15 @@ const provider = createServer(async (req, res) => {
       headers['x-ratelimit-reset-requests'] = scenario.quota + 's'
     }
     res.writeHead(200, headers)
+    if (scenario.truncated) {
+      // The first HTTP 200 payload ends during an output token. No complete
+      // event has reached CarteLink, but another POST could duplicate work.
+      const piece = sse ? 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"'
+        : '{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"'
+      res.write(piece + privateText)
+      await sleep(80)
+      return scenario.truncated === 'reset' ? res.destroy() : res.end()
+    }
     if (!sse) return res.end(JSON.stringify(body))
     if (scenario.buffered) {
       const first = scenario.buffered === 'tool' ? bufferedCall(wire) : scenario.buffered === 'setup'
@@ -276,7 +285,8 @@ async function run(label, wire, options = {}) {
   if (!options.hold) {
     // WinHTTP can report a peer reset as an aborted read (0), or a clean EOF
     // with an incomplete provider stream (502). Neither is a success.
-    check(after.status === expected || (options.reset && after.status === 0), 'wrong account status ' + after.status)
+    const reset = options.reset || options.truncated === 'reset'
+    check(after.status === expected || (reset && after.status === 0), 'wrong account status ' + after.status)
     check(snapshot.recent.filter(row => row.account === primary).at(-1)?.status === after.status, 'wrong history outcome')
     check(after.failures === before.failures + (expected === 200 ? 0 : 1), 'wrong failure count')
     if (expected === 429) {
@@ -316,6 +326,7 @@ try {
       await run(label + '/cutoff', wire, { bridge, cutoff: true })
     }
     await run(wire + '/retry', wire, { stream: true, fallback: true })
+    await run(wire + '/json-retry', wire, { fallback: true })
     await run(wire + '/output-limit', wire, { bridge: true, partial: true, shape: () => partialReply(wire) })
     await run(wire + '/reset', wire, { reset: true })
     await run(wire + '/cancel', wire, { hold: true })
@@ -327,6 +338,18 @@ try {
     await run(wire + '/tool-cutoff', wire, { stream: true, bridge: true, buffered: 'tool', endEarly: true, status: 502 })
     await run(wire + '/text-buffered', wire, { buffered: 'text' })
     await run(wire + '/setup-retry', wire, { stream: true, bridge: true, buffered: 'setup', fallback: true })
+  }
+  for (const stream of [false, true]) {
+    const name = stream ? 'sse' : 'json'
+    for (const truncated of ['end', 'reset']) {
+      await run('responses/truncated-' + name + '-' + truncated, 'responses', { stream, truncated, auto: true, status: 502 })
+    }
+    await run('responses/output-in-error-' + name, 'responses', { stream, auto: true, shape: message => {
+      const body = limit('responses', stream, message)
+      const response = stream ? body.response : body
+      response.output = [{ type: 'web_search_call', id: 'tool_fixture', status: 'completed' }]
+      return body
+    } })
   }
   await run('responses/hosted-tool', 'responses', { stream: true, bridge: true, buffered: 'server' })
   await run('chat/failed-conversion', 'chat', { bridge: true, auto: true, status: 502, shape: () => ({

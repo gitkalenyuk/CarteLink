@@ -104,6 +104,15 @@ priv fn gate_gemini_fault(mut relay: GateRelay, node: std.json.DocNode) -> bool 
 }
 
 priv fn gate_detect_error(mut relay: GateRelay, node: std.json.DocNode, event: str) -> bool {
+    if !gate_scan_error(mut relay, node, event) { return false }
+    // An explicit early provider rejection permits failover. A truncated
+    // JSON body or an error carrying generated work must never do so.
+    relay.unverified = false
+    if !relay.started && !relay.generated { relay.generated = gate_failure_output(relay.wire, node) }
+    true
+}
+
+priv fn gate_scan_error(mut relay: GateRelay, node: std.json.DocNode, event: str) -> bool {
     if gate_error_field(mut relay, node) { return true }
     if node.get("response") is .Some(response) &&
        (gate_error_field(mut relay, response) || gate_response_state(mut relay, response)) { return true }

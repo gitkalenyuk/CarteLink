@@ -120,6 +120,7 @@ priv fn gate_curl_transfer(pool: u64, handle: u64, context: u64, epoch: u64,
         let batch = gate_curl_drain(context)
         status = batch.status
         stream = batch.sse && status >= 200 && status < 300 && client != 0
+        if client != 0 && !stream && status >= 200 && status < 300 { relay.unverified = true }
         let now = std.perf.now_ns()
         if batch.activity { recent = now }
         let total = if probe { 700_000_000u64 } else if stream { 3_600_000_000_000u64 } else { timeout * 1_000_000_000 }
@@ -160,6 +161,7 @@ priv fn gate_curl_transfer(pool: u64, handle: u64, context: u64, epoch: u64,
         let end = gate_http_end(context, epoch, client, halt, mut relay)
         if !end.error.is_empty() { return end }
     }
+    if !stream && received.len() == 0 { relay.unverified = false }
     let body = received.into_str() ?? return gate_curl_failure(context, epoch, status, "invalid_utf8")
     let retry_after = gate_http_hints(context, epoch, status, client, stream, mut relay)
     HttpReply { status, body, retry_after }
