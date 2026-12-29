@@ -43,8 +43,17 @@ $log = Join-Path $work 'build.log'
 $null = New-Item -ItemType Directory -Path $work
 $passed = $false
 try {
-    git -C $root archive --format=zip "--output=$archive" $revision
-    if ($LASTEXITCODE -ne 0) { throw 'Git archive failed.' }
+    # Even SVG artwork, dependency locks and notices must survive a fresh
+    # checkout with Windows defaults and an export with LF defaults alike.
+    $windowsArchive = Join-Path $work 'source-windows.zip'
+    git -C $root -c core.autocrlf=true -c core.eol=crlf archive --format=zip "--output=$windowsArchive" $revision
+    if ($LASTEXITCODE -ne 0) { throw 'Git archive with Windows line endings failed.' }
+    git -C $root -c core.autocrlf=false -c core.eol=lf archive --format=zip "--output=$archive" $revision
+    if ($LASTEXITCODE -ne 0) { throw 'Git archive with LF line endings failed.' }
+    if ((Get-FileHash -LiteralPath $archive).Hash -ne (Get-FileHash -LiteralPath $windowsArchive).Hash) {
+        throw 'Line ending settings changed the exported source. Check .gitattributes for new file formats.'
+    }
+    Write-Host 'PASS identical source ZIPs with Windows and LF Git settings.'
     Expand-Archive -LiteralPath $archive -DestinationPath $copy
     Push-Location -LiteralPath $copy
     try {

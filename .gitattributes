@@ -1,9 +1,11 @@
+.gitattributes text eol=lf
+.gitignore text eol=lf
 *.blood text eol=lf
 *.ps1 text eol=lf
 *.sh text eol=lf
 *.yml text eol=lf
 *.plist text eol=lf
-blood/macos/*.txt text eol=lf
+*.txt text eol=lf
 *.manifest text eol=lf
 *.rc text eol=lf
 *.md text eol=lf
@@ -11,7 +13,7 @@ blood/macos/*.txt text eol=lf
 *.css text eol=lf
 *.js text eol=lf
 *.lock text eol=lf
-blood/packaging/*.txt text eol=lf
+*.json text eol=lf
 LICENSE text eol=lf
 *.mjs text eol=lf
 *.cjs text eol=lf
@@ -19,6 +21,6 @@ LICENSE text eol=lf
 *.ico binary
 *.webp binary
 *.png binary
-*.svg text
+*.svg text eol=lf
 /preview/** linguist-documentation
 /docs/** linguist-documentation
