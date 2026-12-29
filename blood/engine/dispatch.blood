@@ -378,6 +378,9 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
                 gate_failure(fd, halt, if route.limited { 429 } else { 503 }, route.error, route.retry_after)
                 return
             }
+            // Keep the last provider's actual error. A new request may be
+            // served sooner by another compatible account in this scope.
+            if route.retry_after != 0 { retry_after = route.retry_after }
             break
         }
         for previous in excluded {

@@ -1,0 +1,57 @@
+namespace cartelink
+
+test "routing wait uses the first eligible window across all quota permutations" {
+    let allow = RouteRules {}
+    for mode in ["drain", "round-robin"] {
+        for order in ["4|19|45", "4|45|19", "19|4|45", "19|45|4", "45|4|19", "45|19|4"] {
+            let p = route_fixture(mode)
+            let tried = Vec.new<str>()
+            for value in order.split("|") {
+                let i = app_route_candidate(p, "same", tried, 100, "", allow)
+                assert i < p.accounts.len()
+                let id = reserve_route(mut p, i, 100).id
+                assert !id.is_empty() && !tried.contains(id)
+                assert record_route(mut p, id, 429, std.num.parse_u64(value) ?? 0, 100)
+                tried.push(id)
+            }
+            let wait = unavailable_route_for(p, "same", 101, "", allow, tried)
+            assert wait.limited && wait.retry_after == 3
+            assert unavailable_route(p, "same", 101, "").retry_after == 3
+            // A slow last response outlives the first account's cooldown.
+            // It is immediately eligible for a new request only.
+            assert app_route_candidate(p, "same", tried, 105, "", allow) == p.accounts.len()
+            assert unavailable_route_for(p, "same", 105, "", allow, tried).retry_after == 1
+            let next = next_route(p, "same", Vec.new<str>(), 105)
+            assert next < p.accounts.len() && p.accounts[next].cooldown_until == 104
+            for a in p.accounts { assert a.requests == 1 && a.failures == 1 }
+        }
+    }
+}
+
+test "routing wait hides unrelated grants models and unsupported wires even after a failure" {
+    let p = route_fixture("drain")
+    let only = RouteRules { only_kind: "api" }
+    let empty = Vec.new<str>()
+    let tried = "a".split("|")
+    p.accounts[2].private_only = true
+    p.accounts[2].grant_id = "private"
+    p.accounts[2].grant_key = "private-key"
+    p.accounts[1].kind = "compat"
+    assert !record_attempt(mut p, "c", 429, 5, 100, true)
+    assert record_route(mut p, "b", 429, 13, 100)
+    assert record_route(mut p, "a", 503, 50, 100)
+    let api = unavailable_route_for(p, "same", 101, "", only, empty)
+    assert api.retry_after == 49 && !api.limited
+    // Only the original account qualifies, so its upstream header wins.
+    assert unavailable_route_for(p, "same", 101, "", only, tried).retry_after == 0
+    assert unavailable_route_for(p, "same", 101, "private", only, empty).retry_after == 4
+    assert unavailable_route_for(p, "same", 101, "revoked", only, empty).retry_after == 0
+    assert unavailable_route_for(p, "same", 101, "", RouteRules {}, tried).retry_after == 12
+    p.accounts[1].model = "other"
+    assert unavailable_route_for(p, "same", 101, "", RouteRules {}, empty).retry_after == 49
+    p.policy = "manual"
+    p.selected = "a"
+    assert unavailable_route_for(p, "cartelink-main", 101, "", RouteRules {}, empty).retry_after == 49
+    p.accounts[0].enabled = false
+    assert unavailable_route_for(p, "same", 101, "", only, empty).retry_after == 0
+}

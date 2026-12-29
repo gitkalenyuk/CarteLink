@@ -70,21 +70,39 @@ priv fn next_route(p: Profile, want: str, exclude: Vec<str>, now: u64) -> u64 {
 // A caller arriving while every matching account is paused can schedule
 // its next attempt locally. Never reveal timers for a different client scope.
 priv fn unavailable_route(p: Profile, want: str, now: u64, grant: str) -> EngineRoute {
+    unavailable_route_for(p, want, now, grant, RouteRules {}, Vec.new<str>())
+}
+
+// Consider the routes that a new request with this exact scope and payload
+// could use. These include previous attempts, never as a replay of this POST.
+priv fn unavailable_route_for(p: Profile, want: str, now: u64, grant: str, allow: RouteRules, attempted: Vec<str>) -> EngineRoute {
     let delay = 0u64
     let limited = false
-    for a in p.accounts {
+    let sole = attempted.len() == 1
+    for i in 0..p.accounts.len() {
+        let a = p.accounts[i]
         if !a.enabled || (!route_alias(want) && a.model != want) { continue }
         if grant.is_empty() {
             if a.private_only || (p.policy == "manual" && a.id != p.selected) { continue }
         } else if a.grant_id != grant || a.grant_key.is_empty() { continue }
+        if !gate_provider_kind(a.kind) || !a.managed_auth.is_empty() || !entra_bound(a) ||
+           !app_route_issue(p, i, grant, allow).is_empty() { continue }
+        if sole && a.id != attempted[0] { sole = false }
         let remaining = account_wait(a, now)
-        if remaining == 0 { continue }
+        if remaining == 0 {
+            // Its pause expired during the other attempts. Do not retry
+            // the same identity here or make the client wait for a later one.
+            if attempted.contains(a.id) { return EngineRoute { retry_after: 1, limited: a.status == 429 } }
+            continue
+        }
         if delay == 0 || remaining < delay {
             delay = remaining
             limited = a.status == 429 || (daily_blocked(a.usage, now) && remaining == daily_reset(now))
         }
     }
-    if delay == 0 {
+    // A single eligible provider's exact Retry-After (including absence)
+    // is already held by the dispatcher. Do not substitute our local backoff.
+    if sole || delay == 0 {
         return EngineRoute { error: "No available account for this model. Check accounts and limits in CarteLink." }
     }
     EngineRoute {

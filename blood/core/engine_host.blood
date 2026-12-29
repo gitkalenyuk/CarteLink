@@ -92,7 +92,7 @@ priv fn app_route_candidate(p: Profile, want: str, excluded: Vec<str>, now: u64,
     if next < p.accounts.len() { next } else { first }
 }
 
-priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules) -> AppReservation needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules, attempted: Vec<str>) -> AppReservation needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return AppReservation { route: EngineRoute { error: "Profile busy." } } }
     defer platform_unlock(lock)
@@ -102,10 +102,10 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
     }
     let now = app_now()
     let i = app_route_candidate(read.config, want, excluded, now, grant, allow)
-    if i == read.config.accounts.len() {
-        return AppReservation { route: unavailable_route(read.config, want, now, grant) }
-    }
     let issue = app_route_issue(read.config, i, grant, allow)
+    if i == read.config.accounts.len() || (!attempted.is_empty() && !issue.is_empty()) {
+        return AppReservation { route: unavailable_route_for(read.config, want, now, grant, allow, attempted) }
+    }
     if !issue.is_empty() { return AppReservation { route: EngineRoute { rejected: true, error: issue } } }
     let account = read.config.accounts[i]
     if refresh_due(account, now) {
@@ -195,7 +195,9 @@ pub fn engine_route_checked(want: str, exclude: Vec<str>, grant: str, allow: Rou
     let skipped = exclude.clone()
     let rules = allow.clone()
     for _pass in 0..128 {
-        let chosen = try_reserve(want, skipped, grant, rules)
+        // A failed credential refresh is only a local exclusion. The
+        // dispatcher tracks actual provider calls separately.
+        let chosen = try_reserve(want, skipped, grant, rules, exclude)
         if chosen.refresh.is_empty() { return chosen.route }
         if rules.stateful { rules.expected = chosen.refresh.clone() }
         let status = app_refresh_status(chosen.refresh, true, grant)

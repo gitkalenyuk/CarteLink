@@ -10,6 +10,7 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { verifyRecovery } from './recovery.mjs'
 import { requestFor, inspectPrompt, sendProviderReply, inspectReply } from './wire-fixtures.mjs'
 
 const { values } = parseArgs({ options: { exe: { type: 'string' }, threads: { type: 'string' } } })
@@ -61,6 +62,7 @@ const cooldowns = [
      'Anthropic-RateLimit-Output-Tokens-Reset': '2026-02-01T00:00:10Z' }, '16']
 ]
 const records = []
+const pauses = []
 const connectionOwners = new WeakMap()
 let release
 let rejectOldKey
@@ -178,6 +180,12 @@ const provider = createServer(async (req, res) => {
     }
     const stream = wire === 'gemini' ? endpoint.searchParams.get('alt') === 'sse' : body.stream
     records.push({ wire, stream, index })
+    if (pauses[index]) {
+      const { seconds, hold, status = 429 } = pauses[index]
+      if (hold) await sleep(hold)
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Retry-After': String(seconds) })
+      return res.end('{"error":{"message":"private fixture"}}')
+    }
     if (endpoint.pathname === '/v1/responses/compact') return res.end('{"object":"response.compaction","output":[]}')
     if (endpoint.pathname === '/v1/embeddings') return res.end('{"data":[{"embedding":[0.25,0.5]}]}')
     if (endpoint.pathname === '/v1/messages/count_tokens') return res.end('{"input_tokens":17}')
@@ -450,11 +458,12 @@ async function run() {
   assert(late.includes('event: error') && !late.includes('private fixture'))
   assert.equal(records.length, before + 1, 'Replayed a request after streaming began')
   assert.equal((await request('redirect')).status, 502)
+  const recovery = await verifyRecovery({ cli, home, origin, headers, upstream, keys, records, pauses })
   if (fault) throw fault
   cli(['undo', 'codex'])
   console.log(JSON.stringify({
-    cases, concurrent: 12, accounts: 3, catalogReads, cooldowns: cooldowns.length, threads: values.threads || 'default',
-    retry: true, cancellation: true, overload: true, restart: true, midFlightEdit: true, ok: true
+    cases, concurrent: 12, accounts: keys.length, catalogReads, cooldowns: cooldowns.length, threads: values.threads || 'default',
+    retry: true, recovery, cancellation: true, overload: true, restart: true, midFlightEdit: true, ok: true
   }))
 }
 
