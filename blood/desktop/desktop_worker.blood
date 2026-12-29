@@ -1,0 +1,66 @@
+namespace cartelink
+
+// Keep all GUI handles, clipboard access, shell actions and file pickers on
+// the window thread. Only owned, bounded messages cross this boundary.
+priv fn desk_on_window(cmd: str) -> bool {
+    match cmd {
+        "pick-config" | "pick-vertex" | "paste" | "copy-url" | "copy-key" | "grant-copy" | "portal" => true,
+        _ => false
+    }
+}
+
+priv struct DeskRequest {
+    job: DeskJob
+    clients: ClientContext
+}
+
+priv fn desk_worker(requests: std.sync.Channel<DeskRequest>, results: std.sync.Channel<UiReply>)
+    needs { Platform, GatewayWin, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    loop {
+        let item = requests.recv() ?? break
+        let reply = if desk_on_window(item.job.cmd) { app_bad_args() }
+                    else { ui_backend_for(item.job.cmd, item.job.args, item.clients) }
+        if results.try_send(move reply) is .Err(_) { break }
+    }
+    std.sync.Channel.close(results)
+}
+
+// Keep user actions mutually exclusive. Background polling never blocks
+// typing and its older snapshot is discarded if a user operation is queued.
+priv fn desk_submit(mut s: Desk, requests: std.sync.Channel<DeskRequest>, ctx: ClientContext) -> str {
+    let job = std.mem.replace(mut s.job, DeskJob {})
+    let cmd = job.cmd.clone()
+    if requests.try_send(DeskRequest { job: move job, clients: ctx.clone() }) is .Err(_) {
+        desk_alert(mut s, "Не вдалося виконати дію. Повторіть спробу.", true)
+        return ""
+    }
+    if cmd != "state" { s.job.cmd = cmd.clone() }
+    move cmd
+}
+
+priv fn desk_accept(mut s: Desk, pending: str, move reply: UiReply) -> bool {
+    if pending == "state" && !s.job.cmd.is_empty() { return false }
+    s.job = DeskJob {}
+    desk_reply(mut s, pending, move reply)
+    true
+}
+
+test "desktop worker rejects window operations and joins on shutdown" {
+    provide { std.sys.Host, Platform, GatewayWin, std.tasks.PoolTasks } {
+        let queue = std.sync.Channel.new<DeskRequest>(1)
+        let done = std.sync.Channel.new<UiReply>(1)
+        defer std.sync.Channel.release(move queue)
+        defer std.sync.Channel.release(move done)
+        scope {
+            let service = fork { desk_worker(queue, done) }
+            for cmd in ["pick-config", "pick-vertex", "copy-key", "grant-copy", "paste", "copy-url", "portal"] {
+                assert desk_on_window(cmd)
+                assert queue.try_send(DeskRequest { job: DeskJob { cmd: cmd.clone() }, clients: ClientContext {} }) is .Ok(_)
+                let reply = done.recv() ?? UiReply { ok: true }
+                assert !reply.ok
+            }
+            std.sync.Channel.close(queue)
+            std.tasks.Task.join_ok(move service)
+        }
+    }
+}

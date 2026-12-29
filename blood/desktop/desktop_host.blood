@@ -85,18 +85,21 @@ fn desk_perform(mut window: ui.Window, mut s: Desk)
         let reply = ui_backend(job.cmd, job.args)
         desk_reply(mut s, job.cmd, move reply)
     }
+    desk_notify(mut window, s, job.cmd, dark, previous_notice)
+}
+
+priv fn desk_notify(mut window: ui.Window, s: Desk, cmd: str, dark: bool, previous_notice: str) needs { ui.WindowHost } {
     if dark != s.state.dark {
         let _ = window.set_theme(if s.state.dark { .Dark } else { .Light })
     }
-    // Asynchronous work finishes via state polling. Announce new results once
-    // without repeating a persistent notice on every background refresh.
-    if s.notice != "" && (job.cmd != "state" || s.notice != previous_notice) {
+    // Announce new results once without repeating notices when polling.
+    if s.notice != "" && (cmd != "state" || s.notice != previous_notice) {
         let _ = window.a11y_announce(s.notice, !s.problem)
     }
 }
 
 pub fn desktop_main() -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost, std.tasks.Tasks } {
     let initial = ui_backend("state", Vec.new<str>())
     let s = Desk {}
     desk_begin(mut s, move initial.snapshot)
@@ -111,14 +114,45 @@ pub fn desktop_main() -> u8
     let art = desk_assets(mut surface)
     defer desk_release(mut surface, art)
     s.art = art
+    let requests = std.sync.Channel.new<DeskRequest>(1)
+    let results = std.sync.Channel.new<UiReply>(1)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move results)
+    // Keep ownership of the HWND on this thread. On a constrained single-slot
+    // runtime, use the direct backend instead of starving a waiting worker.
+    if std.tasks.Tasks.width() < 2 {
+        desk_pump(mut surface, mut s, requests, results, false, width, height)
+    } else {
+        scope {
+            let worker = fork { desk_worker(requests, results) }
+            desk_pump(mut surface, mut s, requests, results, true, width, height)
+            std.sync.Channel.close(requests)
+            std.tasks.Task.join_ok(move worker)
+            // Closing the window during Connect still has to hand the live
+            // server to the tray. Consume the last outstanding reply first.
+            if results.try_recv() is .Ok(last) {
+                if !last.snapshot.clients.is_empty() { s.state = move last.snapshot }
+            }
+        }
+    }
+    tray_window_closed(marker, s.state.running || s.state.starting)
+    0
+}
+
+priv fn desk_pump(mut surface: ui.Window, mut s: Desk,
+    requests: std.sync.Channel<DeskRequest>, results: std.sync.Channel<UiReply>,
+    parallel: bool, width: f32, height: f32)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost } {
     let scene = ui.Scene.new<DeskMsg>(width, height)
     let instant = s.state.reduced_motion
     if instant { scene.prefer(.Instant) }
     let zero = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let events = std.buf.filled<ui.engine.HostEvent>(32u64, zero)
     let last_poll = std.sys.Clock.now()
-    let last_step = last_poll
+    let clock = DeskClock {}
     let active = false
+    let pending = ""
+    let context = client_context(app_client_home())
     loop {
         // A custom pump keeps window effects on the UI thread, outside the pure
         // draw/update callbacks. Submit a busy frame before a local mutation.
@@ -129,9 +163,30 @@ pub fn desktop_main() -> u8
         }
         if desk_scroll_controls(mut scene, mut s) { continue }
         let now = std.sys.Clock.now()
-        if s.job.cmd != "" || now - last_poll >= 2000000000 {
-            if s.job.cmd == "" { s.job.cmd = "state" }
-            desk_perform(mut surface, mut s)
+        let finished = false
+        if !pending.is_empty() {
+            if results.try_recv() is .Ok(reply) {
+                let dark = s.state.dark
+                let before = s.notice.clone()
+                if desk_accept(mut s, pending, move reply) {
+                    desk_notify(mut surface, s, pending, dark, before)
+                }
+                pending = ""
+                finished = true
+            }
+        } else if !s.job.cmd.is_empty() || now - last_poll >= 2_000_000_000 {
+            let passive = s.job.cmd.is_empty()
+            if passive { s.job.cmd = "state" }
+            if !parallel || desk_on_window(s.job.cmd) {
+                desk_perform(mut surface, mut s)
+                finished = true
+            } else {
+                if !passive && s.job.cmd == "state" { context = client_context(app_client_home()) }
+                pending = desk_submit(mut s, requests, context)
+                finished = pending.is_empty()
+            }
+        }
+        if finished {
             if s.state.reduced_motion != instant {
                 instant = s.state.reduced_motion
                 scene.prefer(if instant { .Instant } else { .Full })
@@ -140,17 +195,15 @@ pub fn desktop_main() -> u8
             scene.invalidate()
             continue
         }
-        if s.pulse > 0 && now - last_step >= 42000000 {
-            s.pulse = s.pulse - 1
-            last_step = now
+        let wait: u64 = if !pending.is_empty() { 15 } else if scene.wants_frame_now() { 16 } else { 350 }
+        wait = desk_deadline(mut clock, mut s, now, wait)
+        if wait == 0 {
             scene.invalidate()
+            continue
         }
-        let wait: u64 = if scene.wants_frame_now() { 16 } else if s.pulse > 0 { 42 } else { 350 }
         let batch = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
         if !surface.poll_inputs_with(wait, mut batch, mut scene, mut s, ui.OutlineText {}, desk_draw, desk_on) {
             break
         }
     }
-    tray_window_closed(marker, s.state.running || s.state.starting)
-    0
 }

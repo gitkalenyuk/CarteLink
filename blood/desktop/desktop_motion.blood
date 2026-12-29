@@ -1,0 +1,173 @@
+namespace cartelink
+
+// One bounded 600 ms accent per operation or outcome. The host steps it
+// every 25 ms. Drawing never consults a wall clock or requests another frame.
+@derive(Copy, Eq)
+enum DeskMotion { Rest, Linking, Success, Problem }
+
+fn desk_motion_begin(mut s: Desk, kind: DeskMotion) {
+    if kind == .Rest || s.state.reduced_motion {
+        s.motion = .Rest
+        s.pulse = 0
+        return
+    }
+    s.motion = kind
+    s.pulse = 24
+}
+
+fn desk_motion_step(mut s: Desk) {
+    if s.pulse <= 1 || s.state.reduced_motion || s.motion == .Rest {
+        desk_motion_begin(mut s, .Rest)
+    } else { s.pulse = s.pulse - 1 }
+}
+
+priv fn desk_motion_operation(cmd: str) -> bool {
+    cmd == "connect" || cmd == "login" || cmd == "identity" || cmd == "test" ||
+        cmd == "verify" || cmd == "start"
+}
+
+priv fn desk_motion_queued(mut s: Desk, cmd: str) {
+    if cmd == "stop" || cmd == "cancel-login" || s.state.reduced_motion {
+        desk_motion_begin(mut s, .Rest)
+    } else if desk_motion_operation(cmd) { desk_motion_begin(mut s, .Linking) }
+}
+
+priv fn desk_motion_finish(mut s: Desk, ok: bool) {
+    desk_motion_begin(mut s, if ok { .Success } else { .Problem })
+}
+
+priv fn desk_motion_reply(mut s: Desk, cmd: str, reply: UiReply) {
+    if s.state.reduced_motion || reply.snapshot.reduced_motion {
+        desk_motion_begin(mut s, .Rest)
+        return
+    }
+    // A snapshot can arrive many times while an operation is pending.
+    // Only the transition from pending to complete is an event.
+    if cmd == "state" {
+        if !reply.ok { return }
+        if s.page == .Waiting && s.state.signing_in && !reply.snapshot.signing_in {
+            desk_motion_finish(mut s, reply.snapshot.login_ok)
+        } else if s.state.testing && !reply.snapshot.testing && !reply.snapshot.test_note.is_empty() &&
+                   (s.page == .Result || s.page == .Test || s.client == reply.snapshot.test_client) {
+            desk_motion_finish(mut s, reply.snapshot.test_ok)
+        } else if s.state.starting && !reply.snapshot.starting && !reply.snapshot.stopping {
+            desk_motion_finish(mut s, reply.snapshot.running && reply.snapshot.error.is_empty())
+        }
+        return
+    }
+    if !desk_motion_operation(cmd) { return }
+    if !reply.ok { desk_motion_finish(mut s, false); return }
+    if cmd == "login" || cmd == "identity" {
+        if !reply.snapshot.signing_in { desk_motion_finish(mut s, reply.snapshot.login_ok) }
+    } else if cmd == "test" {
+        if !reply.snapshot.testing { desk_motion_finish(mut s, reply.snapshot.test_ok) }
+    } else if !reply.snapshot.starting {
+        desk_motion_finish(mut s, true)
+    }
+}
+
+priv fn desk_smooth(t: f32) -> f32 {
+    let v = desk_max(0.0, desk_min(1.0, t))
+    v * v * (3.0 - 2.0 * v)
+}
+
+// A round-capped point stays antialiased at every Windows scale factor.
+priv fn desk_bead(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color) {
+    let pen = ui.canvas.StrokeStyle { width: r * 2.0, ink, caps: ui.CAP_ROUND }
+    desk_rule(mut c, pen, x - 0.075, y, x + 0.075, y)
+}
+
+priv fn desk_orbit(x: f32, y: f32, r: f32, angle: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x + r * std.f32.cos(angle), y + r * std.f32.sin(angle))
+}
+
+// Two translucent ribbons meet at a bright spine. Interpolated triangle
+// colours avoid the dark seams of overlapping strokes in a fading trail.
+priv fn desk_comet(mut c: ui.canvas.Ctx, ink: ui.Color, x: f32, y: f32, r: f32,
+                   angle: f32, trail: f32, head: f32, opacity: f32) {
+    let first = angle - trail
+    let a = desk_orbit(x, y, r, first)
+    let inner = a
+    let outer = a
+    let clear = ink.with_alpha(0.0)
+    let tint = clear
+    for i in 1..17u64 {
+        let fraction = i.to_f32() / 16.0
+        let theta = first + trail * fraction
+        let half = head * (0.21 + 0.58 * fraction)
+        let b = desk_orbit(x, y, r, theta)
+        let low = desk_orbit(x, y, r - half, theta)
+        let high = desk_orbit(x, y, r + half, theta)
+        let shade = ink.with_alpha(opacity * fraction)
+        c.tri(inner, a, b, clear, tint, shade, 0)
+        c.tri(inner, b, low, clear, shade, clear, 0)
+        c.tri(a, outer, high, tint, clear, clear, 0)
+        c.tri(a, high, b, tint, clear, shade, 0)
+        a = b
+        inner = low
+        outer = high
+        tint = shade
+    }
+    desk_bead(mut c, a.x, a.y, head * 2.65, ink.with_alpha(0.12 * opacity))
+    desk_bead(mut c, a.x, a.y, head * 1.77, ink.with_alpha(0.24 * opacity))
+    desk_bead(mut c, a.x, a.y, head, ink.with_alpha(opacity))
+    desk_bead(mut c, a.x, a.y, head * 0.5, ui.Color.from_rgb(0xfffcf1, opacity))
+}
+
+priv fn desk_medallion(mut c: ui.canvas.Ctx, p: DeskPaint, ok: bool, x: f32,
+                       y: f32, r: f32, t: f32, opacity: f32) {
+    let ink = if ok { desk_color(p.dark, 0x087962, 0x48d7af) }
+              else { desk_color(p.dark, 0xce382e, 0xff8170) }
+    let mark = desk_color(p.dark, 0xffffff, 0x271c16)
+    desk_bead(mut c, x, y + r * 0.1, r * 1.16, ink.with_alpha(0.13 * opacity))
+    desk_bead(mut c, x, y, r * 1.08, mark.with_alpha(0.9 * opacity))
+    desk_bead(mut c, x, y, r, ink.with_alpha(opacity))
+    let pen = ui.canvas.StrokeStyle {
+        width: r * 0.17, caps: ui.CAP_ROUND, ink: mark.with_alpha(opacity)
+    }
+    if ok {
+        let a = desk_smooth((t - 0.07) / 0.17)
+        let b = desk_smooth((t - 0.24) / 0.23)
+        if a > 0.0 {
+            desk_rule(mut c, pen, x - 0.48 * r, y,
+                      x + (-0.48 + 0.33 * a) * r, y + 0.34 * a * r)
+        }
+        if b > 0.0 {
+            desk_rule(mut c, pen, x - 0.15 * r, y + 0.34 * r,
+                      x + (-0.15 + 0.65 * b) * r, y + (0.34 - 0.72 * b) * r)
+        }
+    } else {
+        let a = desk_smooth((t - 0.07) / 0.23)
+        let b = desk_smooth((t - 0.3) / 0.13)
+        if a > 0.0 {
+            desk_rule(mut c, pen, x, y - 0.47 * r, x, y + (-0.47 + 0.59 * a) * r)
+        }
+        if b > 0.0 { desk_bead(mut c, x, y + r * 0.46, 0.1 * r, mark.with_alpha(b * opacity)) }
+    }
+    let sweep = desk_smooth(t / 0.83)
+    let glow = opacity * desk_smooth((0.81 - t) / 0.24)
+    if glow > 0.0 {
+        desk_comet(mut c, ink, x, y, r * 1.38, 2.65 + 3.47 * sweep,
+                   1.64 * desk_smooth(t / 0.26), r * 0.139, glow)
+    }
+}
+
+fn desk_motion_draw(mut c: ui.canvas.Ctx, p: DeskPaint, kind: DeskMotion,
+                    remaining: u64, w: f32, h: f32) {
+    if kind == .Rest || remaining == 0 || remaining > 24 { return }
+    let size = desk_min(w, h)
+    if size < 148.0 { return }
+    let t = (25.0 - remaining.to_f32()) / 25.0
+    let opacity = desk_smooth(t / 0.16) * desk_smooth((1.0 - t) / 0.22)
+    if kind == .Linking {
+        let amber = desk_color(p.dark, 0xee590e, 0xffb05c)
+        let progress = 0.46 * t + 0.54 * desk_smooth(t)
+        let head = desk_max(4.0, desk_min(6.5, size * 0.015))
+        desk_comet(mut c, amber, w * 0.5, h * 0.514, size * 0.463,
+                   3.19 + 3.04 * progress, 0.71 * desk_smooth(t / 0.36), head, opacity)
+    } else {
+        let r = desk_max(16.0, desk_min(25.0, size * 0.057))
+        let offset = desk_max(56.0, 0.162 * size)
+        desk_medallion(mut c, p, kind == .Success, w - offset, offset, r, t, opacity)
+    }
+}

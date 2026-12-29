@@ -1,0 +1,55 @@
+namespace cartelink
+
+priv struct DeskClock {
+    last: u64 = 0
+    pulse: u64 = 0
+    motion: DeskMotion = .Rest
+}
+
+// Zero means the accent changed and must be drawn now. Sleep up to the
+// next tick otherwise, respecting faster input or worker polling. Preserve
+// the fractional interval after late frames so a slow GPU cannot stretch it.
+priv fn desk_deadline(mut clock: DeskClock, mut s: Desk, now: u64, budget: u64) -> u64 {
+    if clock.motion != s.motion || clock.pulse < s.pulse || clock.last > now {
+        clock.last = now
+    }
+    clock.motion = s.motion
+    clock.pulse = s.pulse
+    if s.pulse == 0 { return budget }
+    let elapsed = now - clock.last
+    if elapsed < 25_000_000 && !s.state.reduced_motion {
+        let until = (25_000_000 - elapsed + 999_999) / 1_000_000
+        return if until < budget { until } else { budget }
+    }
+    let ticks = elapsed / 25_000_000
+    if s.state.reduced_motion || ticks > s.pulse { ticks = s.pulse }
+    for _ in 0..ticks { desk_motion_step(mut s) }
+    clock.last = clock.last + ticks * 25_000_000
+    clock.pulse = s.pulse
+    clock.motion = s.motion
+    0
+}
+
+test "desktop animation timer keeps the first frame and catches up without drifting" {
+    let c = DeskClock {}
+    let s = Desk {}
+    let t = 9_000_000_000u64
+    assert desk_deadline(mut c, mut s, 1, 350) == 350
+    desk_motion_begin(mut s, .Linking)
+    assert desk_deadline(mut c, mut s, t, 350) == 25
+    assert desk_deadline(mut c, mut s, t + 2_000_000, 15) == 15
+    assert desk_deadline(mut c, mut s, t + 24_900_000, 350) == 1
+    assert s.pulse == 24
+    assert desk_deadline(mut c, mut s, t + 79_000_000, 350) == 0
+    assert s.pulse == 21
+    assert desk_deadline(mut c, mut s, t + 79_000_000, 350) == 21
+    desk_motion_begin(mut s, .Success)
+    assert desk_deadline(mut c, mut s, t + 98_000_000, 350) == 25
+    assert desk_deadline(mut c, mut s, t + 698_000_000, 350) == 0
+    assert s.motion == .Rest
+    assert desk_deadline(mut c, mut s, t + 698_000_000, 350) == 350
+    desk_motion_begin(mut s, .Problem)
+    s.state.reduced_motion = true
+    assert desk_deadline(mut c, mut s, t + 699_000_000, 350) == 0
+    assert s.motion == .Rest
+}

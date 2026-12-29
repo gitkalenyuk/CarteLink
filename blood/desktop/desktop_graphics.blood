@@ -189,6 +189,8 @@ fn desk_pattern(mut c: ui.canvas.Ctx, p: DeskPaint, w: f32, h: f32) {
 
 fn desk_illustration(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let pic = desk_illustration_id(s)
+    let accent = if s.state.reduced_motion { DeskMotion.Rest } else { s.motion }
+    let remaining = s.pulse
     let w = m.art
     let h = desk_min(m.height, desk_max(w * 1.08, 320.0))
     let bg = desk_color(p.dark, 0xfff1df, 0x2b231e)
@@ -202,16 +204,14 @@ fn desk_illustration(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize
     }) { mut v =>
         v.canvas("pattern", ui.Size { w, h }) { mut c, _time =>
             desk_pattern(mut c, p, w, h)
+            desk_motion_draw(mut c, p, accent, remaining, w, h)
         }
         if !pic.is_none() {
             let side = desk_min(w * 0.975, h * 1.14)
-            let t = if s.state.reduced_motion { 0.0 } else { s.pulse.to_f32() / 8.0 }
-            let scale = 1.0 + 0.035 * std.f32.sin(t * 3.141593)
-            let pose = v.style(ui.Style { scale })
             v.col("center", ui.Box {
                 w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center
             }) { mut v =>
-                v.image_styled("picture", ui.Size { w: side, h: side * 0.75 }, pic, pose)
+                v.image("picture", ui.Size { w: side, h: side * 0.75 }, pic)
             }
         }
     }

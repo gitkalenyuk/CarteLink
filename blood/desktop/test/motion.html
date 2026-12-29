@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="uk">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>CarteLink · Перегляд анімацій</title>
+<style>
+* { box-sizing: border-box }
+body { --text:#27201c; --sub:#675d52; --paper:#f6f3ef; --face:#fffdfa; --edge:#ddd4cc; --hot:#ff842b;
+  background:var(--paper); color:var(--text); font: 15px/1.45 system-ui, sans-serif; margin:0 }
+body.dark { --text:#fff9f3; --sub:#c0b9b4; --paper:#121212; --face:#212120; --edge:#474442; color-scheme:dark }
+main { width:min(1122px,95vw); margin:clamp(12px,3vh,44px) auto }
+header, nav, footer, label { display:flex; align-items:center; flex-wrap:wrap; gap:.6rem }
+header { justify-content:space-between; margin-bottom:1rem }
+h1 { margin:0; font-size:1.28rem; letter-spacing:-.03em }
+h1 span { color:var(--sub); font-weight:400 }
+button, select { font:inherit; border:1px solid var(--edge); border-radius:11px; background:var(--face); color:inherit;
+  padding:.48rem .86rem; cursor:pointer }
+button[aria-pressed=true] { border-color:var(--text); font-weight:600 }
+button:focus-visible, select:focus-visible, input:focus-visible { outline:3px solid var(--hot); outline-offset:3px }
+#screen { overflow:hidden; background:var(--face); border:1px solid var(--edge); border-radius:16px;
+  aspect-ratio:1120/700; box-shadow:0 10px 24px #2514030c }
+img { display:block; width:100%; height:auto }
+footer { margin-top:1rem; gap:1rem }
+#play { color:#291807; background:var(--hot); border-color:transparent; font-weight:650; min-width:10.4rem }
+button:disabled, input:disabled { opacity:.58; cursor:default }
+input { accent-color:var(--hot); cursor:pointer }
+#position { flex:1; min-width:130px }
+output { min-width:5rem; font-variant-numeric:tabular-nums }
+p { color:var(--sub); font-size:.9rem; margin:.8rem 0 }
+</style>
+<main>
+  <header>
+    <h1>CarteLink <span>· Анімації</span></h1>
+    <nav aria-label="Подія">
+      <button data-event="connecting" aria-pressed="true">Підключення</button>
+      <button data-event="success" aria-pressed="false">Успіх</button>
+      <button data-event="error" aria-pressed="false">Помилка</button>
+      <select id="theme" aria-label="Тема">
+        <option value="light">Світла тема</option>
+        <option value="dark">Темна тема</option>
+      </select>
+    </nav>
+  </header>
+  <div id="screen"></div>
+  <footer>
+    <button id="play" disabled>Відтворити</button>
+    <input id="position" type="range" min="0" max="25" value="0" aria-label="Номер кадру" disabled>
+    <output id="number" for="position">Спокій</output>
+    <label><input id="reduced" type="checkbox"> Зменшити рух</label>
+  </footer>
+  <p id="status" role="status"></p>
+</main>
+<script>
+// Only the neighbouring native PNGs are used. Playback starts on request,
+// runs once, and holds the frame captured after the last host tick.
+const byId = id => document.getElementById(id)
+const theme = byId('theme'), screenView = byId('screen'), play = byId('play')
+const position = byId('position'), number = byId('number'), reduced = byId('reduced')
+const note = byId('status'), choices = document.querySelectorAll('button[data-event]')
+const preference = matchMedia('(prefers-reduced-motion: reduce)')
+theme.value = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+let selected = choices[0], frames = [], version = 0, timer = null
+function stop() {
+  if (timer !== null) cancelAnimationFrame(timer)
+  timer = null
+  play.textContent = 'Відтворити'
+}
+function show(index) {
+  if (!frames[index]) return
+  if (screenView.firstChild !== frames[index]) screenView.replaceChildren(frames[index])
+  position.value = index === 26 ? 0 : index
+  number.textContent = index === 25 ? 'Готово' : index === 0 || index === 26 ? 'Спокій' : index + ' / 24'
+}
+async function loadFrames() {
+  stop()
+  const current = ++version
+  const still = reduced.checked || preference.matches
+  document.body.classList.toggle('dark', theme.value === 'dark')
+  play.disabled = position.disabled = true
+  note.textContent = 'Завантажую локальні кадри…'
+  const prefix = theme.value + '-' + selected.dataset.event + '-'
+  const images = []
+  for (let i = still ? 26 : 0; i <= (still ? 26 : 25); i++) {
+    const img = new Image(1120,700)
+    img.alt = 'CarteLink для Windows. ' + selected.textContent + '.'
+    img.src = prefix + (i === 26 ? 'reduced' : i) + '.png'
+    images[i] = img
+  }
+  try {
+    await Promise.all(images.map(image => image.decode()))
+    if (version !== current) return
+    frames = images
+    show(still ? 26 : 0)
+    play.disabled = position.disabled = still
+    note.textContent = still
+      ? 'Рух вимкнено. Це нерухомий кадр із налаштуванням зменшеного руху.'
+      : '24 кадри по 25 мс. Перегляд триває 600 мс. Перетягніть повзунок, щоб оглянути окремий кадр.'
+  } catch {
+    if (version !== current) return
+    screenView.replaceChildren()
+    note.textContent = 'Не вдалося прочитати кадри. Перевірте, чи всі файли PNG поруч із цією сторінкою.'
+  }
+}
+function useSystemPreference() {
+  reduced.checked = reduced.disabled = preference.matches
+  loadFrames()
+}
+for (const choice of choices) choice.onclick = () => {
+  selected = choice
+  for (const other of choices) other.setAttribute('aria-pressed', String(other === selected))
+  loadFrames()
+}
+theme.onchange = reduced.onchange = loadFrames
+preference.addEventListener('change', useSystemPreference)
+position.oninput = () => { stop(); show(Number(position.value)) }
+document.addEventListener('visibilitychange', () => { if (document.hidden) stop() })
+play.onclick = () => {
+  if (timer !== null) { stop(); return }
+  if (reduced.checked || preference.matches || play.disabled) return
+  let start
+  function tick(now) {
+    if (start === undefined) start = now
+    const frame = 1 + Math.floor((now - start) / 25)
+    if (frame > 24) { show(25); stop(); return }
+    show(frame)
+    timer = requestAnimationFrame(tick)
+  }
+  play.textContent = 'Зупинити'
+  timer = requestAnimationFrame(tick)
+}
+useSystemPreference()
+</script>
+</html>

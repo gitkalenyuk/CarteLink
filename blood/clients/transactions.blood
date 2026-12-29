@@ -172,12 +172,18 @@ priv fn client_binding(s: ClientSession, base: str, p: Profile) -> ClientInfo {
 
 priv fn client_scoped_info(id: str, home: str, base: str, p: Profile) -> ClientInfo
     needs { std.sys.Fs, std.sys.Env, Platform } {
-    let found = client_detected(id, home)
+    let ctx = client_paths(home, id)
+    if client_detected(id, home) { ctx.found.push(id.clone()) }
+    client_scoped_for(id, ctx, base, p)
+}
+
+priv fn client_scoped_for(id: str, ctx: ClientContext, base: str, p: Profile) -> ClientInfo
+    needs { std.sys.Fs, Platform } {
     let path = ""
     let info = try {
-        path = client_path(id, home)?
+        path = client_path_for(id, ctx)?
         let current = client_binding(client_load(path, id)?, base, p)
-        if client_shadowed(id, path)? {
+        if client_shadowed_for(id, path, ctx)? {
             current.connected = false
             current.error = client_shadow_warning()
         }
@@ -190,7 +196,7 @@ priv fn client_scoped_info(id: str, home: str, base: str, p: Profile) -> ClientI
     }
     info.id = id.clone()
     info.path = move path
-    info.found = found
+    info.found = ctx.found.contains(id)
     info
 }
 
@@ -334,14 +340,14 @@ priv fn client_prepare(action: str, id: str, s: ClientSession, base: str, key: s
     ClientResult { ok: true, message: "Зміни внесено. Перевіряємо зв’язок.", revision: draft.receipt.clone() }
 }
 
-priv fn client_run(action: str, id: str, home: str, base: str, key: str, expected: str) -> ClientResult
-    needs { std.sys.Fs, std.sys.Env, Platform } fails { std.sys.IoError, std.Malformed, std.json.Bad, ClientProblem } {
-    let path = client_path(id, home)?
+priv fn client_run(action: str, id: str, ctx: ClientContext, base: str, key: str, expected: str) -> ClientResult
+    needs { std.sys.Fs, Platform } fails { std.sys.IoError, std.Malformed, std.json.Bad, ClientProblem } {
+    let path = client_path_for(id, ctx)?
     let s = client_load(path, id)?
     if action == "undo" || action == "rollback" {
         return client_restore(s, action == "undo", expected)?
     }
-    if client_shadowed(id, path)? { fail ClientProblem { message: client_shadow_warning() } }
+    if client_shadowed_for(id, path, ctx)? { fail ClientProblem { message: client_shadow_warning() } }
     if action == "commit" { return client_commit(s, expected)? }
     if action == "preview" || action == "apply" {
         return client_prepare(action, id, s, base, key, expected)?
@@ -351,7 +357,12 @@ priv fn client_run(action: str, id: str, home: str, base: str, key: str, expecte
 
 pub fn client_action(action: str, id: str, home: str, base: str, key: str, expected: str) -> ClientResult
     needs { std.sys.Fs, std.sys.Env, Platform } {
-    try { client_run(action, id, home, base, key, expected)? }
+    client_action_for(action, id, client_paths(home, id), base, key, expected)
+}
+
+priv fn client_action_for(action: str, id: str, ctx: ClientContext, base: str, key: str, expected: str) -> ClientResult
+    needs { std.sys.Fs, Platform } {
+    try { client_run(action, id, ctx, base, key, expected)? }
     catch {
         ClientProblem { message } => ClientResult { message: message.clone() },
         std.sys.IoError { .. } => ClientResult { message: "Не вдалося відкрити або зберегти налаштування. Перевірте доступ до папки." },

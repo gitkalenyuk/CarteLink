@@ -1,0 +1,124 @@
+namespace cartelink
+
+// No host, backend, timers or user input. Each render is driven by the same
+// single-step function as the Windows event loop.
+priv fn desk_motion_cycle(kind: DeskMotion, dark: bool, w: f32, h: f32) {
+    let s = Desk {}
+    let p = desk_paint(dark)
+    desk_motion_begin(mut s, kind)
+    for frame in 1..25u64 {
+        assert s.pulse == 25 - frame && s.motion == kind
+        let c = ui.canvas.Ctx.new(ui.Rect { x: 0.0, y: 0.0, w, h }, 0)
+        desk_motion_draw(mut c, p, s.motion, s.pulse, w, h)
+        assert c.len() > 0 && c.dropped() == 0
+        if kind == .Linking { assert c.tri_len() > 0 }
+        desk_motion_step(mut s)
+    }
+    assert s.pulse == 0 && s.motion == .Rest
+    desk_motion_step(mut s)
+    assert s.pulse == 0 && s.motion == .Rest
+    let idle = ui.canvas.Ctx.new(ui.Rect { x: 0.0, y: 0.0, w, h }, 0)
+    desk_motion_draw(mut idle, p, s.motion, s.pulse, w, h)
+    assert idle.len() == 0 && idle.tri_len() == 0
+}
+
+test "desktop link and outcome accents draw 24 frames at both window sizes then settle" {
+    desk_motion_cycle(.Linking, false, 466.0, 504.0)
+    desk_motion_cycle(.Success, false, 466.0, 504.0)
+    desk_motion_cycle(.Problem, false, 466.0, 504.0)
+    desk_motion_cycle(.Linking, true, 244.0, 320.0)
+    desk_motion_cycle(.Success, true, 244.0, 320.0)
+    desk_motion_cycle(.Problem, true, 244.0, 320.0)
+}
+
+test "desktop routine commands and generic alerts do not trigger accents" {
+    let s = Desk { state: desk_test_connected() }
+    let commands = "state|copy-key|grant-copy|preview|limits|discover|discover-for|model|model-for|theme|rename".split("|")
+    for command in commands {
+        desk_queue(mut s, command)
+        assert s.motion == .Rest && s.pulse == 0
+        desk_motion_reply(mut s, command, UiReply { ok: true, snapshot: desk_test_connected() })
+        assert s.motion == .Rest && s.pulse == 0
+    }
+    desk_alert(mut s, "Ключ скопійовано.", false)
+    assert s.motion == .Rest && s.pulse == 0
+    desk_alert(mut s, "Змінився файл.", true)
+    assert s.motion == .Rest && s.pulse == 0
+    desk_queue(mut s, "connect")
+    assert s.motion == .Linking && s.pulse == 24
+    desk_motion_step(mut s)
+    desk_queue(mut s, "state")
+    assert s.motion == .Linking && s.pulse == 23
+    desk_reply(mut s, "connect", UiReply { ok: false, snapshot: desk_test_connected() })
+    assert s.motion == .Problem && s.pulse == 24
+}
+
+test "desktop reduced motion suppresses events and cancels outstanding accents" {
+    let s = Desk { state: desk_test_connected() }
+    desk_queue(mut s, "verify")
+    assert s.motion == .Linking && s.pulse == 24
+    let next = desk_test_connected()
+    next.reduced_motion = true
+    desk_reply(mut s, "verify", UiReply { ok: true, snapshot: move next })
+    assert s.pulse == 0 && s.motion == .Rest
+    desk_queue(mut s, "connect")
+    assert s.pulse == 0 && s.motion == .Rest
+    desk_motion_begin(mut s, .Success)
+    assert s.pulse == 0 && s.motion == .Rest
+    desk_motion_begin(mut s, .Problem)
+    assert s.pulse == 0 && s.motion == .Rest
+    s.state.reduced_motion = false
+    desk_queue(mut s, "start")
+    assert s.motion == .Linking
+    s.state.reduced_motion = true
+    desk_motion_step(mut s)
+    assert s.pulse == 0 && s.motion == .Rest
+}
+
+test "desktop waiting for sign in ends once or cancels without a false success" {
+    let s = Desk { state: desk_test_state(), page: .Login }
+    desk_queue(mut s, "login")
+    let waiting = desk_test_state()
+    waiting.signing_in = true
+    desk_reply(mut s, "login", UiReply { ok: true, snapshot: move waiting })
+    assert s.page == .Waiting && s.motion == .Linking
+    desk_motion_step(mut s)
+    let polling = s.state.clone()
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move polling })
+    assert s.motion == .Linking && s.pulse == 23
+    let done = desk_test_connected()
+    done.login_ok = true
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move done })
+    assert s.motion == .Success && s.pulse == 24
+    desk_motion_step(mut s)
+    let repeat = s.state.clone()
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move repeat })
+    assert s.motion == .Success && s.pulse == 23
+    desk_queue(mut s, "identity")
+    assert s.motion == .Linking && s.pulse == 24
+    desk_queue(mut s, "cancel-login")
+    assert s.motion == .Rest && s.pulse == 0
+}
+
+test "desktop model test outcome fires on completion only" {
+    let s = Desk { client: "codex", page: .Test, state: desk_test_connected() }
+    desk_queue(mut s, "test")
+    let pending = desk_test_connected()
+    pending.testing = true
+    pending.test_client = "codex"
+    desk_reply(mut s, "test", UiReply { ok: true, snapshot: move pending })
+    assert s.page == .Result && s.motion == .Linking
+    for _i in 0..24u64 { desk_motion_step(mut s) }
+    let waiting = s.state.clone()
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move waiting })
+    assert s.motion == .Rest && s.pulse == 0
+    let failed = s.state.clone()
+    failed.testing = false
+    failed.test_note = "Не вдалося перевірити модель."
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move failed })
+    assert s.motion == .Problem && s.pulse == 24
+    desk_motion_step(mut s)
+    let polling = s.state.clone()
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move polling })
+    assert s.motion == .Problem && s.pulse == 23
+}

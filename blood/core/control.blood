@@ -2,7 +2,7 @@ namespace cartelink
 
 priv fn app_clients() -> Vec<str> { "codex|opencode|claude|gemini|qwen".split("|") }
 
-priv fn app_snapshot(p: Profile, now: u64) -> UiState needs { Platform, std.sys.Fs, std.sys.Env } {
+priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs { Platform, std.sys.Fs } {
     let live = engine_live(p.generation)
     let running = p.active && live
     let view = UiState {
@@ -44,10 +44,9 @@ priv fn app_snapshot(p: Profile, now: u64) -> UiState needs { Platform, std.sys.
         }
         view.accounts.push(card)
     }
-    let home = app_client_home()
-    if !home.is_empty() {
+    if !ctx.home.is_empty() {
         let base = app_base(p.port)
-        for id in app_clients() { view.clients.push(client_scoped_info(id, home, base, p)) }
+        for id in app_clients() { view.clients.push(client_scoped_for(id, ctx, base, p)) }
     } else { view.error = "Перевірте домашню теку Windows." }
     view
 }
@@ -96,20 +95,19 @@ priv fn client_reply(result: ClientResult) -> UiReply {
     UiReply { ok: result.ok, message: result.message.clone(), detail: result.detail.clone(), revision: result.revision.clone() }
 }
 
-priv fn app_client_cmd(p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply needs { std.sys.Fs, std.sys.Env, Platform } {
+priv fn app_client_cmd(p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: ClientContext) -> UiReply needs { std.sys.Fs, Platform } {
     if args.is_empty() || !app_clients().contains(args[0]) { return app_bad_args() }
     let id = args[0]
-    let home = app_client_home()
-    if home.is_empty() { return app_error("Не вдалося знайти домашню теку користувача.") }
+    if ctx.home.is_empty() { return app_error("Не вдалося знайти домашню теку користувача.") }
     let base = app_base(p.port)
     if cmd == "undo" {
         if args.len() != 1 { return app_bad_args() }
-        return client_reply(client_action(cmd, id, home, base, p.key, ""))
+        return client_reply(client_action_for(cmd, id, ctx, base, p.key, ""))
     }
     let access = app_access_args(p, args, if cmd == "preview" { 1 } else { 2 }, now)
     if !access.error.is_empty() { return app_error(access.error) }
     let key = access.key
-    let preview = client_action("preview", id, home, base, key, "")
+    let preview = client_action_for("preview", id, ctx, base, key, "")
     let review = app_access_preview(p, access, preview)
     if cmd == "preview" || !review.ok { return review }
     if cmd != "connect" || args.len() < 2 || args[1].is_empty() || args[1] != review.revision {
@@ -119,26 +117,26 @@ priv fn app_client_cmd(p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiRepl
     if account_for_grant(p, "", Vec.new<str>(), now, access.grant) >= p.accounts.len() {
         return app_error("Немає доступного акаунта. Додайте або ввімкніть акаунт.")
     }
-    let draft = client_action("apply", id, home, base, key, preview.revision)
+    let draft = client_action_for("apply", id, ctx, base, key, preview.revision)
     if !draft.ok { return client_reply(draft) }
-    let info = client_info(id, home, base, key)
+    let info = client_scoped_for(id, ctx, base, Profile { key: key.clone() })
     if info.connected && engine_live(p.generation) {
-        let result = client_action("commit", id, home, base, key, draft.revision)
+        let result = client_action_for("commit", id, ctx, base, key, draft.revision)
         if result.ok { return client_reply(result) }
     }
-    let restored = client_action("rollback", id, home, base, key, draft.revision)
+    let restored = client_action_for("rollback", id, ctx, base, key, draft.revision)
     if !restored.ok { return app_error("Не вдалося завершити перевірку. Файли змінилися. Перегляньте резервну копію і скасуйте зміни.") }
     app_error("Не вдалося перевірити підключення. Попередні налаштування відновлено.")
 }
 
-priv fn app_test_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs { Platform, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+priv fn app_test_begin(mut p: Profile, args: Vec<str>, now: u64, ctx: ClientContext) -> UiReply needs { Platform, std.sys.Fs, std.sys.Process, std.sys.Random } {
     if !p.test_id.is_empty() { return app_error("Перевірка вже триває.") }
     if args.len() > 1 { return app_bad_args() }
     let client = if args.is_empty() { "" } else { args[0].clone() }
     let target = ""
     if !client.is_empty() {
         if !app_clients().contains(client) { return app_bad_args() }
-        let info = client_scoped_info(client, app_client_home(), app_base(p.port), p)
+        let info = client_scoped_for(client, ctx, app_base(p.port), p)
         if !info.connected || info.stale_route || !info.error.is_empty() { return app_error("Спершу перевірте підключення програми.") }
         target = info.account_id.clone()
     }

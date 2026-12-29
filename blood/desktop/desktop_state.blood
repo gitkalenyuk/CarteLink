@@ -76,6 +76,7 @@ struct Desk {
     sync_failed: bool = false
     notice_polls: u64 = 0
     pulse: u64 = 0
+    motion: DeskMotion = .Rest
 }
 
 enum DeskMsg {
@@ -346,20 +347,16 @@ fn desk_back(mut s: Desk) {
 }
 
 fn desk_alert(mut s: Desk, text: str, problem: bool) {
-    let changed = s.notice != text || s.problem != problem
     s.notice = text.clone()
     s.problem = problem
     s.notice_polls = 0
-    if changed && !text.is_empty() && !s.state.reduced_motion { s.pulse = 8 }
 }
 
 fn desk_queue(mut s: Desk, cmd: str) {
     s.job = DeskJob { cmd: cmd.clone() }
     s.notice = ""
     s.problem = false
-    if !s.state.reduced_motion && (cmd == "connect" || cmd == "login" || cmd == "identity" ||
-        cmd == "test" || cmd == "verify" || cmd == "start" || cmd == "discover" || cmd == "discover-for" ||
-        cmd == "limits") { s.pulse = 8 }
+    desk_motion_queued(mut s, cmd)
 }
 
 fn desk_preview(mut s: Desk) {

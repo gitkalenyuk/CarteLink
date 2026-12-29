@@ -41,24 +41,76 @@ priv fn client_join(dir: str, file: str) -> str {
     std.path.join_in(std.path.host_flavor(), dir, file)
 }
 
-priv fn client_override(name: str, fallback: str) -> str needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("CARTELINK_CLIENT_HOME") is .Some(_) { return fallback.clone() }
-    std.sys.Env.var_non_empty(name).unwrap_or(fallback.clone())
+// This owned snapshot can cross a Blood fork. PATH is used for discovery
+// only. No process environment, account keys or file contents are retained.
+priv struct ClientContext {
+    home: str = ""
+    found: Vec<str> = Vec.new<str>()
+    codex_home: str = ""
+    opencode_config: str = ""
+    xdg_config_home: str = ""
+    claude_config_dir: str = ""
+    gemini_cli_home: str = ""
+}
+
+// Single-client adapters can avoid looking up unrelated executables or
+// settings. An empty selector collects every supported override for a worker.
+priv fn client_paths(home: str, only: str) -> ClientContext needs { std.sys.Env } {
+    let ctx = ClientContext { home: home.clone() }
+    if std.sys.Env.var_non_empty("CARTELINK_CLIENT_HOME") is .Some(_) { return ctx }
+    if only.is_empty() || only == "codex" {
+        ctx.codex_home = std.sys.Env.var_non_empty("CODEX_HOME").unwrap_or("")
+    }
+    if only.is_empty() || only == "opencode" {
+        ctx.opencode_config = std.sys.Env.var_non_empty("OPENCODE_CONFIG").unwrap_or("")
+        if ctx.opencode_config.is_empty() {
+            ctx.xdg_config_home = std.sys.Env.var_non_empty("XDG_CONFIG_HOME").unwrap_or("")
+        }
+    }
+    if only.is_empty() || only == "claude" {
+        ctx.claude_config_dir = std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR").unwrap_or("")
+    }
+    if only.is_empty() || only == "gemini" {
+        ctx.gemini_cli_home = std.sys.Env.var_non_empty("GEMINI_CLI_HOME").unwrap_or("")
+    }
+    ctx
+}
+
+priv fn client_context(home: str) -> ClientContext needs { std.sys.Fs, std.sys.Env } {
+    let ctx = client_paths(home, "")
+    for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+        if client_detected(id, home) { ctx.found.push(id.clone()) }
+    }
+    ctx
+}
+
+priv fn client_directory(explicit: str, home: str, folder: str) -> str {
+    if !explicit.is_empty() { return explicit.clone() }
+    if folder.is_empty() { return home.clone() }
+    client_join(home, folder)
 }
 
 priv fn client_path(id: str, home: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, ClientProblem } {
+    client_path_for(id, client_paths(home, id))?
+}
+
+priv fn client_path_for(id: str, ctx: ClientContext) -> str needs { std.sys.Fs } fails { std.sys.IoError, ClientProblem } {
     if !client_known(id) { fail ClientProblem { message: "Невідома програма." } }
     let flavor = std.path.host_flavor()
+    let home = ctx.home
     if !std.path.is_abs_in(flavor, home) {
         fail ClientProblem { message: "Вкажіть повний шлях до домашньої папки." }
     }
     let path = ""
     if id == "codex" {
-        path = client_join(client_override("CODEX_HOME", client_join(home, ".codex")), "config.toml")
+        path = client_join(client_directory(ctx.codex_home, home, ".codex"), "config.toml")
     } else if id == "opencode" {
-        path = client_override("OPENCODE_CONFIG", "")
+        path = ctx.opencode_config.clone()
         if path.is_empty() {
-            let config = client_override("XDG_CONFIG_HOME", client_join(home, ".config"))
+            let config = client_directory(ctx.xdg_config_home, home, ".config")
+            if !std.path.is_abs_in(flavor, config) || config.contains("\n") || config.contains("\r") {
+                fail ClientProblem { message: "Шлях до налаштувань має бути абсолютним." }
+            }
             let dir = client_join(config, "opencode")
             let json = client_join(dir, "opencode.json")
             let jsonc = client_join(dir, "opencode.jsonc")
@@ -76,9 +128,9 @@ priv fn client_path(id: str, home: str) -> str needs { std.sys.Fs, std.sys.Env }
             fail ClientProblem { message: "Для OpenCode потрібен файл .json або .jsonc." }
         }
     } else if id == "claude" {
-        path = client_join(client_override("CLAUDE_CONFIG_DIR", client_join(home, ".claude")), "settings.json")
+        path = client_join(client_directory(ctx.claude_config_dir, home, ".claude"), "settings.json")
     } else if id == "gemini" {
-        path = client_join(client_join(client_override("GEMINI_CLI_HOME", home), ".gemini"), ".env")
+        path = client_join(client_join(client_directory(ctx.gemini_cli_home, home, ""), ".gemini"), ".env")
     } else {
         path = client_join(client_join(home, ".qwen"), "settings.json")
     }
@@ -88,8 +140,8 @@ priv fn client_path(id: str, home: str) -> str needs { std.sys.Fs, std.sys.Env }
     std.path.normalize_in(flavor, path)
 }
 
-priv fn client_shadowed(id: str, path: str) -> bool needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
-    if id != "opencode" || !path.ends_with("opencode.json") || !client_override("OPENCODE_CONFIG", "").is_empty() {
+priv fn client_shadowed_for(id: str, path: str, ctx: ClientContext) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if id != "opencode" || !path.ends_with("opencode.json") || !ctx.opencode_config.is_empty() {
         return false
     }
     let companion = path.clone()

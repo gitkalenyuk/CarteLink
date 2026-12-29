@@ -262,9 +262,69 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     0
 }
 
+// Real queue/reply transitions with synthetic snapshots. No command leaves
+// this process. Baseline, 24 active frames, rest and reduced are all captured.
+priv fn public_sequence(mut win: ui.Window, dark: bool, art: DeskArt,
+                        effect: DeskMotion, name: str) -> bool needs { ui.WindowHost } {
+    let s = public_wizard(dark, art)
+    public_accounts(mut s)
+    s.page = .Preview
+    desk_queue(mut s, "connect")
+    if effect != .Linking {
+        s.job = DeskJob {}
+        let next = s.state.clone()
+        let ok = effect == .Success
+        next.running = ok
+        next.clients[0].connected = ok
+        next.clients[0].backup = ok
+        let note = if ok { "Програму підключено." } else { "Не вдалося підключити Codex CLI. Перегляньте зміни ще раз." }
+        desk_reply(mut s, "connect", UiReply { ok, message: note, snapshot: move next })
+    }
+    if s.motion != effect || s.pulse != 24 { return false }
+    let page = s.page
+    desk_motion_begin(mut s, .Rest)
+    if !public_frame(mut win, mut s, page, "${name}-0") { return false }
+    desk_motion_begin(mut s, effect)
+    for frame in 1..25u64 {
+        if s.pulse != 25 - frame || s.motion != effect { return false }
+        if !public_frame(mut win, mut s, page, "${name}-${frame}") { return false }
+        desk_motion_step(mut s)
+    }
+    if s.pulse != 0 || s.motion != .Rest { return false }
+    if !public_frame(mut win, mut s, page, "${name}-25") { return false }
+    s.state.reduced_motion = true
+    desk_motion_begin(mut s, effect)
+    if s.pulse != 0 || s.motion != .Rest { return false }
+    // A settings change may be observed between render and timer ticks.
+    // The paint path must suppress even a previously scheduled active frame.
+    s.motion = effect
+    s.pulse = 12
+    if !public_frame(mut win, mut s, page, "${name}-reduced") { return false }
+    desk_motion_step(mut s)
+    s.motion == .Rest && s.pulse == 0
+}
+
+priv fn public_motion(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let win = ui.Window.open(1120.0, 700.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+    if !win.is_open() { return 61 }
+    defer win.close()
+    let art = desk_assets(mut win)
+    defer desk_release(mut win, art)
+    if art.portal.is_none() || art.account.is_none() || art.backup.is_none() || art.ready.is_none() { return 62 }
+    if !public_sequence(mut win, dark, art, .Linking, "connecting") { return 63 }
+    if !public_sequence(mut win, dark, art, .Success, "success") { return 64 }
+    if !public_sequence(mut win, dark, art, .Problem, "error") { return 65 }
+    0
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, Platform, ui.WindowHost } {
         let args = std.os.args()
+        if args.contains("--motion") {
+            let first = public_motion(false)
+            if first != 0 { return first }
+            return public_motion(true)
+        }
         if args.contains("--compact") {
             let first = public_compact(false)
             if first != 0 { return first }

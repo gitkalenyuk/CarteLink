@@ -58,6 +58,8 @@ try {
     if ($Screens) {
         Invoke-CarteScript 'native screens' (@('blood/desktop/test/render.ps1') + $extra)
         Invoke-CarteScript 'compact native screens' (@('blood/desktop/test/render.ps1','-Compact') + $extra)
+        Invoke-CarteScript 'headless wizard, backend, model and undo' (@('blood/desktop/test/render.ps1','-Journey') + $extra)
+        Invoke-CarteScript 'native connection, success and error motion' (@('blood/desktop/test/render.ps1','-Motion') + $extra)
         $screenFiles = Get-ChildItem -LiteralPath 'docs/assets/screens' -Filter '*.png' -File
         if ($screenFiles.Count -ne 12) { throw 'Missing standard screenshots' }
         foreach ($file in $screenFiles) {

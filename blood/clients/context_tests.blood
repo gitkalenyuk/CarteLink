@@ -1,0 +1,121 @@
+namespace cartelink
+
+test "client context snapshots discovered names and only the applicable explicit paths" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Platform } {
+        let home = client_test_home()
+        let bin = client_join(client_join(home, ".local"), "bin")
+        let exe = client_join(bin, "qwen.exe")
+        std.sys.Fs.make_dir_all(bin)?
+        std.sys.Fs.write_atomic(exe, "fixture")?
+        let custom = client_join(home, "Явні шляхи")
+        let opencode = client_join(custom, "opencode.json")
+        std.sys.Env.Test.set("CODEX_HOME", custom)
+        std.sys.Env.Test.set("OPENCODE_CONFIG", opencode)
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "ignored/relative")
+        std.sys.Env.Test.set("CLAUDE_CONFIG_DIR", custom)
+        std.sys.Env.Test.set("GEMINI_CLI_HOME", custom)
+        let ctx = client_context(home)
+        assert ctx.home == home && ctx.found.contains("qwen") && !ctx.found.contains("codex")
+        assert ctx.opencode_config == opencode && ctx.xdg_config_home.is_empty()
+        assert client_path_for("codex", ctx)? == client_join(custom, "config.toml")
+        assert client_path_for("opencode", ctx)? == opencode
+        assert client_path_for("claude", ctx)? == client_join(custom, "settings.json")
+        assert client_path_for("gemini", ctx)? == client_join(client_join(custom, ".gemini"), ".env")
+        assert client_path_for("qwen", ctx)? == client_join(client_join(home, ".qwen"), "settings.json")
+        for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+            assert client_path_for(id, ctx)? == client_path(id, home)?
+        }
+        std.sys.Fs.remove(exe)?
+        std.sys.Env.Test.set("CODEX_HOME", "relative")
+        std.sys.Env.Test.set("OPENCODE_CONFIG", "")
+        assert client_path_for("codex", ctx)? == client_join(custom, "config.toml")
+        assert client_path_for("opencode", ctx)? == opencode
+        assert client_scoped_for("qwen", ctx, "http://127.0.0.1:8317", Profile {}).found
+        let changed = client_context(home)
+        assert !changed.found.contains("qwen") && changed.xdg_config_home == "ignored/relative"
+        assert !client_scoped_for("codex", changed, "http://127.0.0.1:8317", Profile {}).error.is_empty()
+        assert !client_scoped_for("opencode", changed, "http://127.0.0.1:8317", Profile {}).error.is_empty()
+        std.sys.Fs.make_dir_all(custom)?
+        std.sys.Fs.write_atomic("${opencode}c", "{}")?
+        let preview = client_action_for("preview", "opencode", ctx, "http://127.0.0.1:8317", "local", "")
+        assert preview.ok && preview.detail.contains(opencode)
+    }
+}
+
+test "client context ignores ambient overrides under CARTELINK_CLIENT_HOME" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let home = client_test_home()
+        std.sys.Env.Test.set("CARTELINK_CLIENT_HOME", home)
+        for name in ["CODEX_HOME", "XDG_CONFIG_HOME", "OPENCODE_CONFIG", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME"] {
+            std.sys.Env.Test.set(name, "ignored")
+        }
+        let ctx = client_context(home)
+        assert ctx.codex_home.is_empty() && ctx.xdg_config_home.is_empty() && ctx.opencode_config.is_empty()
+        assert ctx.claude_config_dir.is_empty() && ctx.gemini_cli_home.is_empty()
+        let bare = ClientContext { home: home.clone() }
+        for id in ["codex", "opencode", "claude", "gemini", "qwen"] {
+            assert client_path_for(id, ctx)? == client_path_for(id, bare)?
+            assert client_path(id, home)? == client_path_for(id, bare)?
+        }
+    }
+}
+
+test "client worker rechecks JSONC, backup conflicts, pending routes and Undo without Env" {
+    provide { std.sys.MemFs, Platform } {
+        let home = client_test_home()
+        let config = client_join(home, "config")
+        let ctx = ClientContext { home: home.clone(), xdg_config_home: config.clone() }
+        let id = "opencode"
+        let base = "http://127.0.0.1:8317"
+        let p = Profile { key: "shared-local" }
+        let dir = client_join(config, "opencode")
+        let json = client_join(dir, "opencode.json")
+        let jsonc = client_join(dir, "opencode.jsonc")
+        let other_backup = "$jsonc.cartelink.v2.bak"
+        std.sys.Fs.make_dir_all(dir)?
+        let initial = client_action_for("preview", id, ctx, base, p.key, "")
+        assert initial.ok && client_path_for(id, ctx)? == json
+        std.sys.Fs.write_atomic(jsonc, "{}\n")?
+        assert client_path_for(id, ctx)? == jsonc
+        assert !client_action_for("apply", id, ctx, base, p.key, initial.revision).ok
+        assert !std.sys.Fs.exists(json)? && std.sys.Fs.read_text(jsonc)? == "{}\n"
+        std.sys.Fs.remove(jsonc)?
+        let pending = client_action_for("apply", id, ctx, base, p.key, initial.revision)
+        assert pending.ok && client_scoped_for(id, ctx, base, p).connected
+        assert client_action_for("commit", id, ctx, base, p.key, pending.revision).ok
+        std.sys.Fs.write_atomic(jsonc, "// edited\n{}\n")?
+        let shadowed = client_scoped_for(id, ctx, base, p)
+        assert shadowed.path == json && shadowed.backup && !shadowed.connected
+        assert shadowed.error == client_shadow_warning()
+        assert !client_action_for("preview", id, ctx, base, p.key, "").ok
+        std.sys.Fs.write_atomic(other_backup, "conflict")?
+        assert !client_action_for("undo", id, ctx, base, p.key, "").ok
+        assert std.sys.Fs.exists(json)? && std.sys.Fs.read_text(other_backup)? == "conflict"
+        std.sys.Fs.remove(other_backup)?
+        assert client_action_for("undo", id, ctx, base, p.key, "").ok
+        assert !std.sys.Fs.exists(json)? && std.sys.Fs.read_text(jsonc)? == "// edited\n{}\n"
+        assert client_path_for(id, ctx)? == jsonc
+    }
+}
+
+test "client worker API crosses a Blood fork without the process environment" {
+    provide { std.sys.MemFs, Platform, std.tasks.PoolTasks } {
+        let ctx = ClientContext { home: client_test_home(), found: "codex".split("|") }
+        let p = Profile { key: "test-local" }
+        let base = "http://127.0.0.1:8317"
+        scope {
+            let job = fork {
+                let preview = client_action_for("preview", "codex", ctx, base, p.key, "")
+                let applied = client_action_for("apply", "codex", ctx, base, p.key, preview.revision)
+                let pending = client_scoped_for("codex", ctx, base, p)
+                let committed = client_action_for("commit", "codex", ctx, base, p.key, applied.revision)
+                let saved = client_scoped_for("codex", ctx, base, p)
+                let undo = client_action_for("undo", "codex", ctx, base, p.key, "")
+                let cleared = client_scoped_for("codex", ctx, base, p)
+                preview.ok && applied.ok && pending.connected && pending.found && committed.ok &&
+                    saved.connected && saved.error.is_empty() && undo.ok && !cleared.connected && !cleared.backup
+            }
+            assert std.tasks.Task.join_ok(move job)
+        }
+    }
+}

@@ -3,9 +3,12 @@
 param(
     [switch]$Offline,
     [switch]$Compact,
+    [switch]$Motion,
+    [switch]$Journey,
     [string]$OutputPath
 )
 $ErrorActionPreference = 'Stop'
+if (($Motion -and $Compact) -or ($Journey -and ($Motion -or $Compact))) { throw 'Use -Motion, -Journey and -Compact in separate runs.' }
 if (-not $IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
     throw 'The renderer requires Windows x64 and PowerShell 7.'
 }
@@ -24,7 +27,7 @@ if (!(Test-Path -LiteralPath $compiler -PathType Leaf) -or !(Test-Path -LiteralP
     throw 'Run pwsh -File blood/toolchain.ps1 first.'
 }
 if (!$OutputPath) {
-    $folder = if ($Compact) { 'screens-compact' } else { 'screens' }
+    $folder = if ($Motion) { 'screens-motion' } elseif ($Compact) { 'screens-compact' } else { 'screens' }
     $OutputPath = Join-Path $stage $folder
 }
 $OutputPath = [IO.Path]::GetFullPath($OutputPath)
@@ -49,7 +52,8 @@ try {
             Copy-Item -LiteralPath $file.FullName -Destination $source
         }
     }
-    Copy-Item -LiteralPath (Join-Path $bloodRoot 'package.blood'),(Join-Path $bloodRoot 'package.lock'),(Join-Path $PSScriptRoot 'screens.blood') -Destination $source
+    $entry = if ($Journey) { 'journey.blood' } else { 'screens.blood' }
+    Copy-Item -LiteralPath (Join-Path $bloodRoot 'package.blood'),(Join-Path $bloodRoot 'package.lock'),(Join-Path $PSScriptRoot $entry) -Destination $source
     Copy-Item -Path (Join-Path $repo 'preview\assets\*.png') -Destination $assets
     Push-Location -LiteralPath $source
     try {
@@ -60,14 +64,20 @@ try {
         & $compiler build --dev --frozen --offline -o $program
         if ($LASTEXITCODE -ne 0) { throw 'Blood renderer build failed.' }
     } finally { Pop-Location }
+    if ($Journey) {
+        & node.exe (Join-Path $PSScriptRoot 'journey.mjs') $program
+        if ($LASTEXITCODE -ne 0) { throw "Native journey failed with code $LASTEXITCODE." }
+        return
+    }
     Push-Location -LiteralPath $work
     try {
-        if ($Compact) { & $program --compact } else { & $program }
+        if ($Motion) { & $program --motion } elseif ($Compact) { & $program --compact } else { & $program }
         if ($LASTEXITCODE -ne 0) { throw "Native rendering failed with code $LASTEXITCODE." }
     } finally { Pop-Location }
     $images = Get-ChildItem -LiteralPath $work -File -Filter '*.png'
-    $expectedCount = if ($Compact) { 102 } else { 12 }
+    $expectedCount = if ($Motion) { 162 } elseif ($Compact) { 102 } else { 12 }
     if ($images.Count -ne $expectedCount) { throw "Expected $expectedCount images, got $($images.Count)." }
+    if ($Motion) { & (Join-Path $PSScriptRoot 'motion-review.ps1') -Source $work -OutputPath $OutputPath }
     foreach ($file in $images) { Copy-Item -LiteralPath $file.FullName -Destination $OutputPath -Force }
     Write-Host "Rendered $expectedCount native UI screenshots in $OutputPath"
 } finally {

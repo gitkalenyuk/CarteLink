@@ -361,6 +361,7 @@ fn desk_finished_login(mut s: Desk) {
 }
 
 fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    desk_motion_reply(mut s, cmd, reply)
     let signing_in = s.state.signing_in
     let testing = s.state.testing
     let discovering = desk_discovering(s)
