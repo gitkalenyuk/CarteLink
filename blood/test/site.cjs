@@ -173,9 +173,10 @@ async function checkPlatforms(page, filename, width) {
   assert.equal(await selected(apple),'true')
   assert(!await page.locator('#for-windows').isVisible())
   assert(await page.locator('#for-macos').isVisible())
-  assert.equal(await command.textContent(),'bash blood/macos/build.sh --test')
+  const universal = (await page.locator('[data-arch="Universal"]').count()) === 1
+  assert.equal(await command.textContent(),'bash blood/macos/build.sh --test' + (universal ? ' --universal' : ''))
   assert.match(await page.locator('#first-step').textContent(),/CarteLink\.app/)
-  assert.equal(await page.locator('#build-path').textContent(),'target/macos/Release')
+  assert.equal(await page.locator('#build-path').textContent(),universal ? 'target/macos/Universal' : 'target/macos/Release')
   if (await page.locator('#mac-build').count()) {
     assert.equal(await page.locator('[data-mac-download]').count(),0)
     await page.locator('#mac-build').click()
@@ -208,12 +209,14 @@ async function checkPlatforms(page, filename, width) {
 // In-memory HTML only. No fake distribution is written to the public site
 // and no request is ever sent to the simulated release URLs.
 async function checkReleased(browser, origin) {
-  const {distribution, verifiedAsset, filename, macFilename, releases, tag} = await import('../packaging/pages.mjs')
+  const {distribution, verifiedAsset, filename, macFilename, universalFilename, releases, tag} = await import('../packaging/pages.mjs')
   const zip = (name, digit) => ({name, size:9*1048576, digest:'sha256:'+digit.repeat(64), state:'uploaded',
     browser_download_url:`${releases}/download/${tag}/${name}`})
-  const win = zip(filename,'1'), mac = zip(macFilename,'2')
+  const win = zip(filename,'1')
   const original = fs.readFileSync(join(root,'docs','index.html'),'utf8')
-  for (const dual of [false,true]) {
+  for (const mac of [null, zip(macFilename,'2'), zip(universalFilename,'3')]) {
+    const dual = !!mac
+    const universal = mac?.name === universalFilename
     const html = distribution(original,verifiedAsset({tag_name:tag, draft:false, published_at:'2026-01-01',
       html_url:`${releases}/tag/${tag}`, assets:dual?[win,mac]:[win]}))
     const page = await browser.newPage({viewport:{width:320,height:780},reducedMotion:'reduce'})
@@ -236,13 +239,17 @@ async function checkReleased(browser, origin) {
     const visible = dual ? '#for-macos' : '#for-windows'
     assert(await page.locator(visible).isVisible())
     await page.locator(visible+' .artifact summary').click()
-    assert.equal(await page.locator(visible+' .artifact code').textContent(),(dual?'2':'1').repeat(64))
+    assert.equal(await page.locator(visible+' .artifact code').textContent(),(dual?mac:win).digest.slice(7))
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await page.locator('[data-system="windows"]').click()
     assert.equal(await hero.getAttribute('href'),win.browser_download_url)
     await page.locator('[data-system="macos"]').click()
     assert.equal(await page.locator('#mac-build').isVisible(),!dual)
     assert.equal(await hero.getAttribute('href'),(dual?mac:win).browser_download_url)
+    const body = await page.locator('#for-macos .body').textContent()
+    assert.equal(body.includes('Intel'),universal)
+    assert.equal((await page.locator('.command code').textContent()).includes('--universal'),universal)
+    if(dual && !universal) assert((await hero.textContent()).includes('Apple Silicon'))
     assert.equal(external.length,0)
     await page.close()
   }
@@ -296,7 +303,7 @@ async function run(){
     await checkReleased(browser,origin)
     const portable=process.argv.includes('--package')
     if(portable)await checkPortable(browser)
-    console.log(JSON.stringify({scenarios:results.length+3+Number(portable),portable,local,releaseFixtures:2,issues,errors:[...new Set(errors)].slice(0,5)}))
+    console.log(JSON.stringify({scenarios:results.length+4+Number(portable),portable,local,releaseFixtures:3,issues,errors:[...new Set(errors)].slice(0,5)}))
     assert.deepEqual(issues,[])
     assert.deepEqual(errors,[])
   } finally {await browser.close();server.close()}

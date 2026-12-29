@@ -51,6 +51,7 @@ function installPlatforms() {
   const buttons = all('[data-system]')
   const guide = get('#build')
   const macFile = get('[data-mac-download]')
+  const universal = macFile?.dataset.arch === 'Universal'
   const windowsFile = get('#for-windows [data-download]')
   const hero = get('.hero-actions [data-download]')
   const fields = ['#first-step','#first-hint','#build-hint','#build-path','.command code']
@@ -59,8 +60,8 @@ function installPlatforms() {
     'Відкрийте CarteLink.app',
     'Розпакуйте ZIP, перенесіть CarteLink до «Програм» і відкрийте звідти.',
     'На Mac з Apple Silicon відкрийте Термінал у теці з кодом версії 4. Потрібні інструменти Xcode з Apple SDK, Git і Node.js 24. Скрипт завантажить і перевірить Blood.',
-    'target/macos/Release',
-    'bash blood/macos/build.sh --test'
+    universal ? 'target/macos/Universal' : 'target/macos/Release',
+    'bash blood/macos/build.sh --test' + (universal ? ' --universal' : '')
   ]
   function choose(system) {
     const apple = system === 'macos'
@@ -75,7 +76,7 @@ function installPlatforms() {
     if (macFile) {
       const link = apple ? macFile : windowsFile
       hero.setAttribute('href', link.getAttribute('href'))
-      hero.querySelector('span').textContent = link.querySelector('span').textContent
+      hero.querySelector('span').textContent = apple && !universal ? 'Для Mac · Apple Silicon' : link.querySelector('span').textContent
     }
   }
   for (const button of buttons) button.addEventListener('click', () => choose(button.dataset.system))
