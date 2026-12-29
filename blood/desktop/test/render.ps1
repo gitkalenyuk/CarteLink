@@ -86,6 +86,15 @@ try {
         $full = (Resolve-Path -LiteralPath $work).Path
         $expected = (Resolve-Path -LiteralPath $stage).Path
         if ((Split-Path -Parent $full) -eq $expected -and (Split-Path -Leaf $full) -match '^[0-9a-f]{32}$') {
+            # Windows may retain the image briefly after the final worker exits.
+            $until = [DateTime]::UtcNow.AddSeconds(12)
+            while (Test-Path -LiteralPath $program -PathType Leaf) {
+                try { Remove-Item -LiteralPath $program -Force -ErrorAction Stop }
+                catch {
+                    if ([DateTime]::UtcNow -ge $until) { throw }
+                    Start-Sleep -Milliseconds 120
+                }
+            }
             Remove-Item -LiteralPath $full -Recurse -Force
         }
     }

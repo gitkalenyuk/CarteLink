@@ -1,0 +1,80 @@
+namespace cartelink
+
+// Only these exact pairs have a credential-free catalog. Never take a URL
+// from command line arguments, model metadata or a saved custom endpoint.
+priv fn gate_public_url(preset: str, base: str) -> str {
+    if preset == "openrouter" && base == "https://openrouter.ai/api/v1" {
+        return "https://openrouter.ai/api/v1/models"
+    }
+    if gate_command_preset(preset) && base == "https://api.commandcode.ai/provider/v1" {
+        return "https://api.commandcode.ai/provider/v1/models"
+    }
+    let go = false
+    let path = match preset {
+        "opencode-zen" | "opencode-gpt" => "openai/v1"
+        "opencode-claude" => "anthropic/v1"
+        "opencode-gemini" => "google/v1beta"
+        "opencode-go" | "opencode-go-gpt" => { go = true; "openai/v1" }
+        "opencode-go-messages" => { go = true; "anthropic/v1" }
+        "opencode-go-gemini" => { go = true; "google/v1beta" }
+        _ => return ""
+    }
+    let root = if go { "https://opencode.ai/inference/go" } else { "https://opencode.ai/inference" }
+    if base != "$root/$path" { return "" }
+    "$root/openai/v1/models"
+}
+
+priv fn gate_public_price(text: std.json.DocNode, direction: str) -> bool {
+    let .Some(direction_cost) = text.get(direction) else { return false }
+    let .Some(price) = direction_cost.get("price") else { return false }
+    (price.as_f64() ?? 0.0) > 0.0
+}
+
+// OpenCode lists all modalities and APIs together. Its free chat tier is
+// restricted to the official client. Price metadata is not a billing quote.
+priv fn gate_opencode_model(item: std.json.DocNode, account: Identity) -> bool {
+    if gate_text(item, "type") != "chat" { return false }
+    let .Some(api) = item.get("api") else { return false }
+    let wanted = match account.kind {
+        "api" => "responses"
+        "compat" => "chat-completions"
+        "anthropic" => "messages"
+        "gemini" => "generate-content"
+        _ => return false
+    }
+    let .Some(endpoint) = api.get(wanted) else { return false }
+    if gate_text(endpoint, "base_url") != account.base { return false }
+    let .Some(cost) = item.get("cost") else { return false }
+    let .Some(text) = cost.get("text") else { return false }
+    gate_public_price(text, "input") || gate_public_price(text, "output")
+}
+
+priv fn gate_router_chat(item: std.json.DocNode) -> bool {
+    let .Some(arch) = item.get("architecture") else { return false }
+    let .Some(output) = arch.get("output_modalities") else { return false }
+    let iter = output.elems()
+    while iter.next(output) is .Some(value) {
+        if (value.as_str() ?? "") == "text" { return true }
+    }
+    false
+}
+
+priv fn gateway_public_models(preset: str, base: str) -> GatewayModels needs { GatewayWin } {
+    let url = gate_public_url(preset, base)
+    let row = app_preset(preset)
+    if url.is_empty() || row.base != base || !gate_provider_kind(row.kind) {
+        return GatewayModels { error: "Для цього сервісу немає відкритого списку. Введіть модель або додайте ключ API." }
+    }
+    let reply = http_json("GET", url, "Accept: application/json\r\n", "")
+    if reply.error == "response_too_large" {
+        return GatewayModels { error: "Каталог завеликий. Введіть модель вручну." }
+    }
+    if reply.status != 200 { return GatewayModels { error: gate_model_error(reply.status) } }
+    let models = Vec.new<str>()
+    let account = Identity { preset: row.id, base: row.base, kind: row.kind }
+    let page = gate_model_page(mut models, reply.body, account)
+    if !page.ok || models.is_empty() {
+        return GatewayModels { error: "Відкритий список не містить сумісних моделей. Введіть модель вручну." }
+    }
+    GatewayModels { models }
+}

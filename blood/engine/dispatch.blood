@@ -118,6 +118,20 @@ priv fn gate_wire(kind: str, want: str) -> str {
     kind.clone()
 }
 
+// These templates select a specific protocol even where the base URL
+// also serves other protocols with a different set of model IDs.
+priv fn gate_responses_only(preset: str) -> bool {
+    preset == "opencode-gpt" || preset == "opencode-go-gpt" || preset == "commandcode"
+}
+
+priv fn gate_route_wire(route: EngineRoute, want: str) -> str {
+    if route.kind == "api" && gate_responses_only(route.preset) {
+        if want == "embeddings" { return "" }
+        return "responses"
+    }
+    gate_wire(route.kind, want)
+}
+
 priv fn gate_url(base: str, target: GateTarget, wire: str, model: str) -> str {
     if base.contains("?") || base.contains("#") { return "" }
     let url = base.strip_suffix("/") ?? base.clone()
@@ -183,7 +197,7 @@ priv fn gate_upstream_headers(req: GateRequest, target: GateTarget, route: Engin
 }
 
 priv fn gate_payload(node: std.json.DocNode, target: GateTarget, route: EngineRoute, wire: str, memo: std.sync.Mutex<GateSignatures>) -> str {
-    if wire.is_empty() || wire != gate_wire(route.kind, target.wire) { return "" }
+    if wire.is_empty() || wire != gate_route_wire(route, target.wire) { return "" }
     if target.wire != wire {
         if target.compact || target.count || target.wire == "embeddings" { return "" }
         return gate_bridge_request(node, target, route, wire, memo)
@@ -334,7 +348,7 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
             }
         }
         excluded.push(route.id.clone())
-        let wire = gate_wire(route.kind, target.wire)
+        let wire = gate_route_wire(route, target.wire)
         let url = gate_url(route.base, target, wire, route.model)
         if wire == "anthropic" && target.wire == "anthropic" &&
            (std.url.query_param(req.query, "beta") ?? "") == "true" {

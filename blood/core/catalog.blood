@@ -9,9 +9,13 @@ priv fn app_catalog() -> Vec<UiPreset> {
     list.push(UiPreset { id: "gemini-native", name: "Google Gemini · API", kind: "gemini", base: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-3.8-pro" })
     list.push(UiPreset { id: "custom", name: "Свій API · Responses", kind: "api", base: "", model: "" })
     list.push(UiPreset { id: "custom-compat", name: "Свій API · Chat Completions", kind: "compat", base: "", model: "" })
-    list.push(UiPreset { id: "opencode-go", name: "OpenCode Go", kind: "compat", base: "https://opencode.ai/inference/go/openai/v1", model: "kimi-k3" })
+    list.push(UiPreset { id: "opencode-go-gpt", name: "OpenCode Go · Responses", kind: "api", base: "https://opencode.ai/inference/go/openai/v1", model: "gpt-6-luna" })
+    list.push(UiPreset { id: "opencode-go-messages", name: "OpenCode Go · Messages", kind: "anthropic", base: "https://opencode.ai/inference/go/anthropic/v1", model: "qwen3.8-max" })
+    list.push(UiPreset { id: "opencode-go-gemini", name: "OpenCode Go · Gemini", kind: "gemini", base: "https://opencode.ai/inference/go/google/v1beta", model: "gemini-4-argon" })
+    list.push(UiPreset { id: "opencode-go", name: "OpenCode Go · Chat", kind: "compat", base: "https://opencode.ai/inference/go/openai/v1", model: "kimi-k3" })
     list.push(UiPreset { id: "opencode-zen", name: "OpenCode Console · Chat", kind: "compat", base: "https://opencode.ai/inference/openai/v1", model: "kimi-k3" })
     list.push(UiPreset { id: "opencode-gpt", name: "OpenCode Console · Responses", kind: "api", base: "https://opencode.ai/inference/openai/v1", model: "gpt-6.2-sol" })
+    list.push(UiPreset { id: "opencode-gemini", name: "OpenCode Console · Gemini", kind: "gemini", base: "https://opencode.ai/inference/google/v1beta", model: "gemini-3.8-flash" })
     list.push(UiPreset { id: "opencode-claude", name: "OpenCode Console · Claude", kind: "anthropic", base: "https://opencode.ai/inference/anthropic/v1", model: "claude-opus-5-6" })
     list.push(UiPreset { id: "anthropic", name: "Anthropic (OpenAI SDK compat)", kind: "compat", base: "https://api.anthropic.com/v1", model: "claude-opus-5-5" })
     list.push(UiPreset { id: "gemini", name: "Google Gemini (OpenAI compat)", kind: "compat", base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-3.8-pro" })
@@ -107,7 +111,11 @@ priv fn app_models(preset: str) -> Vec<str> {
         "anthropic-native" => "claude-opus-5-5|claude-sonnet-5-5|claude-fable-5-1|claude-haiku-4-5|claude-opus-5|claude-sonnet-5|claude-opus-4-6|claude-sonnet-4-6",
         "gemini-native" => "gemini-3.8-pro|gemini-3.8-flash|gemini-3.5-flash-lite|gemini-2.5-pro|gemini-2.5-flash",
         "vertex" => "google/gemini-3.5-flash|google/gemini-3.8-flash",
-        "opencode-go" => "kimi-k3|qwen3.8-max",
+        "opencode-go" => "kimi-k3|glm-5.3|deepseek-v4-pro",
+        "opencode-go-gpt" => "gpt-6-luna|gpt-5.6-luna|grok-4.7",
+        "opencode-go-messages" => "qwen3.8-max|claude-haiku-5-5|minimax-m4",
+        "opencode-go-gemini" => "gemini-4-argon",
+        "opencode-gemini" => "gemini-3.8-flash|gemini-4-neon|gemini-4-argon",
         "opencode-zen" => "kimi-k3|qwen3.8-omni-flash|qwen3.8-max",
         "opencode-gpt" => "gpt-6.2-sol|gpt-6.3-astra|gpt-5.5",
         "opencode-claude" => "claude-opus-5-6|claude-opus-5-5|claude-fable-5-2",
@@ -211,7 +219,7 @@ test "all provider templates have distinct IDs and usable model suggestions" {
         seen.push(row.id.clone())
         if !row.model.is_empty() { assert app_models(row.id).contains(row.model) }
     }
-    assert seen.len() == 93
+    assert seen.len() == 97
     assert app_preset("not-a-provider").id == ""
 }
 

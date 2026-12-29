@@ -133,6 +133,15 @@ priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str
        s.state.clients[index].backup || (std.sys.Fs.read_text(path) ?? "") != original { return 44 }
     s.job.cmd = "stop"
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 45 }
+    // A stop request commits before the listener releases its generation.
+    let stop = std.sys.Clock.now()
+    while s.state.stopping {
+        if std.sys.Clock.now() - stop > 10_000_000_000 { return 46 }
+        std.sys.Clock.sleep(std.time.millis(40))
+        s.job.cmd = "state"
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 47 }
+    }
+    if s.state.running || s.state.starting { return 48 }
     0
 }
 

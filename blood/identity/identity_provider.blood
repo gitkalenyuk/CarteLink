@@ -45,6 +45,7 @@ priv fn identity_portal_url(id: str) -> str {
         "commandcode" | "commandcode-chat" | "commandcode-messages" => "https://commandcode.ai/docs/studio"
         "openrouter" => "https://openrouter.ai/keys"
         "huggingface" => "https://huggingface.co/settings/tokens"
+        "opencode-go-gpt" | "opencode-go-messages" | "opencode-go-gemini" | "opencode-gemini" |
         "opencode-go" | "opencode-zen" | "opencode-gpt" | "opencode-claude" => "https://opencode.ai/console/login"
         "deepseek" => "https://platform.deepseek.com/api_keys"
         "groq" => "https://console.groq.com/keys"

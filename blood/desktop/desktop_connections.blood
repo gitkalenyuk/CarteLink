@@ -252,7 +252,9 @@ fn desk_models(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         desk_back_button(mut v, p)
     }
     let discovery = desk_model_discoverable(s)
-    let note = if s.page == .KeyModels {
+    let note = if s.page == .KeyModels && desk_public_models(s) {
+        "Відкритий список. Ключ не надсилався. Доступ до моделі залежить від вашого тарифу."
+    } else if s.page == .KeyModels {
         "Список від сервісу. Виберіть модель для форми. Зміни ще не збережено."
     } else if !s.model_for.is_empty() {
         "${desk_client_title(s.model_client)}  ·  ${desk_route_name(s.state, s.model_for)}"

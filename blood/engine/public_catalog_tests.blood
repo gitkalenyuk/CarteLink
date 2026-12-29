@@ -1,0 +1,72 @@
+namespace cartelink
+
+test "public catalog selection is exact and always separate from API account credentials" {
+    let count = 0u64
+    for row in app_catalog() {
+        let url = gate_public_url(row.id, row.base)
+        if url.is_empty() { continue }
+        count += 1
+        assert url.starts_with("https://") && url.ends_with("/models")
+        let base = row.base.clone()
+        assert gate_public_url("custom", base).is_empty()
+        assert gate_public_url(row.id, "$base.evil.invalid").is_empty()
+        assert gate_public_url(row.id, "$base?key=fixture").is_empty()
+        assert gate_public_url(row.id, "http://127.0.0.1:4141/v1").is_empty()
+        let draft = Identity { preset: row.id.clone(), base, model: row.model.clone() }
+        assert !app_key_target(Profile {}, mut draft, 0).is_empty()
+    }
+    assert count == 12
+}
+
+test "OpenCode requires the paid text price, matching service URL and specific operation" {
+    let list = r#"{"data":[
+        {"id":"paid","type":"chat","cost":{"text":{"input":{"price":0.001}}},"api":{"responses":{"base_url":"https://opencode.ai/inference/openai/v1"}}},
+        {"id":"alternate","type":"chat","cost":{"text":{"output":{"price":1}}},"api":{"chat-completions":{"base_url":"https://opencode.ai/inference/openai/v1"}}},
+        {"id":"blocked","type":"chat","cost":{"text":{"input":{"price":0},"output":{"price":0}}},"api":{"responses":{"base_url":"https://opencode.ai/inference/openai/v1"}}},
+        {"id":"moved","type":"chat","cost":{"text":{"input":{"price":2}}},"api":{"responses":{"base_url":"https://other.invalid/v1"}}},
+        {"id":"wrong","type":"speech","cost":{"text":{"input":{"price":2}}},"api":{"responses":{"base_url":"https://opencode.ai/inference/openai/v1"}}},
+        {"id":"bogus","type":"chat","api":{"responses":{"base_url":"https://opencode.ai/inference/openai/v1"}}},
+        {"id":"google","type":"chat","name":"Human Name","cost":{"text":{"output":{"price":12}}},"api":{"generate-content":{"base_url":"https://opencode.ai/inference/google/v1beta"}}}
+    ]}"#
+    for test_case in ["opencode-gpt|paid", "opencode-zen|alternate", "opencode-gemini|google"] {
+        let parts = test_case.split("|")
+        let row = app_preset(parts[0])
+        let account = Identity { preset: row.id, base: row.base, kind: row.kind }
+        let models = Vec.new<str>()
+        assert gate_model_page(mut models, list, account).ok
+        assert models.len() == 1 && models[0] == parts[1]
+    }
+}
+
+test "OpenRouter public models produce text, generic catalogs retain ordinary IDs" {
+    let body = r#"{"data":[{"id":"text-api","architecture":{"output_modalities":["image","text"]}},{"id":"voice-api","architecture":{"output_modalities":["audio"]}},{"id":"ordinary"}]}"#
+    let row = app_preset("openrouter")
+    let models = Vec.new<str>()
+    let account = Identity { preset: row.id, base: row.base, kind: row.kind }
+    assert gate_model_page(mut models, body, account).ok
+    assert models.len() == 1 && models[0] == "text-api"
+    account.base = "https://example.invalid/v1"
+    assert gate_model_page(mut models, body, account).ok
+    assert models.len() == 3
+}
+
+test "Responses templates convert compatible Chat requests and reject native-only operations before selection" {
+    let memo = std.sync.Mutex.new(GateSignatures {})
+    defer gate_clear_signatures(move memo)
+    let doc = gate_document(r#"{"model":"cartelink-main","messages":[{"role":"user","content":"Ask"}]}"#)?
+    let wanted = GateTarget { wire: "chat" }
+    for id in ["opencode-gpt", "opencode-go-gpt", "commandcode"] {
+        let route = EngineRoute { kind: "api", preset: id.clone(), model: "actual" }
+        let wire = gate_route_wire(route, wanted.wire)
+        assert wire == "responses"
+        assert gate_route_wire(route, "embeddings").is_empty()
+        let payload = gate_payload(doc.root(), wanted, route, wire, memo)
+        let converted = gate_document(payload)?
+        assert gate_text(converted.root(), "model") == "actual" && converted.root().get("input") is .Some(_)
+        let p = Profile {}
+        p.accounts.push(Identity { kind: "api", preset: id.clone() })
+        assert !app_route_issue(p, 0, "", RouteRules { only_kind: "chat" }).is_empty()
+        assert app_route_issue(p, 0, "", RouteRules { only_kind: "api" }).is_empty()
+    }
+    assert gate_route_wire(EngineRoute { kind: "api", preset: "openai" }, "chat") == "chat"
+}

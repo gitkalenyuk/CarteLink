@@ -49,7 +49,7 @@ priv fn app_route_issue(p: Profile, i: u64, grant: str, allow: RouteRules) -> st
         return allow.command_issue.clone()
     }
     let kind = p.accounts[i].kind
-    let chat = allow.only_kind == "chat" && (kind == "api" || kind == "compat")
+    let chat = allow.only_kind == "chat" && (kind == "compat" || (kind == "api" && !gate_responses_only(p.accounts[i].preset)))
     let remote_image = allow.only_kind == "image-url" && (kind == "api" || kind == "compat" || kind == "anthropic")
     if !allow.only_kind.is_empty() && allow.only_kind != kind && !chat && !remote_image {
         if !allow.reject.is_empty() { return allow.reject.clone() }

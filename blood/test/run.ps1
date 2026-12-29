@@ -8,10 +8,12 @@ param(
     [switch]$AllClients,
     [switch]$Screens,
     [switch]$Site,
-    [switch]$LocalModel
+    [switch]$LocalModel,
+    [switch]$PublicModels
 )
 $ErrorActionPreference = 'Stop'
 if ($Bootstrap -and $Offline) { throw 'Choose either offline or bootstrap mode.' }
+if ($PublicModels -and $Offline) { throw 'Public model catalogs require internet access. Omit -Offline or run the public catalog check separately.' }
 if (-not $IsWindows) { throw 'PowerShell 7 and Windows x64 are required.' }
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $clientList = if ($AllClients) { 'codex,opencode,claude,gemini,qwen' } else { 'codex,opencode' }
@@ -43,6 +45,7 @@ try {
         Invoke-CarteScript 'Blood and Windows x64' $build
     }
     Invoke-CarteScript 'portable ZIP' @('blood/test/portable.ps1')
+    if ($PublicModels) { Invoke-CarteNode 'public API catalogs' @('blood/test/public-models.mjs') }
     Invoke-CarteNode 'profile, grants and rollback' @('blood/test/profile.mjs')
     Invoke-CarteNode 'isolated Codex sign-in' @('blood/test/signin.mjs')
     Invoke-CarteNode 'Vertex AI service account' @('blood/test/vertex.mjs')

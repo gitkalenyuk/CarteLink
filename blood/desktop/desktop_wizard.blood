@@ -305,10 +305,12 @@ fn desk_key(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         desk_field_title(mut v, p, "model-label", "Модель")
         v.row("selection", ui.Box.row(8.0)) { mut v =>
             v.field("model", "Назва моделі", s.model, field) { move value => .Model(move value) }
-            desk_button(mut v, p, "lookup", "Запитати список", .Normal, .DraftModels)
+            let lookup = if desk_public_models(s) { "Відкритий список" } else { "Запитати список" }
+            desk_button(mut v, p, "lookup", lookup, .Normal, .DraftModels)
         }
     }
-    let hint = if s.renew && !desk_optional_key(s) { "Для нової адреси потрібно ввести новий ключ." }
+    let hint = if desk_public_models(s) { "Для списку ключ не потрібен. Для роботи з моделлю введіть ключ API." }
+               else if s.renew && !desk_optional_key(s) { "Для нової адреси потрібно ввести новий ключ." }
                else { "Запит списку надішле ключ на вказану адресу API." }
     if !m.compact || (s.renew && !desk_optional_key(s)) {
         desk_paragraph(mut v, "privacy", hint, p.muted, 13.5, m.column - 14.0)

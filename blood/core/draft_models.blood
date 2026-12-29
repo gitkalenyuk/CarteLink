@@ -10,7 +10,16 @@ priv fn draft_target(p: Profile, args: Vec<str>, mut draft: Identity) -> str {
     app_key_target(p, mut draft, i)
 }
 
+priv fn app_public_models(preset: str, base: str) -> UiReply needs { GatewayWin } {
+    let found = gateway_public_models(preset, base)
+    if !found.error.is_empty() { return app_error(found.error) }
+    UiReply { ok: true, model_options: move found.models, message: "Відкритий список. Доступ до моделі залежить від тарифу." }
+}
+
 priv fn app_draft_models(args: Vec<str>) -> UiReply needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random } {
+    if args.len() == 3 && args[2].is_empty() && !gate_public_url(args[1], args[0]).is_empty() {
+        return app_public_models(args[1], args[0])
+    }
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return profile_busy() }
     let read = read_profile(true)

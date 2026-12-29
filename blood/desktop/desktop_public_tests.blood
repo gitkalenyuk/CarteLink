@@ -1,0 +1,24 @@
+namespace cartelink
+
+test "public model picker submits neither a typed key nor a saved account identifier" {
+    let row = app_preset("opencode-go-messages")
+    let s = Desk { page: .Key, state: desk_test_connected(), base: row.base, preset: row.id, name: "test", model: row.model }
+    desk_update(mut s, .DraftModels)
+    assert s.job.cmd == "draft-models" && s.job.args.len() == 3 && s.job.args[2].is_empty()
+    s.job = DeskJob {}
+    desk_update(mut s, .SaveKey)
+    assert s.problem && s.job.cmd.is_empty()
+    s.renew = true
+    s.key = "typed-fixture"
+    s.account = "saved-fixture"
+    desk_update(mut s, .DraftModels)
+    assert s.job.cmd == "draft-models" && s.job.args.len() == 3 && s.job.args[2].is_empty()
+    assert s.key == "typed-fixture"
+    s.job = DeskJob {}
+    s.renew = false
+    s.base = "https://example.invalid/v1"
+    assert !desk_public_models(s)
+    s.key = ""
+    desk_update(mut s, .DraftModels)
+    assert s.job.cmd.is_empty() && s.problem
+}

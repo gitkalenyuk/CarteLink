@@ -97,11 +97,16 @@ fn desk_optional_key(s: Desk) -> bool {
     false
 }
 
+fn desk_public_models(s: Desk) -> bool {
+    !gate_public_url(s.preset, s.base.trim()).is_empty()
+}
+
 fn desk_draft_models(mut s: Desk) {
     if s.page != .Key || !s.job.cmd.is_empty() { return }
     if !desk_more_key_check(mut s) { return }
     if s.base.trim().is_empty() { desk_alert(mut s, "Вкажіть адресу API.", true); return }
-    if s.key.is_empty() && !desk_optional_key(s) {
+    let public_list = desk_public_models(s)
+    if !public_list && s.key.is_empty() && !desk_optional_key(s) {
         desk_alert(mut s, "Введіть ключ API, щоб запитати список моделей.", true)
         return
     }
@@ -110,6 +115,10 @@ fn desk_draft_models(mut s: Desk) {
     desk_queue(mut s, "draft-models")
     s.job.args.push(s.base.trim())
     s.job.args.push(s.preset.clone())
+    if public_list {
+        s.job.args.push("")
+        return
+    }
     // The form stays masked. Only the local, transient worker message needs
     // this value. Never put it in a snapshot, result, file or command line.
     s.job.args.push(s.key.clone())
