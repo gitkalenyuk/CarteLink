@@ -55,9 +55,11 @@ try {
         if ($checkClients) { $build += '-TestCodex' }
         Invoke-CarteScript 'Blood and Windows x64' $build
     }
+    Invoke-CarteScript 'Windows 10 22H2 API and imports' @('blood/test/windows-compat.ps1')
     Invoke-CarteScript 'portable ZIP' @('blood/test/portable.ps1')
     Invoke-CarteScript 'package integrity checks with a synthetic Mac layout' @('blood/test/candidate.ps1')
     if ($PublicModels) { Invoke-CarteNode 'public API catalogs' @('blood/test/public-models.mjs') }
+    Invoke-CarteNode 'disposable Mac Keychain policy with synthetic paths' @('blood/test/keychain-boundary.mjs')
     Invoke-CarteNode 'profile, grants and rollback' @('blood/test/profile.mjs')
     Invoke-CarteNode 'isolated Codex sign-in' @('blood/test/signin.mjs')
     Invoke-CarteNode 'Vertex AI service account' @('blood/test/vertex.mjs')
@@ -103,7 +105,7 @@ try {
         Invoke-CarteScript 'native connection, success and error motion' (@('blood/desktop/test/render.ps1','-Motion') + $extra)
         $screenFiles = Get-ChildItem -LiteralPath 'docs/assets/screens' -Filter '*.png' -File
         foreach ($tone in @('light','dark')) {
-            foreach ($screen in @('first','login','preview','home','accounts','policy','activity','usage')) {
+            foreach ($screen in @('first','login','preview','home','accounts','policy','activity','usage','doctor')) {
                 if ($screenFiles.Name -notcontains "$tone-$screen.png") { throw "Missing $tone-$screen.png" }
             }
         }

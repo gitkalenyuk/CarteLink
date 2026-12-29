@@ -9,6 +9,13 @@ priv fn journey_body(s: Desk) -> ui.Id {
 
 priv fn journey_render(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window) needs { ui.WindowHost } {
     v.invalidate()
+    if s.art.portal.is_none() {
+        let _ = v.step_with(s, mut win, ui.OutlineText {}, desk_draw)
+        if desk_scroll_controls(mut v, mut s) {
+            let _ = v.step_with(s, mut win, ui.OutlineText {}, desk_draw)
+        }
+        return
+    }
     let kind = v.step_host_with(s, mut win, desk_draw)
     let _ = win.present_offscreen(mut v, kind, true)
     if desk_scroll_controls(mut v, mut s) {
@@ -37,7 +44,7 @@ priv fn journey_type(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window, 
 }
 
 priv fn journey_flush(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window,
-    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<UiReply>, ctx: ClientContext) -> bool
+    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>, ctx: ClientContext) -> bool
     needs { ui.WindowHost, std.sys.Clock } {
     for _i in 0..6 {
         if s.job.cmd.is_empty() { return !s.problem }
@@ -48,8 +55,9 @@ priv fn journey_flush(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window,
         let drawn = started
         journey_render(mut v, mut s, mut win)
         loop {
-            if done.try_recv() is .Ok(reply) {
-                if !desk_accept(mut s, pending, move reply) { return false }
+            if done.try_recv() is .Ok(delivery) {
+                if !delivery.clipboard.is_empty() { delivery.clipboard.zeroize(); return false }
+                if !desk_accept(mut s, pending, move delivery.reply) { return false }
                 break
             }
             let now = std.sys.Clock.now()
@@ -66,11 +74,12 @@ priv fn journey_flush(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window,
 }
 
 priv fn journey_walk(mut win: ui.Window, client: str, endpoint: str, secret: str, move ctx: ClientContext,
-    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<UiReply>) -> u8
+    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>) -> u8
     needs { ui.WindowHost, Platform, std.sys.Fs, std.sys.Clock, std.sys.Process } {
-    let art = desk_assets(mut win)
-    defer desk_release(mut win, art)
-    if art.portal.is_none() || art.ready.is_none() || art.backup.is_none() { return 11 }
+    let cpu = std.os.macos() || platform_env("CARTELINK_QA_CPU") == "1"
+    let art = if cpu { DeskArt {} } else { desk_assets(mut win) }
+    defer { if !cpu { desk_release(mut win, art) } }
+    if !cpu && (art.portal.is_none() || art.ready.is_none() || art.backup.is_none()) { return 11 }
     let s = Desk { art }
     let v = ui.Scene.new<DeskMsg>(1120.0, 700.0)
     v.prefer(.Instant)
@@ -169,9 +178,13 @@ pub fn main() -> u8 {
     provide { std.sys.Host, Platform, GatewayWin, std.tasks.PoolTasks, ui.WindowHost } {
         let args = std.os.args()
         let home = app_client_home()
-        if home.is_empty() || !home.contains("\\journey-check-") || home != platform_env("USERPROFILE") ||
-           app_home() != app_join(home, "profile") ||
+        if home.is_empty() || app_home() != app_join(home, "profile") ||
            (std.sys.Fs.read_text(app_join(home, "fixture.txt")) ?? "") != "isolated CarteLink QA" { return 2 }
+        if journey_platform(args, home) is .Some(code) { return code }
+        if args.len() > 1 && args[0] == "--fixture" {
+            if args[1] != "state" && args[1] != "port" && args[1] != "stop" { return 4 }
+            return app_console(args.slice(1, args.len()))
+        }
         if args.len() == 2 && args[0] == "--engine" {
             let config = engine_settings()
             if !config.active || config.generation != args[1] { return 3 }
@@ -183,12 +196,14 @@ pub fn main() -> u8 {
         if args.len() != 2 || (args[0] != "codex" && args[0] != "opencode") { return 4 }
         let port = args[1].parse_u64() ?? return 5
         if port < 1024 || port > 65535 { return 6 }
-        let win = ui.Window.open(1120.0, 700.0, "CarteLink QA", .Light, .Headless { scale: .Scale1x })
-        if !win.is_open() { return 7 }
-        defer win.close()
+        let cpu = std.os.macos() || platform_env("CARTELINK_QA_CPU") == "1"
+        let win = if cpu { ui.Window.headless_with(.Light, .Headless { scale: .Scale1x }, ui.Capabilities.none()) }
+                  else { ui.Window.open(1120.0, 700.0, "CarteLink QA", .Light, .Headless { scale: .Scale1x }) }
+        if !cpu && !win.is_open() { return 7 }
+        defer { if !cpu { win.close() } }
         let ctx = client_scan_plan(home)
         let queue = std.sync.Channel.new<DeskRequest>(1)
-        let done = std.sync.Channel.new<UiReply>(1)
+        let done = std.sync.Channel.new<DeskDelivery>(1)
         defer std.sync.Channel.release(move queue)
         defer std.sync.Channel.release(move done)
         scope {

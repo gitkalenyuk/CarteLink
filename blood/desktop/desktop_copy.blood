@@ -1,0 +1,55 @@
+namespace cartelink
+
+// Worker-only transport. Never serialize this type or store a copy in Desk,
+// UiReply, the error log or a redraw callback. Only a CarteLink-issued local
+// key can be delivered. A provider credential has no route to this field.
+priv struct DeskDelivery {
+    reply: UiReply = UiReply {}
+    clipboard: str = ""
+}
+
+priv fn desk_copy_command(cmd: str) -> bool {
+    cmd == "grant-copy" || cmd == "copy-key"
+}
+
+priv fn desk_copy_denied() -> DeskDelivery {
+    DeskDelivery { reply: app_error("Локальний ключ недоступний. Оновіть стан і повторіть спробу.") }
+}
+
+priv fn desk_copy_from(p: Profile, job: DeskJob) -> DeskDelivery {
+    if job.cmd == "copy-key" && job.args.is_empty() {
+        if p.key.len() == 67 && p.key.starts_with("cl-") && app_local_credential(p.key) {
+            return DeskDelivery { reply: app_ok("Локальний ключ скопійовано. Не передавайте його іншим."), clipboard: p.key.clone() }
+        }
+        return desk_copy_denied()
+    }
+    if job.cmd == "grant-copy" && job.args.len() == 1 && !job.args[0].is_empty() {
+        let i = account_index(p, job.args[0])
+        if i >= p.accounts.len() || p.accounts[i].grant_id.is_empty() { return desk_copy_denied() }
+        let key = p.accounts[i].grant_key
+        if key.len() == 71 && key.starts_with("cl-api-") && app_local_credential(key) {
+            return DeskDelivery { reply: app_ok("Окремий ключ скопійовано. Вставте його лише в довірену програму."), clipboard: key.clone() }
+        }
+    }
+    desk_copy_denied()
+}
+
+// Do the profile lock, storage and system vault access on the worker.
+// No wait on the clipboard, or on another thread, while holding the lock.
+priv fn desk_copy_load(job: DeskJob) -> DeskDelivery needs { Platform, std.sys.Fs, std.sys.Random } {
+    let read = profile_readonly()
+    if read.busy { return DeskDelivery { reply: app_error("Профіль зайнятий. Спробуйте ще раз.") } }
+    if !read.error.is_empty() { return DeskDelivery { reply: app_error(read.error) } }
+    desk_copy_from(read.config, job)
+}
+
+priv fn desk_copy_finish(mut s: Desk, move value: DeskDelivery) needs { Platform } {
+    defer value.clipboard.zeroize()
+    if !value.reply.ok || value.clipboard.is_empty() {
+        desk_alert(mut s, value.reply.message, true)
+    } else if platform_clipboard(value.clipboard) {
+        desk_alert(mut s, value.reply.message, false)
+    } else {
+        desk_alert(mut s, "Не вдалося відкрити буфер обміну. Спробуйте ще раз.", true)
+    }
+}

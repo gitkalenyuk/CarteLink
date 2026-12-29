@@ -1,0 +1,7 @@
+namespace cartelink
+
+priv fn journey_platform(args: Vec<str>, home: str) -> Option<u8> needs { Platform, std.sys.Process } {
+    if home != platform_env("USERPROFILE") || !home.contains("\\journey-check-") { return .Some(2) }
+    if args.is_empty() { return .Some(4) }
+    .None
+}

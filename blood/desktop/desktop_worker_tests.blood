@@ -3,7 +3,7 @@ namespace cartelink
 test "desktop worker preserves queued intent across a poll and resolves preview from a memory filesystem" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemProcess, Platform, GatewayWin, std.tasks.PoolTasks } {
         let queue = std.sync.Channel.new<DeskRequest>(1)
-        let done = std.sync.Channel.new<UiReply>(1)
+        let done = std.sync.Channel.new<DeskDelivery>(1)
         defer std.sync.Channel.release(move queue)
         defer std.sync.Channel.release(move done)
         let ctx = ClientContext { home: "C:\\sandbox", found: "codex".split("|") }
@@ -13,24 +13,55 @@ test "desktop worker preserves queued intent across a poll and resolves preview 
             s.job = DeskJob { cmd: "state" }
             assert desk_submit(mut s, queue, ctx) == "state" && s.job.cmd.is_empty()
             s.job = DeskJob { cmd: "add-key", args: "Test|https://example.invalid/v1|alpha|fake-fixture|custom".split("|") }
-            let poll = done.recv() ?? UiReply {}
+            let poll_received = done.recv() ?? DeskDelivery {}
+            assert poll_received.clipboard.is_empty()
+            let poll = move poll_received.reply
             assert poll.ok && poll.snapshot.accounts.is_empty()
             assert !desk_accept(mut s, "state", move poll)
             let adding = desk_submit(mut s, queue, ctx)
             assert adding == "add-key" && s.job.args.is_empty()
             desk_update(mut s, .Run("delete"))
             assert s.job.cmd == "add-key"
-            let saved = done.recv() ?? UiReply {}
+            let saved_received = done.recv() ?? DeskDelivery {}
+            assert saved_received.clipboard.is_empty()
+            let saved = move saved_received.reply
             assert saved.ok && saved.snapshot.accounts.len() == 1
             assert desk_accept(mut s, adding, move saved)
             assert s.state.accounts[0].model == "alpha"
             s.job = DeskJob { cmd: "preview", args: "codex".split("|") }
             let before = desk_submit(mut s, queue, ctx)
             assert before == "preview"
-            let preview = done.recv() ?? UiReply {}
+            let preview_received = done.recv() ?? DeskDelivery {}
+            assert preview_received.clipboard.is_empty()
+            let preview = move preview_received.reply
             assert preview.ok && !preview.revision.is_empty() && !preview.detail.contains("fake-fixture")
             assert desk_accept(mut s, before, move preview)
             assert !s.revision.is_empty() && s.job.cmd.is_empty()
+            // Verify delivery without invoking any system clipboard operation.
+            let reset = s.state.accounts[0].id.clone()
+            let revoked = false
+            for cmd in ["grant-create", "grant-copy", "copy-key", "grant-revoke", "grant-copy"] {
+                let args = Vec.new<str>()
+                if cmd != "copy-key" { args.push(reset.clone()) }
+                assert queue.try_send(DeskRequest { job: DeskJob { cmd: cmd.clone(), args },
+                    clients: ctx.clone() }) is .Ok(_)
+                let delivery = done.recv() ?? DeskDelivery {}
+                assert !std.json.encode(delivery.reply).contains("fake-fixture")
+                if !desk_copy_command(cmd) {
+                    assert delivery.reply.ok && delivery.clipboard.is_empty()
+                    if cmd == "grant-revoke" { revoked = true }
+                } else if !revoked {
+                    assert delivery.reply.ok
+                    assert delivery.reply.snapshot.accounts.is_empty()
+                    assert app_local_credential(delivery.clipboard)
+                    assert !std.json.encode(delivery.reply).contains(delivery.clipboard)
+                    if cmd == "grant-copy" { assert delivery.clipboard.starts_with("cl-api-") }
+                    else { assert delivery.clipboard.len() == 67 }
+                    delivery.clipboard.zeroize()
+                } else {
+                    assert cmd == "grant-copy" && !delivery.reply.ok && delivery.clipboard.is_empty()
+                }
+            }
             std.sync.Channel.close(queue)
             std.tasks.Task.join_ok(move service)
         }

@@ -36,9 +36,12 @@ APP=$(cat target/macos/app-path.txt)
 ```powershell
 pwsh -NoProfile -File blood/macos/cross.ps1 -Bootstrap
 pwsh -NoProfile -File blood/macos/cross.ps1 -Offline
+pwsh -NoProfile -File blood/macos/cross.ps1 -Journey -Offline
 ```
 
 [Перехресна перевірка](cross.ps1) компілює Blood до LLVM IR для `macos-arm64`, звіряє платформу кожного модуля й компілює його до об’єкта Mach-O. Окремо перевіряються формат заголовка й архітектура кожного файлу. Звіт `target/macos/cross.json` вказує, чи відбулися компонування та запуск. Ключ `-Keep` зберігає тимчасові файли для діагностики.
+
+Ключ `-Journey` окремо компілює [тест майстра без GPU](desktop/README.md) до об’єктів ARM64. Його результат зберігається в `target/macos/cross-journey.json`. Самі кліки, збереження та відкат на Mac перевіряє `ci.sh` з тимчасовою в’язкою ключів.
 
 Щоб перевірити відповідність символів і сигнатур зовнішніх функцій, залиште об’єктні файли через `-Keep` та виконайте [статичну перевірку](SYMBOLS.md).
 

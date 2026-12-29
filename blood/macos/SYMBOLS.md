@@ -7,6 +7,7 @@
 
 ```powershell
 $work = Get-ChildItem target/macos -Directory -Filter 'cross-*' |
+    Where-Object { !(Test-Path -LiteralPath (Join-Path $_.FullName 'src/journey_macos.blood')) } |
     Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
 node blood/macos/verify-symbols.mjs --objects "$($work.FullName)/objects" `
     --sdk target/macos-lab/blood-0.0.26-macos-arm64.tar.gz `
@@ -23,6 +24,11 @@ node blood/macos/verify-symbols.mjs --objects "$($work.FullName)/objects" `
 - Порівнює типи аргументів та результатів у деклараціях IR і визначеннях
   функцій UI в пакунках Objective-C. Параметр `--packages <кеш Blood>`
   додатково перевіряє байти початкових файлів і фреймворки залежностей за `package.lock`.
+- Серед прямих імпортів Security.framework окремо очікується
+  [`SecItemAdd`](https://developer.apple.com/documentation/security/secitemadd%28_%3A_%3A%29).
+  Перший запис ключа не замінює наявний елемент Keychain. Контроль
+  [словника атрибутів](https://developer.apple.com/documentation/security/adding-a-password-to-the-keychain)
+  і фактичний тест у тимчасовому сховищі виконуються на Mac.
 - Перевіряє поточний `blood/macos/package.blood`, зокрема явні `curl` і
   [`objc`](https://github.com/llvm/llvm-project/blob/main/clang/lib/Driver/ToolChains/Darwin.cpp).
   `additionalFlagsSinceStaging` показує доповнення після створення об’єктів.

@@ -11,7 +11,7 @@ pub shareable extern service Platform {
     fn pool_pop(token: u64) = "objc_autoreleasePoolPop"
     @objc_class("NSPasteboard") fn pasteboard_class() -> AppleRef
     @objc("generalPasteboard") fn pasteboard(cls: AppleRef) -> Option<AppleRef>
-    @objc("clearContents") fn pasteboard_clear(board: AppleRef) -> i64
+    @objc("prepareForNewContentsWithOptions:") fn pasteboard_prepare(board: AppleRef, options: u64) -> i64
     @objc("setString:forType:") fn pasteboard_set(board: AppleRef, value: u64, kind: u64) -> u8
     fn env(name: std.ffi.CStr) -> u64 = "getenv"
     fn text_len(bytes: u64, limit: u64) -> u64 = "strnlen"
@@ -26,7 +26,7 @@ pub shareable extern service Platform {
     fn set_dock_badge(has_label: u32, label: [u8]) -> i32 = "blood_ui_desktop_set_dock_badge"
     fn open_url(url: [u8]) -> i32 = "blood_ui_desktop_open_url"
     fn cred_get(svc: [u8], acct: [u8], mut out: [u8], mut out_len: u64) -> i32 = "blood_ui_desktop_cred_get"
-    fn cred_set(svc: [u8], acct: [u8], secret: [u8]) -> i32 = "blood_ui_desktop_cred_set"
+    fn item_add(attributes: u64, result: u64) -> i32 = "SecItemAdd"
     fn cred_delete(svc: [u8], acct: [u8]) -> i32 = "blood_ui_desktop_cred_delete"
     fn open(path: std.ffi.CStr, flags: i32, ...mode: i32) -> i32 = "open"
     fn close(fd: i32) -> i32 = "close"

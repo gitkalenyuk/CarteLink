@@ -39,7 +39,7 @@ for (const part of ['core', 'clients', 'shared', 'identity', 'desktop', 'engine'
           'gitlab_tests.blood', 'desktop_fixtures_tests.blood', 'desktop_gitlab_tests.blood',
           'desktop_hosted_tests.blood', 'hosted_catalog_tests.blood', 'doctor_tests.blood',
           'desktop_doctor_tests.blood', 'private_fields_tests.blood', 'desktop_private_tests.blood',
-          'desktop_open_tests.blood', 'client_scan_tests.blood'].includes(file)) continue
+          'desktop_open_tests.blood', 'desktop_copy_tests.blood', 'client_scan_tests.blood'].includes(file)) continue
     include(folder, file)
   }
 }

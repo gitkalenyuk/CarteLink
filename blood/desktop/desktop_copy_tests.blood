@@ -1,0 +1,29 @@
+namespace cartelink
+
+test "desktop copy transports only locally issued keys and never serializes them in UI state" {
+    let digits = "1234567890abcdef"
+    let suffix = "$digits$digits$digits$digits"
+    let p = Profile { key: "cl-$suffix" }
+    p.accounts.push(Identity { id: "approved", grant_id: "g1", grant_key: "cl-api-$suffix", token: "provider-token" })
+    let both = DeskJob { cmd: "copy-key" }
+    let one = DeskJob { cmd: "grant-copy", args: "approved".split("|") }
+    assert !desk_on_window(both.cmd) && !desk_on_window(one.cmd)
+    assert desk_copy_command(both.cmd) && desk_copy_command(one.cmd)
+    let local = desk_copy_from(p, both)
+    let separate = desk_copy_from(p, one)
+    assert local.reply.ok && separate.reply.ok
+    assert local.clipboard == p.key && separate.clipboard == p.accounts[0].grant_key
+    for visible in [std.json.encode(local.reply), std.json.encode(separate.reply)] {
+        assert !visible.contains(suffix) && !visible.contains("provider-token")
+    }
+    local.clipboard.zeroize()
+    separate.clipboard.zeroize()
+    p.accounts[0].grant_id = ""
+    assert desk_copy_from(p, one).clipboard.is_empty()
+    p.accounts[0].grant_id = "g1"
+    p.accounts[0].grant_key = p.accounts[0].token.clone()
+    p.key = p.accounts[0].token.clone()
+    assert desk_copy_from(p, both).clipboard.is_empty()
+    assert desk_copy_from(p, one).clipboard.is_empty()
+    assert desk_copy_from(p, DeskJob { cmd: "copy-key", args: "bad".split("|") }).clipboard.is_empty()
+}

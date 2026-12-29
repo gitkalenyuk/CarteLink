@@ -1,0 +1,17 @@
+namespace cartelink
+
+// Only linked into the ephemeral QA program. Workers inherit the test
+// environment, isolated profile and temporary Keychain from this same binary.
+priv fn journey_platform(args: Vec<str>, home: str) -> Option<u8> needs { Platform, std.sys.Process } {
+    let _ = Platform.mask(63)
+    let temp = platform_env("RUNNER_TEMP")
+    if platform_env("CARTELINK_TEST_KEYCHAIN") != "1" || platform_env("RUNNER_ENVIRONMENT") != "github-hosted" ||
+       platform_env("RUNNER_OS") != "macOS" || platform_env("GITHUB_ACTIONS") != "true" ||
+       !client_posix_path(temp) || home != platform_env("HOME") || !home.starts_with("$temp/journey-check-") ||
+       !client_posix_path(home) { return .Some(2) }
+    if args.len() == 3 && args[0] == "--launch-worker" {
+        if args[1] != "--engine" && args[1] != "--test-model" { return .Some(4) }
+        return .Some(apple_spawn_worker(args[1], args[2]))
+    }
+    .None
+}

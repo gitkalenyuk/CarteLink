@@ -236,7 +236,7 @@ const expected = {
   CoreFoundation: '_CFBundleCopyResourcesDirectoryURL _CFBundleGetMainBundle _CFDataCreate _CFDataGetBytePtr ' +
     '_CFDataGetLength _CFDictionaryCreate _CFEqual _CFNumberCreate _CFPreferencesCopyAppValue ' +
     '_CFPreferencesGetAppBooleanValue _CFRelease _CFStringCreateWithBytes _CFURLGetFileSystemRepresentation',
-  Security: '_SecKeyCopyExternalRepresentation _SecKeyCopyPublicKey _SecKeyCreateDecryptedData ' +
+  Security: '_SecItemAdd _SecKeyCopyExternalRepresentation _SecKeyCopyPublicKey _SecKeyCreateDecryptedData ' +
     '_SecKeyCreateEncryptedData _SecKeyCreateRandomKey _SecKeyCreateSignature _SecKeyCreateWithData _SecKeyGetBlockSize',
   curl: '_curl_easy_cleanup _curl_easy_init _curl_easy_pause _curl_easy_setopt _curl_global_cleanup _curl_global_init ' +
     '_curl_multi_add_handle _curl_multi_cleanup _curl_multi_info_read _curl_multi_init _curl_multi_perform ' +

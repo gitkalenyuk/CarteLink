@@ -40,6 +40,7 @@ export CARTELINK_TEST_KEYCHAIN=1
 export CARTELINK_HOME="$dir/test-profile"
 export CARTELINK_CLIENT_HOME="$dir/test-clients"
 mkdir -m 700 "$CARTELINK_HOME" "$CARTELINK_CLIENT_HOME"
+node blood/test/keychain-boundary.mjs
 node blood/macos/isolated.mjs
 bash blood/macos/build.sh --test
 app=$(cat target/macos/app-path.txt)

@@ -5,7 +5,9 @@ namespace cartelink
 priv struct AppleRef { priv raw: u64 }
 
 priv fn platform_dark() -> bool needs { Platform } {
-    let domain = apple_constant(c"kCFPreferencesAnyApplication")
+    // CFPreferencesCopyAppValue searches the standard preference domains
+    // itself. Apple forbids kCFPreferencesAnyApplication in this API.
+    let domain = apple_constant(c"kCFPreferencesCurrentApplication")
     let key = apple_string("AppleInterfaceStyle")
     if domain == 0 || key == 0 { apple_release(key); return false }
     defer apple_release(key)
@@ -48,12 +50,11 @@ priv fn platform_clipboard(text: str) -> bool needs { Platform } {
     defer apple_release(secret)
     defer apple_release(empty)
     if secret == 0 || empty == 0 { return false }
-    let _ = Platform.pasteboard_clear(board)
-    if !apple_pasteboard_write(board, empty, "org.nspasteboard.ConcealedType") ||
-       !apple_pasteboard_write(board, empty, "org.nspasteboard.TransientType") ||
-       !apple_pasteboard_write(board, secret, "public.utf8-plain-text") {
-        let _ = Platform.pasteboard_clear(board)
-        return false
-    }
-    true
+    // NSPasteboardContentsCurrentHostOnly excludes Universal Clipboard.
+    // Write the secret last. A failed setString can mean a different app
+    // owns the pasteboard now, so never clear it on a failed write.
+    let _ = Platform.pasteboard_prepare(board, 1)
+    apple_pasteboard_write(board, empty, "org.nspasteboard.ConcealedType") &&
+        apple_pasteboard_write(board, empty, "org.nspasteboard.TransientType") &&
+        apple_pasteboard_write(board, secret, "public.utf8-plain-text")
 }

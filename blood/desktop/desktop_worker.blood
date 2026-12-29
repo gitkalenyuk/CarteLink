@@ -4,7 +4,7 @@ namespace cartelink
 // the window thread. Only owned, bounded messages cross this boundary.
 priv fn desk_on_window(cmd: str) -> bool {
     match cmd {
-        "pick-config" | "pick-vertex" | "codex-browse" | "paste" | "copy-url" | "copy-key" | "copy-report" | "grant-copy" | "portal" => true,
+        "pick-config" | "pick-vertex" | "codex-browse" | "paste" | "copy-url" | "copy-report" | "portal" => true,
         _ => false
     }
 }
@@ -22,12 +22,16 @@ priv fn desk_scan_command(cmd: str) -> bool {
     cmd == "open-profile" || cmd == "doctor" || cmd == "state"
 }
 
-priv fn desk_worker(requests: std.sync.Channel<DeskRequest>, results: std.sync.Channel<UiReply>)
+priv fn desk_worker(requests: std.sync.Channel<DeskRequest>, results: std.sync.Channel<DeskDelivery>)
     needs { Platform, GatewayWin, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     loop {
         let item = requests.recv() ?? break
-        let reply = if desk_on_window(item.job.cmd) { app_bad_args() }
-                    else { ui_backend_for(desk_backend_command(item.job.cmd), item.job.args, client_scan(move item.clients)) }
+        let reply = if desk_on_window(item.job.cmd) { DeskDelivery { reply: app_bad_args() } }
+        else if desk_copy_command(item.job.cmd) { desk_copy_load(item.job) }
+        else {
+            DeskDelivery { reply: ui_backend_for(desk_backend_command(item.job.cmd), item.job.args,
+                client_scan(move item.clients)) }
+        }
         if results.try_send(move reply) is .Err(_) { break }
     }
     std.sync.Channel.close(results)
@@ -67,16 +71,16 @@ priv fn desk_accept(mut s: Desk, pending: str, move reply: UiReply) -> bool {
 test "desktop worker rejects window operations and joins on shutdown" {
     provide { std.sys.Host, Platform, GatewayWin, std.tasks.PoolTasks } {
         let queue = std.sync.Channel.new<DeskRequest>(1)
-        let done = std.sync.Channel.new<UiReply>(1)
+        let done = std.sync.Channel.new<DeskDelivery>(1)
         defer std.sync.Channel.release(move queue)
         defer std.sync.Channel.release(move done)
         scope {
             let service = fork { desk_worker(queue, done) }
-            for cmd in ["pick-config", "pick-vertex", "codex-browse", "copy-key", "copy-report", "grant-copy", "paste", "copy-url", "portal"] {
+            for cmd in ["pick-config", "pick-vertex", "codex-browse", "copy-report", "paste", "copy-url", "portal"] {
                 assert desk_on_window(cmd)
                 assert queue.try_send(DeskRequest { job: DeskJob { cmd: cmd.clone() }, clients: ClientContext {} }) is .Ok(_)
-                let reply = done.recv() ?? UiReply { ok: true }
-                assert !reply.ok
+                let delivery = done.recv() ?? DeskDelivery { reply: UiReply { ok: true } }
+                assert !delivery.reply.ok && delivery.clipboard.is_empty()
             }
             std.sync.Channel.close(queue)
             std.tasks.Task.join_ok(move service)

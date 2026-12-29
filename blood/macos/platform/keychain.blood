@@ -36,14 +36,37 @@ priv fn apple_generate() -> u64 needs { Platform } {
     Platform.key_new(options, 0)
 }
 
+// Match ui.desktop's generic-password query and accessibility. Its cred_set
+// updates duplicates. Restoring or creating a key outside our file lock must
+// never let this process replace the key used by an existing profile.
+priv fn apple_new_key_item(service: str, account: str, data: u64) -> u64 needs { Platform } {
+    if data == 0 || Platform.data_size(data) != 97 || service.is_empty() || account.is_empty() { return 0 }
+    let service_value = apple_string(service)
+    defer apple_release(service_value)
+    let account_value = apple_string(account)
+    defer apple_release(account_value)
+    let keys = [apple_constant(c"kSecClass"), apple_constant(c"kSecAttrService"), apple_constant(c"kSecAttrAccount"),
+                apple_constant(c"kSecValueData"), apple_constant(c"kSecAttrAccessible")]
+    let values = [apple_constant(c"kSecClassGenericPassword"), service_value, account_value, data,
+                  apple_constant(c"kSecAttrAccessibleAfterFirstUnlock")]
+    for key in keys { if key == 0 { return 0 } }
+    for value in values { if value == 0 { return 0 } }
+    let key_callbacks = apple_symbol(c"kCFTypeDictionaryKeyCallBacks")
+    let value_callbacks = apple_symbol(c"kCFTypeDictionaryValueCallBacks")
+    if key_callbacks == 0 || value_callbacks == 0 { return 0 }
+    Platform.dictionary(0, keys, values, 5, key_callbacks, value_callbacks)
+}
+
 priv fn apple_store_key(service: str, account: str) -> u64 needs { Platform } {
     let key = apple_generate()
     if key == 0 { return 0 }
     let data = Platform.key_external(key, 0)
     defer apple_release(data)
-    let bytes = apple_bytes(data, 97)
-    defer bytes.zeroize()
-    if bytes.len() == 97 && Platform.cred_set(service, account, bytes.view_of()) == 0 { return key }
+    let item = apple_new_key_item(service, account, data)
+    defer apple_release(item)
+    // Fail on every error, including errSecDuplicateItem. A retry will
+    // read the winning entry instead of encrypting with the discarded key.
+    if item != 0 && Platform.item_add(item, 0) == 0 { return key }
     apple_release(key)
     0
 }
@@ -92,6 +115,33 @@ priv fn platform_vault(data: [u8], seal: bool) -> Vec<u8> needs { Platform } {
     if key == 0 { return Vec.new<u8>() }
     defer apple_release(key)
     apple_crypt(key, data, seal)
+}
+
+test "macOS new key attributes retain the service, account and data without accessing Keychain" {
+    provide { Platform } {
+        let bytes = Vec.filled<u8>(97, 105)
+        let data = Platform.data(0, bytes.view_of(), 97)
+        defer apple_release(data)
+        let short = Platform.data(0, bytes.view_of(), 96)
+        defer apple_release(short)
+        assert data != 0 && short != 0
+        assert apple_new_key_item("service", "account", 0) == 0
+        assert apple_new_key_item("service", "account", short) == 0
+        assert apple_new_key_item("", "account", data) == 0
+        assert apple_new_key_item("service", "", data) == 0
+        let expected = apple_new_key_item("service", "account", data)
+        defer apple_release(expected)
+        let same = apple_new_key_item("service", "account", data)
+        defer apple_release(same)
+        let other_service = apple_new_key_item("other", "account", data)
+        defer apple_release(other_service)
+        let other_account = apple_new_key_item("service", "other", data)
+        defer apple_release(other_account)
+        assert expected != 0 && same != 0 && other_service != 0 && other_account != 0
+        assert Platform.equals(expected, same) != 0
+        assert Platform.equals(expected, other_service) == 0
+        assert Platform.equals(expected, other_account) == 0
+    }
 }
 
 test "macOS Security framework seals a large profile and opens it after restoring the same key" {

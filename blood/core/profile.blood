@@ -98,6 +98,15 @@ priv struct ProfileRead {
     error: str = ""
 }
 
+// This path deliberately uses read_profile(false) rather than the normal
+// state command. A read-only operation must never create or repair the profile.
+priv fn profile_readonly() -> ProfileRead needs { Platform, std.sys.Fs, std.sys.Random } {
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return ProfileRead { busy: true } }
+    defer platform_unlock(lock)
+    read_profile(false)
+}
+
 priv fn app_join(base: str, child: str) -> str {
     std.path.join_in(std.path.host_flavor(), base, child)
 }

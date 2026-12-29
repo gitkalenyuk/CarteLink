@@ -5,6 +5,7 @@ param(
     [switch]$Bootstrap,
     [switch]$Offline,
     [switch]$Keep,
+    [switch]$Journey,
     [string]$BloodPath,
     [string]$ClangPath
 )
@@ -44,6 +45,10 @@ try {
     if ($LASTEXITCODE -ne 0 -or $version -notmatch 'blood 0\.0\.26\b') { throw 'Expected Blood 0.0.26.' }
     & node.exe blood/macos/stage.mjs $source
     if ($LASTEXITCODE -ne 0) { throw 'Could not assemble Apple sources.' }
+    if ($Journey) {
+        Copy-Item -LiteralPath blood/desktop/test/journey.blood -Destination (Join-Path $source 'main.blood') -Force
+        Copy-Item -LiteralPath blood/macos/desktop/test/journey_macos.blood -Destination $source
+    }
     Set-Location -LiteralPath $source
     if (!$Offline) {
         $lock = (Get-FileHash -LiteralPath 'package.lock').Hash
@@ -71,6 +76,7 @@ try {
     }
     $report = [ordered]@{
         platform = 'arm64-apple-macos15.0'
+        target = if ($Journey) { 'journey-test' } else { 'application' }
         compiler = $version
         files = @(Get-ChildItem -File -Filter '*.blood' | Where-Object Name -ne 'package.blood').Count
         modules = $shards.Count
@@ -79,7 +85,8 @@ try {
         linked = $false
         executed = $false
     }
-    $report | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $base 'cross.json')
+    $name = if ($Journey) { 'cross-journey.json' } else { 'cross.json' }
+    $report | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $base $name)
     Write-Host "PASS $($shards.Count) Apple Silicon Mach-O objects. macOS linking and execution require a Mac."
 } finally {
     Pop-Location

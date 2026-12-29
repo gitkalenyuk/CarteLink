@@ -50,6 +50,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          & ./blood/test/windows-compat.ps1 -Directory target/review-windows
           $result = & ./blood/packaging/candidate.ps1 -WindowsDirectory target/review-windows -MacDirectory target/review-macos
           if ($result.Commit -cne $env:GITHUB_SHA -or $result.Path -cnotmatch '^target/candidate/review-[a-f0-9]{32}$') {
             throw 'Unexpected candidate source or output directory'

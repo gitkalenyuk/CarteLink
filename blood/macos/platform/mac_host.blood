@@ -37,17 +37,37 @@ priv fn app_client_home() -> str needs { Platform } {
     if apple_absolute(path) { path } else { "" }
 }
 
+// Keep app_home() verbatim for the existing Keychain account hash. For
+// O_NOFOLLOW the last component must name the actual directory, not "/.".
+priv fn apple_lock_root(path: str) -> str {
+    if !apple_absolute(path) { return "" }
+    if !path.ends_with("/") && !path.ends_with("/.") && !path.contains("/./") && !path.contains("//") { return path.clone() }
+    let result = ""
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        result.push("/")
+        result.push(part)
+    }
+    result
+}
+
+priv fn apple_direct_directory(dir: str) -> bool needs { Platform } {
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(dir) ?? return false
+        // Darwin O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW. /tmp and /var
+        // can be symlinks, so check only the profile and lock roots.
+        let fd = Platform.open(path, 0x01100100, 0)
+        if fd < 0 { return false }
+        let _ = Platform.close(fd)
+        true
+    }
+}
+
 priv fn apple_locks_dir() -> str needs { Platform } {
-    let root = app_home()
+    let root = apple_lock_root(app_home())
     if root.is_empty() { return "" }
     let dir = app_join(root, "Locks")
-    let exists = provide { std.mem.Arena } {
-        let path = std.ffi.CStr.from_str(dir) ?? return ""
-        let fd = Platform.open(path, 0x01100100, 0)
-        if fd >= 0 { let _ = Platform.close(fd) }
-        fd >= 0
-    }
-    if exists { return dir }
+    if apple_direct_directory(root) && apple_direct_directory(dir) { return dir }
     // Never open a link as the lock directory, including on first use.
     // The full path is rooted at the chosen application data directory.
     let prefix = ""
@@ -59,18 +79,23 @@ priv fn apple_locks_dir() -> str needs { Platform } {
         let ok = provide { std.mem.Arena } {
             let path = std.ffi.CStr.from_str(prefix) ?? return ""
             let _ = Platform.create_directory(path, 448)
-            // O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW. /tmp and /var can be
-            // system symlinks, so enforce this on the profile and lock roots.
-            if prefix == root || prefix == dir {
-                let fd = Platform.open(path, 0x01100100, 0)
-                if fd < 0 { return "" }
-                let _ = Platform.close(fd)
-            }
-            true
+            (prefix != root && prefix != dir) || apple_direct_directory(prefix)
         }
         if !ok { return "" }
     }
     dir
+}
+
+test "macOS lock checks use the profile itself even for trailing separators and dot components" {
+    assert apple_lock_root("/tmp/profile") == "/tmp/profile"
+    assert apple_lock_root("/var/folders/./test//profile/.") == "/var/folders/test/profile"
+    assert apple_lock_root("/private/var/folders/job/profile/") == "/private/var/folders/job/profile"
+    assert apple_lock_root("/Users/test/Library/Application Support/CarteLink/Blood/.//") == "/Users/test/Library/Application Support/CarteLink/Blood"
+    assert apple_lock_root("/tmp/./профіль/") == "/tmp/профіль"
+    assert apple_lock_root("/tmp/../other").is_empty()
+    assert apple_lock_root("/.//").is_empty()
+    assert apple_lock_root("//other/profile").is_empty()
+    assert apple_lock_root("relative").is_empty()
 }
 
 priv fn apple_lock_path(name: str) -> str needs { Platform } {

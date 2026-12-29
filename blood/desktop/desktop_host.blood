@@ -76,6 +76,18 @@ fn desk_perform(mut window: ui.Window, mut s: Desk)
     let previous_notice = s.notice.clone()
     if job.cmd == "pick-config" || job.cmd == "pick-vertex" {
         desk_open_config(mut s, job.cmd == "pick-vertex")
+    } else if job.cmd == "portal" {
+        // The allowlist is fixed. Opening a public help page does not need
+        // access to the profile, application settings or key vault.
+        let result = identity_portal(job.args)
+        desk_alert(mut s, result.message, !result.ok)
+    } else if job.cmd == "codex-browse" {
+        let reply = if job.args.is_empty() && platform_can_browse() { codex_folder() } else { app_bad_args() }
+        if reply.ok { desk_codex_reply(mut s, job.cmd, reply.detail) }
+        else { desk_alert(mut s, reply.message, true) }
+    } else if desk_copy_command(job.cmd) {
+        // Only used when the Blood pool has one execution slot.
+        desk_copy_finish(mut s, desk_copy_load(job))
     } else if job.cmd == "paste" {
         desk_key_from_clipboard(mut s, window.clipboard_read() ?? "")
     } else if job.cmd == "copy-url" {
@@ -123,7 +135,7 @@ pub fn desktop_main() -> u8
     defer desk_release(mut surface, art)
     s.art = art
     let requests = std.sync.Channel.new<DeskRequest>(1)
-    let results = std.sync.Channel.new<UiReply>(1)
+    let results = std.sync.Channel.new<DeskDelivery>(1)
     defer std.sync.Channel.release(move requests)
     defer std.sync.Channel.release(move results)
     // Keep ownership of the window on this thread. On a constrained single-slot
@@ -139,7 +151,8 @@ pub fn desktop_main() -> u8
             // Closing the window during Connect still has to hand the live
             // server to the tray. Consume the last outstanding reply first.
             if results.try_recv() is .Ok(last) {
-                if !last.snapshot.clients.is_empty() { s.state = move last.snapshot }
+                last.clipboard.zeroize()
+                if !last.reply.snapshot.clients.is_empty() { s.state = move last.reply.snapshot }
             }
         }
     }
@@ -148,7 +161,7 @@ pub fn desktop_main() -> u8
 }
 
 priv fn desk_pump(mut surface: ui.Window, mut s: Desk, mut presence: DeskPresence,
-    requests: std.sync.Channel<DeskRequest>, results: std.sync.Channel<UiReply>,
+    requests: std.sync.Channel<DeskRequest>, results: std.sync.Channel<DeskDelivery>,
     parallel: bool, width: f32, height: f32)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost } {
     let scene = ui.Scene.new<DeskMsg>(width, height)
@@ -175,12 +188,19 @@ priv fn desk_pump(mut surface: ui.Window, mut s: Desk, mut presence: DeskPresenc
         let now = std.sys.Clock.now()
         let finished = false
         if !pending.is_empty() {
-            if results.try_recv() is .Ok(reply) {
-                if desk_scan_command(pending) { desk_cache_clients(mut context, reply.snapshot) }
+            if results.try_recv() is .Ok(delivery) {
+                if desk_scan_command(pending) { desk_cache_clients(mut context, delivery.reply.snapshot) }
                 let dark = s.state.dark
                 let before = s.notice.clone()
-                if desk_accept(mut s, pending, move reply) {
+                if desk_copy_command(pending) && s.job.cmd == pending {
+                    s.job = DeskJob {}
+                    desk_copy_finish(mut s, move delivery)
                     desk_notify(mut surface, s, pending, dark, before)
+                } else {
+                    delivery.clipboard.zeroize()
+                    if !desk_copy_command(pending) && desk_accept(mut s, pending, move delivery.reply) {
+                        desk_notify(mut surface, s, pending, dark, before)
+                    }
                 }
                 pending = ""
                 finished = true

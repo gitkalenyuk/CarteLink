@@ -22,17 +22,8 @@ const contents = dirname(dirname(cli))
 const compiler = join(built, 'sdk', 'blood')
 const capture = (tool, args) => execFileSync(tool, args, { encoding: 'utf8', timeout: 15000 }).trim()
 
-// Require the same temporary Keychain as ci.sh even though these scenes use
-// synthetic state only and the child receives no profile or CI credentials.
-const runner = realpathSync(env.RUNNER_TEMP)
-const profile = realpathSync(env.CARTELINK_HOME)
-if (!/^cartelink-keychain\.[a-zA-Z0-9]{8}\/test-profile$/.test(relative(runner, profile))) {
-  throw new Error('Expected the disposable CarteLink CI profile')
-}
-const keychain = capture('/usr/bin/security', ['default-keychain', '-d', 'user']).replace(/^"([^"]+)"$/, '$1')
-if (realpathSync(keychain) !== join(dirname(profile), 'test.keychain-db')) {
-  throw new Error('The active Keychain is not the disposable one from ci.sh')
-}
+// isolated.mjs checked both the active Keychain and the complete search
+// list. The CPU journey below has its own profile per client.
 
 process.umask(0o077)
 const scratch = mkdtempSync(join(out, 'render.'))
@@ -64,7 +55,7 @@ const buildEnv = {
 
 function run(tool, args, cwd = scratch, settings = buildEnv) {
   const child = spawnSync(tool, args, {
-    cwd, env: settings, stdio: 'inherit', timeout: tool === compiler ? 600000 : 90000, killSignal: 'SIGKILL'
+    cwd, env: settings, stdio: 'inherit', timeout: tool === compiler ? 600000 : 180000, killSignal: 'SIGKILL'
   })
   if (child.error) throw child.error
   if (tool === device && child.status === 77) return 77
@@ -81,6 +72,19 @@ function report(text) {
   console.log(`::notice title=CarteLink macOS headless UI::${text}`)
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `\n**macOS headless UI** — ${text}\n`)
 }
+
+// Run the entire native click path regardless of Metal availability. This
+// is a separate QA executable with its own --engine / --test-model workers.
+const flow = join(scratch, 'journey')
+const flowSource = join(scratch, 'wizard')
+run(process.execPath, [join(mac, 'stage.mjs'), flowSource])
+copyFileSync(join(mac, '../desktop/test/journey.blood'), join(flowSource, 'main.blood'))
+copyFileSync(join(here, 'test/journey_macos.blood'), join(flowSource, 'journey_macos.blood'))
+build(flowSource, flow)
+run('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', '--identifier', 'ua.cartelink.blood.journey', flow])
+run('/usr/bin/codesign', ['--verify', '--strict', flow])
+run(process.execPath, [join(mac, '../desktop/test/journey.mjs'), flow, '--outline'])
+report('PASS. CPU layout, worker, account, connection, diagnostics, model and exact undo for Codex and OpenCode.')
 
 // Build the real native scenes even if this runner cannot present offscreen.
 // Only this temporary package uses the fixture main. The four images must

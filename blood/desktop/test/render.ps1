@@ -53,6 +53,7 @@ try {
         }
     }
     $entry = if ($Journey) { 'journey.blood' } else { 'screens.blood' }
+    if ($Journey) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'journey_windows.blood') -Destination $source }
     Copy-Item -LiteralPath (Join-Path $bloodRoot 'package.blood'),(Join-Path $bloodRoot 'package.lock'),(Join-Path $PSScriptRoot $entry) -Destination $source
     Copy-Item -Path (Join-Path $repo 'preview\assets\*.png') -Destination $assets
     Push-Location -LiteralPath $source
@@ -67,6 +68,8 @@ try {
     if ($Journey) {
         & node.exe (Join-Path $PSScriptRoot 'journey.mjs') $program
         if ($LASTEXITCODE -ne 0) { throw "Native journey failed with code $LASTEXITCODE." }
+        & node.exe (Join-Path $PSScriptRoot 'journey.mjs') $program --outline
+        if ($LASTEXITCODE -ne 0) { throw "CPU layout journey failed with code $LASTEXITCODE." }
         return
     }
     Push-Location -LiteralPath $work

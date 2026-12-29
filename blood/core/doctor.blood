@@ -1,13 +1,5 @@
 namespace cartelink
 
-// This path deliberately uses read_profile(false) rather than the normal
-// state command. An investigation must never create or repair the profile.
-priv fn doctor_read() -> ProfileRead needs { Platform, std.sys.Fs, std.sys.Random } {
-    let lock = platform_lock("profile", 8000)
-    if lock == 0 { return ProfileRead { busy: true } }
-    defer platform_unlock(lock)
-    read_profile(false)
-}
 
 priv fn doctor_account_ready(a: UiAccount) -> bool {
     a.enabled && a.cooldown == 0 && !a.daily_blocked
@@ -86,7 +78,7 @@ priv fn doctor_check(view: UiState, verified: bool) -> UiCheck {
 
 priv fn app_doctor(ctx: ClientContext) -> UiReply
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
-    let read = doctor_read()
+    let read = profile_readonly()
     if read.busy || !read.error.is_empty() {
         let check = UiCheck {
             platform: app_platform_label(),
