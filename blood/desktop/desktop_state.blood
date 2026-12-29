@@ -35,6 +35,7 @@ struct Desk {
     topic: DeskTopic = .Setup
     check: UiCheck = UiCheck {}
     page_scroll: Option<bool> = .None
+    last_focus: ui.Id = ui.Id.none()
     can_scroll_up: bool = false
     can_scroll_down: bool = false
     job: DeskJob = DeskJob {}

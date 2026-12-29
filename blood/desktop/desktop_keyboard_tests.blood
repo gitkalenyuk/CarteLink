@@ -1,0 +1,178 @@
+namespace cartelink
+
+priv fn desk_key_frame(mut scene: ui.Scene<DeskMsg>, mut s: Desk, mut shell: ui.Window) {
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    if desk_scroll_controls(mut scene, mut s) {
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    }
+}
+
+priv fn desk_key_tab(mut scene: ui.Scene<DeskMsg>, mut s: Desk, mut shell: ui.Window, target: ui.Id) -> bool {
+    desk_key_frame(mut scene, mut s, mut shell)
+    for _i in 0..40 {
+        scene.input_with(mut s, .Key { key: .Tab }, desk_draw, desk_on)
+        desk_key_frame(mut scene, mut s, mut shell)
+        if scene.focused() == target && scene.focus_visible() {
+            let .Some(box) = scene.rect_of(target) else { return false }
+            return box.x >= 0.0 && box.y >= 0.0 && box.x + box.w <= 738.0 && box.y + box.h <= 488.0
+        }
+    }
+    false
+}
+
+priv fn desk_key_enter(mut scene: ui.Scene<DeskMsg>, mut s: Desk, mut shell: ui.Window, target: ui.Id) -> bool {
+    if !desk_key_tab(mut scene, mut s, mut shell, target) { return false }
+    scene.input_with(mut s, .Key { key: .Enter }, desk_draw, desk_on)
+    desk_key_frame(mut scene, mut s, mut shell)
+    true
+}
+
+priv fn desk_key_scene() -> ui.Scene<DeskMsg> {
+    let v = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    v.prefer(.Instant)
+    move v
+}
+
+priv fn desk_key_wizard() -> Desk {
+    let s = Desk { state: desk_test_state() }
+    s.state.presets.push(UiPreset { id: "openai", name: "OpenAI", kind: "api", base: "https://example.invalid/v1", model: "example" })
+    move s
+}
+
+test "desktop compact keyboard wizard switches methods and confirms connect and undo separately" {
+    let s = desk_key_wizard()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Programs).child("programs").child("codex"))
+    assert s.page == .Login
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Login).child("choices").child("other"))
+    assert s.page == .Providers
+    let providers = desk_test_body(.Providers)
+    assert desk_key_enter(mut v, mut s, mut win, providers.child("method").child("login"))
+    assert s.via_browser
+    assert desk_key_enter(mut v, mut s, mut win, providers.child("method").child("api"))
+    assert !s.via_browser
+    assert desk_key_tab(mut v, mut s, mut win, providers.child("filter"))
+    v.input_with(mut s, .Commit { text: "OpenAI" }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.search == "OpenAI"
+    assert desk_key_enter(mut v, mut s, mut win, providers.child("providers").child("openai"))
+    assert s.page == .Key && s.preset == "openai"
+    let page = desk_test_body(.Key)
+    let secret = page.child("fields").child("secret").child("masked")
+    assert desk_key_tab(mut v, mut s, mut win, secret)
+    assert s.typing_key
+    // The Blood Windows host reports Control as Mods.cmd. Supply the
+    // requested text locally instead of granting any clipboard access.
+    v.input_with(mut s, .Key { key: .Char { ch: 118 }, mods: ui.Mods { cmd: true } }, desk_draw, desk_on)
+    assert s.job.cmd == "paste"
+    s.job = DeskJob {}
+    desk_key_from_clipboard(mut s, "demo-key")
+    assert s.key == "demo-key"
+    assert desk_key_enter(mut v, mut s, mut win, page.child("actions").child("save"))
+    assert s.job.cmd == "add-key" && s.job.args[3] == "demo-key"
+    assert s.key.is_empty()
+    let saved = desk_test_connected()
+    saved.clients[0].connected = false
+    saved.clients[0].backup = false
+    saved.running = false
+    s.job = DeskJob {}
+    desk_reply(mut s, "add-key", UiReply { ok: true, snapshot: saved.clone() })
+    assert s.job.cmd == "preview"
+    s.job = DeskJob {}
+    desk_reply(mut s, "preview", UiReply { ok: true, detail: "Приклад", revision: "example-revision", snapshot: saved.clone() })
+    assert s.page == .Preview && s.job.cmd == ""
+    let preview = desk_test_body(.Preview)
+    assert desk_key_enter(mut v, mut s, mut win, preview.child("details"))
+    assert s.page == .Changes && s.job.cmd == ""
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Preview && s.job.cmd == ""
+    assert desk_key_enter(mut v, mut s, mut win, preview.child("actions").child("connect"))
+    assert s.job.cmd == "connect" && s.job.args[0] == "codex" && s.job.args[1] == "example-revision"
+    s.job = DeskJob {}
+    desk_reply(mut s, "connect", UiReply { ok: true, snapshot: desk_test_connected() })
+    assert s.page == .Ready
+    let undo = desk_test_body(.Ready).child("undo")
+    assert desk_key_enter(mut v, mut s, mut win, undo)
+    assert s.page == .Undo && s.job.cmd == ""
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Ready && s.job.cmd == ""
+    assert desk_key_enter(mut v, mut s, mut win, undo)
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Undo).child("actions").child("restore"))
+    assert s.job.cmd == "undo" && s.job.args[0] == "codex"
+    s.job = DeskJob {}
+    desk_reply(mut s, "undo", UiReply { ok: true, snapshot: move saved })
+    assert s.page == .Programs && s.job.cmd == ""
+}
+
+test "desktop compact keyboard traverses the entire service list in both directions without overriding Page Down" {
+    let v = desk_key_scene()
+    let s = desk_key_wizard()
+    let win = ui.Window.headless(.Light)
+    for i in 0..18 {
+        s.state.presets.push(UiPreset { id: "fixture-$i", name: "Сервіс $i" })
+    }
+    desk_update(mut s, .Go(.Providers))
+    let body = desk_test_body(.Providers)
+    assert desk_key_tab(mut v, mut s, mut win, body.child("providers").child("fixture-17"))
+    let .Some(bounds) = v.rect_of(body.child("providers")) else { assert false; return }
+    let .Some(focus) = v.rect_of(v.focused()) else { assert false; return }
+    assert focus.y >= bounds.y && focus.y + focus.h <= bounds.y + bounds.h + 1.0
+    let first = body.child("providers").child("office")
+    for _i in 0..40 {
+        v.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, desk_draw, desk_on)
+        desk_key_frame(mut v, mut s, mut win)
+        if v.focused() == first { break }
+    }
+    assert v.focused() == first && v.focus_visible()
+    let .Some(top) = v.rect_of(first) else { assert false; return }
+    assert top.y >= bounds.y && top.y + top.h <= bounds.y + bounds.h + 1.0
+    v.input_with(mut s, .Key { key: .PageDown }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    let offset = v.scroll_of(desk_scroller(s))
+    assert offset > 0.0
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.scroll_of(desk_scroller(s)) == offset
+}
+
+test "desktop compact keyboard editing and Escape clear the protected entry" {
+    let v = desk_key_scene()
+    let s = desk_key_wizard()
+    let win = ui.Window.headless(.Dark)
+    desk_update(mut s, .Setup("codex"))
+    desk_update(mut s, .SelectPreset("openai"))
+    let fields = desk_test_body(.Key).child("fields")
+    let mask = fields.child("secret").child("masked")
+    assert desk_key_tab(mut v, mut s, mut win, fields.child("name"))
+    v.input_with(mut s, .Key { key: .Char { ch: 97 }, mods: ui.Mods { cmd: true } }, desk_draw, desk_on)
+    v.input_with(mut s, .Commit { text: "Робочий" }, desk_draw, desk_on)
+    assert s.name == "Робочий"
+    assert desk_key_tab(mut v, mut s, mut win, mask)
+    assert s.typing_key
+    v.input_with(mut s, .Commit { text: "synthetic" }, desk_draw, desk_on)
+    assert s.key == "synthetic"
+    desk_key_frame(mut v, mut s, mut win)
+    v.input_with(mut s, .Key { key: .Tab }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert !s.typing_key
+    v.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.typing_key && v.focused() == mask
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Login && s.key == "" && !s.typing_key
+}
+
+test "desktop compact keyboard wizard reaches the last detected program and returns with Escape" {
+    let v = desk_key_scene()
+    let s = desk_key_wizard()
+    let win = ui.Window.headless(.Dark)
+    s.state.clients[2].found = true
+    s.state.clients.push(ClientInfo { id: "claude", found: true })
+    s.state.clients.push(ClientInfo { id: "qwen", found: true })
+    let last = desk_test_body(.Programs).child("programs").child("qwen")
+    assert desk_key_enter(mut v, mut s, mut win, last)
+    assert s.client == "qwen" && s.page == .Login && s.job.cmd == ""
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Programs && s.job.cmd == ""
+}
