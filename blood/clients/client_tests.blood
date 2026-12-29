@@ -79,7 +79,14 @@ test "the manual catalog lists unique names and uses the selected local port" {
         assert !help.contains("8317")
     }
     assert !client_manual("curl", "https://example.test").contains("example.test")
-    assert client_manual("curl", "http://127.0.0.1:38123").contains("$$(Get-Clipboard)")
+    let local = "http://127.0.0.1:38123/v1"
+    let command = client_manual("curl", "http://127.0.0.1:38123")
+    assert command == client_curl_guide(local, std.os.macos())
+    let windows = client_curl_guide(local, false)
+    let mac = client_curl_guide(local, true)
+    assert windows.contains("$$(Get-Clipboard)") && windows.contains("curl.exe")
+    assert mac.contains("pbpaste |") && mac.contains("-H @-") && !mac.contains("PowerShell")
+    assert mac.contains("--noproxy '*'") && windows.contains("--noproxy '*'")
 }
 
 test "Codex rollback recovers previous route and Undo recovers original bytes" {

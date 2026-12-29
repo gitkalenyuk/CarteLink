@@ -1,0 +1,29 @@
+namespace metalprobe
+
+// Separate from the renderer. Only a successful query with no MTLDevice is
+// skippable. A broken SDK, a failed Metal pipeline or a crash is a failure.
+pub extern service Metal {
+    fn pool() -> u64 = "objc_autoreleasePoolPush"
+    fn drain(token: u64) = "objc_autoreleasePoolPop"
+    fn devices() -> u64 = "MTLCopyAllDevices"
+    fn count(devices: u64) -> i64 = "CFArrayGetCount"
+    fn preferred() -> u64 = "MTLCreateSystemDefaultDevice"
+    fn release(object: u64) = "objc_release"
+}
+
+pub fn main() -> u8 {
+    provide { Metal } {
+        let pool = Metal.pool()
+        defer Metal.drain(pool)
+        let devices = Metal.devices()
+        if devices == 0 { return 2 }
+        defer Metal.release(devices)
+        let count = Metal.count(devices)
+        if count < 0 { return 3 }
+        if count > 0 { return 0 }
+        let device = Metal.preferred()
+        if device == 0 { return 77 }
+        Metal.release(device)
+        0
+    }
+}

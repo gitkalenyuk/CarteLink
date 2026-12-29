@@ -131,7 +131,7 @@ priv fn read_profile_at(root: str, create: bool) -> ProfileRead needs { Platform
     if !exists {
         if !create { return ProfileRead { error: "Профіль ще не створено." } }
         let secret = app_nonce(32)
-        if secret.len() != 64 { return ProfileRead { error: "Windows не змогла створити локальний ключ." } }
+        if secret.len() != 64 { return ProfileRead { error: "Не вдалося створити локальний ключ." } }
         let p = Profile { key: "cl-$secret" }
         if !save_profile_at(root, p) { return ProfileRead { error: "Немає доступу для запису в теку CarteLink." } }
         return ProfileRead { config: p }
@@ -140,7 +140,11 @@ priv fn read_profile_at(root: str, create: bool) -> ProfileRead needs { Platform
         std.sys.IoError { .. } => { return ProfileRead { error: "Не вдалося прочитати файл профілю. Перевірте права на теку." } }
     }
     let plain = platform_vault(data.view_of(), false)
-    if plain.is_empty() { return ProfileRead { error: "Windows не вдалося розшифрувати профіль. Увійдіть у свій початковий обліковий запис Windows. Дані збережено." } }
+    if plain.is_empty() {
+        let help = if std.os.macos() { "Перевірте доступ до Keychain у профілі macOS, де створено файл." }
+                   else { "Увійдіть у свій початковий обліковий запис Windows." }
+        return ProfileRead { error: "Не вдалося розшифрувати профіль. $help Дані збережено." }
+    }
     let p = try { std.json.decode_bytes<Profile>(plain.view_of())? } catch {
         std.json.Bad { .. } => {
             plain.zeroize()

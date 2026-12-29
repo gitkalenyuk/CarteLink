@@ -32,9 +32,19 @@ pub fn client_manual_name(id: str) -> str {
         "chatbox" => "Chatbox",
         "openai-sdk" => "OpenAI SDK",
         "anthropic-sdk" => "Anthropic SDK",
-        "curl" => "curl у PowerShell",
+        "curl" => if std.os.macos() { "curl у Terminal" } else { "curl у PowerShell" },
         _ => ""
     }
+}
+
+// Read from stdin. Never put a clipboard value in the process command line.
+priv fn client_curl_guide(url: str, apple: bool) -> str {
+    let instructions = if apple {
+        "Виконайте в Terminal\npbpaste | grep -Ex 'cl-(api-)?[0-9a-f]{64}' | sed 's/^/Authorization: Bearer /' | curl -fsS --noproxy '*' -H @- \"$url/models\""
+    } else {
+        "Виконайте в PowerShell\n\"Authorization: Bearer $$(Get-Clipboard)\" | curl.exe -fsS --noproxy '*' -H '@-' \"$url/models\""
+    }
+    "Спершу скопіюйте ключ CarteLink. $instructions\nУ списку має бути cartelink-main. Після перевірки очистьте буфер обміну."
 }
 
 pub fn client_manual(id: str, base: str) -> str {
@@ -56,7 +66,7 @@ pub fn client_manual(id: str, base: str) -> str {
         "cherry-studio" | "chatbox" => "Додайте провайдера OpenAI.\nAPI Host = $base\nAPI Key = <локальний ключ CarteLink>\nМодель cartelink-main\nПеревірте, що повна адреса запиту — $url/chat/completions",
         "openai-sdk" => "Передайте параметри клієнту OpenAI.\nbase_url (JS — baseURL) = $url\napi_key (JS — apiKey) = <локальний ключ CarteLink>\nВикличте responses.create з model = cartelink-main.",
         "anthropic-sdk" => "Передайте параметри клієнту Anthropic.\nbase_url (JS — baseURL) = $base\napi_key (JS — apiKey) = <локальний ключ CarteLink>\nВикличте messages.create з model = cartelink-main.",
-        "curl" => "Спершу скопіюйте ключ CarteLink. Виконайте в PowerShell\n\"Authorization: Bearer $$(Get-Clipboard)\" | curl.exe -fsS -H '@-' \"$url/models\"\nУ списку має бути cartelink-main. Після перевірки очистьте буфер обміну.",
+        "curl" => client_curl_guide(url, std.os.macos()),
         _ => "Програму не знайдено."
     }
 }

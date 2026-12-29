@@ -77,7 +77,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
                 return app_error("Спершу повністю зупиніть локальний сервер.")
             }
             let key = app_nonce(32)
-            if key.len() != 64 { return app_error("Windows не вдалося створити ключ. Попередній ключ збережено.") }
+            if key.len() != 64 { return app_error("Не вдалося створити ключ. Попередній ключ збережено.") }
             p.key = "cl-$key"
             p.test_id = ""
             p.test_ok = false

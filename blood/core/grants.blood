@@ -32,7 +32,7 @@ priv fn app_grant_action(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply ne
         if !p.accounts[i].grant_key.is_empty() { return app_error("Окремий ключ уже існує. Спочатку відкличте попередній.") }
         let id = app_nonce(16)
         let key = app_nonce(32)
-        if id.len() != 32 || key.len() != 64 { return app_error("Windows не вдалося створити окремий ключ.") }
+        if id.len() != 32 || key.len() != 64 { return app_error("Не вдалося створити окремий ключ.") }
         p.accounts[i].grant_id = id
         p.accounts[i].grant_key = "cl-api-$key"
         return app_ok("Ключ створено. Він працюватиме лише з цим акаунтом.")

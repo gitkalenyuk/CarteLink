@@ -59,7 +59,8 @@ priv fn login_finish(mut p: Profile, ticket: str, result: CodexCheck, problem: s
     p.login = PendingLogin { note: problem.clone() }
     if !problem.is_empty() { return true }
     if !result.ok {
-        p.login.note = "Codex не підтвердив вхід. Перевірте доступ до сховища облікових даних Windows."
+        p.login.note = if std.os.macos() { "Codex не підтвердив вхід. Перевірте доступ до Keychain у macOS." }
+                       else { "Codex не підтвердив вхід. Перевірте доступ до сховища облікових даних Windows." }
         return true
     }
     let id = ticket.clone()

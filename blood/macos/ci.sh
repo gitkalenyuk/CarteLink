@@ -46,6 +46,7 @@ app=$(cat target/macos/app-path.txt)
 [[ $app == "$root"/target/macos/work.*/expanded/CarteLink.app ]]
 cli="$app/Contents/MacOS/CarteLink"
 codesign --verify --deep --strict "$app"
+node blood/macos/desktop/render.mjs --cli "$cli"
 node blood/clients/test/macos-clients.mjs --cli "$cli"
 node blood/macos/clients/live.mjs --cli "$cli" --rotation
 node blood/test/gitlab.mjs --cli "$cli"

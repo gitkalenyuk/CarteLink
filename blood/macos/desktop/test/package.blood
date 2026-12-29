@@ -1,0 +1,12 @@
+Package {
+    name: "metalprobe"
+    version: "0.1.0"
+    entry: "metalprobe.main"
+    ffi: Ffi {
+        symbols: [
+            "MTLCopyAllDevices", "MTLCreateSystemDefaultDevice", "CFArrayGetCount",
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_release"
+        ]
+        macos: Link { frameworks: ["CoreFoundation", "Metal"], libs: ["objc"] }
+    }
+}
