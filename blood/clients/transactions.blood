@@ -123,6 +123,17 @@ priv fn client_has_pending(s: ClientSession) -> bool {
         && client_stamp(s.extra) == s.journal.pending_extra
 }
 
+// A staged receipt is still required by commit and rollback. It should not
+// block a fresh review after a crash if this was an exact no-op on the last
+// verified connection. Check the preimage too. Reapplying a route after an
+// interrupted Undo can produce the same bytes from a different starting file.
+priv fn client_pending_change(s: ClientSession) -> bool {
+    if !client_has_pending(s) { return false }
+    let j = s.journal
+    j.pending != j.last || j.pending_extra != j.last_extra || j.next_route != j.route ||
+        !client_same(s.file, j.previous) || !client_same(s.extra, j.previous_extra)
+}
+
 priv fn client_matches_original(s: ClientSession) -> bool {
     client_same(s.file, s.journal.original) && client_same(s.extra, s.journal.original_extra)
 }
@@ -164,7 +175,7 @@ priv fn client_write_pair(s: ClientSession, main: ClientFile, extra: ClientFile,
 // Unknown or disabled grants never fall back to the shared key.
 priv fn client_binding(s: ClientSession, base: str, p: Profile) -> ClientInfo {
     let info = ClientInfo { backup: s.saved.exists }
-    let pending = client_has_pending(s)
+    let pending = client_pending_change(s)
     if !pending && !client_matches_last(s) {
         if s.saved.exists && !client_matches_original(s) { info.error = client_edited_after_connect().message }
         return info
@@ -313,7 +324,7 @@ priv fn client_prepare(action: str, id: str, s: ClientSession, base: str, key: s
     if !client_local(base, key) {
         fail ClientProblem { message: "Перевірте локальну адресу та ключ CarteLink." }
     }
-    if client_has_pending(s) {
+    if client_pending_change(s) {
         fail ClientProblem { message: "Спершу завершіть перевірку або скасуйте попередні зміни." }
     }
     let before = client_stamp(s.file)

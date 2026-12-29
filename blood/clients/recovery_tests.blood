@@ -1,0 +1,84 @@
+namespace cartelink
+
+// A crash can leave a staged receipt even if reconnecting did not change
+// any file or route. The previous confirmed connection is still usable.
+test "interrupted unchanged reconnect keeps the verified connection and accepts a fresh review" {
+    provide { std.sys.MemFs, Platform } {
+        let ctx = ClientContext { home: client_test_home() }
+        let base = "http://127.0.0.1:8317"
+        let p = Profile { key: "fake-local" }
+        for id in ["codex", "opencode"] {
+            let path = client_path_for(id, ctx)?
+            let backup = "$path.cartelink.v2.bak"
+            let parent = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+            let original = if id == "codex" { "# Зберегти\r\nmodel='test'\r\n" }
+                else { "{\"model\":\"original/test\"}\r\n" }
+            std.sys.Fs.make_dir_all(parent)?
+            std.sys.Fs.write_atomic(path, original)?
+            let first = client_action_for("preview", id, ctx, base, p.key, "")
+            let draft = client_action_for("apply", id, ctx, base, p.key, first.revision)
+            assert first.ok && draft.ok
+            assert client_action_for("commit", id, ctx, base, p.key, draft.revision).ok
+            let active = std.sys.Fs.read_text(path)?
+            let repeat = client_action_for("preview", id, ctx, base, p.key, "")
+            let interrupted = client_action_for("apply", id, ctx, base, p.key, repeat.revision)
+            assert repeat.ok && interrupted.ok && std.sys.Fs.read_text(path)? == active
+            let staged = std.sys.Fs.read_text(backup)?
+            let state = client_scoped_for(id, ctx, base, p)
+            assert state.connected && state.backup && state.error.is_empty()
+            let preview = client_action_for("preview", id, ctx, base, p.key, "")
+            assert preview.ok && preview.revision != repeat.revision
+            assert !client_action_for("apply", id, ctx, base, p.key, repeat.revision).ok
+            assert std.sys.Fs.read_text(backup)? == staged
+            let retry = client_action_for("apply", id, ctx, base, p.key, preview.revision)
+            assert retry.ok && retry.revision != interrupted.revision
+            assert !client_action_for("commit", id, ctx, base, p.key, interrupted.revision).ok
+            assert !client_action_for("rollback", id, ctx, base, p.key, interrupted.revision).ok
+            assert client_action_for("commit", id, ctx, base, p.key, retry.revision).ok
+            assert client_action_for("undo", id, ctx, base, p.key, "").ok
+            assert std.sys.Fs.read_text(path)? == original && !std.sys.Fs.exists(backup)?
+        }
+    }
+}
+
+test "interrupted client writes still require verification and never discard external edits" {
+    provide { std.sys.MemFs, Platform } {
+        let ctx = ClientContext { home: client_test_home() }
+        let base = "http://127.0.0.1:8317"
+        let p = Profile { key: "fake-local" }
+        for id in ["codex", "opencode"] {
+            let path = client_path_for(id, ctx)?
+            let backup = "$path.cartelink.v2.bak"
+            let first = client_action_for("preview", id, ctx, base, p.key, "")
+            let draft = client_action_for("apply", id, ctx, base, p.key, first.revision)
+            assert first.ok && draft.ok
+            assert client_action_for("commit", id, ctx, base, p.key, draft.revision).ok
+            let active = std.sys.Fs.read_text(path)?
+            // Crash after Undo removed the file, before it removed the journal.
+            std.sys.Fs.remove(path)?
+            let preview = client_action_for("preview", id, ctx, base, p.key, "")
+            let retry = client_action_for("apply", id, ctx, base, p.key, preview.revision)
+            assert preview.ok && retry.ok && std.sys.Fs.read_text(path)? == active
+            assert !client_scoped_for(id, ctx, base, p).error.is_empty()
+            assert !client_action_for("preview", id, ctx, base, p.key, "").ok
+            assert client_action_for("commit", id, ctx, base, p.key, retry.revision).ok
+            let next = "http://127.0.0.1:9317"
+            let change = client_action_for("preview", id, ctx, next, p.key, "")
+            let pending = client_action_for("apply", id, ctx, next, p.key, change.revision)
+            assert change.ok && pending.ok
+            let staged = std.sys.Fs.read_text(backup)?
+            let updated = std.sys.Fs.read_text(path)?
+            assert updated != active && !client_scoped_for(id, ctx, next, p).error.is_empty()
+            assert !client_action_for("preview", id, ctx, next, p.key, "").ok
+            let edited = "$updated\r\n"
+            std.sys.Fs.write_atomic(path, edited)?
+            for action in ["preview", "apply", "commit", "rollback", "undo"] {
+                assert !client_action_for(action, id, ctx, next, p.key, pending.revision).ok
+                assert std.sys.Fs.read_text(path)? == edited && std.sys.Fs.read_text(backup)? == staged
+            }
+            std.sys.Fs.write_atomic(path, updated)?
+            assert client_action_for("undo", id, ctx, next, p.key, "").ok
+            assert !std.sys.Fs.exists(path)? && !std.sys.Fs.exists(backup)?
+        }
+    }
+}
