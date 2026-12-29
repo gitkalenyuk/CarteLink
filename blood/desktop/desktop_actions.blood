@@ -186,6 +186,8 @@ fn desk_save_key(mut s: Desk) {
 }
 
 fn desk_run(mut s: Desk, cmd: str) {
+    // Only the explicit, revision-bound button can request financial data.
+    if cmd == "balance" { return }
     if desk_doctor_command(mut s, cmd) { return }
     if cmd == "gitlab" { desk_gitlab_save(mut s); return }
     if (s.page == .GitLab || s.page == .GitLabToken) && cmd != "state" { return }
@@ -428,6 +430,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             if desk_bad_paste(mut s, value) { s.port = ""; return }
             s.port = move value
         }
+        .Balance(target) => desk_balance_request(mut s, move target)
         .DailyLimit(value) => {
             if s.page == .Usage && s.usage.owner == s.account {
                 if desk_bad_paste(mut s, value) { s.usage.value = ""; return }
@@ -523,6 +526,7 @@ fn desk_finished_login(mut s: Desk) {
 }
 
 fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd == "balance" { desk_balance_reply(mut s, move reply); return }
     if cmd == "open-profile" {
         desk_begin(mut s, move reply.snapshot)
         if !reply.ok {
@@ -562,12 +566,14 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         if s.page == .VertexReview { desk_back(mut s) }
         s.sync_failed = true
         s.state.error = reply.message.clone()
+        desk_balance_clear(mut s)
         if cmd == "connect" || s.page == .Preview || s.page == .Changes { s.revision = "" }
         desk_alert(mut s, reply.message, true)
         return
     }
     if s.sync_failed { s.notice = ""; s.problem = false; s.sync_failed = false }
     s.state = move reply.snapshot
+    desk_balance_sync(mut s)
     if !s.state.recording { s.logging_choice = "" }
     if cmd == "state" {
         if !reply.ok {

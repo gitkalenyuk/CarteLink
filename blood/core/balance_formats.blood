@@ -1,0 +1,98 @@
+namespace cartelink
+
+// Only fixed labels, normalized numbers and these currency codes reach the UI.
+// Never display server-provided messages, key labels, workspace names or IDs.
+priv fn balance_deepseek(root: std.json.DocNode) -> UiBalance {
+    let flag = root.get("is_available") ?? return UiBalance {}
+    let available = flag.as_bool() ?? return UiBalance {}
+    let list = root.get("balance_infos") ?? return UiBalance {}
+    if !list.is_array() || list.len() == 0 || list.len() > 2 { return UiBalance {} }
+    let entries = list.elems()
+    let currencies = Vec.new<str>()
+    let values = Vec.new<str>()
+    while entries.next(list) is .Some(row) {
+        if !gate_envelope_valid(row) { return UiBalance {} }
+        let currency = gate_text(row, "currency")
+        if (currency != "CNY" && currency != "USD") || currencies.contains(currency) { return UiBalance {} }
+        let amount = balance_decimal(gate_text(row, "total_balance"))
+        if amount.is_empty() { return UiBalance {} }
+        values.push("$amount $currency")
+        currencies.push(move currency)
+    }
+    if values.is_empty() { return UiBalance {} }
+    let note = if available { "Сервіс повідомляє, що акаунт доступний." }
+               else { "Сервіс повідомляє, що акаунт недоступний." }
+    if values.len() == 2 {
+        let other = values[1]
+        note = "Також $other. $note"
+    }
+    UiBalance { label: "Баланс акаунта", amount: values[0].clone(), note }
+}
+
+priv fn balance_kimi(root: std.json.DocNode) -> UiBalance {
+    let code = root.get("code") ?? return UiBalance {}
+    if (code.as_u64() ?? 1) != 0 { return UiBalance {} }
+    let data = root.get("data") ?? return UiBalance {}
+    if !gate_envelope_valid(data) { return UiBalance {} }
+    let amount = balance_decimal(gate_value(data, "available_balance"))
+    if amount.is_empty() { return UiBalance {} }
+    UiBalance { label: "Доступно на акаунті", amount: "$amount USD",
+        note: "Враховано кошти й ваучери платформи Kimi API." }
+}
+
+priv fn balance_window(period: str) -> str {
+    match period {
+        "daily" => "За день. ",
+        "weekly" => "За тиждень. ",
+        "monthly" => "За місяць. ",
+        _ => ""
+    }
+}
+
+priv fn balance_router(root: std.json.DocNode) -> UiBalance {
+    let data = root.get("data") ?? return UiBalance {}
+    if !gate_envelope_valid(data) { return UiBalance {} }
+    let daily = gate_value(data, "usage_daily")
+    let spent = if daily.starts_with("-") { "" } else { balance_decimal(daily) }
+    let info = if spent.is_empty() { "Баланс акаунта перевірте в OpenRouter." }
+               else { "Витрати ключа від 00:00 UTC — $spent USD." }
+    // A workspace or member budget may block first, even if the personal
+    // per-key cap still has funds. Do not equate any of these with credits.
+    if data.get("effective_budget") is .Some(budget) && !budget.is_null() {
+        if !gate_envelope_valid(budget) { return UiBalance {} }
+        let left = balance_decimal(gate_value(budget, "remaining_usd"))
+        if left.is_empty() { return UiBalance {} }
+        let label = match gate_text(budget, "scope") {
+            "api_key" | "key_limit" => "Залишок за лімітом ключа",
+            "workspace" => "Залишок у робочому просторі",
+            "workspace_default_key" => "Залишок для ключа в команді",
+            "member" | "workspace_default_member" => "Залишок за лімітом учасника",
+            _ => "Залишок за чинним лімітом"
+        }
+        let period = balance_window(gate_text(budget, "reset_interval"))
+        return UiBalance { label, amount: "$left USD", note: "$period$info" }
+    }
+    if data.get("limit_remaining") is .Some(value) && !value.is_null() {
+        let left = balance_decimal(gate_raw(value))
+        if left.is_empty() { return UiBalance {} }
+        let period = balance_window(gate_text(data, "limit_reset"))
+        return UiBalance { label: "Залишок за лімітом ключа", amount: "$left USD", note: "$period$info" }
+    }
+    if spent.is_empty() { return UiBalance {} }
+    UiBalance { label: "Витрати ключа сьогодні", amount: "$spent USD",
+        note: "Від 00:00 UTC. Баланс акаунта перевірте в OpenRouter." }
+}
+
+priv fn balance_decode(preset: str, body: str) -> UiBalance {
+    if body.is_empty() || body.len() > 262144 { return UiBalance {} }
+    let doc = gate_document(body) ?? return UiBalance {}
+    let root = doc.root()
+    if !gate_envelope_valid(root) { return UiBalance {} }
+    if root.get("error") is .Some(error) && !error.is_null() { return UiBalance {} }
+    match preset {
+        "deepseek" => balance_deepseek(root),
+        "moonshot" => balance_kimi(root),
+        "openrouter" => balance_router(root),
+        _ => UiBalance {}
+    }
+}

@@ -141,6 +141,7 @@ enum DeskMsg {
     PickModel(str)
     Port(str)
     DailyLimit(str)
+    Balance(DeskBalanceTarget)
     ResetLimit
     ImportPath(str)
     Search(str)
@@ -313,6 +314,7 @@ fn desk_account_note(a: UiAccount, policy: str) -> str {
 }
 
 fn desk_begin(mut s: Desk, move state: UiState) {
+    desk_balance_clear(mut s)
     s.state = move state
     if s.state.signing_in {
         s.page = .Waiting
@@ -335,6 +337,7 @@ priv fn desk_has_accounts_for_resume(state: UiState) -> bool {
 }
 
 fn desk_home(mut s: Desk) {
+    desk_balance_clear(mut s)
     desk_clear_import(mut s)
     if desk_doctor_page(s.page) { desk_alert(mut s, "", false) }
     s.check = UiCheck {}
@@ -407,6 +410,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
         if to != .Notice && to != .KeyModels { s.key = ""; s.key_models.clear() }
         s.typing_key = false
     }
+    if s.page == .Usage { desk_balance_clear(mut s) }
     s.back.push(s.page)
     s.page = to
     if to == .Activity { s.logging_choice = "" }
@@ -418,6 +422,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 }
 
 fn desk_back(mut s: Desk) {
+    if s.page == .Usage { desk_balance_clear(mut s) }
     if s.page == .Programs && s.all_apps { s.all_apps = false; return }
     if s.page == .Doctor { s.check = UiCheck {}; desk_alert(mut s, "", false) }
     if s.page == .DoctorApps { desk_alert(mut s, "", false) }

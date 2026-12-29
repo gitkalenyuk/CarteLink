@@ -42,6 +42,7 @@ for (const part of ['core', 'clients', 'shared', 'identity', 'desktop', 'engine'
           'desktop_hosted_tests.blood', 'hosted_catalog_tests.blood', 'doctor_tests.blood',
           'desktop_doctor_tests.blood', 'private_fields_tests.blood', 'desktop_private_tests.blood',
           'desktop_open_tests.blood', 'desktop_copy_tests.blood', 'client_scan_tests.blood',
+          'balance_tests.blood', 'desktop_balance_tests.blood',
           'queue_routing_tests.blood', 'pool_tests.blood', 'desktop_pool_tests.blood', 'desktop_keyboard_tests.blood',
           'copilot_tests.blood', 'kimi_tests.blood', 'overrides_tests.blood'].includes(file)) continue
     include(folder, file)

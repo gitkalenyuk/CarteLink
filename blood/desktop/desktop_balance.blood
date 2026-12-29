@@ -1,0 +1,149 @@
+namespace cartelink
+
+// Financial data belongs to the current usage card only. The button holds
+// the account and credential revision that the user actually saw. A refresh
+// or a rotation between drawing and clicking must never retarget the request.
+struct DeskBalanceTarget {
+    id: str = ""
+    provider: str = ""
+    revision: u64 = 0
+}
+
+struct DeskBalance {
+    target: DeskBalanceTarget = DeskBalanceTarget {}
+    pending: bool = false
+    answer: UiBalance = UiBalance {}
+    issue: str = ""
+}
+
+priv fn desk_balance_target(a: UiAccount) -> DeskBalanceTarget {
+    DeskBalanceTarget { id: a.id.clone(), provider: a.balance_provider.clone(), revision: a.balance_revision }
+}
+
+priv fn desk_balance_matches(s: Desk, target: DeskBalanceTarget) -> bool {
+    if s.page != .Usage || s.sync_failed || target.id.is_empty() || target.provider.is_empty() ||
+       s.account != target.id || s.usage.owner != target.id { return false }
+    let .Some(i) = desk_account_id(s.state, target.id) else { return false }
+    let a = s.state.accounts[i]
+    a.enabled && a.balance_revision == target.revision && a.balance_provider == target.provider
+}
+
+priv fn desk_balance_clear(mut s: Desk) {
+    s.usage.balance = DeskBalance {}
+}
+
+priv fn desk_balance_sync(mut s: Desk) {
+    if !s.usage.balance.target.id.is_empty() && !desk_balance_matches(s, s.usage.balance.target) {
+        desk_balance_clear(mut s)
+    }
+}
+
+priv fn desk_balance_request(mut s: Desk, move target: DeskBalanceTarget) {
+    if !s.job.cmd.is_empty() || !desk_balance_matches(s, target) { return }
+    desk_queue(mut s, "balance")
+    s.job.args.push(target.id.clone())
+    s.job.args.push("${target.revision}")
+    s.usage.balance = DeskBalance { target: move target, pending: true }
+}
+
+priv fn desk_balance_text(value: str) -> bool {
+    value.len() <= 512 && app_plain(value, true, false) && !app_credential_like(value)
+}
+
+priv fn desk_balance_result(target: DeskBalanceTarget, answer: UiBalance) -> bool {
+    answer.account_id == target.id && answer.provider == target.provider && answer.revision == target.revision &&
+        answer.checked > 0 && answer.checked <= 9_223_372_036 &&
+        !answer.amount.trim().is_empty() && !answer.label.trim().is_empty() &&
+        desk_balance_text(answer.amount) && desk_balance_text(answer.label) && desk_balance_text(answer.note)
+}
+
+priv fn desk_balance_reply(mut s: Desk, move reply: UiReply) {
+    if !s.usage.balance.pending { return }
+    if !desk_balance_matches(s, s.usage.balance.target) {
+        desk_balance_clear(mut s)
+        return
+    }
+    // A profile read failure can arrive without a snapshot. Preserve the
+    // local daily-limit draft, hide stale financial data and block retries
+    // until a normal state refresh succeeds.
+    if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() &&
+       reply.snapshot.accounts.is_empty() {
+        desk_balance_clear(mut s)
+        s.sync_failed = true
+        desk_alert(mut s, "Не вдалося прочитати профіль. Оновіть стан і повторіть перевірку.", true)
+        return
+    }
+    s.state = move reply.snapshot
+    if !desk_balance_matches(s, s.usage.balance.target) {
+        desk_balance_clear(mut s)
+        desk_alert(mut s, "Акаунт змінився. Перевірте його дані перед новим запитом.", true)
+        return
+    }
+    s.usage.balance.pending = false
+    if !reply.ok {
+        s.usage.balance.issue = if !reply.message.trim().is_empty() && desk_balance_text(reply.message) {
+            move reply.message
+        } else { "Сервіс не повернув дані. Повторіть перевірку пізніше." }
+    } else if desk_balance_result(s.usage.balance.target, reply.balance) {
+        s.usage.balance.answer = move reply.balance
+    } else {
+        s.usage.balance.issue = "Не вдалося підтвердити дані цього акаунта. Спробуйте ще раз."
+    }
+}
+
+// Use the provider's label and currency literally. A key limit, workspace
+// limit or today's spend is not necessarily the balance of an account.
+priv fn desk_balance_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, width: f32) {
+    let target = desk_balance_target(a)
+    if !desk_balance_matches(s, target) { return }
+    let data = s.usage.balance
+    let current = desk_balance_matches(s, data.target)
+    let answered = current && desk_balance_result(target, data.answer)
+    let pending = current && data.pending && s.job.cmd == "balance"
+    let budget = target.provider == "OpenRouter"
+    let action = if answered { "Перевірити ще раз" }
+                 else if budget { "Перевірити бюджет" } else { "Перевірити баланс" }
+    let card = desk_card(mut v, p, false, false)
+    let inner = width - 38.0
+    v.col("balance", ui.Box { style: card, gap: 5.0, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        v.row("service", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.col("provider", ui.Box { gap: 2.0 }) { mut v =>
+                desk_line(mut v, "name", target.provider, p.ink, 16.0, ui.FACE_SEMIBOLD, inner - 200.0)
+                if answered {
+                    let when = desk_history_time(data.answer.checked)
+                    let checked = if width >= 455.0 { "Перевірено $when UTC" } else { "$when UTC" }
+                    desk_label(mut v, "checked", checked, p.muted, 13.0, ui.FACE_REGULAR)
+                    v.describe_label("Перевірено $when UTC")
+                }
+            }
+            if pending {
+                desk_badge(mut v, "busy", "Запитую дані…", p.link, p.tint)
+            } else {
+                desk_button(mut v, p, "check", action, .Normal, .Balance(target.clone()))
+                v.describe_label("$action · ${target.provider} · ${a.name}")
+            }
+        }
+        if answered {
+            let item = data.answer
+            let value_width = v.measure_text(item.amount, ui.Font { size_pt: 18.0, face: ui.FACE_BOLD })
+            let label_width = v.measure_text(item.label, ui.Font { size_pt: 14.0, face: ui.FACE_REGULAR })
+            if value_width + label_width + 16.0 < inner {
+                v.row("result", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                    desk_label(mut v, "label", item.label, p.ink, 14.0, ui.FACE_REGULAR)
+                    desk_label(mut v, "amount", item.amount, p.link, 18.0, ui.FACE_BOLD)
+                }
+            } else {
+                desk_paragraph(mut v, "label", item.label, p.ink, 14.0, inner)
+                desk_paragraph(mut v, "amount", item.amount, p.link, 17.0, inner)
+            }
+            if !item.note.is_empty() { desk_paragraph(mut v, "note", item.note, p.muted, 13.5, inner) }
+        } else if current && !data.issue.is_empty() {
+            desk_paragraph(mut v, "error", data.issue, p.danger, 14.0, inner)
+        } else {
+            let hint = if pending { "Очікуємо відповідь від ${target.provider}." }
+                       else { "Запит до сервісу лише після натискання. Без запиту до моделі." }
+            desk_paragraph(mut v, "hint", hint, p.muted, 13.5, inner)
+        }
+    }
+    v.describe_live_polite()
+}

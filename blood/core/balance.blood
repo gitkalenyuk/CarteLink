@@ -1,0 +1,104 @@
+namespace cartelink
+
+// Financial metadata is explicitly requested for a single saved account.
+// The endpoint is fixed. Never infer one from a custom OpenAI-compatible URL,
+// forward credentials to a second region, or probe a third-party subscription.
+priv fn balance_provider(a: Identity) -> str {
+    if a.preset != "deepseek" && a.preset != "moonshot" && a.preset != "openrouter" { return "" }
+    if !a.enabled || a.id.is_empty() || a.kind != "compat" || !a.managed_auth.is_empty() ||
+       !a.gitlab_headers.is_empty() || a.token.is_empty() || a.token.len() > 16384 ||
+       !app_plain(a.token, false, true) || app_local_credential(a.token) || gitlab_secret(a.token) { return "" }
+    if !a.oauth_kind.is_empty() && (a.oauth_kind != "openrouter" || a.preset != "openrouter") { return "" }
+    if a.preset == "openrouter" && a.base == "https://openrouter.ai/api/v1" { return "OpenRouter" }
+    if a.preset == "deepseek" && a.base == "https://api.deepseek.com/v1" { return "DeepSeek" }
+    if a.preset == "moonshot" && a.base == "https://api.moonshot.ai/v1" { return "Kimi" }
+    ""
+}
+
+priv fn balance_call(a: Identity) -> GateCall {
+    let url = match balance_provider(a) {
+        "OpenRouter" => "https://openrouter.ai/api/v1/key",
+        "DeepSeek" => "https://api.deepseek.com/user/balance",
+        "Kimi" => "https://api.moonshot.ai/v1/users/me/balance",
+        _ => return GateCall { method: "", url: "", headers: "", body: "" }
+    }
+    let headers = gate_upstream_headers(GateRequest {}, GateTarget {},
+        EngineRoute { kind: a.kind.clone(), base: a.base.clone(), token: a.token.clone(), preset: a.preset.clone() })
+    if headers.is_empty() { return GateCall { method: "", url: "", headers: "", body: "" } }
+    GateCall { method: "GET", url, headers, body: "" }
+}
+
+priv fn balance_target(p: Profile, args: Vec<str>, mut target: Identity) -> UiReply {
+    if args.is_empty() || args.len() > 2 || args[0].is_empty() { return app_bad_args() }
+    let i = account_index(p, args[0])
+    if i == p.accounts.len() { return app_bad_id() }
+    let a = p.accounts[i]
+    if args.len() == 2 {
+        let version = a.revision
+        if args[1] != "$version" { return app_error("Акаунт змінився. Перегляньте його й повторіть перевірку.") }
+    }
+    if !a.enabled { return app_error("Увімкніть акаунт перед перевіркою.") }
+    if balance_provider(a).is_empty() || app_key_local(p, a.token) {
+        return app_error("Для цього підключення перевірте залишок у кабінеті сервісу.")
+    }
+    target = Identity { revision: a.revision, id: a.id.clone(), kind: a.kind.clone(), preset: a.preset.clone(),
+        oauth_kind: a.oauth_kind.clone(), base: a.base.clone(), token: a.token.clone() }
+    app_ok("")
+}
+
+priv fn balance_result(p: Profile, target: Identity, response: HttpReply, now: u64) -> UiReply {
+    let i = account_index(p, target.id)
+    if i >= p.accounts.len() { return app_bad_id() }
+    let live = p.accounts[i]
+    let provider = balance_provider(target)
+    if provider.is_empty() || balance_provider(live) != provider || live.revision != target.revision ||
+       target.token != live.token || target.oauth_kind != live.oauth_kind || app_key_local(p, live.token) {
+        return app_error("Акаунт змінився під час перевірки. Оновіть дані ще раз.")
+    }
+    if response.status == 401 || response.status == 403 {
+        return app_error("Сервіс не надав доступ до залишку. Перевірте права ключа.")
+    }
+    if response.status == 429 { return app_error("Забагато перевірок. Спробуйте пізніше.") }
+    if response.status != 200 || !response.error.is_empty() {
+        return app_error("Немає відповіді про залишок. Спробуйте пізніше або відкрийте кабінет сервісу.")
+    }
+    let balance = balance_decode(target.preset, response.body)
+    if balance.amount.is_empty() || balance.label.is_empty() || now == 0 {
+        return app_error("Сервіс не повернув зрозумілих даних. Перевірте залишок у кабінеті сервісу.")
+    }
+    balance.account_id = live.id.clone()
+    balance.provider = move provider
+    balance.revision = live.revision
+    balance.checked = now
+    UiReply { ok: true, balance: move balance, message: "Дані сервісу оновлено." }
+}
+
+priv fn balance_read_error(read: ProfileRead) -> UiReply needs { Platform } {
+    if read.busy { return profile_busy() }
+    UiReply { message: read.error.clone(), snapshot: UiState { error: read.error.clone(), dark: platform_dark() } }
+}
+
+priv fn app_balance(args: Vec<str>, ctx: ClientContext) -> UiReply
+    needs { Platform, GatewayWin, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let read = profile_readonly()
+    if read.busy || !read.error.is_empty() { return balance_read_error(read) }
+    let target = Identity {}
+    let review = balance_target(read.config, args, mut target)
+    if !review.ok {
+        review.snapshot = app_snapshot(read.config, app_now(), ctx)
+        return review
+    }
+    let request = balance_call(target)
+    if request.url.is_empty() || request.method != "GET" || request.headers.is_empty() {
+        return UiReply { message: "Перевірте дані для входу в сервіс.", snapshot: app_snapshot(read.config, app_now(), ctx) }
+    }
+    // A one-shot GET on the background worker, outside the profile lock.
+    // No rerouting, server launch, attempt counters or history writes.
+    let response = http_json(request.method, request.url, request.headers, "")
+    let fresh = profile_readonly()
+    if fresh.busy || !fresh.error.is_empty() { return balance_read_error(fresh) }
+    let now = app_now()
+    let reply = balance_result(fresh.config, target, response, now)
+    reply.snapshot = app_snapshot(fresh.config, now, ctx)
+    move reply
+}

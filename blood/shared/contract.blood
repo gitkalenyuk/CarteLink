@@ -83,6 +83,8 @@ pub struct ClientResult {
 @derive(std.Json)
 pub struct UiAccount {
     pub id: str = ""
+    pub balance_provider: str = ""
+    pub balance_revision: u64 = 0
     pub preset: str = ""
     pub oauth_kind: str = ""
     pub name: str = ""
@@ -223,9 +225,23 @@ pub struct UiCheck {
     pub kimi: str = "unknown"
 }
 
+// Returned only by an explicit balance request. The snapshot, activity log,
+// saved profile and diagnostics never include the provider's financial data.
+@derive(std.Json)
+pub struct UiBalance {
+    pub account_id: str = ""
+    pub revision: u64 = 0
+    pub provider: str = ""
+    pub label: str = ""
+    pub amount: str = ""
+    pub note: str = ""
+    pub checked: u64 = 0
+}
+
 @derive(std.Json)
 pub struct UiReply {
     pub check: UiCheck = UiCheck {}
+    pub balance: UiBalance = UiBalance {}
     pub ok: bool = false
     pub message: str = ""
     pub detail: str = ""

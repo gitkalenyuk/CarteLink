@@ -1,0 +1,64 @@
+namespace cartelink
+
+// Keep decimal amounts as text. Binary floating-point conversions can turn a
+// tiny nonzero remainder into a zero balance. Accept bounded JSON exponents,
+// render at most six fractional digits and mark any loss of precision.
+priv fn balance_decimal(value: str) -> str {
+    if value.is_empty() || value.len() > 56 { return "" }
+    if value == "-" { return "" }
+    let negative = value.starts_with("-")
+    let clean = if negative { value[1..value.len()].clone() } else { value.clone() }
+    let parts = std.text.lower(clean).splitn("e", 2)
+    let mantissa = parts[0].splitn(".", 2)
+    if !gate_decimal(mantissa[0]) || (mantissa.len() > 1 && !gate_decimal(mantissa[1])) { return "" }
+    let digits = mantissa[0].clone()
+    let point = digits.len()
+    if mantissa.len() == 2 { digits.push(mantissa[1]) }
+    if parts.len() == 2 {
+        let exponent = parts[1]
+        let left = exponent.starts_with("-")
+        let first = if left || exponent.starts_with("+") { 1u64 } else { 0u64 }
+        let raw = exponent[first..exponent.len()]
+        if raw.len() > 2 || !gate_decimal(raw) { return "" }
+        let shift = std.num.parse_u64(raw) ?? return ""
+        if shift > 48 { return "" }
+        if left {
+            let prefix = ""
+            for _ in 0..shift { prefix.push("0") }
+            prefix.push(digits)
+            digits = move prefix
+        } else { point += shift }
+    }
+    while digits.len() < point + 2 { digits.push("0") }
+    let start = 0u64
+    while start + 1 < point && digits.byte(start) == '0' { start += 1 }
+    if point - start > 12 { return "" }
+    let end = digits.len()
+    while end > point + 2 && digits.byte(end - 1) == '0' { end -= 1 }
+    let trimmed = end > point + 6
+    end = std.num.min(end, point + 6)
+    let whole = digits[start..point]
+    let fraction = digits[point..end]
+    if whole == "0" && fraction.find_byte_from(0, { b => b != '0' }) is .None {
+        if trimmed { return if negative { "> −0,000001" } else { "< 0,000001" } }
+        return "0,00"
+    }
+    let prefix = if trimmed { "≈ " } else { "" }
+    let sign = if negative { "−" } else { "" }
+    "$prefix$sign$whole,$fraction"
+}
+
+test "balance formatting handles sub-cent values, exponents, padded decimals and negative zero" {
+    assert balance_decimal("0.005") == "0,005"
+    assert balance_decimal("026.8000") == "26,80"
+    assert balance_decimal("110") == "110,00"
+    assert balance_decimal("-0.0000") == "0,00"
+    assert balance_decimal("10.234567890") == "≈ 10,234567"
+    assert balance_decimal("12.34e-3") == "0,01234"
+    assert balance_decimal("-1e-8") == "> −0,000001"
+    assert balance_decimal("7E-7") == "< 0,000001"
+    assert balance_decimal("-4.2E+2") == "−420,00"
+    for bad in ["", "+1", ".", ".1", "4.", "1,23", "4x", "14 USD", "1e", "1e+", "1e4.2", "1e300", "9e12", "NaN", "1.03\n", "⅓"] {
+        assert balance_decimal(bad).is_empty()
+    }
+}

@@ -232,6 +232,8 @@ priv fn identity_problem(a: Identity, now: u64) -> str {
 priv fn identity_snapshot(a: Identity, active: bool, now: u64) -> UiAccount {
     UiAccount {
         id: a.id.clone(),
+        balance_provider: balance_provider(a),
+        balance_revision: a.revision,
         name: a.name.clone(),
         preset: a.preset.clone(),
         oauth_kind: a.oauth_kind.clone(),

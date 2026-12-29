@@ -18,6 +18,7 @@ priv fn console_usage() -> str {
     text.push("  identity azure-entra <name> <client-id> <tenant-id> <resource> <deployment>\n")
     text.push("  identity huggingface <name> <client-id>\n")
     text.push("  identity <gemini-native|vertex> <name> <client-id> <project>  (client secret via stdin)\n")
+    text.push("  balance <account-id> [revision]            (explicit request to supported provider)\n")
     text.push("  public-models <preset>                       (no key, built-in endpoints only)\n")
     text.push("  draft-models <base> <preset> [account-id]    (API key via stdin)\n")
     text.push("  add-key <name> <base> <model> [preset]       (API key via stdin)\n")

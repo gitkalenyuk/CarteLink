@@ -1,0 +1,105 @@
+namespace cartelink
+
+priv fn balance_test_account(preset: str) -> Identity {
+    let source = app_preset(preset)
+    Identity { id: "fixture", kind: source.kind.clone(), preset: preset.clone(), base: source.base.clone(),
+        model: source.model.clone(), token: "fixture-not-a-credential", revision: 75 }
+}
+
+test "balance request is one explicit GET only for the documented preset and matching service" {
+    for pair in [
+        "openrouter|https://openrouter.ai/api/v1/key",
+        "moonshot|https://api.moonshot.ai/v1/users/me/balance",
+        "deepseek|https://api.deepseek.com/user/balance"
+    ] {
+        let fields = pair.split("|")
+        let a = balance_test_account(fields[0])
+        let call = balance_call(a)
+        assert call.method == "GET" && call.url == fields[1] && call.body.is_empty()
+        assert call.headers.contains("Authorization: Bearer fixture-not-a-credential\r\n")
+        assert !call.url.contains(a.token)
+        let card = identity_snapshot(a, false, 70)
+        assert card.balance_provider == balance_provider(a) && card.balance_revision == 75
+        assert !std.json.encode(card).contains(a.token)
+        for override in ["https://service.invalid/v1", "http://127.0.0.1:99/v1", "https://api.deepseek.com/v1?x=y"] {
+            let other = a.clone()
+            other.base = override.clone()
+            assert balance_call(other).url.is_empty()
+        }
+        let custom = a.clone()
+        custom.preset = "custom-compat"
+        assert balance_call(custom).url.is_empty()
+        a.enabled = false
+        assert balance_provider(a).is_empty() && balance_call(a).headers.is_empty()
+    }
+    for kind in ["openai", "anthropic-native", "gemini-native", "kimi-code", "huggingface", "custom", "opencode-go"] {
+        assert balance_call(balance_test_account(kind)).url.is_empty()
+    }
+}
+
+test "balance limits are distinct from key spending and from two-currency account balances" {
+    let deep = balance_decode("deepseek", r#"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"110.00"},{"currency":"USD","total_balance":"1.025"}]}"#)
+    assert deep.amount == "110,00 CNY" && deep.note.contains("1,025 USD")
+    let zero = balance_decode("deepseek", r#"{"is_available":false,"balance_infos":[{"currency":"USD","total_balance":"0"}]}"#)
+    assert zero.amount == "0,00 USD" && zero.note.contains("недоступний")
+    let kimi = balance_decode("moonshot", r#"{"code":0,"data":{"available_balance":49.58894,"cash_balance":3.00001,"voucher_balance":46.58893}}"#)
+    assert kimi.amount == "49,58894 USD"
+    let key = balance_decode("openrouter", r#"{"data":{"limit_remaining":0.0015,"limit_reset":"weekly","usage_daily":0.42}}"#)
+    assert key.amount == "0,0015 USD" && key.note.contains("тиждень") && key.note.contains("0,42 USD")
+    let account = balance_decode("openrouter", r#"{"data":{"limit_remaining":null,"effective_budget":null,"usage_daily":0}}"#)
+    assert account.amount == "0,00 USD" && account.label.contains("Витрати")
+    let limited = balance_decode("openrouter", r#"{"data":{"limit_remaining":500,"effective_budget":{"scope":"workspace","remaining_usd":-0.1,"budget_id":"private"},"label":"private"}}"#)
+    assert limited.amount == "−0,10 USD" && limited.label.contains("просторі")
+    assert !std.json.encode(limited).contains("private")
+}
+
+test "balance malformed data and provider errors do not become invented zeroes" {
+    for body in [
+        "", "{}", "null", "[]", r#"{"error":{"text":"hidden"},"data":{"usage_daily":1}}"#,
+        r#"{"data":{"limit_remaining":"42","usage_daily":55}}"#,
+        r#"{"data":{"limit_remaining":2,"limit_remaining":3}}"#,
+        r#"{"data":{"effective_budget":{},"limit_remaining":2}}"#,
+        r#"{"data":{"usage_daily":"hidden"}}"#,
+        r#"{"data":{"usage_daily":-50}}"#,
+        r#"{"code":2,"data":{"available_balance":9}}"#,
+        r#"{"code":0,"data":{"available_balance":null}}"#,
+        r#"{"is_available":true,"balance_infos":[{"currency":"hidden","total_balance":"1"}]}"#,
+        r#"{"is_available":false,"balance_infos":[{"currency":"USD","total_balance":"0"},{"currency":"USD","total_balance":"1"}]}"#
+    ] {
+        for preset in ["openrouter", "deepseek", "moonshot", "custom"] {
+            assert balance_decode(preset, body).amount.is_empty()
+        }
+    }
+}
+
+test "balance drops stale approvals and replies when an account or provider changes" {
+    let p = Profile {}
+    p.accounts.push(balance_test_account("openrouter"))
+    p.accounts[0].oauth_kind = "openrouter"
+    let target = Identity {}
+    for bad in ["fixture|74", "fixture|-75", "fixture|075", "fixture|75|extra", "missing", "|75"] {
+        assert !balance_target(p, bad.split("|"), mut target).ok && target.id.is_empty()
+    }
+    assert balance_target(p, "fixture|75".split("|"), mut target).ok
+    let response = HttpReply { status: 200, body: r#"{"data":{"usage_daily":0.253,"label":"private"}}"# }
+    let before = std.json.encode(p)
+    let reply = balance_result(p, target, response, 500)
+    assert reply.ok && reply.balance.amount == "0,253 USD" && reply.balance.checked == 500
+    assert reply.balance.revision == 75 && reply.balance.account_id == "fixture"
+    assert reply.balance.provider == "OpenRouter" && !std.json.encode(reply).contains("private")
+    assert std.json.encode(p) == before
+    for status in [302u64, 401, 403, 429, 500] {
+        let error = balance_result(p, target, HttpReply { status, body: "private" }, 500)
+        assert !error.ok && error.balance.amount.is_empty() && !std.json.encode(error).contains("private")
+    }
+    p.accounts[0].enabled = false
+    assert !balance_result(p, target, response, 501).ok
+    p.accounts[0].enabled = true
+    p.accounts[0].revision += 1
+    assert !balance_result(p, target, response, 502).ok
+    p.accounts[0].revision -= 1
+    p.accounts[0].token = "updated"
+    assert !balance_result(p, target, response, 503).ok
+    p.accounts.clear()
+    assert !balance_result(p, target, response, 504).ok
+}

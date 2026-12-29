@@ -393,6 +393,47 @@ priv fn public_pool_scenes(mut win: ui.Window, dark: bool, art: DeskArt) -> bool
     public_frame(mut win, mut s, .Doctor, "compact-pool-doctor")
 }
 
+// Public, synthetic balance examples. Only the reducer is exercised.
+// No job reaches a worker, a credential store, or a provider endpoint.
+priv fn public_balance(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
+    let source = public_wizard(dark, art)
+    public_accounts(mut source)
+    source.setup = false
+    source.page = .Account
+    if !public_usage_details(mut source) { return false }
+    source.state.accounts[1].kind = "compat"
+    source.state.accounts[1].base = "https://example.invalid/v1"
+    source.state.accounts[1].balance_revision = 7
+    for provider in ["Kimi", "DeepSeek", "OpenRouter"] {
+        let s = source.clone()
+        s.state.accounts[1].balance_provider = provider.clone()
+        s.state.accounts[1].preset = if provider == "Kimi" { "moonshot" } else { provider.ascii_lower_str() }
+        desk_update(mut s, .Go(.Usage))
+        if s.page != .Usage || !s.job.cmd.is_empty() { return false }
+        if provider == "Kimi" {
+            if !public_frame(mut win, mut s, .Usage, "compact-balance-request") { return false }
+            continue
+        }
+        let target = desk_balance_target(s.state.accounts[1])
+        desk_update(mut s, .Balance(move target))
+        if s.job.cmd != "balance" || s.job.args.len() != 2 || s.job.args[0] != "work" || s.job.args[1] != "7" { return false }
+        let budget = provider == "OpenRouter"
+        let answer = UiBalance {
+            account_id: "work", revision: 7, provider: provider.clone(), checked: 1798560222,
+            label: if budget { "Залишок за лімітом ключа" } else { "Баланс акаунта" },
+            amount: if budget { "3,75 USD" } else { "12,48 USD" },
+            note: if budget { "Витрати ключа від 00:00 UTC — 0,0025 USD." }
+                  else { "Також 20 CNY. Сервіс повідомляє, що акаунт доступний." }
+        }
+        let snapshot = s.state.clone()
+        let _ = desk_accept(mut s, "balance", UiReply { ok: true, snapshot: move snapshot, balance: move answer })
+        if s.usage.balance.answer.checked == 0 || !s.job.cmd.is_empty() { return false }
+        let label = if budget { "compact-balance-budget" } else { "compact-balance-account" }
+        if !public_frame(mut win, mut s, .Usage, label) { return false }
+    }
+    true
+}
+
 priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !win.is_open() { return 12 }
@@ -406,6 +447,7 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_doctor(mut win, dark, art) { return 105 }
     if !public_more_clients(mut win, dark, art) { return 112 }
     if !public_pool_scenes(mut win, dark, art) { return 144 }
+    if !public_balance(mut win, dark, art) { return 145 }
     let s = public_wizard(dark, art)
     s.state.presets = app_catalog()
     s.state.clients[0].found = false

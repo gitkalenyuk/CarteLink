@@ -6,12 +6,16 @@ struct DeskUsage {
     owner: str = ""
     saved: u64 = 0
     value: str = ""
+    balance: DeskBalance = DeskBalance {}
 }
 
 priv fn desk_usage_reset(mut s: Desk) -> bool {
     let .Some(i) = desk_account_id(s.state, s.account) else { return false }
     let saved = s.state.accounts[i].daily_limit
-    s.usage = DeskUsage { owner: s.account.clone(), saved, value: "${saved}" }
+    desk_balance_sync(mut s)
+    s.usage.owner = s.account.clone()
+    s.usage.saved = saved
+    s.usage.value = "${saved}"
     true
 }
 
@@ -229,6 +233,7 @@ fn desk_usage(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         desk_title(mut v, p, "Використання", 29.0)
         desk_line(mut v, "account", a.name, p.muted, 15.0, ui.FACE_SEMIBOLD, width - 246.0)
     }
+    desk_balance_view(s, mut v, p, a, width)
     desk_daily_summary(mut v, p, a, width)
     desk_daily_edit(s, mut v, p, a, width)
     desk_usage_tokens(mut v, p, a, width)

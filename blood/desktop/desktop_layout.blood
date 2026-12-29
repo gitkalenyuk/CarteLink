@@ -60,6 +60,7 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "codex-browse" { "Виберіть теку проєкту…" }
     else if cmd == "codex-open" { "Відкриваю Codex CLI…" }
     else if cmd == "codex-logout" { "Завершую сеанс цього профілю…" }
+    else if cmd == "balance" { "Отримую дані від сервісу…" }
     else if cmd == "daily-limit" { "Зберігаю денний ліміт…" }
     else if cmd == "rotate-key" { "Замінюю спільний ключ…" }
     else if cmd == "pool-new" || cmd == "pool-edit" { "Зберігаю окрему чергу…" }

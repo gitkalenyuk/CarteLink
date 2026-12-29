@@ -1,6 +1,7 @@
 // Real native workers, redirects, token POSTs, profile and local gateway.
 // Only the browser launch and remote destinations are replaced by run.mjs.
 const assert = (await import('node:assert/strict')).default
+const {serveBalance, exerciseBalances} = await import('./balances.mjs')
 const {createHash, randomBytes} = await import('node:crypto')
 const {spawn} = await import('node:child_process')
 const {once} = await import('node:events')
@@ -180,15 +181,17 @@ export function service(marker) {
   const start = `/${marker}/service/`
   return async (req, res) => {
     try {
-      assert.equal(req.method, 'POST')
+      assert(req.method === 'POST' || req.method === 'GET')
       let body = ''
       for await (const part of req) body += part
       if (req.url === `/${marker}/login`) {
+        assert.equal(req.method, 'POST')
         authorize(body)
         return response(res, 200, {})
       }
       assert(req.url.startsWith(start))
       const url = decodeURIComponent(req.url.slice(start.length))
+      if (req.method === 'GET') return await serveBalance(req, res, url, body)
       if (Object.values(providers).some(x => x.token === url)) await exchange(url, req.headers, body, res)
       else model(url, req.headers, body, res)
     } catch (error) {
@@ -418,6 +421,7 @@ export async function exercise(exe, env, cwd) {
     await run(['stop'])
     await until(state, s => !s.running && !s.stopping)
     clean((await readFile(join(env.CARTELINK_HOME,'profile.dat'))).toString('latin1'))
+    seen.balanceCalls = await exerciseBalances({run, env, router:active[0], secret})
     assert.equal(seen.refreshes, 5)
     assert.equal(seen.modelCalls, 22)
     assert.equal(seen.rejected, 15)

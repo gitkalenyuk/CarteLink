@@ -1,0 +1,246 @@
+namespace cartelink
+
+// Exercise only scene events, queued commands, and synthetic deliveries. The
+// non-selected account shares its provider with the active one on purpose.
+priv fn desk_balance_fixture() -> Desk {
+    let s = Desk { page: .Accounts, state: desk_test_connected() }
+    for i in 0..s.state.accounts.len() {
+        s.state.accounts[i].kind = "compat"
+        s.state.accounts[i].balance_provider = "OpenRouter"
+        s.state.accounts[i].balance_revision = 7
+    }
+    s.state.accounts[1].daily_limit = 90
+    s.state.accounts[1].daily_used = 42
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Go(.Usage))
+    move s
+}
+
+priv fn desk_balance_delivery(s: Desk) -> UiReply {
+    UiReply {
+        ok: true, snapshot: s.state.clone(),
+        balance: UiBalance {
+            account_id: "two", revision: 7, provider: "OpenRouter",
+            label: "Витрати ключа сьогодні", amount: "0,0025 USD", checked: 1798560222,
+            note: "Від 00:00 UTC. Баланс акаунта перевірте в OpenRouter."
+        }
+    }
+}
+
+priv fn desk_balance_submit_fixture(mut s: Desk) {
+    let target = desk_balance_target(s.state.accounts[1])
+    desk_update(mut s, .Balance(move target))
+}
+
+priv fn desk_balance_complete(mut s: Desk) {
+    desk_balance_submit_fixture(mut s)
+    let reply = desk_balance_delivery(s)
+    let _ = desk_accept(mut s, "balance", move reply)
+}
+
+test "desktop balance requires one explicit click for the displayed nonselected account only" {
+    let s = desk_balance_fixture()
+    assert s.page == .Usage && s.usage.owner == "two" && s.job.cmd.is_empty()
+    assert !desk_on_window("balance") && !desk_scan_command("balance")
+    let wrong = desk_balance_target(s.state.accounts[0])
+    desk_update(mut s, .Balance(move wrong))
+    desk_update(mut s, .Run("balance"))
+    assert s.job.cmd.is_empty() && !s.usage.balance.pending
+    desk_update(mut s, .DailyLimit("120"))
+    desk_balance_submit_fixture(mut s)
+    assert s.job.cmd == "balance" && s.job.args.len() == 2
+    assert s.job.args[0] == "two" && s.job.args[1] == "7" && s.usage.balance.pending
+    let stale = s.state.clone()
+    assert !desk_accept(mut s, "state", UiReply { ok: true, snapshot: move stale })
+    assert s.job.cmd == "balance" && s.usage.balance.pending
+    let reply = desk_balance_delivery(s)
+    assert desk_accept(mut s, "balance", move reply)
+    assert !s.usage.balance.pending && s.usage.balance.answer.amount == "0,0025 USD"
+    assert s.usage.balance.answer.label == "Витрати ключа сьогодні"
+    assert desk_history_time(s.usage.balance.answer.checked) == "2026-12-29  16:03:42"
+    assert s.usage.value == "120" && s.state.accounts[1].daily_used == 42
+    assert s.notice.is_empty() && !desk_footer_text(s).contains("USD")
+    assert !std.json.encode(s.state).contains("0,0025 USD")
+    desk_balance_submit_fixture(mut s)
+    assert s.usage.balance.answer.amount.is_empty() && s.usage.balance.answer.checked == 0
+    assert s.usage.balance.pending && s.usage.value == "120"
+}
+
+test "desktop balance never sends an outdated button action after a provider or account change" {
+    for case in 0..8 {
+        let s = desk_balance_fixture()
+        let old = desk_balance_target(s.state.accounts[1])
+        if case == 0 { s.state.accounts[1].enabled = false }
+        if case == 1 { s.state.accounts[1].balance_revision = 8 }
+        if case == 2 { s.state.accounts[1].balance_provider = "DeepSeek" }
+        if case == 3 { s.state.accounts[1].balance_provider = "" }
+        if case == 4 { s.state.accounts.clear() }
+        if case == 5 { s.account = "one" }
+        if case == 6 { s.sync_failed = true }
+        if case == 7 { desk_update(mut s, .Back) }
+        desk_update(mut s, .Balance(move old))
+        assert s.job.cmd.is_empty() && !s.usage.balance.pending
+    }
+}
+
+test "desktop balance discards mismatched responses and invalid financial fields" {
+    for case in 0..10 {
+        let s = desk_balance_fixture()
+        desk_balance_submit_fixture(mut s)
+        let reply = desk_balance_delivery(s)
+        if case == 0 { reply.balance.account_id = "one" }
+        if case == 1 { reply.balance.provider = "Kimi" }
+        if case == 2 { reply.balance.revision = 8 }
+        if case == 3 { reply.balance.checked = 0 }
+        if case == 4 { reply.balance.checked = 9_223_372_037 }
+        if case == 5 { reply.balance.amount = " " }
+        if case == 6 { reply.balance.label = "" }
+        if case == 7 { reply.balance.note = "untrusted\npayload" }
+        if case == 8 { reply.balance.label = "untrusted\rpayload" }
+        if case == 9 { reply.balance.amount = "untrusted\tpayload" }
+        assert desk_accept(mut s, "balance", move reply)
+        assert s.usage.balance.answer.amount.is_empty() && !s.usage.balance.pending
+        assert !s.usage.balance.issue.is_empty() && !s.usage.balance.issue.contains("untrusted")
+        assert s.job.cmd.is_empty() && s.usage.value == "90"
+    }
+}
+
+test "desktop balance binds both snapshots and drops a late delivery without rolling back state" {
+    for case in 0..6 {
+        let s = desk_balance_fixture()
+        desk_balance_submit_fixture(mut s)
+        let reply = desk_balance_delivery(s)
+        if case == 0 { reply.snapshot.accounts[1].balance_revision = 8 }
+        if case == 1 { reply.snapshot.accounts[1].balance_provider = "DeepSeek" }
+        if case == 2 { reply.snapshot.accounts[1].enabled = false }
+        if case == 3 { reply.snapshot.accounts.clear() }
+        if case == 4 { s.state.accounts[1].balance_revision = 9 }
+        if case == 5 { s.account = "one" }
+        assert desk_accept(mut s, "balance", move reply)
+        assert s.usage.balance.answer.amount.is_empty() && !s.usage.balance.pending
+        if case == 4 { assert s.state.accounts[1].balance_revision == 9 }
+        assert !s.notice.contains("USD")
+    }
+    let idle = desk_balance_fixture()
+    let orphan = desk_balance_delivery(idle)
+    desk_reply(mut idle, "balance", move orphan)
+    assert idle.usage.balance.answer.checked == 0 && idle.job.cmd.is_empty()
+}
+
+test "desktop balance cache survives ordinary state refresh but stays local to the usage card" {
+    for case in 0..10 {
+        let s = desk_balance_fixture()
+        desk_balance_complete(mut s)
+        assert s.usage.balance.answer.checked > 0
+        desk_update(mut s, .DailyLimit("123"))
+        let view = s.state.clone()
+        view.accounts[0].active = false
+        view.accounts[1].active = true
+        view.accounts[1].daily_used = 43
+        view.accounts[1].daily_limit = 100
+        desk_reply(mut s, "state", UiReply { ok: true, snapshot: move view })
+        assert s.usage.balance.answer.checked == 1798560222 && s.usage.value == "123"
+        assert s.job.cmd.is_empty() && s.state.accounts[1].daily_used == 43
+        desk_update(mut s, .ResetLimit)
+        assert s.usage.value == "100" && s.usage.balance.answer.amount == "0,0025 USD"
+        if case == 0 { desk_update(mut s, .Back) }
+        if case == 1 { desk_update(mut s, .Home) }
+        if case == 2 { desk_update(mut s, .Tab(.Policy)) }
+        if case == 3 { desk_update(mut s, .Go(.Help)) }
+        if case == 4 { desk_update(mut s, .Account("one")) }
+        if case > 4 {
+            let fresh = s.state.clone()
+            if case == 5 { fresh.accounts[1].balance_provider = "Kimi" }
+            if case == 6 { fresh.accounts[1].balance_revision = 8 }
+            if case == 7 { fresh.accounts[1].enabled = false }
+            if case == 8 { fresh.accounts.clear() }
+            if case == 9 { fresh.accounts[1].balance_provider = "" }
+            desk_reply(mut s, "state", UiReply { ok: true, snapshot: move fresh })
+        }
+        assert s.usage.balance.answer.checked == 0 && s.usage.balance.target.id.is_empty()
+        assert s.job.cmd.is_empty()
+    }
+}
+
+test "desktop balance profile failures preserve a limit draft without reusing the last amount" {
+    let s = desk_balance_fixture()
+    desk_balance_complete(mut s)
+    desk_update(mut s, .DailyLimit("77"))
+    desk_balance_submit_fixture(mut s)
+    let latest = s.state.clone()
+    assert desk_accept(mut s, "balance", UiReply { snapshot: move latest, message: "Обмежено запити." })
+    assert !s.sync_failed && s.usage.balance.issue == "Обмежено запити."
+    assert s.usage.balance.answer.amount.is_empty() && s.notice.is_empty() && s.usage.value == "77"
+    desk_balance_submit_fixture(mut s)
+    assert s.usage.balance.issue.is_empty()
+    assert desk_accept(mut s, "balance", UiReply { message: "no profile" })
+    assert s.sync_failed && s.problem && s.usage.balance.target.id.is_empty()
+    assert s.usage.value == "77" && s.state.accounts.len() == 2
+    desk_balance_submit_fixture(mut s)
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Run("state"))
+    assert s.job.cmd == "state" && s.job.args.is_empty()
+    s.job = DeskJob {} // desk_submit consumes state jobs before a delivery.
+    let fresh = s.state.clone()
+    assert desk_accept(mut s, "state", UiReply { ok: true, snapshot: move fresh })
+    assert !s.sync_failed && !s.problem && s.usage.value == "77" && s.job.cmd.is_empty()
+    assert s.usage.balance.answer.checked == 0
+}
+
+test "desktop balance compact keyboard keeps F5 local and preserves the draft and result separately" {
+    let scene = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let s = desk_balance_fixture()
+    s.state.dark = true
+    let body = desk_scroller(s)
+    let button = body.child("balance").child("service").child("check")
+    let editor = body.child("editor").child("limit")
+    desk_key_frame(mut scene, mut s, mut win)
+    assert scene.rect_of(button) is .Some(_) && s.job.cmd.is_empty()
+    assert desk_key_enter(mut scene, mut s, mut win, button)
+    assert s.job.cmd == "balance" && s.job.args[0] == "two" && s.job.args[1] == "7"
+    let reply = desk_balance_delivery(s)
+    assert desk_accept(mut s, "balance", move reply)
+    assert desk_key_tab(mut scene, mut s, mut win, editor)
+    scene.input_with(mut s, .Key { key: .Char { ch: 97 }, mods: ui.Mods { cmd: true } }, desk_draw, desk_on)
+    scene.input_with(mut s, .Commit { text: "350" }, desk_draw, desk_on)
+    desk_key_frame(mut scene, mut s, mut win)
+    assert s.usage.value == "350" && s.job.cmd.is_empty()
+    scene.input_with(mut s, .Key { key: .F { n: 5 } }, desk_draw, desk_on)
+    assert s.job.cmd == "state" && s.job.args.is_empty()
+    s.job = DeskJob {} // desk_submit consumes state jobs before a delivery.
+    let snapshot = s.state.clone()
+    assert desk_accept(mut s, "state", UiReply { ok: true, snapshot: move snapshot })
+    assert s.usage.value == "350" && s.usage.balance.answer.checked == 1798560222
+    assert s.job.cmd.is_empty()
+    desk_key_frame(mut scene, mut s, mut win)
+    assert scene.rect_of(body.child("balance").child("result").child("amount")) is .Some(_)
+    scene.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Account && s.usage.balance.answer.amount.is_empty()
+    desk_update(mut s, .Go(.Usage))
+    assert s.usage.value == "90" && s.usage.balance.answer.checked == 0 && s.job.cmd.is_empty()
+}
+
+test "desktop balance buttons stay hidden for disabled or unsupported accounts" {
+    let s = desk_balance_fixture()
+    let scene = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let body = desk_scroller(s)
+    s.state.accounts[1].enabled = false
+    desk_key_frame(mut scene, mut s, mut win)
+    assert scene.rect_of(body.child("balance")).is_none()
+    assert scene.rect_of(body.child("editor").child("limit")) is .Some(_)
+    s.state.accounts[1].enabled = true
+    s.state.accounts[1].balance_provider = ""
+    desk_key_frame(mut scene, mut s, mut win)
+    assert scene.rect_of(body.child("balance")).is_none() && s.job.cmd.is_empty()
+    s.state.accounts[1].balance_provider = "Kimi"
+    s.state.accounts[1].balance_revision = 0
+    s.state.accounts[1].daily_blocked = true
+    s.state.accounts[1].cooldown = 1
+    desk_key_frame(mut scene, mut s, mut win)
+    let button = body.child("balance").child("service").child("check")
+    assert scene.rect_of(button) is .Some(_)
+    assert desk_key_enter(mut scene, mut s, mut win, button)
+    assert s.job.cmd == "balance" && s.job.args[0] == "two" && s.job.args[1] == "0"
+}
