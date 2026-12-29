@@ -26,6 +26,20 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
             }
             identity_begin(mut p, args, now)
         },
+        "reauthorize" => {
+            if args.len() != 1 || args[0].is_empty() { return app_bad_args() }
+            let i = account_index(p, args[0])
+            if i >= p.accounts.len() || !identity_supported(p.accounts[i].oauth_kind) {
+                return app_error("Виберіть акаунт API з входом через браузер.")
+            }
+            let fields = Vec.new<str>()
+            fields.push(p.accounts[i].oauth_kind.clone())
+            // The profile resolves the client, tenant and project under this
+            // lock. Never read or replace those fields through CLI arguments.
+            for _ in 0..4 { fields.push("") }
+            fields.push(p.accounts[i].id.clone())
+            identity_begin(mut p, fields, now)
+        },
         "portal" => identity_portal(args),
         "manual" => {
             if args.len() != 1 || !client_manual_ids().contains(args[0]) { return app_bad_args() }
@@ -121,7 +135,7 @@ priv fn app_locked_with(cmd: str, args: Vec<str>, generation: str, ctx: ClientCo
     let active_before = read.config.active
     let result = app_apply(mut read.config, cmd, args, now, ctx)
     if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" ||
-        cmd == "edit-key" || cmd == "gitlab" || cmd == "model" || cmd == "policy" || cmd == "identity" ||
+        cmd == "edit-key" || cmd == "gitlab" || cmd == "model" || cmd == "policy" || cmd == "identity" || cmd == "reauthorize" ||
        cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "rotate-key" || cmd == "stop" || cmd == "scope") {
         app_forget_test(mut read.config)
     }

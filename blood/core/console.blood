@@ -14,6 +14,7 @@ priv fn console_usage() -> str {
     text.push("  codex-check <profile-id> <project-directory>  (preflight, no interactive window)\n")
     text.push("  codex-models <profile-id>  |  codex-model <profile-id> <model>  |  codex-logout <profile-id>\n")
     text.push("  identity openrouter <name>\n")
+    text.push("  reauthorize <account-id>       Repeat browser login for a saved API account\n")
     text.push("  identity azure-entra <name> <client-id> <tenant-id> <resource> <deployment>\n")
     text.push("  identity huggingface <name> <client-id>\n")
     text.push("  identity <gemini-native|vertex> <name> <client-id> <project>  (client secret via stdin)\n")

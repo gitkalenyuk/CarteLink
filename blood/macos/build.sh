@@ -83,6 +83,7 @@ mkdir -p "$mac" "$assets" "$licenses"
         if [[ ${CARTELINK_TEST_KEYCHAIN:-} == 1 ]]; then
             node "$here/isolated.mjs"
             "$compiler" test --offline --frozen --engine native
+            node "$here/../identity/test/run.mjs" "$src" "$compiler"
         else
             # The full set includes tests that write disposable Keychain entries.
             "$compiler" test --offline --frozen --engine native -k macOS

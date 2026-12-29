@@ -7,6 +7,7 @@ param(
     [switch]$Offline,
     [switch]$Bootstrap,
     [switch]$TestCodex,
+    [switch]$TestIdentity,
     [switch]$Package,
     [string]$BloodPath,
     [string]$ClangPath
@@ -122,6 +123,10 @@ try {
         Invoke-CarteCompiler check --frozen --offline
         if ($Lint) { Invoke-CarteCompiler lint --frozen }
         if ($Test -or $TestCodex) { Invoke-CarteCompiler test --frozen --offline --engine native }
+        if ($TestIdentity) {
+            & node.exe (Join-Path $PSScriptRoot 'identity/test/run.mjs') $source $compiler
+            if ($LASTEXITCODE) { throw 'Isolated identity test failed' }
+        }
         $opt = if ($Release) { '--release' } else { '--dev' }
         $consoleExe = Join-Path $workspace 'CarteLink-CLI.exe'
         $desktopExe = Join-Path $workspace 'CarteLink.exe'

@@ -50,7 +50,7 @@ try {
         $env:CARTELINK_TEST_OPENCODE = $tools.OpenCode
     }
     if (!$SkipBuild) {
-        $build = @('blood/build.ps1','-Release','-Test','-Lint','-Package') + $extra
+        $build = @('blood/build.ps1','-Release','-Test','-TestIdentity','-Lint','-Package') + $extra
         if ($Bootstrap) { $build += '-Bootstrap' }
         if ($checkClients) { $build += '-TestCodex' }
         Invoke-CarteScript 'Blood and Windows x64' $build
