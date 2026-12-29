@@ -66,7 +66,7 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "login" || cmd == "identity" || cmd == "portal" { "Відкриваю сторінку в браузері…" }
     else if cmd == "undo" { "Повертаю попередні налаштування…" }
     else if cmd == "test" || cmd == "verify" { "Перевіряю зв’язок…" }
-    else if cmd == "start" { "Запускаю сервер…" }
+    else if cmd == "start" || cmd == "resume" { "Запускаю сервер…" }
     else if cmd == "stop" { "Зупиняю сервер…" }
     else { "Застосовую зміни…" }
 }

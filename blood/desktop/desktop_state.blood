@@ -300,6 +300,16 @@ fn desk_begin(mut s: Desk, move state: UiState) {
     } else if !s.state.codex_profiles.is_empty() {
         s.page = .CodexProfiles
     }
+    if s.state.start_on_open && !s.state.signing_in && desk_stopped(s) && desk_has_accounts_for_resume(s.state) {
+        desk_queue(mut s, "resume")
+    }
+}
+
+priv fn desk_has_accounts_for_resume(state: UiState) -> bool {
+    for a in state.accounts {
+        if a.enabled && (a.grant || (!a.private_only && (state.policy != "manual" || a.active))) { return true }
+    }
+    false
 }
 
 fn desk_home(mut s: Desk) {

@@ -59,6 +59,7 @@ priv struct Profile {
     key: str = ""
     port: u16 = 8317
     theme: str = "system"
+    start_on_open: bool = false
     policy: str = "drain"
     selected: str = ""
     cursor: str = ""

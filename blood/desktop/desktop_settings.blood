@@ -405,6 +405,13 @@ fn desk_server(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             desk_button(mut v, p, "rotate", "Замінити спільний ключ", .Normal, .Go(.RotateKey))
         }
     }
+    if !s.sync_failed {
+        v.row("auto", ui.Box { align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+            desk_label(mut v, "prompt", "Запускати сервер із CarteLink", p.ink, 15.0, ui.FACE_SEMIBOLD)
+            let label = if s.state.start_on_open { "Вимкнути" } else { "Увімкнути" }
+            desk_button(mut v, p, "toggle", label, .Normal, .Run("start-on-open"))
+        }
+    }
     if s.state.error != "" { desk_paragraph(mut v, "fault", s.state.error, p.danger, 14.0, width - 18.0) }
     if desk_stopped(s) {
         let field = desk_field_style(mut v, p)

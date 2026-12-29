@@ -50,6 +50,12 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
         "discover" => app_discovery_begin(mut p, args, now),
         "limits" => app_limits_begin(mut p, args, now),
         "start" => engine_start_locked(mut p, now),
+        "start-on-open" => app_start_preference(mut p, args),
+        "resume" => {
+            if !args.is_empty() { return app_bad_args() }
+            if app_can_resume(p) && !engine_live(p.generation) { engine_start_locked(mut p, now) }
+            else { app_ok("") }
+        },
         "stop" => {
             p.active = false
             p.starting = 0
@@ -106,6 +112,7 @@ priv fn app_locked_with(cmd: str, args: Vec<str>, generation: str, ctx: ClientCo
         app_forget_test(mut read.config)
         if !save_profile(read.config) { return app_serialize_error() }
     }
+    let active_before = read.config.active
     let result = app_apply(mut read.config, cmd, args, now, ctx)
     if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" ||
        cmd == "edit-key" || cmd == "model" || cmd == "policy" || cmd == "identity" ||
@@ -114,7 +121,8 @@ priv fn app_locked_with(cmd: str, args: Vec<str>, generation: str, ctx: ClientCo
     }
     let persist = cmd != "state" && cmd != "preview" && cmd != "connect" && cmd != "undo" &&
         cmd != "copy-key" && cmd != "grant-copy" && cmd != "manual" && cmd != "portal" &&
-        cmd != "import-preview" && cmd != "vertex-preview"
+        cmd != "import-preview" && cmd != "vertex-preview" &&
+        (cmd != "resume" || active_before != read.config.active)
     if (stale || (persist && result.ok)) && !save_profile(read.config) {
         result = app_serialize_error()
         let old = read_profile(false)

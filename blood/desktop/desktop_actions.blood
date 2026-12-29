@@ -162,6 +162,12 @@ fn desk_run(mut s: Desk, cmd: str) {
         s.job.args.push("confirm")
         return
     }
+    if cmd == "start-on-open" {
+        if s.page != .Server || s.sync_failed { return }
+        desk_queue(mut s, cmd)
+        s.job.args.push(if s.state.start_on_open { "off" } else { "on" })
+        return
+    }
     if (cmd == "start" || cmd == "port") && !desk_stopped(s) { return }
     if cmd == "grant-create" && s.page == .RouteGrant { desk_route_grant_create(mut s); return }
     if cmd == "grant-create" || cmd == "grant-copy" || cmd == "grant-revoke" {

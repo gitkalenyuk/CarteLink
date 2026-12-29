@@ -1,0 +1,47 @@
+namespace cartelink
+
+// Explicit preference local to this profile. A GUI launch can make one
+// attempt. State polls, Windows sign-in and the tray never trigger it.
+priv fn app_can_resume(p: Profile) -> bool {
+    if !p.start_on_open || p.active || !p.login.id.is_empty() { return false }
+    for a in p.accounts {
+        if !a.enabled || !gate_provider_kind(a.kind) || !a.managed_auth.is_empty() || a.model.is_empty() { continue }
+        if !a.grant_id.is_empty() && !a.grant_key.is_empty() { return true }
+        if !a.private_only && (p.policy != "manual" || p.selected == a.id) { return true }
+    }
+    false
+}
+
+priv fn app_start_preference(mut p: Profile, args: Vec<str>) -> UiReply {
+    if args.len() != 1 || (args[0] != "on" && args[0] != "off") { return app_bad_args() }
+    p.start_on_open = args[0] == "on"
+    if p.start_on_open { return app_ok("Наступного разу сервер запуститься, коли ви відкриєте CarteLink.") }
+    app_ok("Автоматичний запуск сервера вимкнено.")
+}
+
+test "server launch requires opt-in and an enabled shared or explicitly granted API identity" {
+    let p = Profile {}
+    p.accounts.push(Identity { id: "sample", enabled: true, model: "fixture", kind: "api" })
+    assert !app_can_resume(p)
+    assert !app_start_preference(mut p, "yes".split("|")).ok && !p.start_on_open
+    assert app_start_preference(mut p, "on".split("|")).ok && app_can_resume(p)
+    p.active = true
+    assert !app_can_resume(p)
+    p.active = false
+    p.policy = "manual"
+    assert !app_can_resume(p)
+    p.selected = "sample"
+    assert app_can_resume(p)
+    p.accounts[0].private_only = true
+    assert !app_can_resume(p)
+    p.accounts[0].grant_id = "only"
+    p.accounts[0].grant_key = "sample-key"
+    assert app_can_resume(p)
+    p.login.id = "pending"
+    assert !app_can_resume(p)
+    p.login.id = ""
+    p.accounts[0].enabled = false
+    assert !app_can_resume(p)
+    p.accounts[0].enabled = true
+    assert app_start_preference(mut p, "off".split("|")).ok && !app_can_resume(p)
+}

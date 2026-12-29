@@ -1,0 +1,34 @@
+namespace cartelink
+
+test "desktop resumes only for an opted-in idle startup, ordinary polls never relaunch the server" {
+    let state = desk_test_connected()
+    state.running = false
+    let s = Desk {}
+    desk_begin(mut s, state.clone())
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Run("start-on-open"))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Go(.Server))
+    desk_update(mut s, .Run("start-on-open"))
+    assert s.job.cmd == "start-on-open" && s.job.args[0] == "on"
+    s.job = DeskJob {}
+    state.start_on_open = true
+    desk_reply(mut s, "start-on-open", UiReply { ok: true, snapshot: state.clone() })
+    assert s.job.cmd.is_empty()
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: state.clone() })
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Run("start-on-open"))
+    assert s.job.args[0] == "off"
+    let next = Desk {}
+    desk_begin(mut next, state.clone())
+    assert next.job.cmd == "resume"
+    let running = Desk {}
+    state.running = true
+    desk_begin(mut running, state.clone())
+    assert running.job.cmd.is_empty()
+    let empty = Desk {}
+    state.running = false
+    state.accounts.clear()
+    desk_begin(mut empty, move state)
+    assert empty.job.cmd.is_empty()
+}

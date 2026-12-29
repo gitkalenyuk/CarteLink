@@ -185,6 +185,25 @@ try {
   assert.deepEqual(leaks,[],'local credentials or probes sent to another listener')
   assert.deepEqual(await readFile(useFile),clientBytes)
   await close(busy)
+  const cold = (await run(['resume'])).snapshot
+  assert(!cold.running && !cold.starting && !cold.start_on_open)
+  await run(['start-on-open','yes'],{ok:false})
+  await run(['resume','unexpected'],{ok:false})
+  const armed = (await run(['start-on-open','on'])).snapshot
+  assert(armed.start_on_open && !armed.running && !armed.starting)
+  // Two launchers can open concurrently. Only the first starts a listener.
+  await Promise.all([run(['resume']),run(['resume'])])
+  const reopened = await waitFor(s=>s.running)
+  assert(reopened.start_on_open)
+  await run(['verify'])
+  assert.deepEqual(await readFile(useFile),clientBytes)
+  await run(['stop'])
+  await waitFor(s=>!s.stopping&&!s.running)
+  assert((await run(['state'])).snapshot.start_on_open)
+  await run(['start-on-open','off'])
+  const off = (await run(['resume'])).snapshot
+  assert(!off.starting && !off.running && !off.start_on_open)
+  assert.equal(seen.length,0,'opening the app must never incur provider traffic')
   await run(['start'])
   await run(['port','19876'],{ok:false})
   await run(['verify'])

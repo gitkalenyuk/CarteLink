@@ -151,6 +151,7 @@ pub struct UiState {
     pub clients: Vec<ClientInfo> = Vec.new<ClientInfo>()
     pub presets: Vec<UiPreset> = Vec.new<UiPreset>()
     pub theme: str = "system"
+    pub start_on_open: bool = false
     pub dark: bool = false
     pub signing_in: bool = false
     pub login_ok: bool = false

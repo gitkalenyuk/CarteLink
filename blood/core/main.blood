@@ -3,6 +3,8 @@ namespace cartelink
 priv fn console_usage() -> str {
     let text = "CarteLink 4 · Windows x64 · Blood\n\n"
     text.push("CarteLink-CLI.exe  state | catalog | start | stop | verify | version\n")
+    text.push("  start-on-open <on|off>   Start the server when opening CarteLink (default off).\n")
+    text.push("  resume                   Honor that preference once, without changing client files.\n")
     text.push("  preview <codex|opencode|claude|gemini|qwen> [account-id]\n")
     text.push("  connect <client> <revision> [account-id]  |  undo <client>  |  manual <id>\n")
     text.push("  To pin a client, first use grant-create <account-id>. Without an ID you choose the shared policy.\n")
