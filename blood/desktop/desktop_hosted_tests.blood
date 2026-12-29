@@ -1,0 +1,55 @@
+namespace cartelink
+
+priv fn desk_cloud_example(preset: str) -> Desk {
+    let s = Desk { state: desk_test_state(), setup: true, client: "codex" }
+    s.state.presets = app_catalog()
+    desk_choose_preset(mut s, preset)
+    move s
+}
+
+test "desktop hosted forms avoid literal placeholders and ask for deployment names" {
+    for id in ["azure", "azure-responses", "cloudflare", "databricks", "bedrock-runtime", "bedrock-mantle", "bedrock-mantle-responses"] {
+        let s = desk_cloud_example(id)
+        assert s.page == .Key && !s.name.is_empty() && !s.base.contains("<")
+        assert !desk_address_title(id).is_empty() && !desk_address_example(id).is_empty()
+        if hosted_bedrock(id) { assert hosted_base(id, s.base) == app_preset(id).base }
+        else { assert s.base.is_empty() }
+        if hosted_azure(id) { assert s.model.is_empty() && desk_can_open_keys(s) }
+    }
+    let s = desk_cloud_example("azure-responses")
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd.is_empty() && s.problem && s.notice.contains("Azure")
+    desk_update(mut s, .Base("team-east"))
+    s.key = "offline-fixture"
+    desk_update(mut s, .DraftModels)
+    assert s.job.cmd.is_empty() && s.notice.contains("розгортання")
+    desk_update(mut s, .Model("work-v1"))
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd == "add-key" && s.job.args[1] == "team-east"
+    assert s.job.args[2] == "work-v1" && s.job.args[4] == "azure-responses"
+    assert s.key.is_empty()
+}
+
+test "desktop hosted account correction never sends a secret from a previous address" {
+    let s = desk_cloud_example("cloudflare")
+    desk_update(mut s, .Base("1234"))
+    s.key = "testing-only"
+    desk_update(mut s, .DraftModels)
+    assert s.job.cmd.is_empty() && s.notice.contains("Account ID")
+    desk_update(mut s, .Base("11223344556677889900aabbccddeeff"))
+    assert s.key.is_empty()
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd.is_empty()
+    s.key = "different-testing-only"
+    desk_update(mut s, .SaveKey)
+    assert s.job.cmd == "add-key" && s.job.args[3] == "different-testing-only"
+    let b = desk_cloud_example("bedrock-runtime")
+    assert desk_can_open_keys(b)
+    desk_update(mut b, .DraftModels)
+    assert b.job.cmd.is_empty() && b.notice.contains("Bedrock")
+    b.key = "test"
+    desk_update(mut b, .Base("https://test.example.invalid/openai/v1"))
+    assert b.key.is_empty() && !desk_can_open_keys(b)
+    let o = desk_cloud_example("openai")
+    assert o.base == "https://api.openai.com/v1" && !o.model.is_empty()
+}

@@ -32,7 +32,9 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
         let active = a.id == p.selected
         let card = identity_snapshot(a, active, now)
         if active || card.grant {
-            card.models = if a.model_list.is_empty() { app_models(a.preset) } else { a.model_list.clone() }
+            if !hosted_azure(a.preset) {
+                card.models = if a.model_list.is_empty() { app_models(a.preset) } else { a.model_list.clone() }
+            }
             if !card.models.contains(a.model) { card.models.push(a.model.clone()) }
         }
         card.discovering = p.discover_account == a.id && !p.discover_id.is_empty()

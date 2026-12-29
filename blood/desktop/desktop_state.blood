@@ -235,7 +235,8 @@ fn desk_active_id(state: UiState) -> str {
 fn desk_can_discover(state: UiState) -> bool {
     let .Some(i) = desk_active(state) else { return false }
     let a = state.accounts[i]
-    a.oauth_kind != "azure-entra" && a.oauth_kind != GITLAB_AUTH && !a.id.is_empty() && !a.kind.is_empty() && !a.base.is_empty()
+    a.oauth_kind != "azure-entra" && a.oauth_kind != GITLAB_AUTH && !hosted_manual(a.preset) &&
+        !a.id.is_empty() && !a.kind.is_empty() && !a.base.is_empty()
 }
 
 fn desk_limits_busy(s: Desk) -> bool {
@@ -462,8 +463,8 @@ fn desk_choose_preset(mut s: Desk, id: str) {
     for item in s.state.presets {
         if item.id == id {
             s.name = desk_unique_name(s.state, item.name)
-            s.model = item.model.clone()
-            s.base = item.base.clone()
+            s.model = if hosted_azure(id) { "" } else { item.model.clone() }
+            s.base = desk_hosted_initial(item)
             break
         }
     }

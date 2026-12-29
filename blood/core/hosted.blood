@@ -1,0 +1,155 @@
+namespace cartelink
+
+// Allow the identifier a service shows in its console. The complete base URL
+// is still accepted for existing profiles and nonstandard deployments.
+priv fn hosted_azure(id: str) -> bool {
+    id == "azure" || id == "azure-responses"
+}
+
+priv fn hosted_bedrock(id: str) -> bool {
+    id == "bedrock-runtime" || id == "bedrock-mantle" || id == "bedrock-mantle-responses"
+}
+
+priv fn hosted_input(id: str) -> bool {
+    hosted_azure(id) || hosted_bedrock(id) || id == "cloudflare" || id == "databricks"
+}
+
+priv fn hosted_manual(preset: str) -> bool {
+    hosted_azure(preset) || preset == "bedrock-runtime"
+}
+
+priv fn hosted_manual_note(preset: str) -> str {
+    if preset == "bedrock-runtime" { return "Введіть ID моделі або профілю з Amazon Bedrock. Runtime не має спільного списку моделей." }
+    "Введіть назву розгортання в Azure. Загальний каталог може відрізнятися."
+}
+
+priv fn hosted_region(code: str) -> bool {
+    if !entra_resource(code) || code.len() > 32 { return false }
+    let parts = code.split("-")
+    if parts.len() < 3 || parts.len() > 4 || parts[0].len() != 2 || parts[0] == "cn" { return false }
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.is_empty() || part.len() > 12 { return false }
+        let number = i == parts.len() - 1
+        for n in 0..part.len() {
+            let c = part.byte(n)
+            if number {
+                if c < '0' || c > '9' || part.len() > 2 { return false }
+            } else if c < 'a' || c > 'z' { return false }
+        }
+    }
+    true
+}
+
+priv fn hosted_cloudflare(value: str) -> bool {
+    if value.len() != 32 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn hosted_workspace(value: str) -> bool {
+    if value.is_empty() || value.len() > 160 { return false }
+    for part in value.split(".") {
+        if !entra_resource(part) { return false }
+    }
+    true
+}
+
+// Short inputs never supply the scheme, credentials, port, path or DNS suffix.
+// Caller must still validate the complete endpoint and its loopback scope.
+priv fn hosted_base(preset: str, raw: str) -> str {
+    let base = app_endpoint(raw)
+    if base.is_empty() || !hosted_input(preset) { return base }
+    let value = base.ascii_lower_str()
+    if value.starts_with("https://") || value.starts_with("http://") {
+        let host = value.strip_prefix("https://") ?? return base
+        if hosted_azure(preset) {
+            let resource = host.strip_suffix(".openai.azure.com") ?? return base
+            if entra_resource(resource) { return entra_base(resource) }
+        }
+        if preset == "databricks" {
+            let workspace = host.strip_suffix(".cloud.databricks.com") ?? return base
+            if hosted_workspace(workspace) { return "https://$host/serving-endpoints" }
+        }
+        return base
+    }
+    if value.contains("/") || value.contains(":") || value.contains("@") || value.contains("..") ||
+       value.contains("?") || value.contains("#") { return "" }
+    if value.len() >= 18 {
+        for prefix in ["sk-", "cl-api-", "glpat-", "github_pat_", "aiza", "xai-", "bearer ", "ghp_"] {
+            if value.starts_with(prefix) { return "" }
+        }
+    }
+    if hosted_azure(preset) {
+        let resource = value.strip_suffix(".openai.azure.com") ?? value.clone()
+        return entra_base(resource)
+    }
+    if preset == "cloudflare" && hosted_cloudflare(value) {
+        return "https://api.cloudflare.com/client/v4/accounts/$value/ai/v1"
+    }
+    if preset == "databricks" {
+        let workspace = value.strip_suffix(".cloud.databricks.com") ?? value.clone()
+        // Accept a single label or a complete Databricks hostname. A bare
+        // third-party domain must not become a new location for a secret.
+        if workspace == value && value.contains(".") { return "" }
+        if hosted_workspace(workspace) { return "https://${workspace}.cloud.databricks.com/serving-endpoints" }
+    }
+    if hosted_bedrock(preset) && hosted_region(value) {
+        if preset == "bedrock-runtime" { return "https://bedrock-runtime.${value}.amazonaws.com/openai/v1" }
+        return "https://bedrock-mantle.${value}.api.aws/v1"
+    }
+    ""
+}
+
+priv fn hosted_hint(preset: str) -> str {
+    if hosted_azure(preset) { return "Введіть назву ресурсу Azure, наприклад team-east, або повну адресу API." }
+    if hosted_bedrock(preset) { return "Укажіть регіон, для якого отримано ключ Bedrock, або повну адресу API." }
+    if preset == "cloudflare" { return "Вставте Account ID із панелі Cloudflare або повну адресу API." }
+    if preset == "databricks" { return "Вставте назву робочого простору Databricks або повну адресу API." }
+    "Вкажіть адресу API."
+}
+
+test "hosted resource names expand to their service endpoint and remain stable on re-open" {
+    let azure = "https://team-east.openai.azure.com/openai/v1"
+    let space = "https://data-dev.cloud.databricks.com/serving-endpoints"
+    let cf = "https://api.cloudflare.com/client/v4/accounts/11223344556677889900aabbccddeeff/ai/v1"
+    assert hosted_base("azure-responses", " Team-East ") == azure
+    assert hosted_base("azure", "team-east.openai.azure.com") == azure
+    assert hosted_base("azure", "https://team-east.openai.azure.com/") == azure
+    assert hosted_base("azure-responses", azure) == azure
+    assert hosted_base("databricks", "data-dev") == space
+    assert hosted_base("databricks", "https://data-dev.cloud.databricks.com/") == space
+    assert hosted_base("databricks", space) == space
+    assert hosted_base("cloudflare", "11223344556677889900AABBCCDDEEFF") == cf
+    assert hosted_base("cloudflare", cf) == cf
+    assert hosted_base("bedrock-runtime", "us-west-2") == app_preset("bedrock-runtime").base
+    assert hosted_base("bedrock-mantle", "us-east-1") == app_preset("bedrock-mantle").base
+    assert hosted_base("bedrock-mantle-responses", "EU-CENTRAL-1") == "https://bedrock-mantle.eu-central-1.api.aws/v1"
+    assert hosted_base("custom", "https://api.example.invalid/") == "https://api.example.invalid"
+}
+
+test "hosted shortcuts refuse stray URL syntax, cross-account credential reuse and incomplete IDs" {
+    for s in ["a.@x", "a..b", "foo:123", "test/a", "<RESOURCE>", "-name", "a?b", "a#b", "a b", "other.invalid"] {
+        assert hosted_base("azure", s).is_empty()
+        assert hosted_base("databricks", s).is_empty()
+        assert hosted_base("cloudflare", s).is_empty()
+        assert hosted_base("bedrock-runtime", s).is_empty()
+    }
+    assert hosted_base("bedrock-runtime", "us-1").is_empty()
+    assert hosted_base("bedrock-runtime", "cn-north-1").is_empty()
+    assert hosted_base("cloudflare", "abc").is_empty()
+    let p = Profile { port: 8317 }
+    p.accounts.push(Identity { name: "Team", id: "original", kind: "api", token: "fixture",
+        base: "https://team-east.openai.azure.com/openai/v1", preset: "azure-responses" })
+    let draft = Identity { preset: "azure-responses", base: "team-east" }
+    assert app_key_target(p, mut draft, 0).is_empty()
+    assert draft.token == "fixture" && draft.base == p.accounts[0].base
+    let changed = Identity { preset: "azure-responses", base: "team-west" }
+    assert !app_key_target(p, mut changed, 0).is_empty()
+    assert changed.token.is_empty()
+    let leak = Identity { preset: "azure-responses", base: "private-token-name", token: "private-token-name" }
+    assert !app_key_target(p, mut leak, 1).is_empty()
+}

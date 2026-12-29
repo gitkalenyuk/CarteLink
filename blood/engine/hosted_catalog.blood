@@ -1,0 +1,114 @@
+namespace cartelink
+
+// Discovery for a named cloud host may use a different *path*. Never infer a
+// new host from user data or follow cursors as URLs. Custom endpoints keep
+// their own OpenAI-compatible /models route.
+priv fn gate_cloudflare_search(account: Identity) -> str {
+    if account.kind != "compat" || account.preset != "cloudflare" || !account.oauth_kind.is_empty() { return "" }
+    let base = account.base.strip_suffix("/ai/v1") ?? return ""
+    let id = base.strip_prefix("https://api.cloudflare.com/client/v4/accounts/") ?? return ""
+    if !hosted_cloudflare(id.ascii_lower_str()) { return "" }
+    "$base/ai/models/search"
+}
+
+priv fn gate_databricks_search(account: Identity) -> str {
+    if account.kind != "compat" || account.preset != "databricks" || !account.oauth_kind.is_empty() { return "" }
+    let base = account.base.strip_suffix("/serving-endpoints") ?? return ""
+    let host = base.strip_prefix("https://") ?? return ""
+    let workspace = host.strip_suffix(".cloud.databricks.com") ?? return ""
+    if !hosted_workspace(workspace.ascii_lower_str()) { return "" }
+    "$base/api/2.0/serving-endpoints"
+}
+
+priv fn gate_account_models_url(account: Identity, cursor: str) -> str {
+    let edge = gate_cloudflare_search(account)
+    if !edge.is_empty() {
+        let n = if cursor == "2" || cursor == "3" { cursor.clone() } else { "1" }
+        return "$edge?task=Text%20Generation&hide_experimental=true&per_page=100&page=$n"
+    }
+    let serving = gate_databricks_search(account)
+    if !serving.is_empty() {
+        if cursor.is_empty() { return serving }
+        let query = "$serving?page_token="
+        std.url.encode_component(mut query, cursor)
+        return query
+    }
+    gate_model_url(account.base, account.kind, cursor)
+}
+
+priv fn gate_cf_chat(item: std.json.DocNode, account: Identity) -> str {
+    if item.get("task") is .Some(field) {
+        let task = field.as_str() ?? gate_text(field, "name")
+        if !task.eq_ignore_ascii_case("Text Generation") { return "" }
+    }
+    if gate_bool(item, "deprecated") || gate_bool(item, "experimental") { return "" }
+    let name = gate_text(item, "name")
+    if !name.starts_with("@cf/") && !name.starts_with("@hf/") { return "" }
+    let slug = name.strip_prefix("@") ?? return ""
+    if !gate_model_safe(slug, account) || gate_sensitive_value(name, account) || !app_model_valid(name) { return "" }
+    name
+}
+
+priv fn gate_cf_page(mut out: Vec<str>, root: std.json.DocNode, account: Identity, number: u64) -> GateModelPage {
+    if !gate_bool(root, "success") { return GateModelPage {} }
+    let .Some(list) = root.get("result") else { return GateModelPage {} }
+    if !list.is_array() { return GateModelPage {} }
+    let rows = list.elems()
+    let count = 0u64
+    while rows.next(list) is .Some(item) {
+        if out.len() >= 512 || count >= 10000 { break }
+        count += 1
+        let name = gate_cf_chat(item, account)
+        if !name.is_empty() && !out.contains(name) { out.push(move name) }
+    }
+    let more = count >= 100
+    if root.get("result_info") is .Some(info) {
+        let pages = gate_number(info, "total_pages")
+        if pages > 0 { more = pages > number }
+    }
+    let cursor = if more && count > 0 && number < 3 { if number == 1 { "2" } else { "3" } } else { "" }
+    GateModelPage { ok: true, cursor }
+}
+
+priv fn gate_serving_chat(item: std.json.DocNode) -> bool {
+    if item.get("state") is .Some(state) {
+        let ready = gate_text(state, "ready")
+        if !ready.is_empty() && ready != "READY" { return false }
+    }
+    let task = gate_text(item, "task")
+    if !task.is_empty() { return task == "llm/v1/chat" }
+    let .Some(config) = item.get("config") else { return false }
+    let found = false
+    for collection in ["served_entities", "served_models"] {
+        let .Some(items) = config.get(collection) else { continue }
+        if !items.is_array() { return false }
+        let entries = items.elems()
+        while entries.next(items) is .Some(entry) {
+            for source in ["foundation_model", "external_model"] {
+                let .Some(model) = entry.get(source) else { continue }
+                let op = gate_text(model, "task")
+                if op.is_empty() { continue }
+                if op != "llm/v1/chat" { return false }
+                found = true
+            }
+        }
+    }
+    found
+}
+
+priv fn gate_serving_page(mut out: Vec<str>, root: std.json.DocNode, account: Identity) -> GateModelPage {
+    let .Some(list) = root.get("endpoints") else { return GateModelPage {} }
+    if !list.is_array() { return GateModelPage {} }
+    let entries = list.elems()
+    let scanned = 0u64
+    while entries.next(list) is .Some(entry) {
+        if out.len() >= 512 || scanned >= 10000 { break }
+        scanned += 1
+        if !gate_serving_chat(entry) { continue }
+        let name = gate_text(entry, "name")
+        if gate_model_safe(name, account) && !out.contains(name) { out.push(move name) }
+    }
+    let cursor = gate_text(root, "next_page_token")
+    if cursor.len() > 2048 || !gate_ascii(cursor, false) || gate_sensitive_value(cursor, account) { cursor = "" }
+    GateModelPage { ok: true, cursor }
+}

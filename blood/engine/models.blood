@@ -102,10 +102,16 @@ priv fn gate_collect_models(mut out: Vec<str>, list: std.json.DocNode, account: 
 }
 
 priv fn gate_model_page(mut out: Vec<str>, body: str, account: Identity) -> GateModelPage {
+    gate_model_page_at(mut out, body, account, 1)
+}
+
+priv fn gate_model_page_at(mut out: Vec<str>, body: str, account: Identity, number: u64) -> GateModelPage {
     if !gate_provider_kind(account.kind) { return GateModelPage {} }
     let doc = gate_document(body) ?? return GateModelPage {}
     let root = doc.root()
     if root.get("error") is .Some(error) && !error.is_null() { return GateModelPage {} }
+    if !gate_cloudflare_search(account).is_empty() { return gate_cf_page(mut out, root, account, number) }
+    if !gate_databricks_search(account).is_empty() { return gate_serving_page(mut out, root, account) }
     let ok = false
     if root.get("data") is .Some(list) {
         ok = gate_collect_models(mut out, list, account)
@@ -148,8 +154,8 @@ pub fn gateway_models(account: Identity) -> GatewayModels needs { GatewayWin } {
     if !gate_provider_kind(account.kind) {
         return GatewayModels { error: "Виберіть підтримуваний API-сервіс для оновлення списку моделей." }
     }
-    if account.oauth_kind == "azure-entra" || account.preset == "azure-entra" {
-        return GatewayModels { error: "Укажіть назву розгортання моделі в Azure." }
+    if account.oauth_kind == "azure-entra" || account.preset == "azure-entra" || hosted_manual(account.preset) {
+        return GatewayModels { error: hosted_manual_note(account.preset) }
     }
     if !gate_public_url(account.preset, account.base).is_empty() {
         return gateway_public_models(account.preset, account.base)
@@ -169,8 +175,8 @@ pub fn gateway_models(account: Identity) -> GatewayModels needs { GatewayWin } {
     let models = Vec.new<str>()
     let cursor = ""
     let started = std.perf.now_ns()
-    for _page in 0..3 {
-        let url = gate_model_url(account.base, kind, cursor)
+    for index in 0..3 {
+        let url = gate_account_models_url(account, cursor)
         let reply = http_json("GET", url, headers, "")
         if reply.error == "response_too_large" {
             return GatewayModels { error: "Список від сервісу завеликий. Введіть модель вручну." }
@@ -179,7 +185,7 @@ pub fn gateway_models(account: Identity) -> GatewayModels needs { GatewayWin } {
         if reply.status != 200 {
             return GatewayModels { error: gate_model_error(reply.status) }
         }
-        let page = gate_model_page(mut models, reply.body, account)
+        let page = gate_model_page_at(mut models, reply.body, account, index + 1)
         if !page.ok { return GatewayModels { error: gate_model_error(502) } }
         if page.cursor.is_empty() || page.cursor == cursor || models.len() >= 512 ||
            std.perf.now_ns() - started > 8_000_000_000 { break }

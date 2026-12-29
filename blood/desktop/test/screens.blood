@@ -246,6 +246,17 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_frame(mut win, mut open, .Key, "compact-key-public") { return 96 }
     open.key_models = app_models(open.preset)
     if !public_frame(mut win, mut open, .KeyModels, "compact-models-public") { return 97 }
+    let cloud = s.clone()
+    cloud.state.presets = app_catalog()
+    desk_choose_preset(mut cloud, "azure-responses")
+    desk_update(mut cloud, .Base("team-east"))
+    if !public_frame(mut win, mut cloud, .Key, "compact-key-azure") { return 101 }
+    desk_choose_preset(mut cloud, "cloudflare")
+    if !public_frame(mut win, mut cloud, .Key, "compact-key-cloudflare") { return 102 }
+    desk_choose_preset(mut cloud, "bedrock-runtime")
+    if !public_frame(mut win, mut cloud, .Key, "compact-key-bedrock") { return 103 }
+    desk_choose_preset(mut cloud, "databricks")
+    if !public_frame(mut win, mut cloud, .Key, "compact-key-databricks") { return 104 }
     public_accounts(mut s)
     s.state.running = true
     s.state.clients[0].connected = true

@@ -61,6 +61,7 @@ try {
     Invoke-CarteNode 'isolated Codex sign-in' @('blood/test/signin.mjs')
     Invoke-CarteNode 'Vertex AI service account' @('blood/test/vertex.mjs')
     Invoke-CarteNode 'GitLab Duo isolated accounts and token replacement' @('blood/test/gitlab.mjs')
+    Invoke-CarteNode 'cloud account endpoint shortcuts' @('blood/test/hosted.mjs')
     Invoke-CarteNode 'import from v3' @('blood/clients/test/import-v3.mjs')
     Invoke-CarteNode 'gateway' @('blood/engine/test/wire-matrix.mjs')
     Invoke-CarteNode 'large JSON and SSE, cancellation and redirects' @('blood/macos/engine/verify.mjs','--cli',(Join-Path $root 'target/blood/Release/CarteLink-CLI.exe'))

@@ -14,8 +14,8 @@ priv fn app_discover_for(mut p: Profile, id: str, now: u64) -> UiReply needs { P
     if i == p.accounts.len() || !p.accounts[i].enabled { return app_error("Спершу виберіть активний акаунт.") }
     if !gate_provider_kind(p.accounts[i].kind) { return app_error("Виберіть акаунт із доступом до API.") }
     if gitlab_marked(p.accounts[i]) { return app_error(gitlab_model_issue()) }
-    if p.accounts[i].oauth_kind == "azure-entra" {
-        return app_error("Введіть назву розгортання в Azure. Загальний каталог може відрізнятися.")
+    if p.accounts[i].oauth_kind == "azure-entra" || hosted_manual(p.accounts[i].preset) {
+        return app_error(hosted_manual_note(p.accounts[i].preset))
     }
     if !p.discover_id.is_empty() { return app_error("Оновлення списку вже триває.") }
     let ticket = app_nonce(16)

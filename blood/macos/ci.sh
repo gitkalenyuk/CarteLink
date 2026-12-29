@@ -49,6 +49,7 @@ codesign --verify --deep --strict "$app"
 node blood/clients/test/macos-clients.mjs --cli "$cli"
 node blood/macos/clients/live.mjs --cli "$cli" --rotation
 node blood/test/gitlab.mjs --cli "$cli"
+node blood/test/hosted.mjs --cli "$cli"
 node blood/macos/engine/verify.mjs --cli "$cli"
 security find-generic-password -s ua.cartelink.blood.v1 "$keychain" >/dev/null 2>&1
 (cd target/macos/Release && shasum -a 256 -c SHA256SUMS.txt)

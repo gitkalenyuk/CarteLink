@@ -95,6 +95,13 @@ priv fn app_key_target(p: Profile, mut draft: Identity, index: u64) -> str {
     let provider = app_preset(draft.preset)
     if provider.id.is_empty() { return "Оберіть тип API." }
     draft.kind = provider.kind.clone()
+    if hosted_input(draft.preset) {
+        if !draft.token.is_empty() && draft.base.eq_ignore_ascii_case(draft.token) {
+            return "Залиште ключ лише в полі для ключа API."
+        }
+        draft.base = hosted_base(draft.preset, draft.base)
+        if draft.base.is_empty() { return hosted_hint(draft.preset) }
+    }
     if gate_command_preset(draft.preset) && !gate_command_service(draft.base, draft.preset) {
         return "Перевірте адресу Command Code. Для іншого сервісу виберіть «Свій API»."
     }

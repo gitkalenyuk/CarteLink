@@ -96,7 +96,7 @@ fn desk_optional_key(s: Desk) -> bool {
     if s.page == .GitLabToken || !s.more_key.id.is_empty() { return false }
     if s.renew {
         let .Some(i) = desk_account_id(s.state, s.account) else { return false }
-        return std.text.trim(s.base) == s.state.accounts[i].base
+        return hosted_base(s.preset, s.base) == s.state.accounts[i].base
     }
     let base = s.base.trim().ascii_lower_str()
     for host in ["localhost", "127.0.0.1"] {
@@ -118,6 +118,11 @@ fn desk_draft_models(mut s: Desk) {
     if s.page != .Key || !s.job.cmd.is_empty() { return }
     if !desk_gitlab_separate(mut s) { return }
     if !desk_more_key_check(mut s) { return }
+    if !desk_address_check(mut s) { return }
+    if hosted_manual(s.preset) {
+        desk_alert(mut s, hosted_manual_note(s.preset), false)
+        return
+    }
     if s.base.trim().is_empty() { desk_alert(mut s, "Вкажіть адресу API.", true); return }
     let public_list = desk_public_models(s)
     if !public_list && s.key.is_empty() && !desk_optional_key(s) {
@@ -143,6 +148,11 @@ fn desk_save_key(mut s: Desk) {
     if s.page != .Key { return }
     if !desk_gitlab_separate(mut s) { return }
     if !desk_more_key_check(mut s) { return }
+    if !desk_address_check(mut s) { return }
+    if hosted_azure(s.preset) && s.model.trim().is_empty() {
+        desk_alert(mut s, "Введіть назву розгортання з вашого ресурсу Azure.", true)
+        return
+    }
     if std.text.trim(s.name) == "" || std.text.trim(s.base) == "" || std.text.trim(s.model) == "" {
         desk_alert(mut s, "Вкажіть назву, адресу API та модель.", true)
         return

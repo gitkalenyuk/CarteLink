@@ -300,7 +300,9 @@ fn desk_secret(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
 fn desk_can_open_keys(s: Desk) -> bool {
     if identity_portal_url(s.preset).is_empty() { return false }
     for item in s.state.presets {
-        if item.id == s.preset { return !item.base.is_empty() && item.base == s.base.trim() }
+        if item.id == s.preset {
+            return !item.base.is_empty() && (item.base == s.base.trim() || desk_address_official(s.preset, s.base))
+        }
     }
     false
 }
@@ -318,22 +320,31 @@ fn desk_key(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     v.col("fields", ui.Box { gap: if m.compact { 3.0 } else { 6.0 } }) { mut v =>
         desk_field_title(mut v, p, "alias", "Назва акаунта")
         v.field("name", "Наприклад, Робочий", s.name, field) { move value => .Name(move value) }
-        desk_field_title(mut v, p, "endpoint", "Адреса API")
-        v.field("base", "https://api.openai.com/v1", s.base, field) { move value => .Base(move value) }
+        desk_field_title(mut v, p, "endpoint", desk_address_title(s.preset))
+        v.field("base", desk_address_example(s.preset), s.base, field) { move value => .Base(move value) }
         desk_field_title(mut v, p, "key-label", if another { "Новий ключ API · попередній залишиться без змін" } else { "Ключ API" })
         desk_secret(s, mut v, p)
-        let title = if !m.compact { "Модель" }
+        let title = if hosted_azure(s.preset) { "Назва розгортання моделі в Azure" }
+                    else if s.preset == "bedrock-runtime" { "ID моделі або профілю Bedrock" }
+                    else if !m.compact { "Модель" }
                     else if desk_public_models(s) { "Модель  ·  список без ключа" }
                     else if !s.renew && s.key.is_empty() && desk_optional_key(s) { "Модель  ·  запит до локального сервера" }
                     else { "Модель  ·  для списку надішлемо ключ сервісу" }
         desk_field_title(mut v, p, "model-label", title)
         v.row("selection", ui.Box.row(8.0)) { mut v =>
-            v.field("model", "Назва моделі", s.model, field) { move value => .Model(move value) }
-            let lookup = if desk_public_models(s) { "Відкритий список" } else { "Запитати список" }
-            desk_button(mut v, p, "lookup", lookup, .Normal, .DraftModels)
+            let example = if hosted_azure(s.preset) { "Наприклад, my-assistant" } else { "Назва моделі" }
+            v.field("model", example, s.model, field) { move value => .Model(move value) }
+            if s.preset == "bedrock-runtime" {
+                desk_button(mut v, p, "find-id", "Де знайти ID ↗", .Link, .Portal("bedrock-models"))
+            } else if !hosted_azure(s.preset) {
+                let lookup = if desk_public_models(s) { "Відкритий список" } else { "Запитати список" }
+                desk_button(mut v, p, "lookup", lookup, .Normal, .DraftModels)
+            }
         }
     }
-    let hint = if desk_public_models(s) { "Для списку ключ не потрібен. Для роботи з моделлю введіть ключ API." }
+    let hint = if hosted_azure(s.preset) && !s.renew { "Назву розгортання можна знайти в розділі Deployments у Microsoft Foundry." }
+               else if s.preset == "bedrock-runtime" && !s.renew { "Перевірте доступність моделі для вибраного регіону й вашого акаунта." }
+               else if desk_public_models(s) { "Для списку ключ не потрібен. Для роботи з моделлю введіть ключ API." }
                else if s.renew && !desk_optional_key(s) { "Для нової адреси потрібно ввести новий ключ." }
                else { "Запит списку надішле ключ на вказану адресу API." }
     if !m.compact || (s.renew && !desk_optional_key(s)) {

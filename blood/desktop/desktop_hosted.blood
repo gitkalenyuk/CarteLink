@@ -1,0 +1,45 @@
+namespace cartelink
+
+priv fn desk_hosted_initial(item: UiPreset) -> str {
+    if hosted_azure(item.id) || item.id == "databricks" || item.id == "cloudflare" { return "" }
+    if hosted_bedrock(item.id) {
+        let area = if item.id == "bedrock-runtime" { "us-west-2" } else { "us-east-1" }
+        if hosted_base(item.id, area) == item.base { return area }
+    }
+    item.base.clone()
+}
+
+priv fn desk_address_title(preset: str) -> str {
+    if hosted_azure(preset) { return "Назва ресурсу Azure або адреса API" }
+    if hosted_bedrock(preset) { return "Регіон вашого ключа Bedrock або адреса API" }
+    if preset == "cloudflare" { return "Account ID Cloudflare або адреса API" }
+    if preset == "databricks" { return "Робочий простір Databricks або адреса API" }
+    "Адреса API"
+}
+
+priv fn desk_address_example(preset: str) -> str {
+    if hosted_azure(preset) { return "Наприклад, team-east" }
+    if hosted_bedrock(preset) { return "Наприклад, eu-central-1" }
+    if preset == "cloudflare" { return "32 символи з панелі Cloudflare" }
+    if preset == "databricks" { return "Наприклад, data-dev" }
+    "https://api.openai.com/v1"
+}
+
+priv fn desk_address_check(mut s: Desk) -> bool {
+    if !hosted_input(s.preset) { return true }
+    let base = hosted_base(s.preset, s.base)
+    if base.is_empty() || !app_endpoint_issue(base, s.state.port, true).is_empty() {
+        desk_alert(mut s, hosted_hint(s.preset), true)
+        return false
+    }
+    true
+}
+
+priv fn desk_address_official(id: str, raw: str) -> bool {
+    if !hosted_input(id) { return false }
+    if raw.trim().is_empty() { return true }
+    // Only offer the service portal for a recognizable short input. The
+    // service cannot be inferred from a manually supplied third-party URL.
+    if raw.contains("/") || raw.contains(":") { return false }
+    !hosted_base(id, raw).is_empty()
+}

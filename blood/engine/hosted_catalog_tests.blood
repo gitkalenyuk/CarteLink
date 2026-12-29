@@ -1,0 +1,43 @@
+namespace cartelink
+
+test "hosted Cloudflare catalog uses the text task, pages locally and accepts only safe model names" {
+    let a = Identity { preset: "cloudflare", kind: "compat", token: "hidden-fixture",
+        base: hosted_base("cloudflare", "11223344556677889900aabbccddeeff") }
+    let url = gate_account_models_url(a, "")
+    assert url == "https://api.cloudflare.com/client/v4/accounts/11223344556677889900aabbccddeeff/ai/models/search?task=Text%20Generation&hide_experimental=true&per_page=100&page=1"
+    let text = r#"{"success":true,"result_info":{"total_pages":8,"page":5},"result":[{"id":"internal-id","name":"@cf/team/chat","task":{"name":"Text Generation"}},{"name":"@cf/team/chat"},{"name":"@hf/some/other-model","task":"Text Generation"},{"name":"@cf/provider/hidden-fixture"},{"name":"@cf/team/embed","task":{"name":"Text Embeddings"}},{"name":"@cf/team/bad","deprecated":true},{"name":"@cf/team/sk-test"},{"name":"@cf/../escape"},{"name":"test@example.com"},{"id":"@cf/internal/id"}]}"#
+    let rows = Vec.new<str>()
+    let next = gate_model_page(mut rows, text, a)
+    assert next.ok && next.cursor == "2"
+    assert rows.len() == 2 && rows[0] == "@cf/team/chat" && rows[1] == "@hf/some/other-model"
+    assert gate_account_models_url(a, next.cursor).ends_with("&page=2")
+    assert gate_model_page_at(mut rows, text, a, 2).cursor == "3"
+    assert gate_model_page_at(mut rows, text, a, 3).cursor.is_empty()
+    assert gate_account_models_url(a, "https://example.invalid").ends_with("&page=1")
+    assert !gate_model_page(mut rows, r#"{"success":false,"result":[]}"#, a).ok
+    assert !gate_model_page(mut rows, r#"{"success":true,"data":[]}"#, a).ok
+    a.base = "https://example.invalid/v1"
+    assert gate_account_models_url(a, "") == "https://example.invalid/v1/models"
+    assert !gate_model_page(mut rows, text, a).ok
+    a.base = "https://api.cloudflare.com/client/v4/accounts/short/ai/v1"
+    assert gate_cloudflare_search(a).is_empty()
+}
+
+test "hosted Databricks discovery exposes only chat serving names and encodes the token as data" {
+    let a = Identity { kind: "compat", preset: "databricks", token: "hidden-fixture",
+        base: hosted_base("databricks", "data-dev") }
+    let url = gate_account_models_url(a, "")
+    assert url == "https://data-dev.cloud.databricks.com/api/2.0/serving-endpoints"
+    let rows = Vec.new<str>()
+    let body = r#"{"next_page_token":"x&y","endpoints":[{"name":"finance","id":"hidden-fixture","state":{"ready":"READY"},"config":{"served_entities":[{"foundation_model":{"task":"llm/v1/chat","name":"provider-ID"}}]}},{"name":"other","config":{"served_models":[{"external_model":{"task":"llm/v1/chat"}}]}},{"name":"hidden-fixture","task":"llm/v1/chat"},{"name":"chat-not-ready","task":"llm/v1/chat","state":{"ready":"NOT_READY"}},{"name":"embeddings","task":"llm/v1/embeddings"},{"name":"unknown","config":{}},{"name":"../test","task":"llm/v1/chat"}]}"#
+    let next = gate_model_page(mut rows, body, a)
+    assert next.ok && next.cursor == "x&y"
+    assert rows.len() == 2 && rows[0] == "finance" && rows[1] == "other"
+    assert gate_account_models_url(a, next.cursor) == "$url?page_token=x%26y"
+    assert gate_model_page(mut rows, r#"{"next_page_token":"hidden-fixture","endpoints":[]}"#, a).cursor.is_empty()
+    assert !gate_model_page(mut rows, r#"{"error":{"code":"denied"},"endpoints":[]}"#, a).ok
+    a.base = "https://data-dev.cloud.databricks.com.example.invalid/serving-endpoints"
+    assert gate_databricks_search(a).is_empty()
+    a.base = hosted_base("databricks", "https://unknown.example.invalid/v1")
+    assert gate_account_models_url(a, "") == "https://unknown.example.invalid/v1/models"
+}
