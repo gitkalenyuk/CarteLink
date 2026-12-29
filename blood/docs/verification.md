@@ -2,6 +2,8 @@
 
 Робоче середовище для цієї гілки — Windows 11 Pro x64, збірка 26300. Інструменти — Blood 0.0.26, LLVM 22.1.8 і Windows SDK. Перевірку не запускали на окремій Windows 10. Усі команди нижче виконуються з кореня репозиторію в PowerShell 7.
 
+Обидва виконувані файли використовують `libvcruntime.lib`. Функції Universal CRT надає Windows. [Опис бібліотек Microsoft](https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-library-features?view=msvc-170). Перевірка ZIP читає таблиці імпорту PE32+ та відхиляє сторонні DLL. Для масштабування вікна використано [SetProcessDpiAwarenessContext](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setprocessdpiawarenesscontext), доступний із Windows 10 версії 1703. Це мінімум для зазначеної функції. Сумісність усього продукту з окремими випусками Windows 10 потребує перевірки на цих системах.
+
 ## Швидка перевірка
 
 ```powershell

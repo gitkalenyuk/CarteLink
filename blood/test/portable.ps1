@@ -35,6 +35,43 @@ try {
     }
 } finally { $archive.Dispose() }
 
+# Read the PE32+ import directory instead of matching arbitrary resource text.
+function Get-CarteNativeImports([byte[]]$Image, [int]$Pe) {
+    $headers = $Pe + 24
+    $sections = $headers + [BitConverter]::ToUInt16($Image, $Pe+20)
+    $count = [BitConverter]::ToUInt16($Image, $Pe+6)
+    if ($count -gt 96 -or $sections + $count * 40 -gt $Image.Length) { throw 'Invalid section count' }
+    $map = for ($j=0; $j -lt $count; $j++) {
+        $at = $sections + 40*$j
+        [pscustomobject]@{
+            Rva = [BitConverter]::ToUInt32($Image, $at+12)
+            Length = [BitConverter]::ToUInt32($Image, $at+16)
+            Offset = [BitConverter]::ToUInt32($Image, $at+20)
+        }
+    }
+    function ConvertFrom-CarteRva([uint32]$Rva) {
+        foreach ($part in $map) {
+            if ($Rva -ge $part.Rva -and $Rva - $part.Rva -lt $part.Length) {
+                $offset = $part.Offset + ($Rva - $part.Rva)
+                if ($offset -lt $Image.Length) { return [int]$offset }
+            }
+        }
+        throw 'Invalid PE offset'
+    }
+    $directory = ConvertFrom-CarteRva ([BitConverter]::ToUInt32($Image,$headers + 120))
+    $length = [BitConverter]::ToUInt32($Image,$headers + 124)
+    if ($length -lt 40 -or $length -gt 65536 -or $directory + $length -gt $Image.Length) { throw 'Invalid imports' }
+    for ($i=0; $i+20 -le $length; $i+=20) {
+        $nameRva = [BitConverter]::ToUInt32($Image,$directory + $i + 12)
+        if (!$nameRva) { return }
+        $pos = ConvertFrom-CarteRva $nameRva
+        $stop = [Array]::IndexOf($Image,[byte]0,$pos)
+        if ($stop -le $pos -or $stop-$pos -gt 250) { throw 'Invalid DLL name' }
+        [Text.Encoding]::ASCII.GetString($Image,$pos,$stop-$pos)
+    }
+    throw 'Missing end of import directory'
+}
+
 function Test-CartePortableImage([string]$Path, [bool]$Console) {
     $item = Get-Item -LiteralPath $Path
     if ($item.VersionInfo.ProductVersion -ne '4.0.0-alpha.1') { throw 'Invalid version resource' }
@@ -45,6 +82,14 @@ function Test-CartePortableImage([string]$Path, [bool]$Console) {
         [BitConverter]::ToUInt16($image,$pe+24) -ne 0x20b) { throw 'Expected PE32+ for Windows x64' }
     $subsystem = [BitConverter]::ToUInt16($image, $pe+24+68)
     if ($subsystem -ne (2 + [int]$Console)) { throw 'Wrong subsystem' }
+    $imports = @(Get-CarteNativeImports $image $pe)
+    $extra = @($imports | Where-Object {
+        $_ -notmatch '^(api-ms-win-(?:crt|core)-[a-z0-9-]+|KERNEL32|ADVAPI32|USER32|CRYPT32|SHELL32|COMDLG32|WINHTTP|WS2_32|ncrypt|ole32|d3d12|dxgi|DWrite|dcomp|dwmapi|IMM32|OLEAUT32|GDI32)\.dll$'
+    })
+    if ($extra.Count) { throw "Unexpected runtime dependencies in $Path ($($extra -join ', '))" }
+    if ($imports -notcontains 'WINHTTP.dll' -or $imports -notcontains 'CRYPT32.dll') {
+        throw 'Missing native networking or data protection library'
+    }
     $text = [Text.Encoding]::Latin1.GetString($image)
     if (!$text.Contains('level="asInvoker"') -or !$text.Contains('PerMonitorV2')) { throw 'Missing application manifest' }
     if (!$text.Contains('CryptProtectData') -or !$text.Contains('WinHttpOpen')) { throw 'Missing native imports' }

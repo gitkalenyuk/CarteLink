@@ -79,7 +79,7 @@ pwsh -NoProfile -File .\blood\build.ps1 -Bootstrap -Release -Test -Package
 | ZIP і контрольні суми | `target\blood\Release\CarteLink-Windows-x64.zip`, `SHA256SUMS.txt` |
 | Локальний сайт із ZIP | `target\site\index.html` |
 
-Графічна програма і локальний сервер написані на Blood. Вони не потребують Go, Rust, Node.js або WebView. Для частини способів входу потрібен окремий клієнт. Якщо Windows повідомляє про відсутність `VCRUNTIME140.dll`, установіть [офіційний пакет Microsoft для x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170). Альфа-збірка не підписана сертифікатом видавця.
+Графічна програма і локальний сервер написані на Blood. Для запуску CarteLink достатньо розпакованого EXE. Йому не потрібні Go, Rust, Node.js або WebView. Для частини способів входу потрібен окремий клієнт. Альфа-збірка не підписана сертифікатом видавця.
 
 ## Де зберігаються дані
 
