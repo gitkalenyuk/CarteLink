@@ -66,7 +66,7 @@ priv fn desk_pools(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     }
     if eligible == 0 {
         desk_paragraph(mut v, "missing",
-            "Спочатку додайте акаунт API або поверніть акаунт до спільної черги.",
+            "Додайте акаунт API або виберіть «Окремі черги» в налаштуваннях доступу до акаунта.",
             p.ink, 15.0, width - 18.0)
         desk_button(mut v, p, "accounts", "До акаунтів  →", .Normal, .Tab(.Accounts))
     }
@@ -84,7 +84,7 @@ priv fn desk_pools(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     }
     if eligible > 0 {
         desk_paragraph(mut v, "hint",
-            "Акаунт може входити до кількох черг і залишається у спільній. Його ліміти діють для всіх запитів разом.",
+            "Акаунт може входити до кількох черг. Участь у спільній черзі визначає його доступ. Ліміти діють для всіх запитів разом.",
             p.muted, 14.0, width - 18.0)
     }
 }
@@ -95,7 +95,7 @@ priv fn desk_pool_member_note(a: UiAccount, next: bool) -> str {
     if a.cooldown > 0 { return "Пауза · ${desk_until(a.cooldown)}" }
     if next { return "Наступний" }
     if a.status >= 400 || !a.error.is_empty() { return "Потребує уваги" }
-    "Доступний"
+    if a.pools_only { "Поза спільною" } else { "Доступний" }
 }
 
 priv fn desk_pool_member_row(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, width: f32,
@@ -114,7 +114,7 @@ priv fn desk_pool_member_row(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount
             desk_line(mut v, "name", a.name, p.ink, 15.0, ui.FACE_SEMIBOLD, width - 222.0)
             desk_line(mut v, "model", a.model, p.muted, 13.0, ui.FACE_REGULAR, width - 222.0)
         }
-        if !editing || muted {
+        if !editing || muted || a.pools_only {
             desk_line(mut v, "note", note, if next { p.link } else { p.muted }, 13.0, ui.FACE_SEMIBOLD, 115.0)
         }
         desk_icon(mut v, "marker", if !editing { .Arrow } else if selected { .Check } else { .Circle },
@@ -178,7 +178,7 @@ priv fn desk_pool_edit(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
         }
     }
     if desk_pool_options(s.state) == 0 {
-        desk_paragraph(mut v, "empty", "Потрібен хоча б один акаунт зі спільної черги.", p.muted, 14.5, width - 16.0)
+        desk_paragraph(mut v, "empty", "У картці акаунта відкрийте «Доступ» і дозвольте участь у чергах.", p.muted, 14.5, width - 16.0)
         desk_button(mut v, p, "accounts", "До акаунтів", .Normal, .Tab(.Accounts))
         return
     }

@@ -20,12 +20,16 @@ fn desk_option(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, title: str, note
 
 fn desk_policy(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-        desk_title(mut v, p, if width < 545.0 { "Перемикання" } else { "Перемикання акаунтів" }, 29.0)
+        let heading = if v.height() < 588.0 { "Спільна черга" }
+                      else if width < 545.0 { "Перемикання" } else { "Перемикання акаунтів" }
+        desk_title(mut v, p, heading, 29.0)
         desk_button(mut v, p, "pools", "Окремі черги  →", .Normal, .Go(.Pools))
     }
-    desk_paragraph(mut v, "intro",
-        "Правило діє для ввімкнених акаунтів і ключів API у спільній черзі.",
-        p.muted, 15.0, width - 12.0)
+    if v.height() >= 588.0 {
+        desk_paragraph(mut v, "intro",
+            "Правило діє для ввімкнених акаунтів і ключів API у спільній черзі.",
+            p.muted, 15.0, width - 12.0)
+    }
     desk_option(mut v, p, "drain", "До ліміту",
         "Після вичерпання ліміту перейти на наступний акаунт.",
         width, s.state.policy == "drain", .Policy("drain"))
@@ -38,6 +42,10 @@ fn desk_policy(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     v.row("more", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_button(mut v, p, "history", "Черга та журнал  →", .Normal, .Go(.Activity))
         desk_button(mut v, p, "order", "Порядок акаунтів  →", .Link, .Tab(.Accounts))
+    }
+    v.row("access", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_button(mut v, p, "new", "Доступ нових акаунтів  →", .Link, .Go(.DefaultAccess))
+        desk_label(mut v, "mode", desk_scope_label(s.state.new_scope), p.muted, 14.0, ui.FACE_REGULAR)
     }
 }
 
@@ -84,24 +92,28 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         if s.state.policy == "manual" && desk_active(s.state) is .None && desk_any_enabled(s.state) {
             desk_button(mut v, p, "pick", "Вибрати акаунт", .Link, .Go(.PickAccount))
         } else {
-            desk_label(mut v, "label", "Акаунтів у списку — ${s.state.accounts.len()}", p.muted, 14.0, ui.FACE_REGULAR)
+            let count = desk_scope_accounts(s.state)
+            let label = if count == s.state.accounts.len() { "Акаунтів у списку — ${s.state.accounts.len()}" }
+                        else { "У спільній черзі — $count із ${s.state.accounts.len()}" }
+            desk_label(mut v, "label", label, p.muted, 14.0, ui.FACE_REGULAR)
         }
         let policy = desk_policy_name(s.state.policy)
         desk_button(mut v, p, "choose", "Перемикання · ${policy}  →", .Link, .Tab(.Policy))
     }
     for i in 0..s.state.accounts.len() {
         let a = s.state.accounts[i]
-        let in_use = a.active && a.enabled && !a.private_only
+        let shared = desk_shared_account(a)
+        let in_use = a.active && a.enabled && shared
         let card = desk_card(mut v, p, true, in_use)
         let issue = a.daily_blocked || (a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400))
         let color = if issue { p.danger } else if in_use { p.good } else { p.muted }
         let bg = if issue { p.danger_bg } else if in_use { p.good_bg } else { p.soft }
         let note = desk_account_note(a, s.state.policy)
-        let label_width = if a.daily_blocked && a.enabled && !a.private_only { width - 318.0 }
+        let label_width = if a.daily_blocked && a.enabled && shared { width - 318.0 }
                           else { width - 276.0 }
-        let subtitle = if a.daily_blocked && a.private_only && !a.enabled { "Вимкнено · Ліміт вичерпано" }
-                       else if a.daily_blocked && (a.private_only || !a.enabled) { "Денний ліміт вичерпано" }
-                       else if a.private_only && !a.enabled { "Вимкнено  ·  ${a.model}" }
+        let subtitle = if a.daily_blocked && !shared && !a.enabled { "Вимкнено · Ліміт вичерпано" }
+                       else if a.daily_blocked && (!shared || !a.enabled) { "Денний ліміт вичерпано" }
+                       else if !shared && !a.enabled { "Вимкнено  ·  ${a.model}" }
                        else if width < 582.0 { a.model.clone() }
                        else { "${desk_account_kind(a)}  ·  ${a.model}" }
         v.row(a.id, ui.Box {
@@ -166,7 +178,7 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         desk_title(mut v, p, title, if needed > width - 38.0 { 25.0 } else { 29.0 })
         if a.daily_blocked || (a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400)) {
             desk_badge(mut v, "issue", note, p.danger, p.danger_bg)
-        } else if a.active && a.enabled && !a.private_only { desk_badge(mut v, "active", "Активний", p.good, p.good_bg) }
+        } else if a.active && a.enabled && desk_shared_account(a) { desk_badge(mut v, "active", "Активний", p.good, p.good_bg) }
         else { desk_badge(mut v, "status", note, p.muted, p.soft) }
     }
     let field = desk_field_style(mut v, p)
@@ -198,7 +210,7 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             }
         } else { desk_label(mut v, "stats", stats, p.muted, 14.0, ui.FACE_REGULAR) }
         if a.daily_blocked {
-            let hint = if a.private_only || !a.enabled { "Денний ліміт вичерпано. Нова доба о 00:00 UTC." }
+            let hint = if !desk_shared_account(a) || !a.enabled { "Денний ліміт вичерпано. Нова доба о 00:00 UTC." }
                        else { "Лічильник спроб обнулиться о 00:00 UTC." }
             desk_paragraph(mut v, "error", hint, p.danger, 14.0, width - 16.0)
         } else if a.error != "" { desk_paragraph(mut v, "error", a.error, p.danger, 14.0, width - 16.0) }
@@ -213,14 +225,16 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         if !a.enabled {
             desk_button(mut v, p, "enable", "Увімкнути", .Primary, .Run("toggle"))
-            if s.state.policy == "manual" && desk_active(s.state) is .None && desk_any_enabled(s.state) {
+            if !desk_shared_account(a) {
+                desk_button(mut v, p, "access", "Доступ  →", .Link, .Go(.Access))
+            } else if s.state.policy == "manual" && desk_active(s.state) is .None && desk_any_enabled(s.state) {
                 desk_button(mut v, p, "pick", if width < 525.0 { "Інший акаунт" } else { "Вибрати інший акаунт" },
                     .Normal, .Go(.PickAccount))
             }
         }
         else {
-            if a.private_only {
-                desk_button(mut v, p, "share", "Повернути в чергу", .Normal, .Scope("shared"))
+            if !desk_shared_account(a) {
+                desk_button(mut v, p, "access", "Доступ  →", .Link, .Go(.Access))
             } else if !a.active && a.cooldown == 0 && !a.daily_blocked {
                 desk_button(mut v, p, "choose", "Вибрати акаунт", .Primary, .Select(a.id.clone()))
             } else if a.active {
@@ -231,20 +245,14 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         v.space()
         desk_button(mut v, p, "usage", "Використання  →", .Link, .Go(.Usage))
     }
-    if s.state.accounts.len() > 1 && !a.private_only {
-        v.row("queue", ui.Box.row(10.0)) { mut v =>
-            desk_label(mut v, "position", "Місце в списку   ${i + 1} з ${s.state.accounts.len()}", p.muted, 14.0, ui.FACE_REGULAR)
-            if i > 0 { desk_button(mut v, p, "up", "↑  Вище", .Normal, .Move("up")) }
-            if i + 1 < s.state.accounts.len() { desk_button(mut v, p, "down", "↓  Нижче", .Normal, .Move("down")) }
-        }
-    }
+    desk_account_access(s, mut v, p, width, a, i)
     v.row("maintenance", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         let browser = !a.oauth_kind.is_empty()
         let label = if a.oauth_kind == "vertex-service" { "Замінити JSON" }
                     else if a.oauth_kind == GITLAB_AUTH { "Замінити токен" }
                     else if browser { "Увійти знову" } else if width < 525.0 { "Ключ і адреса" } else { "Змінити ключ або адресу" }
         desk_button(mut v, p, "renew", label, .Link, .Renew)
-        desk_button(mut v, p, "grant", if a.private_only && !a.grant { "Створити ключ" } else { "Окремий ключ" },
+        desk_button(mut v, p, "grant", if !desk_shared_account(a) && !a.grant { "Створити ключ" } else { "Окремий ключ" },
             .Normal, .Go(.Grant))
         desk_button(mut v, p, "delete", "Видалити", .Danger, .Go(.Delete))
     }
@@ -381,7 +389,14 @@ fn desk_guide(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     if desk_active(s.state) is .None {
         if s.state.accounts.is_empty() { desk_button(mut v, p, "add", "Спочатку додайте акаунт", .Primary, .StartAdd) }
         else if desk_any_enabled(s.state) { desk_button(mut v, p, "pick", "Виберіть акаунт", .Primary, .Go(.PickAccount)) }
-        else { desk_button(mut v, p, "enable", "До акаунтів", .Primary, .Go(.Accounts)) }
+        else if desk_route_enabled(s.state) {
+            desk_paragraph(mut v, "routes", "Спільна черга порожня. Скопіюйте локальний ключ потрібної окремої черги або акаунта.",
+                p.muted, 14.0, width - 16.0)
+            v.row("access", ui.Box.row(9.0)) { mut v =>
+                if desk_pool_options(s.state) > 0 { desk_button(mut v, p, "pools", "Окремі черги", .Normal, .Go(.Pools)) }
+                desk_button(mut v, p, "accounts", "Акаунти", .Normal, .Go(.Accounts))
+            }
+        } else { desk_button(mut v, p, "enable", "До акаунтів", .Primary, .Go(.Accounts)) }
     } else if desk_stopped(s) {
         desk_button(mut v, p, "start", "Запустити локальний сервер", .Primary, .Run("start"))
     }
@@ -393,11 +408,13 @@ fn desk_guide(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         }
     }
     v.row("copy", ui.Box.row(9.0)) { mut v =>
-        desk_button(mut v, p, "key", "Скопіювати ключ", .Normal, .Run("copy-key"))
+        if desk_active(s.state) is .Some(_) {
+            desk_button(mut v, p, "key", "Копіювати спільний ключ", .Normal, .Run("copy-key"))
+        }
         desk_button(mut v, p, "server", "До сервера", .Link, .Go(.Server))
     }
     desk_paragraph(mut v, "safety",
-        "Довіряйте локальний ключ лише перевіреним програмам. Для доступу до одного акаунта відкрийте його й натисніть «Окремий ключ».",
+        "Довіряйте ключ лише перевіреним програмам. Окремий ключ можна скопіювати в картці акаунта чи окремої черги.",
         p.muted, 13.5, width - 20.0)
 }
 
@@ -417,7 +434,7 @@ fn desk_server(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             desk_button(mut v, p, "copy-url", "Копіювати адресу", .Normal, .Run("copy-url"))
             desk_button(mut v, p, "copy-key", "Копіювати ключ", .Normal, .Run("copy-key"))
         }
-        desk_paragraph(mut v, "hint", "Спільний ключ дає доступ до ваших акаунтів через CarteLink. Не передавайте його іншим.",
+        desk_paragraph(mut v, "hint", "Цей ключ дає доступ лише до спільної черги. Не передавайте його іншим.",
             p.muted, 13.5, width - 52.0)
     }
     v.row("control", ui.Box.row(9.0)) { mut v =>
@@ -472,7 +489,7 @@ fn desk_rotate_key(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) 
         "Старий ключ перестане діяти. Кожну програму, яка його використовує, потрібно буде підключити знову.",
         p.ink, 16.0, width)
     desk_paragraph(mut v, "retained",
-        "Збережені акаунти, окремі ключі й резервні копії залишаться. «Скасувати зміни» відновлює налаштування програми. Старий ключ повернути неможливо.",
+        "Акаунти, ключі акаунтів і черг та резервні копії залишаться. «Скасувати зміни» відновлює налаштування програми. Старий ключ повернути неможливо.",
         p.muted, 15.0, width)
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         desk_button(mut v, p, "cancel", "Залишити як є", .Normal, .Back)
@@ -497,7 +514,7 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 }
 
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
-    let gap = if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .CodexProfile { 7.0 } else { 9.0 }
+    let gap = if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
     v.scroll("settings-${s.page}", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
         match s.page {
             .Accounts => desk_accounts(s, mut v, p, width)
@@ -507,6 +524,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .CodexProfile => desk_codex_profile(s, mut v, p, width)
             .CodexModels => desk_codex_models(s, mut v, p, width)
             .Grant => desk_grant(s, mut v, p, width)
+            .Access | .DefaultAccess => desk_access(s, mut v, p, width)
             .Policy => desk_policy(s, mut v, p, width)
             .Pools => desk_pools(s, mut v, p, width)
             .Pool => desk_pool_view(s, mut v, p, width)

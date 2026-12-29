@@ -41,7 +41,10 @@ fn desk_client_issue(state: UiState, c: ClientInfo) -> str {
         if !c.connected { return "Потрібне нове підключення" }
         return ""
     }
-    if c.account_id.is_empty() { return "" }
+    if c.account_id.is_empty() {
+        if c.connected && !desk_any_enabled(state) && desk_route_enabled(state) { return "Спільна черга недоступна" }
+        return ""
+    }
     let .Some(i) = desk_account_id(state, c.account_id) else { return "Акаунт недоступний" }
     if !state.accounts[i].grant { return "Ключ відкликано" }
     if !state.accounts[i].enabled { return "Акаунт вимкнено" }
@@ -67,7 +70,7 @@ priv fn desk_test_candidate(state: UiState) -> Option<u64> {
     if !state.upcoming.is_empty() {
         let .Some(i) = desk_account_id(state, state.upcoming[0]) else { return .None }
         let a = state.accounts[i]
-        if a.private_only || !desk_test_ready(a) { return .None }
+        if !desk_shared_account(a) || !desk_test_ready(a) { return .None }
         return .Some(i)
     }
     if state.queue_wait != 0 { return .None }
@@ -75,7 +78,7 @@ priv fn desk_test_candidate(state: UiState) -> Option<u64> {
     if desk_active(state) is .Some(i) && desk_test_ready(state.accounts[i]) { return .Some(i) }
     if state.policy != "manual" {
         for i in 0..state.accounts.len() {
-            if !state.accounts[i].private_only && desk_test_ready(state.accounts[i]) { return .Some(i) }
+            if desk_shared_account(state.accounts[i]) && desk_test_ready(state.accounts[i]) { return .Some(i) }
         }
     }
     .None
@@ -208,7 +211,7 @@ priv fn desk_route_select(mut s: Desk, owner: str) {
     let .Some(i) = desk_client_id(s.state, s.client) else { return }
     if !s.state.clients[i].found { return }
     if owner.is_empty() && !desk_any_enabled(s.state) && desk_route_enabled(s.state) {
-        desk_alert(mut s, "Спільна черга порожня. Виберіть окремий акаунт або поверніть акаунт у чергу.", true)
+        desk_alert(mut s, desk_scope_empty(s.state), true)
         return
     }
     if owner.starts_with("pool-") {
@@ -323,7 +326,12 @@ fn desk_routes(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         return
     }
     let issue = desk_client_issue(s.state, c)
-    let explain = if !s.state.pools.is_empty() && issue.is_empty() {
+    let empty = !desk_any_enabled(s.state) && desk_route_enabled(s.state)
+    let missing = empty && !c.stale_route && client_target(c).is_empty()
+    let explain = if missing {
+        if s.state.pools.is_empty() { "Спільна черга недоступна. Виберіть акаунт для ${name}." }
+        else { "Спільна черга недоступна. Виберіть окрему чергу або акаунт для ${name}." }
+    } else if !s.state.pools.is_empty() && issue.is_empty() {
         "Виберіть чергу або один акаунт для ${name}. Запити не перейдуть до акаунтів за межами вибраної черги."
     } else if issue.is_empty() && !desk_any_enabled(s.state) {
         "Виберіть акаунт для ${name}."
@@ -331,13 +339,10 @@ fn desk_routes(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         "Виберіть спільну чергу або один акаунт для ${name}. Окремий акаунт не перемикається з чергою."
     } else if !s.state.pools.is_empty() { "${issue}. Виберіть чергу або акаунт для ${name}." }
     else { "${issue}. Виберіть, через який акаунт має працювати ${name}." }
-    desk_paragraph(mut v, "explain", explain, if issue.is_empty() { p.muted } else { p.danger }, 14.5, m.column - 16.0)
+    desk_paragraph(mut v, "explain", explain, if issue.is_empty() || missing { p.muted } else { p.danger }, 14.5, m.column - 16.0)
     let current = desk_binding_ok(s)
     let policy = desk_policy_name(s.state.policy)
-    if !desk_any_enabled(s.state) && desk_route_enabled(s.state) {
-        desk_paragraph(mut v, "empty-queue", "Спільна черга порожня. Виберіть окремий акаунт або поверніть акаунт у чергу.",
-            p.muted, 14.0, m.column - 16.0)
-    } else {
+    if !empty {
         desk_option(mut v, p, "shared", "Спільна черга", "Правило перемикання «${policy}»",
             m.column, current && s.binding.owner.is_empty(), .Bind(""))
     }
@@ -348,7 +353,7 @@ fn desk_routes(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
                 let selected = current && s.binding.owner == a.id
                 let style = desk_card(mut v, p, true, selected)
                 let label = "Лише ${a.name}"
-                let note = if a.private_only { "Поза чергою" } else if !a.grant { "Створити ключ ›" } else { "Окремий ключ" }
+                let note = if !a.grant { "Створити ключ ›" } else { "Окремий ключ" }
                 v.row(a.id, ui.Box {
                     style, h: .Fixed(if m.compact { 48.0 } else { 56.0 }), align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0)
                 }) { mut v =>
@@ -365,7 +370,7 @@ fn desk_routes(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
             }
         }
     }
-    if s.state.pools.is_empty() && desk_pool_options(s.state) > 1 {
+    if s.state.pools.is_empty() && desk_offer_pool(s.state) {
         desk_button(mut v, p, "pools", "Створити окрему чергу  →", .Link, .Go(.Pools))
     }
     if !desk_route_enabled(s.state) {

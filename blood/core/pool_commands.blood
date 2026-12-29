@@ -62,7 +62,7 @@ priv fn pool_update(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply needs
         if index >= p.accounts.len() || id.is_empty() { return app_bad_id() }
         let a = p.accounts[index]
         if a.private_only || !a.managed_auth.is_empty() || !gate_provider_kind(a.kind) {
-            return app_error("У чергу можна додати лише акаунти API зі спільним доступом.")
+            return app_error("Для цього акаунта API спочатку дозвольте доступ через окремі черги.")
         }
         if seen.contains(id) { return app_error("Виберіть кожен акаунт лише один раз.") }
         seen.insert(id.clone(), true)
@@ -93,7 +93,7 @@ priv fn pool_update(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply needs
     let reply = pool_saved(updated, "Чергу створено. Тепер її можна вибрати для програми.")
     // Older builds must refuse a profile containing new grants rather than
     // silently losing membership the next time they persist a request.
-    p.schema = 2
+    if p.schema < 2 { p.schema = 2 }
     p.pools.push(move updated)
     reply
 }

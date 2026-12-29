@@ -95,6 +95,8 @@ pub struct UiAccount {
     pub active: bool = false
     pub grant: bool = false
     pub private_only: bool = false
+    pub pools_only: bool = false
+    pub scope_revision: str = ""
     pub models: Vec<str> = Vec.new<str>()
     pub discovering: bool = false
     pub discovery_note: str = ""
@@ -178,6 +180,7 @@ pub struct UiState {
     pub presets: Vec<UiPreset> = Vec.new<UiPreset>()
     pub theme: str = "system"
     pub start_on_open: bool = false
+    pub new_scope: str = "shared"
     pub dark: bool = false
     pub signing_in: bool = false
     pub login_ok: bool = false

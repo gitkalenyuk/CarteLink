@@ -105,11 +105,18 @@ async function evaluate(bundle, browser, base, mode, width, height){
     assert.ok((await page.locator('#screen').getAttribute('src')).endsWith(`${mode}-${screen}.png`))
   }
   assert.equal(await page.locator('#step-index').textContent(),'01 / 10')
-  const groupFaq=page.locator('#client-queues')
-  await groupFaq.locator('summary').click()
-  assert.ok(await groupFaq.locator('p').isVisible())
-  assert.match(await groupFaq.locator('p').textContent(),/До ліміту.+По колу/)
-  await groupFaq.locator('summary').click()
+  for (const [id, content] of [
+    ['client-queues', /До ліміту.+По колу/],
+    ['account-access', /Доступ нових акаунтів.+Окремі черги.+Лише окремий ключ/],
+    ['provider-balance', /DeepSeek.+Kimi API.+OpenRouter.+бюджет/]
+  ]) {
+    const faq=page.locator('#'+id)
+    await faq.locator('summary').click()
+    assert.ok(await faq.locator('p').isVisible())
+    assert.match(await faq.locator('p').textContent(), content)
+    assert.ok(await faq.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    await faq.locator('summary').click()
+  }
   const viewer=page.locator('#viewer')
   const openViewer=page.locator('.screen-stage')
   await openViewer.click()

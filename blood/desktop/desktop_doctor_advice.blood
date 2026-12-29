@@ -18,7 +18,7 @@ priv fn desk_doctor_client(s: Desk, id: str) -> DeskMsg {
 
 priv fn desk_doctor_choice(state: UiState) -> bool {
     for a in state.accounts {
-        if a.enabled && !a.private_only && a.cooldown == 0 && !a.daily_blocked { return true }
+        if a.enabled && desk_shared_account(a) && a.cooldown == 0 && !a.daily_blocked { return true }
     }
     false
 }
@@ -49,8 +49,10 @@ priv fn desk_doctor_blocked(s: Desk) -> DeskCheckAdvice {
                 action: "До акаунта", next: .Account(target.clone()) }
         }
     }
-    if c.ready > 0 && !c.shared_ready && c.personal > 0 && !desk_doctor_choice(s.state) {
-        return DeskCheckAdvice { title: "Спільна черга порожня", note: "Доступні лише акаунти поза чергою. Виберіть окремий акаунт для програми.",
+    if c.ready > 0 && !c.shared_ready && c.personal == c.accounts {
+        let note = if c.pools == 0 { "Виберіть акаунт для програми й підтвердьте підключення з окремим ключем." }
+                   else { "Виберіть для програми окрему чергу або акаунт із власним ключем." }
+        return DeskCheckAdvice { title: "Спільна черга порожня", note,
             action: "До програми", next: desk_doctor_client(s, id) }
     }
     if c.ready > 0 && !c.shared_ready && c.policy == "manual" && desk_doctor_choice(s.state) {

@@ -107,6 +107,9 @@ async function roundTrip(file, text, count, newCount) {
   command(['import', file, preview.revision], { reject: true })
   assert.deepEqual(await folderSnapshot(env.CARTELINK_HOME), before)
   await writeFile(file, text)
+  const newScope = preview.snapshot.new_scope === 'pools' ? 'private' : 'pools'
+  command(['default-scope', newScope, preview.snapshot.new_scope])
+  command(['import', file, preview.revision], { reject: true })
   await chmod(file, 0o444)
   try {
     const next = command(['import-preview', file])
@@ -116,6 +119,9 @@ async function roundTrip(file, text, count, newCount) {
     assert.equal(accounts.length, count + newCount)
     assert(accounts[0].enabled && accounts[0].name === 'Existing')
     assert(accounts.slice(1).every(row => !row.enabled && !row.active && !row.oauth_kind))
+    assert(!accounts[0].private_only && !accounts[0].pools_only)
+    assert(accounts.slice(count).every(row => row.pools_only === (newScope === 'pools') &&
+      row.private_only === (newScope === 'private')))
     assert.equal(new Set(accounts.map(item => item.id)).size, accounts.length)
     assert(!accounts.some(row => ['excluded', 'wrong-service', 'unsupported', 'not-local', 'old-alias'].includes(row.model)))
     assert.equal(await readFile(file, 'utf8'), text)

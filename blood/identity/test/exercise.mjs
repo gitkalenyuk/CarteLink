@@ -346,13 +346,21 @@ export async function exercise(exe, env, cwd) {
     }, Boolean)
 
     for (const kind of Object.keys(providers)) {
+      if (kind === 'openrouter') await run(['default-scope','pools','shared'])
       const flow = await begin(kind, {short:true})
+      if (kind === 'openrouter') await run(['default-scope','shared'], {ok:false})
       for (const invalid of [`state=${denied.state}&code=old`,
         `state=${flow.state}&state=${flow.state}&code=two`, `state=${flow.state}&code=one&error=denied`]) {
         await callback(flow, invalid, 400)
       }
       assert((await state()).signing_in)
       await complete(flow)
+      if (kind === 'openrouter') {
+        const first = (await state()).accounts.find(a => a.id === flow.account)
+        assert(first.pools_only && !first.private_only && !first.active)
+        await run(['default-scope','shared','pools'])
+        await run(['scope',flow.account,'shared',first.scope_revision])
+      }
       flows.push(flow)
     }
     const ids = flows.map(flow => flow.account)

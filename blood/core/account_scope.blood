@@ -1,0 +1,86 @@
+namespace cartelink
+
+// Each API identity has one access mode. Personal grants work in every mode.
+// A named queue must list the identity explicitly, even in the shared mode.
+priv fn account_shared(a: Identity) -> bool {
+    !a.private_only && !a.pools_only
+}
+
+priv fn account_scope_valid(scope: str) -> bool {
+    scope == "private" || scope == "pools" || scope == "shared"
+}
+
+// Schema 3 is sticky. A reader unaware of pools_only would mistake a hidden
+// account for a shared one. Never downgrade after deleting a pool or changing
+// the default back. Old readers must stop before considering credentials.
+priv fn account_scopes_valid(p: Profile) -> bool {
+    if p.schema < 1 || p.schema > 3 || !account_scope_valid(p.new_scope) { return false }
+    if p.schema < 3 && p.new_scope != "shared" { return false }
+    for a in p.accounts {
+        if a.pools_only && (a.private_only || p.schema < 3) { return false }
+    }
+    true
+}
+
+// Bind the UI confirmation to the visible account and all affected queue
+// revisions. Ordinary requests, balance checks and cooldowns change none of
+// these fields. A CLI writer can still explicitly choose an unconditional edit.
+priv fn account_scope_revision(p: Profile, a: Identity, has_groups: bool) -> str {
+    let scope = if a.private_only { "private" } else if a.pools_only { "pools" } else { "shared" }
+    let status = if a.enabled { "on" } else { "off" }
+    let details = "access-v1\n$scope\n$status"
+    if has_groups {
+        for pool in p.pools {
+            if pool.members.contains(a.id) {
+                let id = pool.id
+                let rev = pool.revision
+                details.push("\n$id\n$rev")
+            }
+        }
+    }
+    app_confirm_revision(a, details)
+}
+
+priv fn account_scope_default(mut p: Profile, args: Vec<str>) -> UiReply {
+    if args.is_empty() || args.len() > 2 || !account_scope_valid(args[0]) { return app_bad_args() }
+    if args.len() == 2 && args[1] != p.new_scope {
+        return app_error("Доступ для нових акаунтів уже змінився. Перегляньте його ще раз.")
+    }
+    if !p.login.id.is_empty() {
+        return app_error("Спершу завершіть або скасуйте вхід. Потім змініть доступ нових акаунтів.")
+    }
+    p.new_scope = args[0].clone()
+    if p.new_scope != "shared" { p.schema = 3 }
+    app_ok("Новий доступ діятиме для наступних акаунтів. Наявні акаунти без змін.")
+}
+
+// Every method of adding an API account, including an offline import, comes
+// through here while holding the profile lock. There is no shared interval
+// between saving a credential and applying the user's chosen access level.
+priv fn account_insert(mut p: Profile, move account: Identity) {
+    account.private_only = p.new_scope == "private"
+    account.pools_only = p.new_scope == "pools"
+    if account.enabled && account_shared(account) && p.selected.is_empty() {
+        app_activate(mut p, account.id)
+    }
+    p.accounts.push(move account)
+}
+
+priv fn account_scope_set(mut p: Profile, i: u64, scope: str, now: u64) -> UiReply {
+    if !account_scope_valid(scope) { return app_bad_args() }
+    let id = p.accounts[i].id.clone()
+    p.accounts[i].private_only = scope == "private"
+    p.accounts[i].pools_only = scope == "pools"
+    if scope == "shared" {
+        if p.selected.is_empty() && p.accounts[i].enabled && p.policy != "manual" { app_choose_remaining(mut p, now) }
+        return app_ok("Акаунт у спільній черзі. Склад окремих черг збережено.")
+    }
+    if p.selected == id { app_choose_remaining(mut p, now) }
+    if p.cursor == id { p.cursor = "" }
+    if scope == "pools" {
+        p.schema = 3
+        return app_ok("Доступ лише через вибрані окремі черги або власний ключ акаунта.")
+    }
+    pool_forget_account(mut p, id)
+    app_ok("Акаунт поза всіма чергами. Доступ лише за його окремим ключем.")
+}

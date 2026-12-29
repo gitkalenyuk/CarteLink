@@ -1,0 +1,113 @@
+namespace cartelink
+
+test "account scope keeps named members and individual grants out of every shared algorithm" {
+    let empty = Vec.new<str>()
+    for policy in ["manual", "drain", "round-robin"] {
+        let p = queue_routing_fixture()
+        p.policy = policy.clone()
+        p.selected = "a"
+        p.cursor = "a"
+        assert app_account_action(mut p, "scope", "a|pools".split("|"), 100).ok
+        assert p.schema == 3 && p.accounts[0].pools_only && !p.accounts[0].private_only
+        assert p.selected != "a" && p.cursor != "a" && p.pools[0].members.contains("a")
+        assert !app_account_action(mut p, "choose", "a".split("|"), 100).ok
+        assert !app_model_names(p).contains("alpha") && !route_grant_allows(p, 0, "")
+        assert next_route(p, "alpha", empty, 100) == 3
+        assert reserve_grant(mut p, 0, 100, "").id.is_empty()
+        for grant in ["one", "two", "only-a"] {
+            assert route_grant_allows(p, 0, grant)
+            assert account_for_grant(p, "alpha", empty, 100, grant) == 0
+            assert reserve_grant(mut p, 0, 100, grant).id == "a"
+        }
+        let view = UiState {}
+        app_queue_snapshot(p, mut view, 100)
+        assert !view.upcoming.contains("a") && view.fallback != "a"
+        p.accounts[0].cooldown_until = 330
+        assert unavailable_route(p, "alpha", 100, "").retry_after == 0
+        assert unavailable_route(p, "alpha", 100, "one").retry_after == 230
+        assert app_account_action(mut p, "scope", "a|shared".split("|"), 100).ok
+        assert account_shared(p.accounts[0]) && p.pools[0].members.contains("a") && p.schema == 3
+    }
+}
+
+test "account scope never restores old queue membership after a fully private transition" {
+    let p = queue_routing_fixture()
+    assert account_scope_set(mut p, 0, "pools", 10).ok
+    assert account_scope_set(mut p, 0, "private", 10).ok
+    for pool in p.pools { assert !pool.members.contains("a") }
+    assert p.accounts[0].private_only && !p.accounts[0].pools_only
+    assert route_grant_allows(p, 0, "only-a")
+    for scope in ["pools", "shared"] {
+        assert account_scope_set(mut p, 0, scope, 10).ok
+        for pool in p.pools {
+            assert !pool.members.contains("a") && !route_grant_allows(p, 0, pool.grant_id)
+        }
+    }
+}
+
+test "account scope validates the default before inserting credentials and preserves existing accounts" {
+    let p = Profile { start_on_open: true }
+    assert !account_scope_default(mut p, Vec.new<str>()).ok
+    assert !account_scope_default(mut p, "unknown".split("|")).ok
+    assert !account_scope_default(mut p, "pools|private".split("|")).ok
+    assert p.new_scope == "shared" && p.schema == 1
+    assert account_scope_default(mut p, "pools|shared".split("|")).ok
+    assert p.schema == 3 && p.new_scope == "pools" && pool_profile_valid(p)
+    account_insert(mut p, Identity { id: "team", model: "alpha", kind: "api" })
+    assert p.accounts[0].pools_only && p.selected.is_empty() && !app_can_resume(p)
+    p.login.id = "pending"
+    assert !account_scope_default(mut p, "shared".split("|")).ok && p.new_scope == "pools"
+    p.login.id = ""
+    assert account_scope_default(mut p, "private|pools".split("|")).ok
+    account_insert(mut p, Identity { id: "solo", model: "beta", kind: "api" })
+    assert p.accounts[1].private_only && !p.accounts[1].pools_only && p.selected.is_empty()
+    assert account_scope_default(mut p, "shared|private".split("|")).ok
+    account_insert(mut p, Identity { id: "import", kind: "api", model: "delta", enabled: false })
+    assert p.selected.is_empty()
+    account_insert(mut p, Identity { id: "family", kind: "api", model: "gamma" })
+    assert p.selected == "family" && app_can_resume(p)
+    assert app_model_names(p).len() == 4 && p.accounts[0].pools_only && p.accounts[1].private_only
+    assert p.schema == 3 && pool_profile_valid(p)
+}
+
+test "account scope rejects ambiguous versions and remains protected across queue creation and deletion" {
+    provide { std.sys.Host, Platform } {
+        let p = pool_test_profile()
+        assert account_scope_set(mut p, 0, "pools", 10).ok
+        assert pool_profile_valid(p)
+        for version in [0u32, 1u32, 2u32, 4u32] {
+            p.schema = version
+            assert !pool_profile_valid(p)
+        }
+        p.schema = 3
+        p.accounts[0].private_only = true
+        assert !pool_profile_valid(p)
+        p.accounts[0].private_only = false
+        assert pool_change(mut p, "pool-new", "Studio|drain|a|b".split("|")).ok
+        assert p.schema == 3 && pool_profile_valid(p)
+        let id = p.pools[0].id.clone()
+        let rev = p.pools[0].revision.clone()
+        assert pool_change(mut p, "pool-remove", "$id|$rev".split("|")).ok
+        assert p.schema == 3 && pool_profile_valid(p) && p.accounts[0].pools_only
+        p.new_scope = "unsupported"
+        assert !pool_profile_valid(p)
+    }
+}
+
+test "account scope confirmation follows the affected account and queues, independent of traffic" {
+    let p = queue_routing_fixture()
+    let rev = account_scope_revision(p, p.accounts[0], true)
+    let change = "a|private|$rev".split("|")
+    p.accounts[2].name = "unrelated"
+    assert reserve_grant(mut p, 0, 100, "one").id == "a"
+    assert account_scope_revision(p, p.accounts[0], true) == rev
+    p.pools[1].revision = "changed"
+    assert !app_account_action(mut p, "scope", change, 101).ok
+    assert p.pools[1].members.contains("a") && account_shared(p.accounts[0])
+    let fresh = account_scope_revision(p, p.accounts[0], true)
+    p.accounts[0].revision += 1
+    assert !app_account_action(mut p, "scope", "a|private|$fresh".split("|"), 101).ok
+    let current = account_scope_revision(p, p.accounts[0], true)
+    assert app_account_action(mut p, "scope", "a|private|$current".split("|"), 101).ok
+    assert p.accounts[0].private_only && !p.pools[0].members.contains("a")
+}

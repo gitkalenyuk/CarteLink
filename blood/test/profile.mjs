@@ -522,6 +522,36 @@ try {
     assert.deepEqual(await readFile(profile),empty,'an older release opened the upgraded profile')
     console.log('PASS profile schema 1 → 2 • counters preserved • older build cannot rewrite named queues')
   }
+  // A v2 reader must never mistake a v3 queue-only account for shared.
+  const beforeScopes = (await run(['state'])).snapshot
+  const createdScopePool = (await run(['pool-new','Team','drain',rejoin])).snapshot.pools[0]
+  assert.equal(beforeScopes.new_scope,'shared')
+  const s3=(await run(['scope',rejoin,'pools'])).snapshot
+  const updatedScope = s3.accounts.find(a=>a.id===rejoin)
+  assert.ok(updatedScope.pools_only && !updatedScope.private_only && !updatedScope.active)
+  assert.equal(s3.pools[0].revision,createdScopePool.revision)
+  assert.deepEqual(s3.pools[0].members,[rejoin])
+  assert.deepEqual(s3.accounts.map(a=>[a.id,a.requests,a.grant]),beforeScopes.accounts.map(a=>[a.id,a.requests,a.grant]))
+  const priorScopes=!Object.hasOwn(previousView,'new_scope')
+  if(priorScopes) {
+    const restricted=await readFile(profile)
+    await run(['state'],{program:previous,ok:false})
+    await run(['theme','dark'],{program:previous,ok:false})
+    assert.deepEqual(await readFile(profile),restricted,'old app rewrote a restricted identity')
+  }
+  await run(['pool-remove',createdScopePool.id,createdScopePool.revision])
+  assert.equal((await run(['state'])).snapshot.accounts.find(a=>a.id===rejoin).pools_only,true)
+  await run(['scope',rejoin,'shared',updatedScope.scope_revision],{ok:false})
+  await run(['scope',rejoin,'shared'])
+  await run(['default-scope','private','shared'])
+  await run(['default-scope','shared','private'])
+  assert.equal((await run(['state'])).snapshot.new_scope,'shared')
+  if(priorScopes) {
+    const reverted=await readFile(profile)
+    await run(['state'],{program:previous,ok:false})
+    assert.deepEqual(await readFile(profile),reverted,'profile format silently downgraded')
+    console.log('PASS profile schema 2 → 3 • earlier reader refuses restricted accounts even after later edits')
+  }
   await writeFile(profile,'intentionally corrupt')
   await run(['state'],{ok:false})
   assert.equal(await readFile(profile,'utf8'),'intentionally corrupt')

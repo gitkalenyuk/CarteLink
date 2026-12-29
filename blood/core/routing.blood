@@ -22,7 +22,7 @@ priv fn route_alias(model: str) -> bool {
 priv fn app_model_names(p: Profile) -> Vec<str> {
     let names = "cartelink-main|cartelink-fast|cartelink-max".split("|")
     for a in p.accounts {
-        if a.enabled && !a.private_only && !a.model.is_empty() && !names.contains(a.model) { names.push(a.model.clone()) }
+        if a.enabled && account_shared(a) && !a.model.is_empty() && !names.contains(a.model) { names.push(a.model.clone()) }
     }
     names
 }
@@ -61,7 +61,7 @@ priv fn next_route(p: Profile, want: str, exclude: Vec<str>, now: u64) -> u64 {
         let index = (start + offset) % count
         if p.policy == "manual" && index != selected { continue }
         let a = p.accounts[index]
-        if !a.enabled || a.private_only || account_wait(a, now) != 0 || exclude.contains(a.id) { continue }
+        if !a.enabled || !account_shared(a) || account_wait(a, now) != 0 || exclude.contains(a.id) { continue }
         if !alias && want != a.model { continue }
         return index
     }
@@ -88,7 +88,7 @@ priv fn unavailable_route_for(p: Profile, want: str, now: u64, grant: str, allow
         let a = p.accounts[i]
         if !a.enabled || (!route_alias(want) && a.model != want) { continue }
         if grant.is_empty() {
-            if a.private_only || (p.policy == "manual" && a.id != p.selected) { continue }
+            if !account_shared(a) || (p.policy == "manual" && a.id != p.selected) { continue }
         } else if slot < p.pools.len() {
             if !queue_member(p, slot, i) { continue }
         } else if a.grant_id != grant || a.grant_key.is_empty() { continue }
@@ -126,7 +126,7 @@ priv fn reserve_route(mut p: Profile, index: u64, now: u64) -> EngineRoute {
 }
 
 priv fn reserve_for(mut p: Profile, index: u64, now: u64, scoped: bool) -> EngineRoute {
-    if index >= p.accounts.len() || !p.accounts[index].enabled || (!scoped && p.accounts[index].private_only) ||
+    if index >= p.accounts.len() || !p.accounts[index].enabled || (!scoped && !account_shared(p.accounts[index])) ||
        !gate_provider_kind(p.accounts[index].kind) || !p.accounts[index].managed_auth.is_empty() || !entra_bound(p.accounts[index]) {
         return EngineRoute { error: "No available account for this model." }
     }
@@ -241,7 +241,7 @@ priv fn identity_snapshot(a: Identity, active: bool, now: u64) -> UiAccount {
         base: a.base.clone(),
         model: a.model.clone(),
         enabled: a.enabled,
-        private_only: a.private_only,
+        private_only: a.private_only, pools_only: a.pools_only,
         active,
         grant: !a.grant_id.is_empty() && !a.grant_key.is_empty(),
         cooldown: account_wait(a, now),

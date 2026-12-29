@@ -47,7 +47,8 @@ priv fn same_refresh_input(old: Identity, live: Identity) -> bool {
     if old.oauth_kind == "vertex-service" && old.revision != live.revision { return false }
     if gitlab_marked(old) && (old.revision != live.revision || old.preset != live.preset ||
         old.gitlab_headers != live.gitlab_headers || old.grant_id != live.grant_id ||
-        old.enabled != live.enabled || old.private_only != live.private_only || !gitlab_bound(live)) { return false }
+        old.enabled != live.enabled || old.private_only != live.private_only ||
+        old.pools_only != live.pools_only || !gitlab_bound(live)) { return false }
     old.id == live.id && old.base == live.base && old.kind == live.kind && old.token == live.token &&
         old.account_id == live.account_id && old.oauth_kind == live.oauth_kind &&
         old.oauth_client == live.oauth_client && old.oauth_secret == live.oauth_secret &&
@@ -80,7 +81,7 @@ priv fn app_route_issue(p: Profile, i: u64, grant: str, allow: RouteRules) -> st
     }
     if allow.stateful && grant.is_empty() && p.policy != "manual" {
         for a in p.accounts {
-            if a.enabled && !a.private_only && a.id != p.accounts[i].id {
+            if a.enabled && account_shared(a) && a.id != p.accounts[i].id {
                 return "This request refers to a provider conversation. Pin this client to one account or select it in manual mode."
             }
         }

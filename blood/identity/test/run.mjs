@@ -62,7 +62,7 @@ function prepare(port) {
     'gate_session_for(mut sessions, route, false)')
   const allowed = ['state', 'port', 'policy', 'identity', 'reauthorize', 'cancel-login',
     'start', 'stop', 'verify', 'preview', 'connect', 'undo', 'choose', 'delete', 'grant-create',
-    'grant-revoke', 'scope', 'model-for', 'rename', 'add-key', 'edit-key', 'daily-limit', 'balance',
+    'grant-revoke', 'scope', 'default-scope', 'model-for', 'rename', 'add-key', 'edit-key', 'daily-limit', 'balance',
     '--engine', '--identity', '--launch-worker']
   replace('main', 'let args = std.os.args()', `let args = std.os.args()
         if client_hash(app_home()) != "${digest(home)}" || client_hash(app_client_home()) != "${digest(user)}" { return 73 }

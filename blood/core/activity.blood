@@ -8,7 +8,7 @@ priv fn app_queue_snapshot(p: Profile, mut view: UiState, now: u64) {
     let trial = Profile { policy: p.policy.clone(), cursor: p.cursor.clone(), selected: p.selected.clone() }
     for a in p.accounts {
         trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: a.enabled,
-            private_only: a.private_only, cooldown_until: a.cooldown_until,
+            private_only: a.private_only, pools_only: a.pools_only, cooldown_until: a.cooldown_until,
             usage: a.usage, status: a.status })
     }
     let none = Vec.new<str>()

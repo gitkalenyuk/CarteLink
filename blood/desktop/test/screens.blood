@@ -434,6 +434,55 @@ priv fn public_balance(mut win: ui.Window, dark: bool, art: DeskArt) -> bool nee
     true
 }
 
+priv fn public_scope(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
+    let s = public_wizard(dark, art)
+    public_accounts(mut s)
+    s.setup = false
+    s.state.running = true
+    s.state.accounts[1].pools_only = true
+    s.state.accounts[1].scope_revision = "example"
+    s.state.accounts[2].private_only = true
+    s.state.accounts[2].grant = true
+    if !public_frame(mut win, mut s, .Accounts, "compact-scope-accounts") { return false }
+    desk_update(mut s, .Account("work"))
+    if !public_frame(mut win, mut s, .Account, "compact-scope-account") { return false }
+    desk_update(mut s, .Go(.Access))
+    if s.page != .Access || !public_frame(mut win, mut s, .Access, "compact-scope-modes") { return false }
+    desk_update(mut s, .Scope("shared"))
+    if s.page != .AccessReview || !public_frame(mut win, mut s, .AccessReview, "compact-scope-shared") { return false }
+    desk_back(mut s)
+    s.state.accounts[2].private_only = false
+    s.state.accounts[2].pools_only = true
+    public_pools(mut s)
+    desk_update(mut s, .Scope("private"))
+    if s.page != .AccessReview || !public_frame(mut win, mut s, .AccessReview, "compact-scope-private") { return false }
+    desk_back(mut s)
+    desk_back(mut s)
+    desk_update(mut s, .Go(.Grant))
+    if !public_frame(mut win, mut s, .Grant, "compact-scope-key") { return false }
+    desk_home(mut s)
+    s.state.accounts[0].active = false
+    s.state.accounts[0].pools_only = true
+    s.check = doctor_check(s.state, true)
+    if !public_frame(mut win, mut s, .Doctor, "compact-scope-doctor") { return false }
+    desk_update(mut s, .Routes("opencode"))
+    if s.page != .Routes || !public_frame(mut win, mut s, .Routes, "compact-scope-routes") { return false }
+    desk_update(mut s, .Go(.Pools))
+    desk_update(mut s, .OpenPool("pool-team"))
+    desk_update(mut s, .Go(.PoolEdit))
+    if s.page != .PoolEdit || !public_pool_bottom(mut win, mut s, .PoolEdit, "scope-edit") { return false }
+    desk_update(mut s, .Tab(.Policy))
+    desk_update(mut s, .Go(.DefaultAccess))
+    if s.page != .DefaultAccess || !public_frame(mut win, mut s, .DefaultAccess, "compact-scope-default") { return false }
+    desk_update(mut s, .Scope("pools"))
+    if s.page != .AccessReview || !public_frame(mut win, mut s, .AccessReview, "compact-scope-default-review") { return false }
+    let add = public_wizard(dark, art)
+    add.state.new_scope = "pools"
+    add.state.presets.push(UiPreset { id: "openai", name: "OpenAI", kind: "api", model: "gpt-6.2-sol", base: "https://api.openai.com/v1" })
+    desk_choose_preset(mut add, "openai")
+    public_frame(mut win, mut add, .Key, "compact-scope-add")
+}
+
 priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !win.is_open() { return 12 }
@@ -448,6 +497,7 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_more_clients(mut win, dark, art) { return 112 }
     if !public_pool_scenes(mut win, dark, art) { return 144 }
     if !public_balance(mut win, dark, art) { return 145 }
+    if !public_scope(mut win, dark, art) { return 146 }
     let s = public_wizard(dark, art)
     s.state.presets = app_catalog()
     s.state.clients[0].found = false

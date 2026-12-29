@@ -13,6 +13,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
         policy: p.policy.clone(),
         theme: p.theme.clone(),
         start_on_open: p.start_on_open,
+        new_scope: p.new_scope.clone(),
         dark: p.theme == "dark" || (p.theme == "system" && platform_dark()),
         reduced_motion: platform_reduce_motion(),
         signing_in: !p.login.id.is_empty(),
@@ -34,8 +35,9 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     }
     for a in p.codex_profiles { view.codex_profiles.push(codex_record(p, a, now)) }
     for a in p.accounts {
-        let active = a.id == p.selected
+        let active = a.id == p.selected && account_shared(a)
         let card = identity_snapshot(a, active, now)
+        card.scope_revision = account_scope_revision(p, a, membership.contains(a.id))
         if active || card.grant || membership.contains(a.id) {
             if !hosted_azure(a.preset) {
                 card.models = if a.model_list.is_empty() { app_models(a.preset) } else { a.model_list.clone() }

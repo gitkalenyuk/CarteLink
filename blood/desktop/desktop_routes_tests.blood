@@ -240,7 +240,11 @@ test "desktop compact scope stays private after revocation and requires an expli
     let shell = ui.Window.headless(.Light)
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
     let grant = desk_scroller(s)
-    assert desk_test_tab_enter(mut scene, mut s, grant.child("scope").child("private"))
+    assert desk_test_tab_enter(mut scene, mut s, grant.child("scope").child("access"))
+    assert s.page == .Access && s.job.cmd == ""
+    desk_update(mut s, .Scope("private"))
+    assert s.page == .AccessReview && s.job.cmd == ""
+    desk_update(mut s, .ConfirmScope)
     assert s.job.cmd == "scope" && s.job.args.len() == 2 && s.job.args[0] == "two" && s.job.args[1] == "private"
     let isolated = s.state.clone()
     isolated.accounts[1].private_only = true
@@ -257,7 +261,7 @@ test "desktop compact scope stays private after revocation and requires an expli
     revoked.clients[0].stale_route = true
     s.job = DeskJob {}
     desk_reply(mut s, "grant-revoke", UiReply { ok: true, snapshot: move revoked })
-    assert s.page == .Grant && s.job.cmd == "" && desk_account_note(s.state.accounts[1], "drain") == "Поза чергою"
+    assert s.page == .Grant && s.job.cmd == "" && desk_account_note(s.state.accounts[1], "drain") == "Без черг"
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
     assert scene.rect_of(grant.child("actions").child("create")) is .Some(_)
@@ -267,13 +271,16 @@ test "desktop compact scope stays private after revocation and requires an expli
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
     let controls = desk_scroller(s).child("actions")
-    assert scene.rect_of(controls.child("choose")) is .None && scene.rect_of(controls.child("share")) is .Some(_)
+    assert scene.rect_of(controls.child("choose")) is .None && scene.rect_of(controls.child("access")) is .Some(_)
     desk_update(mut s, .Select("two"))
     assert s.job.cmd == "" && desk_active_id(s.state) == "one"
     desk_update(mut s, .Go(.Grant))
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
-    assert desk_test_tab_enter(mut scene, mut s, grant.child("scope").child("share"))
+    assert desk_test_tab_enter(mut scene, mut s, grant.child("scope").child("access"))
+    desk_update(mut s, .Scope("shared"))
+    assert s.page == .AccessReview && s.job.cmd == ""
+    desk_update(mut s, .ConfirmScope)
     assert s.job.cmd == "scope" && s.job.args[0] == "two" && s.job.args[1] == "shared"
     let shared = s.state.clone()
     shared.accounts[1].private_only = false

@@ -9,7 +9,7 @@ struct DeskMoreKey {
 }
 
 fn desk_more_key_allowed(state: UiState, a: UiAccount) -> bool {
-    if a.id.is_empty() || !a.enabled || a.private_only || !a.oauth_kind.is_empty() ||
+    if a.id.is_empty() || !a.enabled || !desk_shared_account(a) || !a.oauth_kind.is_empty() ||
        a.preset.is_empty() || !app_model_valid(a.model) || app_endpoint(a.base) != a.base ||
        !app_endpoint_issue(a.base, state.port, true).is_empty() { return false }
     if a.kind != "api" && a.kind != "compat" && a.kind != "anthropic" && a.kind != "gemini" { return false }
@@ -53,7 +53,7 @@ fn desk_more_key_begin(mut s: Desk) {
 // account ID for model lookup or save, even if a stale action is replayed.
 fn desk_more_key_check(mut s: Desk) -> bool {
     if s.more_key.id.is_empty() { return true }
-    let current = !desk_entered_from_ready(s) || desk_connected_queue(s) == 1
+    let current = !desk_entered_from_ready(s) || (s.state.new_scope == "shared" && desk_connected_queue(s) == 1)
     if current && !s.renew && !s.setup && !s.sync_failed && s.account.is_empty() &&
        desk_account_id(s.state, s.more_key.id) is .Some(i) {
         let a = s.state.accounts[i]

@@ -7,7 +7,7 @@ enum DeskPage {
     Programs, Login, Providers, Authorization, AuthFields, GitLab, GitLabToken, VertexFile, VertexReview, Key, KeyModels, Waiting, Preview, Changes, Ready,
     CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
-    Home, Change, Models, PickAccount, Accounts, Account, Usage, Grant, Revoke, Delete, Policy, Activity, Clients, Client, Manual, Guide,
+    Home, Change, Models, PickAccount, Accounts, Account, Usage, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
 }
 
@@ -66,6 +66,8 @@ struct Desk {
     account: str = ""
     codex: DeskCodex = DeskCodex {}
     usage: DeskUsage = DeskUsage {}
+    access: DeskAccess = DeskAccess {}
+    added: DeskAdded = DeskAdded {}
     renew: bool = false
     more_key: DeskMoreKey = DeskMoreKey {}
     name: str = ""
@@ -154,6 +156,7 @@ enum DeskMsg {
     DraftModels
     Select(str)
     Scope(str)
+    ConfirmScope
     Move(str)
     Policy(str)
     History(str)
@@ -188,13 +191,13 @@ fn desk_account_id(state: UiState, id: str) -> Option<u64> {
 
 fn desk_active(state: UiState) -> Option<u64> {
     for i in 0..state.accounts.len() {
-        if state.accounts[i].active && state.accounts[i].enabled && !state.accounts[i].private_only { return .Some(i) }
+        if state.accounts[i].active && state.accounts[i].enabled && desk_shared_account(state.accounts[i]) { return .Some(i) }
     }
     .None
 }
 
 fn desk_any_enabled(state: UiState) -> bool {
-    for a in state.accounts { if a.enabled && !a.private_only { return true } }
+    for a in state.accounts { if a.enabled && desk_shared_account(a) { return true } }
     false
 }
 
@@ -304,7 +307,8 @@ fn desk_policy_name(policy: str) -> str {
 fn desk_local_url(port: u16) -> str { "http://127.0.0.1:${port}/v1" }
 
 fn desk_account_note(a: UiAccount, policy: str) -> str {
-    if a.private_only { return "Поза чергою" }
+    if a.private_only { return "Без черг" }
+    if a.pools_only { return "Окремі черги" }
     if !a.enabled { return "Вимкнено" }
     if a.daily_blocked { return "Денний ліміт вичерпано" }
     if a.cooldown >= 60 { return "Пауза · ${(a.cooldown - 1) / 60 + 1} хв" }
@@ -331,12 +335,14 @@ fn desk_begin(mut s: Desk, move state: UiState) {
 priv fn desk_has_accounts_for_resume(state: UiState) -> bool {
     for pool in state.pools { if pool.enabled && !pool.paused { return true } }
     for a in state.accounts {
-        if a.enabled && (a.grant || (!a.private_only && (state.policy != "manual" || a.active))) { return true }
+        if a.enabled && (a.grant || (desk_shared_account(a) && (state.policy != "manual" || a.active))) { return true }
     }
     false
 }
 
 fn desk_home(mut s: Desk) {
+    s.access = DeskAccess {}
+    s.added = DeskAdded {}
     desk_balance_clear(mut s)
     desk_clear_import(mut s)
     if desk_doctor_page(s.page) { desk_alert(mut s, "", false) }
@@ -371,7 +377,7 @@ fn desk_home(mut s: Desk) {
 }
 
 fn desk_go(mut s: Desk, to: DeskPage) {
-    if s.page == to { return }
+    if s.page == to || !desk_access_open(s, to) { return }
     if to == .Doctor && !desk_doctor_entry(s) { return }
     if to == .DoctorApps && (s.page != .Doctor || !desk_doctor_safe(s.check) || s.check.profile != "ok") { return }
     if desk_doctor_page(s.page) && to != .Notice { desk_alert(mut s, "", false) }
@@ -422,6 +428,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 }
 
 fn desk_back(mut s: Desk) {
+    if s.page == .AccessReview { s.access = DeskAccess {} }
     if s.page == .Usage { desk_balance_clear(mut s) }
     if s.page == .Programs && s.all_apps { s.all_apps = false; return }
     if s.page == .Doctor { s.check = UiCheck {}; desk_alert(mut s, "", false) }

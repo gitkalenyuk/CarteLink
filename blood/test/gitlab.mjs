@@ -90,7 +90,10 @@ try {
   const catalog = await run(['discover-for', api.id], '', false)
   assert(catalog.message.includes('GitLab Duo') && catalog.message.includes('модель'))
   await same(original)
+  await run(['default-scope', 'pools'])
   const both = rows(await run(messages, a))
+  await run(['default-scope', 'shared'])
+  assert(both[1].pools_only && !both[1].private_only && !both[0].pools_only)
   assert.equal(both.length, 2)
   const claude = both[1]
   assert(claude.kind === 'anthropic' && claude.preset === 'gitlab-messages' && claude.oauth_kind === 'gitlab-duo')

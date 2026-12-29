@@ -161,10 +161,18 @@ async function setup(session, cli, providers) {
     await run(['port', String(port)])
     const base = 'http://127.0.0.1:' + upstreamPort + '/v1'
     for (const [i, model] of models.entries()) {
+      if (i === 2) {
+        const { snapshot } = await run(['default-scope', 'pools', 'shared'])
+        assert(snapshot.new_scope === 'pools' && snapshot.accounts.every(a => !a.pools_only && !a.private_only))
+        await run(['default-scope', 'private', 'shared'], { rejection: true })
+      }
       await run(['add-key', 'Local ' + (i + 1), base, model, 'custom'], { input: upstream[i] + '\n' })
     }
     const { snapshot } = await run(['state'])
     assert(snapshot.accounts.length === 4 && snapshot.pools.length === 0)
+    assert(snapshot.accounts.every((a, i) => a.scope_revision && !a.private_only && a.pools_only === (i > 1)))
+    assert(snapshot.new_scope === 'pools')
+    await run(['default-scope', 'shared', 'pools'])
     const ids = models.map(model => snapshot.accounts.find(item => item.model === model).id)
     assert(new Set(ids).size === 4)
     await run(['policy', 'manual'])

@@ -113,7 +113,7 @@ fn desk_ready(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let count = desk_connected_queue(s)
     if count > 0 {
         v.row("queue", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-            if count == 1 { desk_button(mut v, p, "add", "Додати ще один акаунт", .Link, .StartAdd) }
+            if count == 1 && s.state.new_scope == "shared" { desk_button(mut v, p, "add", "Додати ще один акаунт", .Link, .StartAdd) }
             else { desk_button(mut v, p, "policy", "Налаштувати чергу", .Link, .Go(.Policy)) }
             desk_button(mut v, p, "undo", "Скасувати зміни", .Link, .Go(.Undo))
         }
@@ -134,7 +134,7 @@ fn desk_undo_shortcut(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
 }
 
 fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
-    if desk_has_routes(s.state) {
+    if desk_has_routes(s.state) || (desk_has_clients(s.state) && !desk_any_enabled(s.state) && desk_route_enabled(s.state)) {
         desk_route_home(s, mut v, p, m)
         return
     }
@@ -266,7 +266,7 @@ fn desk_pick_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize
 fn desk_switch_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     v.col("switch", ui.Box { gap: 8.0 }) { mut v =>
         for a in s.state.accounts {
-            if a.enabled && !a.private_only {
+        if a.enabled && desk_shared_account(a) {
                 let ready = !a.daily_blocked && a.cooldown == 0
                 let style = desk_card(mut v, p, ready, a.active)
                 v.row(a.id, ui.Box {
@@ -376,7 +376,7 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
             "Короткий запит для ${client} може витратити ліміт або кошти за вашим тарифом.",
             p.muted, 16.0, m.column - 18.0)
         let available = 0u64
-        for a in s.state.accounts { if a.enabled && !a.private_only { available = available + 1 } }
+        for a in s.state.accounts { if a.enabled && desk_shared_account(a) { available = available + 1 } }
         let auto = s.test_for.is_empty() && s.state.policy != "manual" && available > 1
         if !s.test_for.is_empty() {
             desk_line(mut v, "bound", desk_route_name(s.state, s.test_for), p.ink, 15.5, ui.FACE_SEMIBOLD, m.column - 18.0)
@@ -472,6 +472,7 @@ fn desk_panel(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         .Routes => desk_routes(s, mut v, p, m)
         .RouteGrant => desk_route_grant(s, mut v, p, m)
         .Revoke => desk_revoke(s, mut v, p, m)
+        .AccessReview => desk_access_review(s, mut v, p, m)
         .PoolRotate | .PoolRemove => desk_pool_review(s, mut v, p, m)
         .RotateKey => desk_rotate_key(s, mut v, p, m)
         .KeyChanged => desk_key_changed(mut v, p, m)

@@ -52,6 +52,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
         "pool-new" | "pool-edit" | "pool-rotate" | "pool-remove" | "pool-pause" | "pool-copy" => pool_change(mut p, cmd, args),
         "grant-create" | "grant-copy" | "grant-revoke" => app_grant_action(mut p, cmd, args),
         "rename" | "delete" | "toggle" | "choose" | "move" | "scope" => app_account_action(mut p, cmd, args, now),
+        "default-scope" => account_scope_default(mut p, args),
         "policy" | "theme" | "model" | "port" => {
             if cmd == "model" && args.len() == 2 {
                 if p.selected != args[1] { return app_error("Активний акаунт змінився. Перевірте його й повторіть вибір моделі.") }
@@ -212,7 +213,7 @@ priv fn ui_backend_for(cmd: str, args: Vec<str>, ctx: ClientContext) -> UiReply
             if !a.enabled || a.cooldown != 0 { continue }
             if args.len() == 3 {
                 if a.id == args[2] && a.grant { has_active = true }
-            } else if !a.private_only && (preview.snapshot.policy != "manual" || a.active) { has_active = true }
+            } else if !a.private_only && !a.pools_only && (preview.snapshot.policy != "manual" || a.active) { has_active = true }
         }
         if !has_active {
             return UiReply { message: "Виберіть доступний акаунт або чергу для програми.", snapshot: preview.snapshot }

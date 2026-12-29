@@ -1,0 +1,329 @@
+namespace cartelink
+
+// Only synthetic snapshot transitions. No provider, clipboard, key creation,
+// file, OS dialog or live client is involved in these keyboard tests.
+priv fn desk_scope_fixture() -> Desk {
+    let s = Desk { state: desk_test_connected(), page: .Accounts }
+    s.state.accounts[1].scope_revision = "scope-1"
+    desk_update(mut s, .Account("two"))
+    move s
+}
+
+priv fn desk_scope_pool(mut s: Desk) {
+    s.state.pools.push(UiPool {
+        id: "pool-one", revision: "pool-1", name: "Team", policy: "drain",
+        members: "two".split("|"), selected: "two", upcoming: "two".split("|"),
+        enabled: true, ready: true
+    })
+}
+
+priv fn desk_scope_result(mut s: Desk, value: str) {
+    let next = s.state.clone()
+    next.accounts[1].scope_revision = "scope-2"
+    next.accounts[1].pools_only = value == "pools"
+    next.accounts[1].private_only = value == "private"
+    if value == "private" { next.pools.clear() }
+    s.job = DeskJob {}
+    desk_reply(mut s, "scope", UiReply { ok: true, snapshot: move next })
+}
+
+test "desktop scope compact keyboard switches all routes after explicit confirmation" {
+    let s = desk_scope_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let account = desk_scroller(s)
+    let row = account.child("queue")
+    assert desk_key_enter(mut v, mut s, mut win, row.child("access"))
+    assert s.page == .Access && s.job.cmd.is_empty()
+    let modes = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, modes.child("shared"))
+    assert s.page == .Access && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, modes.child("pools"))
+    assert s.page == .AccessReview && s.job.cmd.is_empty()
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Access && s.job.cmd.is_empty() && s.access.selected.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, modes.child("pools"))
+    let review = desk_test_body(.AccessReview).child("actions")
+    assert desk_key_enter(mut v, mut s, mut win, review.child("confirm"))
+    assert s.job.cmd == "scope" && s.job.args.len() == 3 && s.job.args[0] == "two"
+    assert s.job.args[1] == "pools" && s.job.args[2] == "scope-1"
+    desk_scope_result(mut s, "pools")
+    assert s.page == .Account && s.job.cmd.is_empty() && desk_scope_accounts(s.state) == 1
+    assert s.state.pools.is_empty() && !s.state.accounts[1].grant
+    let controls = account.child("actions")
+    assert desk_key_enter(mut v, mut s, mut win, account.child("membership").child("pools"))
+    assert s.page == .Pools && desk_pool_options(s.state) == 2
+    desk_update(mut s, .Back)
+    assert desk_key_enter(mut v, mut s, mut win, controls.child("access"))
+    assert desk_key_enter(mut v, mut s, mut win, modes.child("private"))
+    assert s.page == .AccessReview && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, review.child("confirm"))
+    assert s.job.cmd == "scope" && s.job.args[1] == "private"
+    desk_scope_result(mut s, "private")
+    assert s.page == .Account && !s.state.accounts[1].grant && desk_pool_options(s.state) == 1
+    assert desk_key_enter(mut v, mut s, mut win, controls.child("access"))
+    assert desk_key_enter(mut v, mut s, mut win, modes.child("shared"))
+    assert s.page == .AccessReview && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, review.child("confirm"))
+    assert s.job.cmd == "scope" && s.job.args[1] == "shared"
+    desk_scope_result(mut s, "shared")
+    assert s.page == .Account && desk_scope_accounts(s.state) == 2 && s.state.pools.is_empty()
+}
+
+test "desktop scope protects memberships direct key and one time review against stale data" {
+    let s = desk_scope_fixture()
+    s.state.accounts[1].grant = true
+    desk_scope_pool(mut s)
+    desk_update(mut s, .Go(.Access))
+    desk_update(mut s, .Scope("pools"))
+    desk_update(mut s, .ConfirmScope)
+    assert s.job.cmd == "scope" && s.job.args[1] == "pools"
+    desk_scope_result(mut s, "pools")
+    assert s.state.accounts[1].grant && desk_pool_member_count(s.state, "two") == 1
+    desk_update(mut s, .Go(.Access))
+    desk_update(mut s, .Scope("private"))
+    assert s.access.memberships.len() == 1 && s.access.grant
+    let changed = s.state.clone()
+    changed.pools[0].revision = "pool-2"
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move changed })
+    desk_update(mut s, .ConfirmScope)
+    assert s.job.cmd.is_empty() && !desk_scope_current(s)
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Scope("private"))
+    assert desk_scope_current(s)
+    s.state.accounts[1].scope_revision = "changed"
+    desk_update(mut s, .ConfirmScope)
+    assert s.job.cmd.is_empty() && !desk_scope_current(s)
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Scope("private"))
+    s.account = "one"
+    desk_update(mut s, .ConfirmScope)
+    assert s.job.cmd.is_empty()
+    s.account = "two"
+    s.sync_failed = true
+    desk_update(mut s, .ConfirmScope)
+    assert s.job.cmd.is_empty()
+    s.sync_failed = false
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Scope("shared"))
+    desk_update(mut s, .ConfirmScope)
+    assert s.job.cmd == "scope" && s.job.args[1] == "shared"
+    desk_scope_result(mut s, "shared")
+    assert s.state.accounts[1].grant && desk_pool_member_count(s.state, "two") == 1
+    desk_update(mut s, .ConfirmScope)
+    desk_update(mut s, .Run("scope"))
+    assert s.job.cmd.is_empty() && s.access.selected.is_empty()
+}
+
+test "desktop scope no direct selection or shared traffic with only named accounts" {
+    let s = desk_scope_fixture()
+    s.state.accounts[0].private_only = true
+    s.state.accounts[1].pools_only = true
+    s.state.upcoming = "two".split("|")
+    s.state.model = ""
+    s.client = "codex"
+    assert desk_active(s.state) is .None && !desk_any_enabled(s.state)
+    assert !desk_has_accounts_for_resume(s.state) && !desk_doctor_choice(s.state)
+    assert desk_scope_accounts(s.state) == 0 && desk_connected_queue(s) == 0
+    assert desk_test_candidate(s.state) is .None && !desk_can_test(s)
+    assert desk_account_note(s.state.accounts[1], "drain") == "Окремі черги"
+    assert !desk_more_key_allowed(s.state, s.state.accounts[1])
+    s.state.upcoming.clear()
+    assert desk_test_candidate(s.state) is .None
+    desk_update(mut s, .Select("two"))
+    desk_update(mut s, .Move("up"))
+    desk_update(mut s, .MoreKey)
+    assert s.page == .Account && s.job.cmd.is_empty()
+    desk_update(mut s, .Routes("codex"))
+    desk_update(mut s, .Bind(""))
+    assert s.page == .Routes && s.job.cmd.is_empty()
+    desk_update(mut s, .Bind("two"))
+    assert s.page == .RouteGrant && s.binding.pending == "two" && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    desk_scope_pool(mut s)
+    assert desk_has_accounts_for_resume(s.state) && desk_pool_options(s.state) == 1
+    desk_update(mut s, .Bind("pool-one"))
+    assert s.job.cmd == "preview" && s.job.args[1] == "pool-one"
+    s.job = DeskJob {}
+    s.state.clients[0].pool_id = "pool-one"
+    desk_update(mut s, .Go(.Test))
+    assert desk_can_test(s) && s.test_for == "pool-one"
+    s.state.clients[0].pool_id = ""
+    s.state.clients[0].account_id = "two"
+    assert !desk_can_test(s)
+    desk_update(mut s, .Back)
+    s.state.accounts[1].grant = true
+    desk_update(mut s, .Go(.Test))
+    assert desk_can_test(s) && s.test_for == "two"
+    assert desk_active(s.state) is .None
+}
+
+test "desktop scope compact keyboard changes the default only for future accounts" {
+    let s = Desk { state: desk_test_connected(), page: .Policy }
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    s.state.dark = true
+    let menu = desk_scroller(s).child("access").child("new")
+    assert desk_key_enter(mut v, mut s, mut win, menu)
+    let modes = desk_scroller(s)
+    let review = desk_test_body(.AccessReview).child("actions")
+    assert s.page == .DefaultAccess && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, modes.child("private"))
+    assert s.page == .AccessReview && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, review.child("cancel"))
+    assert s.page == .DefaultAccess && s.state.new_scope == "shared"
+    assert desk_key_enter(mut v, mut s, mut win, modes.child("pools"))
+    s.state.new_scope = "private"
+    desk_update(mut s, .ConfirmScope)
+    assert !desk_scope_current(s) && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert desk_key_enter(mut v, mut s, mut win, modes.child("pools"))
+    assert desk_key_enter(mut v, mut s, mut win, review.child("confirm"))
+    assert s.job.cmd == "default-scope" && s.job.args.len() == 2
+    assert s.job.args[0] == "pools" && s.job.args[1] == "private"
+    let changed = s.state.clone()
+    changed.new_scope = "pools"
+    s.job = DeskJob {}
+    desk_reply(mut s, "default-scope", UiReply { ok: true, snapshot: move changed })
+    assert s.page == .Policy && s.state.new_scope == "pools" && desk_scope_accounts(s.state) == 2
+    desk_update(mut s, .ConfirmScope)
+    desk_update(mut s, .Run("default-scope"))
+    assert s.job.cmd.is_empty()
+}
+
+test "desktop scope restricted wizard requires a route before a preview even with an active shared account" {
+    for mode in "private|pools".split("|") {
+        let s = Desk { state: desk_test_connected(), page: .Key, setup: true, client: "opencode" }
+        s.state.new_scope = mode.clone()
+        let next = s.state.clone()
+        next.accounts.push(UiAccount { id: "three", kind: "api", name: "Third", model: "example",
+            pools_only: mode == "pools", private_only: mode == "private" })
+        desk_reply(mut s, "add-key", UiReply { ok: true, snapshot: move next })
+        assert s.job.cmd.is_empty() && s.revision.is_empty() && desk_active_id(s.state) == "one"
+        if mode == "private" {
+            assert s.page == .RouteGrant && s.binding.pending == "three"
+            desk_update(mut s, .Back)
+        }
+        assert s.page == .Routes
+        desk_update(mut s, .Bind("three"))
+        assert s.page == .RouteGrant && s.job.cmd.is_empty()
+    }
+}
+
+test "desktop scope standalone additions and asynchronous sign in never guess an account" {
+    let s = Desk { state: desk_test_connected(), page: .Waiting }
+    s.state.new_scope = "pools"
+    s.state.signing_in = true
+    let next = s.state.clone()
+    next.accounts.push(UiAccount { id: "three", kind: "api", oauth_kind: "openrouter", name: "Third", pools_only: true })
+    next.signing_in = false
+    next.login_ok = true
+    desk_reply(mut s, "state", UiReply { ok: true, snapshot: move next })
+    assert s.page == .Account && s.account == "three" && s.name == "Third" && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .Accounts
+    s.page = .Key
+    s.setup = true
+    s.client = "opencode"
+    let ambiguous = s.state.clone()
+    ambiguous.accounts.push(UiAccount { id: "four", kind: "api", name: "Other", pools_only: true })
+    ambiguous.accounts.push(UiAccount { id: "five", kind: "api", name: "New", pools_only: true })
+    desk_reply(mut s, "add-key", UiReply { ok: true, snapshot: move ambiguous })
+    assert s.page == .Accounts && !s.setup && s.job.cmd.is_empty()
+    s.page = .Key
+    s.renew = true
+    desk_reply(mut s, "edit-key", UiReply { ok: true, snapshot: s.state.clone() })
+    assert s.page == .Accounts && s.job.cmd.is_empty() && desk_scope_accounts(s.state) == 2
+}
+
+test "desktop scope shared daily limit cannot fall through to a ready named queue" {
+    let s = desk_scope_fixture()
+    s.client = "codex"
+    s.state.accounts[0].daily_blocked = true
+    s.state.accounts[1].pools_only = true
+    desk_scope_pool(mut s)
+    assert desk_test_limited(s) && !desk_can_test(s) && desk_test_candidate(s.state) is .None
+    assert !desk_doctor_choice(s.state) && desk_connected_queue(s) == 1
+    s.page = .Doctor
+    s.check = doctor_check(s.state, true)
+    assert s.check.personal == 1 && s.check.ready == 1 && s.check.limited == 1 && !s.check.shared_ready
+    assert s.check.codex == "blocked" && desk_doctor_advice(s).title == "Перевірте акаунти"
+    s.state.clients[0].pool_id = "pool-one"
+    desk_update(mut s, .Go(.Test))
+    assert !desk_test_limited(s) && desk_can_test(s)
+    s.state.accounts[1].daily_blocked = true
+    s.state.pools[0].ready = false
+    s.state.accounts[0].daily_blocked = false
+    assert desk_test_limited(s) && !desk_can_test(s)
+}
+
+test "desktop scope no shared users get explicit routes from both doctor and home" {
+    let s = desk_scope_fixture()
+    s.state.accounts[0].private_only = true
+    s.state.accounts[0].active = false
+    s.state.accounts[1].pools_only = true
+    s.state.new_scope = "pools"
+    s.page = .Doctor
+    s.check = doctor_check(s.state, true)
+    assert s.check.personal == 2 && s.check.ready == 2 && !s.check.shared_ready && s.check.codex == "blocked"
+    let advice = desk_doctor_advice(s)
+    desk_update(mut s, move advice.next)
+    assert s.page == .Client && s.client == "codex" && s.job.cmd.is_empty()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let repair = desk_scroller(s).child("actions").child("repair")
+    assert desk_key_enter(mut v, mut s, mut win, repair)
+    assert s.page == .Routes && s.job.cmd.is_empty() && desk_offer_pool(s.state)
+    desk_update(mut s, .Home)
+    let home = desk_test_body(.Home).child("routes").child("codex").child("repair")
+    assert desk_key_enter(mut v, mut s, mut win, home)
+    assert s.page == .Routes && s.job.cmd.is_empty()
+    let routes = desk_test_body(.Routes)
+    assert v.rect_of(routes.child("shared")) is .None
+    assert desk_key_enter(mut v, mut s, mut win, routes.child("pools"))
+    assert s.page == .Pools && !desk_pool_member(s.state.accounts[0]) && desk_pool_member(s.state.accounts[1])
+}
+
+test "desktop scope new access note is never presented as a change to an existing account" {
+    let s = desk_scope_fixture()
+    for page in [DeskPage.Key, DeskPage.AuthFields, DeskPage.Authorization, DeskPage.VertexReview, DeskPage.GitLabToken] {
+        s.page = page
+        s.renew = false
+        s.state.new_scope = "shared"
+        assert !desk_show_new_access(s)
+        s.state.new_scope = "private"
+        assert desk_show_new_access(s)
+        s.state.new_scope = "pools"
+        assert desk_show_new_access(s)
+        s.renew = true
+        assert !desk_show_new_access(s)
+    }
+    s.page = .ImportReview
+    assert desk_show_new_access(s)
+    s.page = .CodexLogin
+    assert !desk_show_new_access(s)
+    s.page = .Account
+    s.state.accounts[1].pools_only = true
+    s.state.accounts[1].enabled = false
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let entry = desk_scroller(s).child("actions").child("access")
+    assert desk_key_enter(mut v, mut s, mut win, entry)
+    assert s.page == .Access && s.job.cmd.is_empty()
+}
+
+test "desktop scope a changed default never previews another account after saving" {
+    let s = Desk { page: .Key, setup: true, client: "opencode", state: desk_test_connected() }
+    s.state.new_scope = "private"
+    let next = s.state.clone()
+    next.new_scope = "shared"
+    next.accounts.push(UiAccount { id: "another", name: "Other", kind: "api", model: "example" })
+    desk_reply(mut s, "add-key", UiReply { ok: true, snapshot: move next })
+    assert s.job.cmd.is_empty() && s.page == .Accounts && !s.setup
+    s.page = .Key
+    s.setup = true
+    let private = s.state.clone()
+    private.accounts.push(UiAccount { id: "new", name: "New", kind: "api", model: "example", pools_only: true })
+    desk_reply(mut s, "add-key", UiReply { ok: true, snapshot: move private })
+    assert s.page == .Routes && s.job.cmd.is_empty()
+}

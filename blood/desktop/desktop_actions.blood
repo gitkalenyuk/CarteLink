@@ -187,7 +187,7 @@ fn desk_save_key(mut s: Desk) {
 
 fn desk_run(mut s: Desk, cmd: str) {
     // Only the explicit, revision-bound button can request financial data.
-    if cmd == "balance" { return }
+    if cmd == "balance" || cmd == "scope" || cmd == "default-scope" { return }
     if desk_doctor_command(mut s, cmd) { return }
     if cmd == "gitlab" { desk_gitlab_save(mut s); return }
     if (s.page == .GitLab || s.page == .GitLabToken) && cmd != "state" { return }
@@ -464,13 +464,16 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .DraftModels => desk_draft_models(mut s)
         .Select(id) => {
             let .Some(i) = desk_account_id(s.state, id) else { return }
-            if !s.state.accounts[i].enabled || s.state.accounts[i].private_only ||
+            if !s.state.accounts[i].enabled || !desk_shared_account(s.state.accounts[i]) ||
                s.state.accounts[i].cooldown > 0 || s.state.accounts[i].daily_blocked { return }
             desk_queue(mut s, "choose")
             s.job.args.push(move id)
         }
         .Scope(value) => desk_scope(mut s, value)
+        .ConfirmScope => desk_scope_confirm(mut s)
         .Move(direction) => {
+            let .Some(i) = desk_account_id(s.state, s.account) else { return }
+            if !desk_shared_account(s.state.accounts[i]) { return }
             desk_queue(mut s, "move")
             s.job.args.push(s.account.clone())
             s.job.args.push(move direction)
@@ -490,6 +493,7 @@ fn desk_on(mut s: Desk, move msg: DeskMsg, move cmds: ui.Cmds<DeskMsg>) -> ui.Cm
 fn desk_after_add(mut s: Desk) {
     s.key = ""
     s.more_key = DeskMoreKey {}
+    if desk_added_access(mut s) { return }
     let choose = desk_entered_from_ready(s) && desk_connected_queue(s) > 1
     s.back.clear()
     if choose {
@@ -572,6 +576,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         return
     }
     if s.sync_failed { s.notice = ""; s.problem = false; s.sync_failed = false }
+    s.added = desk_added_account(s, cmd, reply.snapshot)
     s.state = move reply.snapshot
     desk_balance_sync(mut s)
     if !s.state.recording { s.logging_choice = "" }
@@ -695,6 +700,8 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         desk_route_granted(mut s)
     } else if cmd == "grant-revoke" {
         desk_back(mut s)
+    } else if cmd == "scope" || cmd == "default-scope" {
+        desk_scope_saved(mut s, cmd)
     } else if cmd == "rotate-key" {
         // Replace the confirmation so neither Back nor a repeated Enter
         // submits it again. Connecting an app remains a separate decision.

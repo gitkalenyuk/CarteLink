@@ -1,0 +1,137 @@
+namespace cartelink
+
+priv fn desk_access(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let defaults = s.page == .DefaultAccess
+    let selected = s.state.new_scope.clone()
+    if defaults {
+        desk_title(mut v, p, "Доступ нових акаунтів", 27.0)
+        desk_paragraph(mut v, "intro", "Нові та імпортовані акаунти API. Наявні не зміняться.",
+            p.muted, 14.0, width - 18.0)
+    } else {
+        desk_title(mut v, p, "Доступ до акаунта", 28.0)
+        let .Some(i) = desk_account_id(s.state, s.account) else {
+            desk_button(mut v, p, "accounts", "До списку акаунтів", .Normal, .Tab(.Accounts))
+            return
+        }
+        let a = s.state.accounts[i]
+        selected = desk_access_of(a)
+        desk_line(mut v, "name", a.name, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 18.0)
+    }
+    if s.sync_failed || !desk_scope_valid(selected) {
+        desk_button(mut v, p, "reload", "Оновити дані", .Normal, .Run("state"))
+        return
+    }
+    desk_option(mut v, p, "shared", "Спільна черга",
+        "Для всіх програм зі спільним ключем. Можна додавати й до окремих черг.",
+        width, selected == "shared", .Scope("shared"))
+    desk_option(mut v, p, "pools", "Окремі черги",
+        "Лише для черг, які ви виберете, та для програм з окремим ключем акаунта.",
+        width, selected == "pools", .Scope("pools"))
+    desk_option(mut v, p, "private", "Лише окремий ключ",
+        "Без участі в чергах. Для програми створіть власний локальний ключ акаунта.",
+        width, selected == "private", .Scope("private"))
+}
+
+priv fn desk_scope_effect(d: DeskAccess) -> str {
+    if d.selected == "shared" {
+        return "Програми зі спільним ключем зможуть надсилати запити через цей акаунт за правилом перемикання."
+    }
+    if d.selected == "private" {
+        if d.grant { return "Акаунт буде доступний лише програмам із його окремим ключем. Цей ключ не зміниться." }
+        return "Акаунт не отримуватиме запитів, доки ви не створите для нього окремий ключ і не підключите програму."
+    }
+    if d.memberships.is_empty() {
+        return "Спільний ключ не матиме доступу. Додайте акаунт до окремої черги або використовуйте його власний ключ."
+    }
+    "Спільний ключ не матиме доступу. Уже вибрані окремі черги та власний ключ акаунта збережуться."
+}
+
+priv fn desk_default_effect(selected: str) -> str {
+    if selected == "shared" {
+        return "Після додавання програми зі спільним ключем зможуть використовувати нові ввімкнені акаунти."
+    }
+    if selected == "private" {
+        return "Нові акаунти не потраплять до жодної черги. Для кожного створіть окремий ключ під час підключення програми."
+    }
+    "Нові акаунти залишаться поза спільною чергою. Додайте їх до потрібних окремих черг або створіть для них власні ключі."
+}
+
+priv fn desk_access_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
+    if !desk_scope_current(s) {
+        desk_title(mut v, p, "Дані змінилися", 28.0)
+        desk_paragraph(mut v, "changed", "Перегляньте доступ ще раз перед підтвердженням.", p.muted, 15.0, m.column - 16.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    let d = s.access
+    let defaults = d.owner.is_empty()
+    let detach = d.selected == "private" && !d.memberships.is_empty()
+    desk_title(mut v, p, if defaults { "Для нових акаунтів?" } else { "Змінити доступ?" }, 29.0)
+    if !defaults { desk_line(mut v, "owner", d.alias, p.ink, 17.0, ui.FACE_SEMIBOLD, m.column - 16.0) }
+    let old = desk_scope_label(d.original)
+    let target = desk_scope_label(d.selected)
+    desk_paragraph(mut v, "change", "$old  →  $target", p.link, 15.0, m.column - 16.0)
+    let effect = if defaults { desk_default_effect(d.selected) } else { desk_scope_effect(d) }
+    desk_paragraph(mut v, "effect", effect, p.ink, 15.5, m.column - 16.0)
+    if detach {
+        desk_paragraph(mut v, "warning",
+            "Акаунт буде вилучено з усіх окремих черг (${d.memberships.len()}). Щоб повернути його, додайте вручну до кожної черги.",
+            p.danger, 14.5, m.column - 16.0)
+    } else if defaults {
+        desk_paragraph(mut v, "existing", "Це правило діятиме й під час імпорту. Доступ наявних акаунтів не зміниться.",
+            p.muted, 14.0, m.column - 16.0)
+    } else if d.selected == "shared" && (!d.memberships.is_empty() || d.grant) {
+        desk_paragraph(mut v, "existing", "Наявні окремі черги й ключ акаунта не зміняться.", p.muted, 14.0, m.column - 16.0)
+    }
+    v.row("actions", ui.Box.row(10.0)) { mut v =>
+        desk_button(mut v, p, "cancel", "Скасувати", .Normal, .Back)
+        desk_button(mut v, p, "confirm", if defaults { "Зберегти" } else { "Змінити доступ" },
+            if detach { .Danger } else { .Primary }, .ConfirmScope)
+    }
+}
+
+priv fn desk_show_new_access(s: Desk) -> bool {
+    if s.state.new_scope == "shared" { return false }
+    if s.page == .ImportReview { return true }
+    !s.renew && (s.page == .Key || s.page == .GitLabToken || s.page == .VertexReview ||
+        s.page == .Authorization || s.page == .AuthFields)
+}
+
+// The title strip stays visible while scrolling the form. It leaves space for
+// the submit control and keeps status messages and validation errors intact.
+priv fn desk_new_access(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    let rule = desk_scope_label(s.state.new_scope)
+    let note = if v.width() < 660.0 { "Поза спільною чергою · $rule" }
+               else if s.page == .ImportReview { "Після імпорту поза спільною чергою · $rule" }
+               else { "Новий акаунт поза спільною чергою · $rule" }
+    desk_badge(mut v, "new-access", note, p.link, p.tint)
+}
+
+priv fn desk_account_access(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, a: UiAccount, index: u64) {
+    if desk_shared_account(a) {
+        v.row("queue", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            if s.state.accounts.len() > 1 {
+                desk_label(mut v, "position", "Місце в списку   ${index + 1} з ${s.state.accounts.len()}", p.muted, 14.0, ui.FACE_REGULAR)
+                if index > 0 { desk_button(mut v, p, "up", "↑  Вище", .Normal, .Move("up")) }
+                if index + 1 < s.state.accounts.len() { desk_button(mut v, p, "down", "↓  Нижче", .Normal, .Move("down")) }
+            } else {
+                desk_label(mut v, "mode", "Спільна черга", p.muted, 14.0, ui.FACE_REGULAR)
+            }
+            v.space()
+            desk_button(mut v, p, "access", "Доступ  →", .Link, .Go(.Access))
+        }
+        return
+    }
+    if a.pools_only {
+        let n = desk_pool_member_count(s.state, a.id)
+        let note = if n > 0 { "Поза спільною чергою. Окремих черг — $n." }
+                   else if a.grant { "Є окремий ключ. Можна додати до черги." }
+                   else { "Додайте до окремої черги або створіть ключ акаунта." }
+        v.row("membership", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_paragraph(mut v, "note", note, p.muted, 14.0, width - 170.0)
+            desk_button(mut v, p, "pools", "Окремі черги  →", .Link, .Go(.Pools))
+        }
+    } else if !a.grant {
+        desk_paragraph(mut v, "missing", "Без черг і ключа. Створіть окремий ключ або змініть доступ.", p.muted, 14.0, width - 16.0)
+    }
+}

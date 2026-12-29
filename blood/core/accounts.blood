@@ -68,7 +68,7 @@ priv fn app_choose_remaining(mut p: Profile, now: u64) {
     p.selected = ""
     if p.policy == "manual" { return }
     for a in p.accounts {
-        if a.enabled && !a.private_only {
+        if a.enabled && account_shared(a) {
             if p.selected.is_empty() { p.selected = a.id.clone() }
             if account_wait(a, now) == 0 {
                 p.selected = a.id.clone()
@@ -166,16 +166,18 @@ priv fn app_key_change(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply ne
     let id = app_nonce(16)
     if id.is_empty() { return app_error("Не вдалося створити акаунт.") }
     draft.id = id.clone()
-    p.accounts.push(move draft)
-    if p.selected.is_empty() { app_activate(mut p, id) }
+    account_insert(mut p, move draft)
     app_ok("Акаунт додано.")
 }
 
 priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply {
     let count: u64 = if cmd == "rename" || cmd == "move" || cmd == "scope" { 2 } else { 1 }
-    if args.len() != count { return app_bad_args() }
+    if args.len() != count && !(cmd == "scope" && args.len() == 3) { return app_bad_args() }
     let i = account_index(p, args[0])
     if i == p.accounts.len() { return app_bad_id() }
+    if cmd == "scope" && args.len() == 3 && args[2] != account_scope_revision(p, p.accounts[i], true) {
+        return app_error("Акаунт або черги змінилися. Перевірте доступ ще раз.")
+    }
     match cmd {
         "rename" => {
             let name = args[1].trim()
@@ -195,21 +197,9 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
             if p.cursor == args[0] { p.cursor = "" }
             app_ok("Акаунт видалено з CarteLink.")
         },
-        "scope" => {
-            if args[1] != "private" && args[1] != "shared" { return app_bad_args() }
-            let restricted = args[1] == "private"
-            p.accounts[i].private_only = restricted
-            if restricted {
-                pool_forget_account(mut p, args[0])
-                if p.selected == args[0] { app_choose_remaining(mut p, now) }
-                if p.cursor == args[0] { p.cursor = "" }
-                return app_ok("Акаунт поза чергою. Доступ лише за його окремим ключем.")
-            }
-            if p.selected.is_empty() && p.accounts[i].enabled && p.policy != "manual" { app_choose_remaining(mut p, now) }
-            app_ok("Акаунт повернуто до спільної черги.")
-        },
+        "scope" => account_scope_set(mut p, i, args[1], now),
         "choose" => {
-            if p.accounts[i].private_only { return app_error("Акаунт поза чергою. Поверніть його до спільної черги для вибору.") }
+            if !account_shared(p.accounts[i]) { return app_error("Акаунт поза спільною чергою. Поверніть його до спільної черги для вибору.") }
             if !p.accounts[i].enabled { return app_error("Спершу ввімкніть цей акаунт.") }
             if daily_blocked(p.accounts[i].usage, now) { return app_error("Денний ліміт вичерпано. Змініть його у «Використанні» або виберіть інший акаунт.") }
             if p.accounts[i].cooldown_until > now { return app_error("Цей акаунт ще на паузі. Виберіть інший.") }
@@ -219,7 +209,7 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
         "toggle" => {
             p.accounts[i].enabled = !p.accounts[i].enabled
             if !p.accounts[i].enabled && p.selected == args[0] { app_choose_remaining(mut p, now) }
-            if p.selected.is_empty() && p.accounts[i].enabled && !p.accounts[i].private_only && p.policy != "manual" { app_activate(mut p, args[0]) }
+            if p.selected.is_empty() && p.accounts[i].enabled && account_shared(p.accounts[i]) && p.policy != "manual" { app_activate(mut p, args[0]) }
             app_ok(if p.accounts[i].enabled { "Акаунт увімкнено." } else { "Акаунт вимкнено." })
         },
         "move" => {

@@ -71,13 +71,13 @@ priv fn desk_doctor_accounts(c: UiCheck) -> str {
     let ready = "Доступно ${c.ready} з ${c.accounts}"
     if c.paused > 0 { return "$ready · на паузі ${c.paused}" }
     if c.disabled > 0 { return "$ready · вимкнено ${c.disabled}" }
-    if c.personal > 0 { return "$ready · поза чергою ${c.personal}" }
+    if c.personal > 0 { return "$ready · поза спільною чергою ${c.personal}" }
     ready
 }
 
 priv fn desk_doctor_policy(c: UiCheck) -> str {
     if c.accounts == 0 { return "Немає акаунтів" }
-    if c.personal == c.accounts { return "Лише окремі акаунти" }
+    if c.personal == c.accounts { return "Усі поза спільною чергою" }
     if c.policy == "unknown" { return "Стан невідомий" }
     let policy = desk_policy_name(c.policy)
     if c.shared_ready { "$policy · готова" } else { "$policy · недоступна" }

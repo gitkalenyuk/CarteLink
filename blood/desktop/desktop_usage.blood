@@ -98,7 +98,7 @@ priv fn desk_test_limited(s: Desk) -> bool {
     if !s.state.accounts[i].daily_blocked { return false }
     if !client.account_id.is_empty() || s.state.policy == "manual" { return true }
     for a in s.state.accounts {
-        if a.enabled && !a.private_only && !a.daily_blocked { return false }
+        if a.enabled && desk_shared_account(a) && !a.daily_blocked { return false }
     }
     true
 }

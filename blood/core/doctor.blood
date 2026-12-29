@@ -63,7 +63,7 @@ priv fn doctor_check(view: UiState, verified: bool) -> UiCheck {
         _ => "unknown"
     }
     for a in view.accounts {
-        if a.private_only { result.personal += 1 }
+        if a.private_only || a.pools_only { result.personal += 1 }
         if !a.enabled { result.disabled += 1 }
         else if doctor_account_ready(a) { result.ready += 1 }
         else {

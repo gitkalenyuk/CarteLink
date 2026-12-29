@@ -106,6 +106,7 @@ priv fn vertex_revision(p: Profile, file: str, raw: str, replace: str) -> str {
     binding.push(client_hash(file))
     binding.push(client_hash(raw))
     binding.push(client_hash(replace))
+    if replace.is_empty() { binding.push(client_hash(p.new_scope)) }
     for a in p.accounts {
         binding.push(client_hash(a.id))
         if a.id == replace {
@@ -175,8 +176,7 @@ priv fn vertex_store(mut p: Profile, candidate: Identity, replace: str) -> UiRep
     }
     let added = candidate.clone()
     added.id = id.clone()
-    p.accounts.push(move added)
-    if p.selected.is_empty() { app_activate(mut p, id) }
+    account_insert(mut p, move added)
     app_ok("Сервісний акаунт Vertex AI додано.")
 }
 

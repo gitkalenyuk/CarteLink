@@ -9,7 +9,7 @@ priv fn desk_connected_queue(s: Desk) -> u64 {
     if !c.found || !c.connected || !client_target(c).is_empty() || !desk_client_issue(s.state, c).is_empty() { return 0 }
     let count = 0u64
     for a in s.state.accounts {
-        if a.enabled && !a.private_only { count = count + 1 }
+        if a.enabled && desk_shared_account(a) { count = count + 1 }
     }
     count
 }
@@ -23,7 +23,7 @@ priv fn desk_entered_from_ready(s: Desk) -> bool {
 }
 
 priv fn desk_queue_template(s: Desk) -> str {
-    if !desk_queue_intro(s) || desk_connected_queue(s) != 1 { return "" }
+    if !desk_queue_intro(s) || s.state.new_scope != "shared" || desk_connected_queue(s) != 1 { return "" }
     let .Some(i) = desk_active(s.state) else { return "" }
     let a = s.state.accounts[i]
     if !desk_more_key_allowed(s.state, a) { return "" }
@@ -37,7 +37,7 @@ priv fn desk_queue_template(s: Desk) -> str {
 
 priv fn desk_queue_add(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     desk_title(mut v, p, "Додати до черги", 30.0)
-    if desk_connected_queue(s) != 1 {
+    if s.state.new_scope != "shared" || desk_connected_queue(s) != 1 {
         desk_paragraph(mut v, "changed", "Підключення змінилося. Перегляньте чергу ще раз.",
             p.muted, 15.0, m.column - 18.0)
         desk_back_button(mut v, p)

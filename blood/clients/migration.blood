@@ -135,6 +135,7 @@ priv fn migration_revision(p: Profile, path: str, source: str, rows: Vec<Identit
     let port = p.port
     let digest = "CarteLink3/static/v1\n$path\n$port\n"
     digest.push(client_hash(p.key))
+    digest.push(client_hash(p.new_scope))
     digest.push(client_hash(source))
     digest.push(client_hash(std.json.encode(rows)))
     for item in p.accounts {
@@ -321,6 +322,6 @@ priv fn migration_apply(mut p: Profile, file: str, revision: str) -> UiReply nee
     // The host saves the profile once, under its normal exclusive lock. This
     // path never activates a route or modifies existing credentials.
     let detail = plan.detail.clone()
-    for row in move plan.rows { p.accounts.push(move row) }
+    for row in move plan.rows { account_insert(mut p, move row) }
     UiReply { ok: true, message: "Додано записів $count. Перевірте їх та увімкніть.", detail: move detail }
 }

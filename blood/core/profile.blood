@@ -16,6 +16,7 @@ priv struct Identity {
     grant_id: str = ""
     grant_key: str = ""
     private_only: bool = false
+    pools_only: bool = false
     account_id: str = ""
     managed_auth: str = "" // Read-only compatibility with pre-release imports.
     oauth_kind: str = ""
@@ -65,6 +66,7 @@ priv struct Profile {
     port: u16 = 8317
     theme: str = "system"
     start_on_open: bool = false
+    new_scope: str = "shared"
     policy: str = "drain"
     selected: str = ""
     cursor: str = ""

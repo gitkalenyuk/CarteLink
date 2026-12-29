@@ -104,7 +104,10 @@ async function scenario(lab, ids) {
   await ok('grant-create', overlap)
   const pinned = await connect('opencode', overlap)
   await undo('opencode')
-  await catalog(shared, [0, 1, 2, 3])
+  await catalog(shared, [0, 1])
+  assert(view.new_scope === 'shared' && doctor().personal === 2)
+  await reject('choose', code)
+  await reject('choose', chat)
   await catalog(pinned, [1])
   await ask(shared, [0])
   await ask(pinned, [1])
@@ -117,9 +120,29 @@ async function scenario(lab, ids) {
   const second = await save('Черга B', 'drain', [code, overlap])
   assert(view.pools.length === 2 && first !== second)
   await reject('pool-new', 'черга b', 'drain', code)
+  const scoped = () => view.accounts.find(row => row.id === overlap)
+  const pendingAccess = scoped().scope_revision
   const old = pool(first).revision
   const stale = await ok('preview', 'codex', first)
   await save('Черга A', 'round-robin', [chat, overlap], first)
+  // A stale confirmation cannot silently drop a newly approved membership.
+  await reject('scope', overlap, 'private', pendingAccess)
+  assert(scoped().scope_revision !== pendingAccess)
+  await ok('scope', overlap, 'pools', scoped().scope_revision)
+  assert(scoped().pools_only && !scoped().private_only && doctor().personal === 3)
+  assert(pool(first).members.includes(overlap) && pool(second).members.includes(overlap))
+  const onlyNamed = scoped().scope_revision
+  await catalog(shared, [0])
+  await catalog(pinned, [1])
+  await reject('choose', overlap)
+  for (const policy of ['drain', 'round-robin']) {
+    const {snapshot} = await run(['policy', policy])
+    assert(snapshot.upcoming.length && snapshot.upcoming.every(id => id === global) && !snapshot.fallback)
+    await ask(shared, [], models[1], [400, 403, 404, 422, 503])
+    await ask(shared, [], models[2], [400, 403, 404, 422, 503])
+  }
+  await ok('policy', 'manual')
+  assert(scoped().scope_revision === onlyNamed)
   await reject('pool-edit', first, old, 'Outdated', 'drain', global)
   await reject('pool-rotate', first, old)
   await reject('pool-remove', first, old)
@@ -217,12 +240,15 @@ async function scenario(lab, ids) {
   await ok('daily-limit', overlap, '0')
   await ask(b, [1], models[1])
   const membershipRevision = pool(first).revision
-  await ok('scope', overlap, 'private')
+  await ok('scope', overlap, 'private', scoped().scope_revision)
+  assert(scoped().private_only && !scoped().pools_only)
   assert.deepEqual(pool(first).members, [chat])
   assert.deepEqual(pool(second).members, [code])
   await reject('pool-new', 'Forbidden', 'drain', overlap)
   await reject('pool-edit', first, pool(first).revision, 'Forbidden', 'drain', chat, overlap)
-  await ok('scope', overlap, 'shared')
+  await ok('scope', overlap, 'shared', scoped().scope_revision)
+  await catalog(shared, [0, 1])
+  assert(!scoped().private_only && !scoped().pools_only && doctor().personal === 2)
   await reject('pool-edit', first, membershipRevision, 'Old', 'drain', overlap)
   await catalog(a, [3])
   await catalog(b, [2])
@@ -313,7 +339,7 @@ async function scenario(lab, ids) {
   assert(replacement !== shared)
   await ask(replacement, [0])
   await undo('codex')
-  return { ok: true, queues: 2, accounts: 4, localAttempts: trace.length, clients: versions }
+  return { ok: true, queues: 2, accounts: 4, scopes: 3, localAttempts: trace.length, clients: versions }
 }
 
 console.log(JSON.stringify(await inSandbox(values.cli, scenario)))

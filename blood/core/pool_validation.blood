@@ -24,18 +24,19 @@ priv fn pool_id_valid(value: str, prefix: str, count: u64) -> bool {
 // Refuse collisions at the profile boundary, including paused and disabled
 // grants not advertised by /models today. Never resolve an ambiguous route.
 priv fn pool_profile_valid(p: Profile) -> bool {
-    if p.pools.is_empty() { return p.schema == 1 || p.schema == 2 }
-    if p.schema != 2 { return false }
+    if !account_scopes_valid(p) { return false }
+    if p.pools.is_empty() { return true }
+    if p.schema < 2 { return false }
     let ids = Map.new<str, bool>()
     let names = Map.new<str, bool>()
     let grants = Map.new<str, bool>()
     let keys = Map.new<str, bool>()
-    let shared = Map.new<str, bool>()
+    let allowed = Map.new<str, bool>()
     keys.insert(p.key.clone(), true)
     for a in p.accounts {
         if a.id.is_empty() || ids.contains(a.id) { return false }
         ids.insert(a.id.clone(), true)
-        if !a.private_only { shared.insert(a.id.clone(), true) }
+        if !a.private_only { allowed.insert(a.id.clone(), true) }
         if !a.grant_id.is_empty() {
             if grants.contains(a.grant_id) { return false }
             grants.insert(a.grant_id.clone(), true)
@@ -58,7 +59,7 @@ priv fn pool_profile_valid(p: Profile) -> bool {
         names.insert(move lower, true)
         let seen = Map.new<str, bool>()
         for id in pool.members {
-            if seen.contains(id) || !shared.contains(id) { return false }
+            if seen.contains(id) || !allowed.contains(id) { return false }
             seen.insert(id.clone(), true)
         }
         if (!pool.selected.is_empty() && !seen.contains(pool.selected)) ||

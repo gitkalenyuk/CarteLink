@@ -10,7 +10,7 @@ priv fn app_can_resume(p: Profile) -> bool {
         for pool in p.pools {
             if !a.private_only && !pool.paused && pool.members.contains(a.id) && !pool.grant_key.is_empty() { return true }
         }
-        if !a.private_only && (p.policy != "manual" || p.selected == a.id) { return true }
+        if account_shared(a) && (p.policy != "manual" || p.selected == a.id) { return true }
     }
     false
 }

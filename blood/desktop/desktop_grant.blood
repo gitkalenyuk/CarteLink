@@ -1,17 +1,5 @@
 namespace cartelink
 
-priv fn desk_scope(mut s: Desk, value: str) {
-    if s.sync_failed || (s.page != .Grant && s.page != .Account) { return }
-    let .Some(i) = desk_account_id(s.state, s.account) else { return }
-    let a = s.state.accounts[i]
-    if value == "private" {
-        if s.page != .Grant || !a.grant || a.private_only { return }
-    } else if value != "shared" || !a.private_only { return }
-    desk_queue(mut s, "scope")
-    s.job.args.push(s.account.clone())
-    s.job.args.push(value.clone())
-}
-
 // Only an opaque account identifier crosses the UI boundary. Clipboard
 // access and local key generation belong to the backend under its lock.
 priv fn desk_grant_command(mut s: Desk, cmd: str) {
@@ -40,8 +28,7 @@ priv fn desk_grant(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let a = s.state.accounts[i]
     v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_title(mut v, p, "Окремий ключ", 28.0)
-        if a.private_only { desk_badge(mut v, "private", "Поза чергою", p.link, p.tint) }
-        else if a.grant { desk_badge(mut v, "exists", "Створено", p.good, p.good_bg) }
+        if a.grant { desk_badge(mut v, "exists", "Створено", p.good, p.good_bg) }
         else { desk_badge(mut v, "missing", "Ще немає", p.muted, p.soft) }
     }
     v.row("owner", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
@@ -71,18 +58,10 @@ priv fn desk_grant(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             desk_button(mut v, p, "create", "Створити ключ", .Primary, .Run("grant-create"))
         }
     }
-    if a.grant || a.private_only {
-        let explain = if a.private_only { "Спільний ключ не має доступу до цього акаунта." }
-                      else if desk_pool_member_count(s.state, a.id) > 0 { "Акаунт вийде зі спільної та всіх окремих черг. Працюватиме лише його власний ключ." }
-                      else { "Поза чергою акаунт буде доступний лише через окремий ключ." }
-        v.row("scope", ui.Box { align: .Center, justify: .SpaceBetween, gap: 7.0 }) { mut v =>
-            desk_paragraph(mut v, "effect", explain, p.muted, 14.0, width - 198.0)
-            if a.private_only {
-                desk_button(mut v, p, "share", "Повернути в чергу", .Normal, .Scope("shared"))
-            } else {
-                desk_button(mut v, p, "private", "Вивести з черги", .Normal, .Scope("private"))
-            }
-        }
+    let mode = desk_scope_label(desk_access_of(a))
+    v.row("scope", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_line(mut v, "effect", mode, p.muted, 14.0, ui.FACE_SEMIBOLD, width - 190.0)
+        desk_button(mut v, p, "access", "Доступ  →", .Link, .Go(.Access))
     }
 }
 
@@ -100,7 +79,8 @@ priv fn desk_revoke(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
     }
     desk_title(mut v, p, "Відкликати ключ?", 30.0)
     desk_line(mut v, "owner", a.name, p.ink, 17.0, ui.FACE_SEMIBOLD, m.column - 18.0)
-    let note = if a.private_only { "Програми з цим ключем втратять доступ. Акаунт залишиться поза спільною чергою." }
+    let note = if a.private_only { "Програми з цим ключем втратять доступ. Акаунт залишиться поза всіма чергами." }
+               else if a.pools_only { "Програми з цим ключем втратять доступ. Окремі черги збережуться, а спільний ключ не отримає доступу." }
                else { "Програми, які використовують цей окремий ключ, втратять доступ. Акаунт і решта ключів залишаться у CarteLink." }
     desk_paragraph(mut v, "explain", note,
         p.muted, 16.0, m.column - 18.0)

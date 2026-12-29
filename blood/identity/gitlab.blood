@@ -128,7 +128,6 @@ priv fn gitlab_account(mut p: Profile, args: Vec<str>) -> UiReply needs { std.sy
     let id = app_nonce(16)
     if id.len() != 32 { return app_error("Не вдалося створити акаунт GitLab Duo.") }
     account.id = id.clone()
-    p.accounts.push(move account)
-    if p.selected.is_empty() { app_activate(mut p, id) }
+    account_insert(mut p, move account)
     app_ok("GitLab Duo додано. Доступ перевіримо з першим запитом.")
 }

@@ -40,7 +40,7 @@ priv fn queue_member(p: Profile, slot: u64, i: u64) -> bool {
 // pool grant to a shared request, even if the global policy is automatic.
 priv fn route_grant_allows(p: Profile, i: u64, grant: str) -> bool {
     if i >= p.accounts.len() || !p.accounts[i].enabled { return false }
-    if grant.is_empty() { return !p.accounts[i].private_only }
+    if grant.is_empty() { return account_shared(p.accounts[i]) }
     if !route_grant_unique(p, grant) { return false }
     let slot = pool_for_grant(p, grant)
     if slot < p.pools.len() { return queue_member(p, slot, i) }

@@ -101,8 +101,7 @@ priv fn identity_complete(mut p: Profile, ticket: str, account: Identity, issue:
         p.accounts[i].status = 0
         p.accounts[i].streak = 0
     } else {
-        p.accounts.push(account.clone())
-        if p.selected.is_empty() { app_activate(mut p, ticket) }
+        account_insert(mut p, account.clone())
     }
     p.login = PendingLogin { ok: true, note: "Акаунт ${identity_name(login.kind)} підключено." }
     true

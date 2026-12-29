@@ -1,0 +1,181 @@
+namespace cartelink
+
+// Shared traffic, named queues and direct keys are distinct routes. In
+// particular, membership in a named queue is not consent to use the account
+// for the shared key.
+fn desk_shared_account(a: UiAccount) -> bool {
+    !a.private_only && !a.pools_only
+}
+
+priv fn desk_access_of(a: UiAccount) -> str {
+    if a.private_only { "private" } else if a.pools_only { "pools" } else { "shared" }
+}
+
+priv fn desk_scope_label(mode: str) -> str {
+    if mode == "private" { "Лише окремий ключ" }
+    else if mode == "pools" { "Окремі черги" }
+    else { "Спільна черга" }
+}
+
+priv fn desk_scope_valid(mode: str) -> bool {
+    mode == "shared" || mode == "pools" || mode == "private"
+}
+
+priv fn desk_scope_accounts(state: UiState) -> u64 {
+    let count = 0u64
+    for a in state.accounts { if desk_shared_account(a) { count += 1 } }
+    count
+}
+
+priv fn desk_scope_empty(state: UiState) -> str {
+    if !state.pools.is_empty() { return "Спільна черга недоступна. Виберіть окрему чергу або акаунт." }
+    "У спільній черзі немає ввімкнених акаунтів. Виберіть один акаунт для програми."
+}
+
+priv fn desk_offer_pool(state: UiState) -> bool {
+    let count = 0u64
+    for a in state.accounts {
+        if !a.enabled || !desk_pool_member(a) { continue }
+        if a.pools_only || count > 0 { return true }
+        count += 1
+    }
+    false
+}
+
+// A review describes a single snapshot, not a future selection. Revalidate
+// the membership revisions even on a snapshot without a scope revision.
+struct DeskAccess {
+    owner: str = ""
+    alias: str = ""
+    selected: str = ""
+    original: str = ""
+    revision: str = ""
+    grant: bool = false
+    memberships: Vec<str> = Vec.new<str>()
+}
+
+priv fn desk_access_open(s: Desk, to: DeskPage) -> bool {
+    if to == .DefaultAccess { return s.page == .Policy }
+    if to == .Access {
+        return (s.page == .Account || s.page == .Grant) && desk_account_id(s.state, s.account) is .Some(_)
+    }
+    if to == .AccessReview {
+        return ((s.page == .Access && !s.access.owner.is_empty()) ||
+                (s.page == .DefaultAccess && s.access.owner.is_empty())) && desk_scope_current(s)
+    }
+    true
+}
+
+priv fn desk_scope_current(s: Desk) -> bool {
+    let d = s.access
+    if s.sync_failed || !desk_scope_valid(d.selected) || !desk_scope_valid(d.original) || d.selected == d.original { return false }
+    if d.owner.is_empty() { return s.state.new_scope == d.original }
+    if d.owner != s.account { return false }
+    let .Some(i) = desk_account_id(s.state, d.owner) else { return false }
+    let a = s.state.accounts[i]
+    if a.name != d.alias || a.grant != d.grant || a.scope_revision != d.revision || desk_access_of(a) != d.original { return false }
+    let count = 0u64
+    for pool in s.state.pools {
+        if !pool.members.contains(d.owner) { continue }
+        if count >= d.memberships.len() || d.memberships[count] != "${pool.id}:${pool.revision}" { return false }
+        count += 1
+    }
+    count == d.memberships.len()
+}
+
+priv fn desk_scope(mut s: Desk, value: str) {
+    if s.sync_failed || !desk_scope_valid(value) { return }
+    let d = DeskAccess { selected: value.clone() }
+    if s.page == .DefaultAccess {
+        d.original = s.state.new_scope.clone()
+    } else if s.page == .Access {
+        let .Some(i) = desk_account_id(s.state, s.account) else { return }
+        let a = s.state.accounts[i]
+        if a.id.is_empty() || a.kind == "codex" { return }
+        d.owner = a.id.clone()
+        d.alias = a.name.clone()
+        d.original = desk_access_of(a)
+        d.grant = a.grant
+        d.revision = a.scope_revision.clone()
+        for pool in s.state.pools {
+            if pool.members.contains(a.id) { d.memberships.push("${pool.id}:${pool.revision}") }
+        }
+    } else { return }
+    if d.selected == d.original { return }
+    s.access = move d
+    desk_go(mut s, .AccessReview)
+}
+
+priv fn desk_scope_confirm(mut s: Desk) {
+    if s.page != .AccessReview || s.back.is_empty() || !desk_scope_current(s) { return }
+    let previous = s.back[s.back.len() - 1]
+    if s.access.owner.is_empty() {
+        if previous != .DefaultAccess { return }
+        desk_queue(mut s, "default-scope")
+        s.job.args.push(s.access.selected.clone())
+        s.job.args.push(s.access.original.clone())
+    } else {
+        if previous != .Access { return }
+        desk_queue(mut s, "scope")
+        s.job.args.push(s.access.owner.clone())
+        s.job.args.push(s.access.selected.clone())
+        if !s.access.revision.is_empty() { s.job.args.push(s.access.revision.clone()) }
+    }
+}
+
+priv fn desk_scope_saved(mut s: Desk, cmd: str) {
+    if s.page != .AccessReview { return }
+    let is_default = cmd == "default-scope"
+    if is_default != s.access.owner.is_empty() { return }
+    desk_back(mut s)
+    if s.page == .Access || s.page == .DefaultAccess { desk_back(mut s) }
+}
+
+// A restricted new account must not advance into a preview for a different
+// shared account. Detect the newly added ID rather than relying on list order
+// or a display name. Ambiguous changes always take the user back to the list.
+struct DeskAdded {
+    restricted: bool = false
+    id: str = ""
+}
+
+priv fn desk_added_account(s: Desk, cmd: str, next: UiState) -> DeskAdded {
+    if s.renew { return DeskAdded {} }
+    if cmd != "add-key" && cmd != "gitlab" && cmd != "vertex-add" && cmd != "identity" &&
+       !(cmd == "state" && s.page == .Waiting && s.state.signing_in && !next.signing_in) { return DeskAdded {} }
+    let added = DeskAdded { restricted: s.state.new_scope != "shared" || next.new_scope != "shared" }
+    let count = 0u64
+    for a in next.accounts {
+        if desk_account_id(s.state, a.id) is .Some(_) { continue }
+        count += 1
+        if !desk_shared_account(a) {
+            added.id = a.id.clone()
+            added.restricted = true
+        }
+    }
+    if count != 1 { added.id = "" }
+    move added
+}
+
+priv fn desk_added_access(mut s: Desk) -> bool {
+    let added = std.mem.replace(mut s.added, DeskAdded {})
+    if s.renew || (!added.restricted && s.state.new_scope == "shared") { return false }
+    s.back.clear()
+    s.page = .Accounts
+    s.binding = DeskBinding {}
+    s.revision = ""
+    s.changes = ""
+    if added.id.is_empty() { s.setup = false; return true }
+    let .Some(i) = desk_account_id(s.state, added.id) else { s.setup = false; return true }
+    if s.setup && desk_found(s.state, s.client) && s.state.accounts[i].enabled {
+        let client = s.client.clone()
+        let direct = s.state.accounts[i].private_only && !s.state.accounts[i].grant
+        s.page = .Programs
+        desk_client_setup(mut s, client, true)
+        if direct { desk_route_select(mut s, added.id) }
+    } else {
+        s.setup = false
+        desk_update(mut s, .Account(added.id.clone()))
+    }
+    true
+}
