@@ -1214,9 +1214,71 @@ priv fn public_blocked(dark: bool, small: bool) -> u8 needs { Platform, ui.Windo
     0
 }
 
+// Only fixture data. Even the shortcut review does not execute a backend job.
+priv fn public_quick(dark: bool, small: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let prefix = if small { "compact-quick" } else { "quick" }
+    let win = ui.Window.open(if small { 738.0 } else { 1120.0 }, if small { 488.0 } else { 700.0 },
+                             "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+    if !win.is_open() { return 73 }
+    defer win.close()
+    let art = desk_assets(mut win)
+    defer desk_release(mut win, art)
+    let s = public_wizard(dark,art)
+    s.setup = false
+    public_accounts(mut s)
+    s.state.accounts[0].fast_model = "gpt-5-mini"
+    s.state.accounts[1].max_model = "gpt-5.5"
+    s.state.running = true
+    s.state.clients[0].connected = true
+    s.state.quick.revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    if !public_frame(mut win,mut s,.Policy,"$prefix-policy") { return 74 }
+    desk_quick_begin(mut s)
+    if !public_frame(mut win,mut s,.QuickEdit,"$prefix-empty") { return 75 }
+    s.quick.first = UiQuickSlot { account:"personal", role:"fast", model:"gpt-5-mini", ready:true }
+    s.quick.picking = 2
+    if !public_frame(mut win,mut s,.QuickPick,"$prefix-pick") { return 76 }
+    s.quick.second = UiQuickSlot { account:"work", role:"max", model:"gpt-5.5", ready:true }
+    if !public_frame(mut win,mut s,.QuickEdit,"$prefix-draft") { return 77 }
+    if !public_frame(mut win,mut s,.QuickDiscard,"$prefix-discard") { return 78 }
+    s.quick.action = "save"
+    s.quick.detail = "1. Особистий · gpt-5-mini\n2. Робочий · gpt-5.5\nВибрані моделі не вмикатимуться автоматично.\nОкремі ключі та іменовані черги залишаться без змін."
+    if !public_frame(mut win,mut s,.QuickReview,"$prefix-save") { return 79 }
+    s.state.quick.first = s.quick.first.clone()
+    s.state.quick.second = s.quick.second.clone()
+    if !public_frame(mut win,mut s,.Quick,prefix) { return 80 }
+    s.quick.action = "once"
+    s.quick.detail = "Спільна черга перейде в ручний режим.\nУсі три стандартні ролі → Особистий · gpt-5-mini\nПісля першої завершеної текстової відповіді → Робочий · gpt-5.5\nОкремі ключі та іменовані черги залишаться без змін."
+    if !public_frame(mut win,mut s,.QuickReview,"$prefix-review") { return 81 }
+    s.state.quick.active = 1
+    s.state.quick.armed = true
+    s.state.policy = "manual"
+    s.state.model = "gpt-5-mini"
+    if !public_frame(mut win,mut s,.Quick,"$prefix-armed") { return 82 }
+    if !public_frame(mut win,mut s,.Home,"$prefix-home") { return 83 }
+    s.state.accounts[0].grant = true
+    s.state.clients[1].connected = true
+    s.state.clients[1].account_id = "personal"
+    if !public_frame(mut win,mut s,.Home,"$prefix-mixed") { return 84 }
+    s.state.quick.armed = false
+    s.state.quick.second.ready = false
+    s.state.quick.second.issue = "Денний ліміт вичерпано"
+    s.state.quick.note = "Другий варіант недоступний. Залишився перший."
+    if !public_frame(mut win,mut s,.Quick,"$prefix-paused") { return 85 }
+    0
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, Platform, ui.WindowHost } {
         let args = std.os.args()
+        if args.contains("--quick") {
+            for dark in [false,true] {
+                for small in [false,true] {
+                    let result = public_quick(dark,small)
+                    if result != 0 { return result }
+                }
+            }
+            return 0
+        }
         if args.contains("--blocked") {
             for dark in [false,true] {
                 for small in [false,true] {

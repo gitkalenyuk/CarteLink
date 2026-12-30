@@ -1,7 +1,7 @@
 namespace cartelink
 
 fn desk_settings_page(page: DeskPage) -> bool {
-    if desk_prompt_page(page) || desk_block_page(page) { return true }
+    if desk_prompt_page(page) || desk_block_page(page) || desk_quick_page(page) { return true }
     if desk_sub_page(page) || desk_agy_page(page) || desk_tier_page(page) { return true }
     match page {
         .KeyLimits | .KeyAllow | .KeyLimitReview => true
@@ -41,20 +41,21 @@ fn desk_header(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
             let daily = !desk_has_clients(s.state) && desk_profile_count(s.state) > 0
             let first = daily && s.page == .Subscriptions
             let return_list = daily && !first && (desk_sub_page(s.page) || desk_codex_page(s.page))
-            if s.page != .PromptDiscard && s.page != .BlockDiscard {
-                let caption = if first { "Налаштувати API" } else if desk_prompt_page(s.page) || desk_block_page(s.page) { "Закрити" } else { "Готово" }
+            if s.page != .PromptDiscard && s.page != .BlockDiscard && s.page != .QuickDiscard {
+                let caption = if first { "Налаштувати API" } else if desk_prompt_page(s.page) || desk_block_page(s.page) || desk_quick_page(s.page) { "Закрити" } else { "Готово" }
                 desk_button(mut v, p, "close", caption, .Normal, if return_list { .Tab(.Subscriptions) } else { .Home })
             }
         } else if s.page != .Waiting && s.page != .Key && s.page != .KeyModels && s.page != .AuthFields && s.page != .GitLab && s.page != .GitLabToken && s.page != .Notice &&
                   s.page != .VertexFile && s.page != .VertexReview && s.page != .CodexLogin &&
                   s.page != .CodexLaunch && s.page != .CodexLogout {
             if s.page == .Home {
+                if desk_quick_pair(s.state.quick) { desk_quick_home(s,mut v,p) }
                 let count = desk_profile_count(s.state)
                 let label = if count == 0 { "Підписки" } else { "Підписки · $count" }
                 desk_button(mut v, p, "subscriptions", label, .Selected, .Go(.Subscriptions))
                 v.describe_label(if count == 0 { "Підписки · каталог програм" } else { "Мої профілі підписок · $count" })
             }
-            if s.page != .Home || v.width() >= 640.0 {
+            if s.page != .Home || v.width() >= 826.0 || (v.width() >= 640.0 && !desk_quick_pair(s.state.quick)) {
                 desk_top_action(mut v, p, "theme", .Screen, desk_theme_label(s.state.theme), .Go(.Theme))
             }
             let style = v.style(ui.Style { bg: .Some(p.rule) })
@@ -66,6 +67,9 @@ fn desk_header(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
 
 fn desk_loading_label(cmd: str) -> str {
     if cmd == "prompt-read" { return "Відкриваю інструкції API…" }
+    if cmd == "quick-preview" { return "Перевіряю вибрані моделі…" }
+    if cmd == "quick-set" { return "Застосовую вибір у спільній черзі…" }
+    if cmd == "quick-window" { return "Відкриваю перемикач…" }
     if cmd == "blocked-import" || cmd == "blocked-pick" { return "Читаю список моделей із версії 3…" }
     if cmd == "blocked-preview" { return "Перевіряю список на цьому комп’ютері…" }
     if cmd == "blocked-set" { return "Зберігаю список вимкнених моделей…" }
@@ -162,6 +166,10 @@ fn desk_footer_text(s: Desk) -> str {
     if s.state.stopping && !s.problem { return "Очікую на повну зупинку сервера…" }
     if s.notice != "" { return s.notice.clone() }
     if s.state.error != "" { return s.state.error.clone() }
+    if !s.sync_failed && (desk_quick_page(s.page) || (s.page == .Home && desk_quick_pair(s.state.quick))) {
+        let note = desk_quick_hint(s)
+        if !note.is_empty() { return note.clone() }
+    }
     if s.state.signing_in { return "Очікую на вхід у браузері." }
     if s.state.testing { return "Очікую на відповідь моделі." }
     if desk_codex_discovering(s) { return "Очікую на список моделей від Codex CLI." }
@@ -187,7 +195,7 @@ fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let tools = s.page == .Programs || (desk_settings_page(s.page) && !report) || s.page == .Home
     let scrolling = s.can_scroll_up || s.can_scroll_down
     let read_more = (s.page == .AgyReview || s.page == .TierReview || s.page == .AliasReview ||
-                     desk_issued_page(s.page) || s.page == .Grant) && s.can_scroll_down
+                     desk_issued_page(s.page) || s.page == .Grant || s.page == .QuickReview) && s.can_scroll_down
     let reserved = 40.0 + if tools { 94.0 } else { 0.0 } + if read_more { 175.0 } else if scrolling { 86.0 } else { 0.0 } +
         if interactive && s.page != .Notice { 96.0 } else { 0.0 }
     let icon: DeskIcon = if problem { .Warning } else if busy { .Loop } else if s.notice != "" { .Check } else { .Lock }
@@ -278,7 +286,8 @@ fn desk_sidebar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, w: f32) {
             desk_label(mut v, "heading", "Налаштування", p.muted, 14.0, ui.FACE_SEMIBOLD)
             v.spacer("gap", .Fixed(1.0), .Fixed(4.0))
         }
-        let current = if desk_prompt_page(s.page) || desk_block_page(s.page) { DeskPage.Accounts }
+        let current = if desk_quick_page(s.page) { DeskPage.Policy }
+        else if desk_prompt_page(s.page) || desk_block_page(s.page) { DeskPage.Accounts }
         else if desk_tool_page(s.page) && s.tool.kind == "codex" { DeskPage.CodexProfiles }
         else if desk_agy_page(s.page) { DeskPage.Clients }
         else if desk_issued_page(s.page) { if s.issued.pool { DeskPage.Pool } else { DeskPage.Grant } }
@@ -333,12 +342,17 @@ fn desk_draw(s: Desk, mut v: ui.View<DeskMsg>) {
         return
     }
     desk_find_keys(s, mut v)
+    if s.page == .Home && !s.sync_failed && s.job.cmd.is_empty() && desk_quick_pair(s.state.quick) {
+        let mods = ui.Mods { cmd: std.os.macos(), ctrl: !std.os.macos() }
+        v.key(.Char { ch: 49 }, mods, desk_quick_msg(s,"first"))
+        v.key(.Char { ch: 50 }, mods, desk_quick_msg(s,"second"))
+    }
     v.key(.PageDown, ui.Mods {}, .Scroll(true))
     v.key(.PageUp, ui.Mods {}, .Scroll(false))
     if s.page != .Waiting && s.page != .AuthFields && s.page != .GitLab && s.page != .GitLabToken && s.page != .Key && s.page != .KeyModels && s.page != .Notice && s.page != .HelpDetail &&
        s.page != .VertexFile && s.page != .VertexReview && s.page != .CodexLogin &&
        s.page != .CodexLaunch && s.page != .CodexLogout {
-        if !desk_prompt_page(s.page) && !desk_block_page(s.page) { v.key(.F { n: 1 }, ui.Mods {}, .Go(.Help)) }
+        if !desk_prompt_page(s.page) && !desk_block_page(s.page) && !desk_quick_page(s.page) { v.key(.F { n: 1 }, ui.Mods {}, .Go(.Help)) }
     }
     if desk_doctor_page(s.page) {
         v.key(.F { n: 5 }, ui.Mods {}, .Run("doctor"))

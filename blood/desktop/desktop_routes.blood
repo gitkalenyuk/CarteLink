@@ -70,6 +70,10 @@ priv fn desk_test_ready(state: UiState, a: UiAccount) -> bool {
 }
 
 priv fn desk_test_candidate(state: UiState) -> Option<u64> {
+    if state.quick.active != 0 {
+        if !desk_quick_available(state) { return .None }
+        return desk_active(state)
+    }
     if !state.upcoming.is_empty() {
         let .Some(i) = desk_account_id(state, state.upcoming[0]) else { return .None }
         let a = state.accounts[i]
@@ -127,7 +131,7 @@ fn desk_client_verified(state: UiState, c: ClientInfo) -> bool {
     let a = state.accounts[i]
     state.running && state.error.is_empty() && c.error.is_empty() && a.status >= 200 && a.status < 300 &&
         desk_test_ready(state,a) && a.error.is_empty() &&
-        (!client_target(c).is_empty() || a.model == state.model)
+        (!client_target(c).is_empty() || (a.model == state.model && desk_quick_available(state)))
 }
 
 fn desk_route_name(state: UiState, owner: str) -> str {

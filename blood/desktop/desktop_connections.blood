@@ -151,15 +151,16 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
     let active = desk_active(s.state)
     let linked = desk_has_clients(s.state)
     let split = desk_queue_split(s.state)
-    let blocked = if active is .Some(i) { desk_blocked_main(s.state,s.state.accounts[i]) } else { false }
+    let blocked = if active is .Some(i) { desk_quick_blocked(s.state,s.state.accounts[i]) } else { false }
     let issue = !split && desk_upstream_issue(s.state)
     let local = s.state.running && active is .Some(_) && s.state.error == "" && linked
     let online = !split && desk_verified(s.state)
     let key_spent = if active is .Some(i) { !split && s.state.accounts[i].api_budget.blocked } else { false }
     let exhausted = if active is .Some(i) { !split && (s.state.accounts[i].daily_blocked || key_spent) } else { false }
-    let status = if local && blocked && !split { "Основну модель вимкнено" }
+    let status = if local && blocked && !split { "Модель вимкнено" }
                  else if online { "Модель відповіла" } else if local && key_spent { "Ліміт API-ключа вичерпано" }
                  else if local && exhausted { "Денний ліміт вичерпано" }
+                 else if local && !desk_quick_available(s.state) { "Варіант недоступний" }
                  else if local && issue { "Останній запит не вдався" }
                  else if local { "Підключено локально" } else if s.state.starting { "Запуск" }
                  else if s.state.stopping { "Зупинка" }
@@ -186,6 +187,7 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
             desk_icon_tile(mut v, "model-icon", .Terminal, p.ink, p.soft, 40.0)
             v.col("current", ui.Box { gap: 3.0 }) { mut v =>
                 let selected = if blocked { "Вимкнена модель" }
+                               else if s.state.quick.active != 0 { "Активна модель · ${s.state.quick.active}" }
                                else if split && desk_upstream_issue(s.state) { "Перевірте акаунт" }
                                else if split { "Вибрана модель" } else { "Активна модель" }
                 desk_label(mut v, "label", selected, p.muted, 13.0, ui.FACE_REGULAR)
@@ -227,6 +229,7 @@ fn desk_change(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         return
     }
     let owner = if pinned { desk_target_label(s) }
+                else if s.state.quick.active != 0 { "Основна модель · ${desk_active_name(s.state)}" }
                 else if desk_azure_model(s) { "Розгортання в Azure · ${desk_active_name(s.state)}" }
                 else if desk_gitlab_model(s) { "GitLab Duo · ${desk_active_name(s.state)}" }
                 else { "Модель для ${desk_active_name(s.state)}" }
@@ -246,6 +249,10 @@ fn desk_change(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         } else if desk_model_discoverable(s) || desk_model_names(s).len() > 1 {
             desk_button(mut v, p, "models", "Вибрати зі списку  →", .Link, .Go(.Models))
         }
+    }
+    if s.state.quick.active != 0 && desk_model_owner(s) == desk_active_id(s.state) {
+        desk_paragraph(mut v,"quick","Збереження основної моделі вимкне перемикач 1 ↔ 2 у спільній черзі.",
+            p.link,14.0,m.column - 16.0)
     }
     if !s.model_pool_revision.is_empty() {
         desk_paragraph(mut v, "scope",
@@ -381,7 +388,7 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
             let key = desk_issued_main(s.state, s.test_for)
             let note = if s.state.testing { "Дочекайтеся завершення перевірки моделі." }
                        else if desk_stopped(s) { "Локальний сервер зупинено. Запустіть його, щоб перевірити модель." }
-                       else if desk_blocked_test(s) { "Основну модель вимкнено для всіх API. Виберіть іншу в акаунті або перегляньте список вимкнених моделей." }
+                 else if desk_blocked_test(s) { "Модель вимкнено для всіх API. Виберіть іншу в акаунті або перегляньте список вимкнених моделей." }
                        else if !key.is_empty() { "${key}. Перевірте обмеження ключа для основної моделі." }
                        else if desk_test_limited(s) { "Денний ліміт спроб вичерпано. Дочекайтеся 00:00 UTC або змініть ліміт у розділі «Використання»." }
                        else if wait > 0 { "Запити на паузі ще приблизно ${desk_until(wait)}. Можна зачекати або перевірити акаунти." }
@@ -422,7 +429,10 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
             let first = s.state.accounts[i]
             let target = if auto { "Зараз у черзі  ·  ${first.name}" } else { first.name.clone() }
             desk_line(mut v, "bound", target, p.ink, 15.5, ui.FACE_SEMIBOLD, m.column - 18.0)
-            desk_line(mut v, "model", first.model, p.muted, 15.0, ui.FACE_REGULAR, m.column - 18.0)
+            desk_line(mut v, "model", desk_quick_model(s.state,first), p.muted, 15.0, ui.FACE_REGULAR, m.column - 18.0)
+            if s.state.quick.armed {
+                desk_paragraph(mut v,"quick","Перевірка не перемикає з 1 на 2.",p.link,14.5,m.column - 18.0)
+            }
             if auto {
                 desk_paragraph(mut v, "routing",
                     "За правилом «${desk_policy_name(s.state.policy)}» запит може перейти до іншого акаунта.",

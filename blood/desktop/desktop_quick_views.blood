@@ -1,0 +1,230 @@
+namespace cartelink
+
+priv fn desk_quick_msg(s: Desk, action: str) -> DeskMsg {
+    .QuickAction(s.quick.stamp,s.state.quick.revision.clone(),action.clone())
+}
+
+priv fn desk_quick_shortcuts() -> str {
+    if std.os.macos() { "Cmd+1 та Cmd+2" } else { "Ctrl+1 та Ctrl+2" }
+}
+
+priv fn desk_quick_home(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    let q = s.state.quick
+    let label = if q.armed { "Перемикач · 1 → 2" }
+                else if q.active == 0 { "Перемикач" } else { "Перемикач · ${q.active}" }
+    desk_button(mut v,p,"quick",label,if q.active == 0 { .Link } else { .Selected },desk_quick_msg(s,"open"))
+    v.describe_label("Спільна черга. $label. Перегляд варіантів з головної сторінки через ${desk_quick_shortcuts()}.")
+}
+
+priv fn desk_quick_hint(s: Desk) -> str {
+    if s.page == .Quick && std.path.host_flavor() is .Windows {
+        return "У малому вікні активну пару перемикає один клік."
+    }
+    if s.page == .Home {
+        if !s.state.quick.note.is_empty() { return s.state.quick.note.clone() }
+        if s.state.quick.armed { return "Після першої успішної відповіді спільна черга перейде на варіант 2." }
+        return ""
+    }
+    "Лише спільна черга API. Окремі ключі, черги й підписки без змін."
+}
+
+priv fn desk_quick_role_name(role: str) -> str {
+    if role == "main" { "Основна" } else if role == "fast" { "Швидка" } else { "Потужна" }
+}
+
+priv fn desk_quick_title(slot: UiQuickSlot, state: UiState) -> str {
+    if slot.account.is_empty() { return "Акаунт і модель" }
+    let .Some(i) = desk_account_id(state,slot.account) else { return "Акаунт недоступний" }
+    "${state.accounts[i].name}  ·  ${desk_quick_role_name(slot.role)}"
+}
+
+priv fn desk_quick_slot(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, index: u64) {
+    let edit = s.page == .QuickEdit
+    let q = s.state.quick
+    let slot = if edit { if index == 1 { s.quick.first.clone() } else { s.quick.second.clone() } }
+               else if index == 1 { q.first.clone() } else { q.second.clone() }
+    let chosen = !edit && q.active == index
+    let empty = slot.account.is_empty()
+    let ready = if edit { empty || desk_quick_valid(s.state,slot) } else { desk_quick_ready(s.state,slot) }
+    let active = chosen && ready
+    let pick = edit || (ready && (!active || q.armed))
+    let label = desk_quick_title(slot,s.state)
+    let mark = if edit { if empty { "Вибрати  →" } else { "Змінити  →" } }
+               else if !ready { "Недоступно" }
+               else if active { if q.armed { "Залишити 1" } else { "Вибрано" } }
+               else if q.armed { "Одразу на 2" } else { "Вибрати $index" }
+    let issue = if ready { "" } else if !slot.issue.is_empty() { slot.issue.clone() }
+                else { "Перевірте акаунт і модель." }
+    let action = if edit { "pick$index" } else if index == 1 { "first" } else { "second" }
+    let style = desk_card(mut v,p,pick,active)
+    v.row("slot-$index",ui.Box {
+        align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0,if v.height() < 588.0 { 10.0 } else { 15.0 }), style
+    }) { mut v =>
+        desk_badge(mut v,"number","$index",if ready { p.link } else { p.danger },if active { p.card } else { p.soft })
+        v.col("summary",ui.Box { gap: 3.0 }) { mut v =>
+            desk_line(mut v,"account",label,p.ink,16.0,ui.FACE_SEMIBOLD,width - 204.0)
+            if !slot.model.is_empty() { desk_line(mut v,"model",slot.model,p.muted,14.5,ui.FACE_REGULAR,width - 204.0) }
+            if !issue.is_empty() { desk_paragraph(mut v,"issue",issue,p.danger,13.5,width - 204.0) }
+        }
+        desk_label(mut v,"action",mark,if !ready && !edit { p.danger } else { p.link },14.0,ui.FACE_SEMIBOLD)
+    }
+    if pick { v.on_click(desk_quick_msg(s,action)) }
+    v.describe_label("Варіант $index. $label. ${slot.model}. $issue $mark.")
+}
+
+priv fn desk_quick_overview(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let q = s.state.quick
+    v.row("title",ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v,p,"Перемикач 1 ↔ 2",if width < 545.0 { 25.0 } else { 30.0 })
+        if std.path.host_flavor() is .Windows {
+            desk_button(mut v,p,"window","Мале вікно",.Normal,desk_quick_msg(s,"window"))
+        }
+    }
+    let note = if q.armed { "Після першої успішної відповіді варіанта 1 працюватиме варіант 2. Тест моделі не враховується." }
+               else if q.active != 0 { "Для основної, швидкої й потужної моделі діє варіант ${q.active}." }
+               else { "Виберіть варіант для спільної черги. Поки що діє правило «${desk_policy_name(s.state.policy)}»." }
+    desk_paragraph(mut v,"intro",note,if q.armed { p.link } else { p.muted },14.5,width - 18.0)
+    desk_quick_slot(s,mut v,p,width,1)
+    desk_quick_slot(s,mut v,p,width,2)
+    if !q.note.is_empty() { desk_paragraph(mut v,"note",q.note,p.link,14.0,width - 18.0) }
+    v.row("actions",ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        if q.active != 0 && desk_quick_allowed(s,"swap") {
+            let swap = if q.active == 1 { "Перейти на 2" } else { "Перейти на 1" }
+            desk_button(mut v,p,"swap",swap,.Primary,desk_quick_msg(s,"swap"))
+        }
+        if !q.armed && desk_quick_allowed(s,"once") {
+            desk_button(mut v,p,"once","Разово 1 → 2",if q.active == 0 { .Primary } else { .Normal },desk_quick_msg(s,"once"))
+            if q.active == 0 {
+                desk_label(mut v,"after","Після першої успішної відповіді",p.muted,14.0,ui.FACE_REGULAR)
+            }
+        }
+        if q.active != 0 {
+            desk_button(mut v,p,"off","Вимкнути",.Link,desk_quick_msg(s,"off"))
+        }
+    }
+    v.row("config",ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_button(mut v,p,"edit","Змінити пару",.Link,desk_quick_msg(s,"edit"))
+        desk_label(mut v,"hint","На головній · ${desk_quick_shortcuts()}",p.muted,13.0,ui.FACE_REGULAR)
+    }
+}
+
+priv fn desk_quick_edit(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let saved = desk_quick_pair(s.state.quick)
+    let changed = desk_quick_dirty(s)
+    let both = !s.quick.first.account.is_empty() && !s.quick.second.account.is_empty()
+    v.row("title",ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v,p,if saved { "Змінити пару" } else { "Перемикач 1 ↔ 2" },27.0)
+        if saved && !changed { desk_button(mut v,p,"clear","Видалити пару",.Danger,desk_quick_msg(s,"clear")) }
+    }
+    desk_paragraph(mut v,"intro","Оберіть два варіанти зі спільної черги. Це можуть бути різні акаунти або дві моделі одного акаунта.",
+        p.muted,15.0,width - 18.0)
+    desk_quick_slot(s,mut v,p,width,1)
+    desk_quick_slot(s,mut v,p,width,2)
+    if both {
+        v.row("actions",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            if desk_quick_allowed(s,"save") {
+                desk_button(mut v,p,"review","Переглянути пару",.Primary,desk_quick_msg(s,"save"))
+            }
+            if desk_quick_valid(s.state,s.quick.first) && desk_quick_valid(s.state,s.quick.second) {
+                desk_button(mut v,p,"reorder","Поміняти місцями",.Link,desk_quick_msg(s,"reorder"))
+            }
+        }
+    }
+    if !saved || changed {
+        desk_paragraph(mut v,"note",if s.state.quick.active == 0 { "Після збереження ви самі виберете, коли перемкнутися." }
+            else { "Після зміни пари перемикач вимкнеться. Акаунт залишиться вибраним вручну." },p.muted,14.0,width - 18.0)
+    }
+    if !both { desk_button(mut v,p,"accounts","Налаштувати моделі в акаунтах  →",.Link,.Tab(.Accounts)) }
+}
+
+priv fn desk_quick_picker(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let first = s.quick.picking == 1
+    let other = if first { s.quick.second.clone() } else { s.quick.first.clone() }
+    let current = if first { s.quick.first.clone() } else { s.quick.second.clone() }
+    let query = std.text.lower(s.quick.query.trim())
+    desk_title(mut v,p,"Варіант ${s.quick.picking} · вибір моделі",26.0)
+    v.row("find",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        let field = desk_field_style(mut v,p)
+        v.field("query","Акаунт, модель або роль",s.quick.query,field) { move value => .Find(.QuickPick,move value) }
+        v.describe_label("Пошук за назвою акаунта, моделі або ролі")
+        if !s.quick.query.is_empty() {
+            desk_button(mut v,p,"clear","Очистити",.Link,.FindFocus(.QuickPick,true))
+        }
+    }
+    let count = 0u64
+    for a in s.state.accounts {
+        if !desk_quick_account(a) { continue }
+        let name = std.text.lower(a.name)
+        for role in ["main","fast","max"] {
+            let model = desk_quick_role(a,role)
+            if model.is_empty() || blocked_real(s.state.blocked_models,a.kind,model) { continue }
+            let role_name = desk_quick_role_name(role)
+            if !query.is_empty() && !name.contains(query) && !std.text.lower(model).contains(query) &&
+               !std.text.lower(role_name).contains(query) { continue }
+            let slot = UiQuickSlot { account: a.id.clone(), role: role.clone(), model: model.clone() }
+            if !desk_quick_distinct(slot,other) { continue }
+            let title = "${a.name} · $role_name"
+            let selected = desk_quick_equal(current,slot)
+            let style = desk_card(mut v,p,true,selected)
+            v.row("role-${a.id}-$role",ui.Box { align: .Center, style, gap: 10.0, pad: ui.Insets.xy(12.0,9.0) }) { mut v =>
+                desk_icon_tile(mut v,"check",if selected { .Check } else { .Circle },if selected { p.link } else { p.muted },p.soft,30.0)
+                v.col("summary",ui.Box { gap: 2.0 }) { mut v =>
+                    desk_line(mut v,"title",title,p.ink,15.5,ui.FACE_SEMIBOLD,width - 94.0)
+                    desk_codex_exact(mut v,p,"id",model,width - 94.0)
+                }
+            }
+            v.on_click(.QuickChoice(s.quick.stamp,move slot))
+            v.describe_label("$title. $model")
+            v.describe_radio(selected)
+            count += 1
+        }
+    }
+    if count == 0 && !query.is_empty() {
+        desk_paragraph(mut v,"empty","Збігів немає. Спробуйте іншу назву або очистьте пошук.",p.muted,15.0,width - 18.0)
+    } else {
+        let help = if count == 0 { "Потрібна ще одна модель. Додайте акаунт до спільної черги або призначте швидку чи потужну модель в акаунті." }
+                   else { "Показано налаштовані моделі ввімкнених акаунтів спільної черги." }
+        desk_paragraph(mut v,"help",help,p.muted,14.0,width - 18.0)
+        if count == 0 { desk_button(mut v,p,"accounts","До акаунтів  →",.Normal,.Tab(.Accounts)) }
+    }
+}
+
+priv fn desk_quick_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let action = s.quick.action
+    let confirm = if action == "save" { "Зберегти пару" } else if action == "clear" { "Видалити пару" }
+                  else if action == "off" { "Вимкнути перемикач" } else if action == "once" { "Увімкнути 1 → 2" }
+                  else if action == "second" || (action == "swap" && s.state.quick.active == 1) { "Вибрати 2" }
+                  else { "Вибрати 1" }
+    desk_title(mut v,p,"$confirm?",27.0)
+    let style = desk_card(mut v,p,false,false)
+    v.col("review",ui.Box { style, gap: 6.0, pad: ui.Insets.xy(14.0,13.0) }) { mut v =>
+        desk_paragraph(mut v,"details",s.quick.detail,p.ink,15.0,width - 54.0)
+    }
+    if action != "save" && action != "clear" && action != "off" {
+        let warning = if action == "once" && s.state.quick.first.account != s.state.quick.second.account {
+            "Після переходу нові запити та історія, яку надішле програма, підуть через другий акаунт. Тест не перемикає. Запити можуть бути платними."
+        } else if action == "once" { "Тест моделі не враховується. Запити до обох моделей можуть бути платними." }
+        else { "Нові запити до вибраної моделі можуть бути платними." }
+        desk_paragraph(mut v,"billing",warning,p.link,14.5,width - 18.0)
+    }
+    v.row("actions",ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        desk_button(mut v,p,"confirm",confirm,if action == "clear" { .Danger } else { .Primary },desk_quick_msg(s,"confirm"))
+        desk_button(mut v,p,"cancel","Скасувати",.Normal,.Back)
+    }
+}
+
+priv fn desk_quick_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if s.page == .Quick { desk_quick_overview(s,mut v,p,width) }
+    else if s.page == .QuickEdit { desk_quick_edit(s,mut v,p,width) }
+    else if s.page == .QuickPick { desk_quick_picker(s,mut v,p,width) }
+    else if s.page == .QuickReview { desk_quick_review(s,mut v,p,width) }
+    else {
+        desk_title(mut v,p,"Вийти без збереження?",26.0)
+        desk_paragraph(mut v,"details","Новий вибір моделей буде втрачено. Налаштування спільної черги не зміняться.",
+            p.muted,15.0,width - 18.0)
+        v.row("actions",ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            desk_button(mut v,p,"stay","Повернутися",.Normal,.Back)
+            desk_button(mut v,p,"discard","Вийти без змін",.Danger,desk_quick_msg(s,"discard"))
+        }
+    }
+}

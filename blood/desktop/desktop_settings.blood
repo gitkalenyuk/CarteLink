@@ -21,9 +21,10 @@ fn desk_option(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, title: str, note
 fn desk_policy(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let mixed = desk_priority_mixed(s.state, true)
     v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-        let heading = if v.height() < 588.0 { "Спільна черга" }
-                      else if width < 545.0 { "Перемикання" } else { "Перемикання акаунтів" }
-        desk_title(mut v, p, heading, 29.0)
+        let heading = if width < 635.0 { "Спільна черга" } else { "Перемикання акаунтів" }
+        desk_title(mut v, p, heading, if width < 545.0 { 22.0 } else { 29.0 })
+        let quick = if s.state.quick.armed { "Перехід 1 → 2" } else { "Перемикач 1 ↔ 2" }
+        desk_button(mut v,p,"quick",quick,.Link,desk_quick_msg(s,"open"))
         desk_button(mut v, p, "pools", "Окремі черги  →", .Normal, .Go(.Pools))
     }
     if v.height() >= 588.0 {
@@ -44,7 +45,8 @@ fn desk_policy(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         else { "Кожен запит надсилати через наступний доступний акаунт." },
         width, s.state.policy == "round-robin", .Policy("round-robin"))
     desk_option(mut v, p, "manual", "Вручну",
-        "Використовувати лише вибраний акаунт.",
+        if s.state.quick.active != 0 { "Зміна режиму вимкне перемикач 1 ↔ 2." }
+        else { "Використовувати лише вибраний акаунт." },
         width, s.state.policy == "manual", .Policy("manual"))
     v.row("more", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_button(mut v, p, "history", "Черга та журнал  →", .Normal, .Go(.Activity))
@@ -590,7 +592,7 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let gap = if s.page == .Subscriptions || s.page == .SubscriptionCatalog { if v.height() < 588.0 { 4.0 } else { 10.0 } }
-              else if desk_prompt_page(s.page) || desk_block_page(s.page) { if v.height() < 588.0 { 6.0 } else { 10.0 } }
+              else if desk_prompt_page(s.page) || desk_block_page(s.page) || desk_quick_page(s.page) { if v.height() < 588.0 { 6.0 } else { 10.0 } }
               else if s.page == .Tiers && v.height() < 588.0 { 5.0 }
               else if s.page == .Accounts && v.height() < 588.0 && !s.state.subscription_apps.is_empty() { 6.0 }
               else if desk_sub_page(s.page) || desk_agy_page(s.page) || desk_tier_page(s.page) { if v.height() < 588.0 { 7.0 } else { 12.0 } }
@@ -602,6 +604,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         match s.page {
             .Prompt | .PromptEditor | .PromptReader | .PromptRules | .PromptReason | .PromptReview | .PromptDiscard => desk_prompt_view(s, mut v, p, width)
             .Blocked | .BlockAdd | .BlockReview | .BlockDiscard => desk_block_view(s, mut v, p, width)
+            .Quick | .QuickEdit | .QuickPick | .QuickReview | .QuickDiscard => desk_quick_view(s,mut v,p,width)
             .Accounts => desk_accounts(s, mut v, p, width)
             .Account => desk_account(s, mut v, p, width)
             .Usage => desk_usage(s, mut v, p, width)

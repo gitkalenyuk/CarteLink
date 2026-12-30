@@ -5,7 +5,9 @@ namespace cartelink
 priv fn desk_route_attention(state: UiState, c: ClientInfo) -> bool {
     let .Some(i) = desk_client_owner(state, c) else { return true }
     let a = state.accounts[i]
-    a.daily_blocked || a.status >= 400 || a.cooldown > 0 || !a.error.is_empty() || !c.error.is_empty() || desk_blocked_main(state,a)
+    let blocked = if client_target(c).is_empty() { desk_quick_blocked(state,a) || !desk_quick_available(state) }
+                  else { desk_blocked_main(state,a) }
+    a.daily_blocked || a.status >= 400 || a.cooldown > 0 || !a.error.is_empty() || !c.error.is_empty() || blocked
 }
 
 priv fn desk_route_home_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize, c: ClientInfo) {
@@ -20,8 +22,9 @@ priv fn desk_route_home_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: D
                 else if client_target(c).is_empty() { "Черга · ${desk_active_name(s.state)}" }
                 else { desk_route_name(s.state, client_target(c)) }
     let label = if owner is .Some(i) {
-                    let id = s.state.accounts[i].model
-                    if desk_blocked_main(s.state,s.state.accounts[i]) { "Вимкнено · $id" } else { id.clone() }
+                    let a = s.state.accounts[i]
+                    let id = if client_target(c).is_empty() { desk_quick_model(s.state,a) } else { a.model.clone() }
+                    if blocked_real(s.state.blocked_models,a.kind,id) { "Вимкнено · $id" } else { id.clone() }
                 }
                 else if c.stale_route { "Виберіть акаунт знову" }
                 else if !client_target(c).is_empty() { desk_route_name(s.state, client_target(c)) }

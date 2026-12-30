@@ -65,7 +65,7 @@ priv fn desk_block_pool(state: UiState, pool: UiPool) -> bool {
 priv fn desk_blocked_test(s: Desk) -> bool {
     if s.test_for.is_empty() {
         let .Some(i) = desk_active(s.state) else { return false }
-        return desk_test_candidate(s.state) is .None && desk_blocked_main(s.state,s.state.accounts[i])
+        return desk_test_candidate(s.state) is .None && desk_quick_blocked(s.state,s.state.accounts[i])
     }
     if desk_pool_id(s.state,s.test_for) is .Some(i) { return desk_block_pool(s.state,s.state.pools[i]) }
     if desk_account_id(s.state,s.test_for) is .Some(i) { return desk_blocked_main(s.state,s.state.accounts[i]) }

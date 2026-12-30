@@ -1,0 +1,290 @@
+namespace cartelink
+
+// Only the authoritative snapshot controls routing. The draft and a one-use
+// review stay in this window. Neither the hotkeys nor opening a page can save.
+struct DeskQuick {
+    stamp: u64 = 0
+    revision: str = ""
+    first: UiQuickSlot = UiQuickSlot {}
+    second: UiQuickSlot = UiQuickSlot {}
+    picking: u64 = 0
+    query: str = ""
+    action: str = ""
+    request: str = ""
+    approval: str = ""
+    detail: str = ""
+    exit_to: DeskPage = .QuickEdit
+}
+
+priv fn desk_quick_page(page: DeskPage) -> bool {
+    page == .Quick || page == .QuickEdit || page == .QuickPick || page == .QuickReview || page == .QuickDiscard
+}
+
+priv fn desk_quick_pair(q: UiQuickSwitch) -> bool {
+    !q.first.account.is_empty() && !q.second.account.is_empty()
+}
+
+priv fn desk_quick_equal(a: UiQuickSlot, b: UiQuickSlot) -> bool {
+    a.account == b.account && a.role == b.role && a.model == b.model
+}
+
+priv fn desk_quick_dirty(s: Desk) -> bool {
+    !desk_quick_equal(s.state.quick.first,s.quick.first) || !desk_quick_equal(s.state.quick.second,s.quick.second)
+}
+
+priv fn desk_quick_role(a: UiAccount, role: str) -> str {
+    if role == "main" { a.model.clone() }
+    else if role == "fast" { a.fast_model.clone() }
+    else if role == "max" { a.max_model.clone() }
+    else { "" }
+}
+
+priv fn desk_quick_account(a: UiAccount) -> bool {
+    a.enabled && a.kind != "codex" && desk_shared_account(a)
+}
+
+priv fn desk_quick_valid(state: UiState, slot: UiQuickSlot) -> bool {
+    let .Some(i) = desk_account_id(state,slot.account) else { return false }
+    let a = state.accounts[i]
+    desk_quick_account(a) && !slot.model.is_empty() && slot.model == desk_quick_role(a,slot.role) &&
+        !blocked_real(state.blocked_models,a.kind,slot.model)
+}
+
+priv fn desk_quick_distinct(a: UiQuickSlot, b: UiQuickSlot) -> bool {
+    a.account != b.account || a.model != b.model
+}
+
+// Only the built-in roles on the shared queue are overridden. Scoped clients,
+// account editors and individual queues continue to see the configured model.
+priv fn desk_quick_model(state: UiState, a: UiAccount) -> str {
+    if state.quick.active != 0 && a.active && desk_shared_account(a) { return state.model.clone() }
+    a.model.clone()
+}
+
+priv fn desk_quick_blocked(state: UiState, a: UiAccount) -> bool {
+    blocked_real(state.blocked_models,a.kind,desk_quick_model(state,a))
+}
+
+priv fn desk_quick_ready(state: UiState, slot: UiQuickSlot) -> bool {
+    slot.ready && desk_quick_valid(state,slot)
+}
+
+priv fn desk_quick_available(state: UiState) -> bool {
+    if state.quick.active == 0 { return true }
+    let slot = if state.quick.active == 1 { state.quick.first.clone() } else { state.quick.second.clone() }
+    state.quick.active <= 2 && state.policy == "manual" && slot.account == desk_active_id(state) &&
+        slot.model == state.model && desk_quick_ready(state,slot)
+}
+
+priv fn desk_quick_allowed(s: Desk, action: str) -> bool {
+    if action == "save" {
+        return desk_quick_dirty(s) && desk_quick_valid(s.state,s.quick.first) &&
+            desk_quick_valid(s.state,s.quick.second) && desk_quick_distinct(s.quick.first,s.quick.second)
+    }
+    let q = s.state.quick
+    if !desk_quick_pair(q) { return false }
+    if action == "off" { return q.active != 0 }
+    if action == "clear" { return true }
+    let first = desk_quick_ready(s.state,q.first)
+    let second = desk_quick_ready(s.state,q.second)
+    if action == "swap" { return if q.active == 1 { second } else { first } }
+    if action == "once" { return first && second }
+    (action == "first" && first) || (action == "second" && second)
+}
+
+priv fn desk_quick_current(s: Desk) -> bool {
+    if s.sync_failed || !api_budget_hex(s.quick.revision,64) || s.quick.revision != s.state.quick.revision { return false }
+    // A draft may reference accounts that aren't part of the stored pair yet.
+    if !desk_quick_equal(s.state.quick.first,s.quick.first) && !desk_quick_valid(s.state,s.quick.first) { return false }
+    if !desk_quick_equal(s.state.quick.second,s.quick.second) && !desk_quick_valid(s.state,s.quick.second) { return false }
+    s.page != .QuickReview || desk_quick_allowed(s,s.quick.action)
+}
+
+priv fn desk_quick_reset(mut s: Desk) {
+    s.quick = DeskQuick { stamp: s.quick.stamp + 1 }
+}
+
+priv fn desk_quick_begin(mut s: Desk) {
+    s.quick = DeskQuick {
+        stamp: s.quick.stamp + 1, revision: s.state.quick.revision.clone(),
+        first: s.state.quick.first.clone(), second: s.state.quick.second.clone()
+    }
+    desk_alert(mut s,"",false)
+}
+
+priv fn desk_quick_to(mut s: Desk, page: DeskPage) {
+    s.back.push(s.page)
+    s.page = page
+    s.quick.stamp += 1
+    desk_alert(mut s,"",false)
+}
+
+priv fn desk_quick_close(mut s: Desk) {
+    while desk_quick_page(s.page) { s.page = s.back.pop() ?? .Policy }
+    desk_quick_reset(mut s)
+    desk_alert(mut s,"",false)
+}
+
+priv fn desk_quick_open(mut s: Desk) {
+    desk_quick_begin(mut s)
+    desk_quick_to(mut s, if desk_quick_pair(s.state.quick) { .Quick } else { .QuickEdit })
+}
+
+priv fn desk_quick_changed(mut s: Desk, live: bool) {
+    let reopen = s.page == .Quick || s.back.contains(.Quick)
+    desk_quick_close(mut s)
+    if reopen && !s.sync_failed && api_budget_hex(s.state.quick.revision,64) { desk_quick_open(mut s) }
+    if !live { desk_alert(mut s,"Акаунти або перемикач змінилися. Перевірте вибір ще раз.",true) }
+}
+
+priv fn desk_quick_exit(mut s: Desk, to: DeskPage) -> bool {
+    if !desk_quick_page(s.page) { return false }
+    if s.page == .QuickDiscard { return true }
+    if !desk_quick_dirty(s) || !desk_quick_current(s) { return false }
+    s.quick.exit_to = to
+    desk_quick_to(mut s,.QuickDiscard)
+    true
+}
+
+priv fn desk_quick_back(mut s: Desk) {
+    if !desk_quick_current(s) { desk_quick_changed(mut s,false); return }
+    if s.page == .QuickEdit && desk_quick_exit(mut s,.QuickEdit) { return }
+    if s.page == .QuickPick { s.quick.query = ""; s.quick.picking = 0 }
+    if s.page == .QuickReview { s.quick.approval = ""; s.quick.detail = ""; s.quick.action = "" }
+    s.quick.stamp += 1
+    s.page = s.back.pop() ?? .Policy
+    if !desk_quick_page(s.page) { desk_quick_reset(mut s) }
+    desk_alert(mut s,"",false)
+}
+
+priv fn desk_quick_choose(mut s: Desk, stamp: u64, slot: UiQuickSlot) {
+    if s.page != .QuickPick || stamp != s.quick.stamp || !s.quick.request.is_empty() { return }
+    if !desk_quick_current(s) || !desk_quick_valid(s.state,slot) { desk_quick_changed(mut s,false); return }
+    let other = if s.quick.picking == 1 { s.quick.second.clone() } else { s.quick.first.clone() }
+    if !desk_quick_distinct(slot,other) {
+        desk_alert(mut s,"Ця модель цього акаунта вже вибрана. Виберіть інший варіант.",true)
+        return
+    }
+    if s.quick.picking == 1 { s.quick.first = slot.clone() } else { s.quick.second = slot.clone() }
+    desk_quick_back(mut s)
+}
+
+priv fn desk_quick_submit(mut s: Desk, action: str, confirm: bool) {
+    if !desk_quick_allowed(s,action) {
+        desk_alert(mut s,"Варіант недоступний. Перевірте обидві моделі в перемикачі.",true)
+        return
+    }
+    if confirm && (!api_budget_hex(s.quick.approval,64) || s.quick.action != action) { return }
+    let cmd = if confirm { "quick-set" } else { "quick-preview" }
+    desk_queue(mut s,cmd)
+    s.job.args.push(action.clone())
+    if action == "save" {
+        s.job.args.push(s.quick.first.account.clone())
+        s.job.args.push(s.quick.first.role.clone())
+        s.job.args.push(s.quick.second.account.clone())
+        s.job.args.push(s.quick.second.role.clone())
+    }
+    s.job.args.push(if confirm { s.quick.approval.clone() } else { s.quick.revision.clone() })
+    s.quick.action = action.clone()
+    s.quick.request = cmd.clone()
+    s.quick.approval = ""
+    s.quick.stamp += 1
+}
+
+priv fn desk_quick_action(mut s: Desk, stamp: u64, revision: str, action: str) {
+    if stamp != s.quick.stamp || !s.quick.request.is_empty() || !s.job.cmd.is_empty() { return }
+    if s.sync_failed || !api_budget_hex(revision,64) || revision != s.state.quick.revision {
+        desk_alert(mut s,"Оновіть дані та перевірте вибрану пару ще раз.",true)
+        return
+    }
+    if action == "open" && (s.page == .Policy || s.page == .Home) { desk_quick_open(mut s); return }
+    if s.page == .Home && (action == "first" || action == "second") && desk_quick_pair(s.state.quick) {
+        desk_quick_begin(mut s)
+        if !desk_quick_allowed(s,action) { desk_quick_to(mut s,.Quick) }
+        desk_quick_submit(mut s,action,false)
+        return
+    }
+    if !desk_quick_page(s.page) { return }
+    if !desk_quick_current(s) { desk_quick_changed(mut s,false); return }
+    if action == "discard" && s.page == .QuickDiscard {
+        let to = s.quick.exit_to
+        if to == .QuickEdit && s.back.contains(.Quick) {
+            while s.page != .Quick { s.page = s.back.pop() ?? .Quick }
+            desk_quick_begin(mut s)
+        } else {
+            desk_quick_close(mut s)
+            if to != .QuickEdit && to != s.page {
+                desk_home(mut s)
+                if to != .Home { desk_go(mut s,to) }
+            }
+        }
+        return
+    }
+    if action == "confirm" && s.page == .QuickReview {
+        let requested = s.quick.action.clone()
+        desk_quick_submit(mut s,requested,true)
+        return
+    }
+    if s.page == .QuickEdit {
+        if action == "pick1" || action == "pick2" {
+            s.quick.picking = if action == "pick1" { 1 } else { 2 }
+            s.quick.query = ""
+            desk_quick_to(mut s,.QuickPick)
+        } else if action == "reorder" && !s.quick.first.account.is_empty() && !s.quick.second.account.is_empty() {
+            let first = s.quick.first.clone()
+            s.quick.first = s.quick.second.clone()
+            s.quick.second = move first
+            s.quick.stamp += 1
+        } else if action == "save" || (action == "clear" && !desk_quick_dirty(s)) { desk_quick_submit(mut s,action,false) }
+        return
+    }
+    if s.page != .Quick { return }
+    if action == "edit" { desk_quick_to(mut s,.QuickEdit); return }
+    if action == "window" && std.path.host_flavor() is .Windows && desk_quick_pair(s.state.quick) {
+        s.quick.request = "quick-window"
+        desk_queue(mut s,"quick-window")
+        return
+    }
+    if action == "first" || action == "second" || action == "once" || action == "swap" || action == "off" {
+        desk_quick_submit(mut s,action,false)
+    }
+}
+
+priv fn desk_quick_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd.is_empty() || cmd != s.quick.request { return }
+    s.quick.request = ""
+    if cmd == "quick-window" {
+        if !reply.message.is_empty() { desk_alert(mut s,reply.message,!reply.ok) }
+        return
+    }
+    if !api_budget_hex(reply.snapshot.quick.revision,64) {
+        desk_quick_close(mut s)
+        s.sync_failed = true
+        desk_alert(mut s,"Не вдалося перевірити перемикач. Оновіть дані.",true)
+        return
+    }
+    s.state = move reply.snapshot
+    s.sync_failed = false
+    if cmd == "quick-set" && reply.ok && s.page == .QuickReview {
+        let direct = !s.back.is_empty() && s.back[s.back.len()-1] == .Home
+        desk_quick_close(mut s)
+        if !direct && desk_quick_pair(s.state.quick) { desk_quick_open(mut s) }
+        desk_alert(mut s,reply.message,false)
+        return
+    }
+    if !desk_quick_current(s) || (!reply.ok && reply.detail == "stale") {
+        desk_quick_changed(mut s,false)
+        return
+    }
+    if cmd == "quick-preview" && reply.ok && !reply.detail.is_empty() && api_budget_hex(reply.revision,64) &&
+       desk_quick_allowed(s,s.quick.action) {
+        s.quick.approval = move reply.revision
+        s.quick.detail = move reply.detail
+        desk_quick_to(mut s,.QuickReview)
+        return
+    }
+    if s.page == .QuickReview { desk_quick_back(mut s) }
+    let note = if !reply.ok && !reply.message.is_empty() { reply.message.clone() }
+               else { "Не вдалося підтвердити зміну. Перегляньте вибір ще раз." }
+    desk_alert(mut s,note,true)
+}

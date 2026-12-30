@@ -1,0 +1,358 @@
+namespace cartelink
+
+// Only synthetic snapshot deliveries, window events and queued messages.
+// No opening the floating window, reading a profile or contacting a model.
+priv fn desk_quick_rev() -> str {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+
+priv fn desk_quick_token() -> str {
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
+
+priv fn desk_quick_fixture(saved: bool) -> Desk {
+    let s = Desk { page:.Policy, state:desk_test_connected(), client:"codex" }
+    s.state.accounts[0].fast_model = "small"
+    s.state.accounts[1].max_model = "large"
+    s.state.policy = "round-robin"
+    s.state.quick.revision = desk_quick_rev()
+    if saved {
+        s.state.quick.first = UiQuickSlot { account:"one",role:"fast",model:"small",ready:true }
+        s.state.quick.second = UiQuickSlot { account:"two",role:"max",model:"large",ready:true }
+    }
+    move s
+}
+
+priv fn desk_quick_do(mut s: Desk, action: str) {
+    let msg = desk_quick_msg(s,action)
+    desk_update(mut s,move msg)
+}
+
+priv fn desk_quick_ok(mut s: Desk) {
+    let preview = UiReply { ok:true, snapshot:s.state.clone(), revision:desk_quick_token(),
+        detail:"Перемикання для спільної черги. Окремі ключі та черги без змін." }
+    let _ = desk_accept(mut s,"quick-preview",move preview)
+}
+
+test "desktop quick keyboard chooses two roles from explicit shared API accounts and reviews before saving" {
+    let s = desk_quick_fixture(false)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("heading").child("quick"))
+    assert s.page == .QuickEdit && s.job.cmd.is_empty()
+    let edit = desk_scroller(s)
+    assert desk_key_enter(mut v,mut s,mut win,edit.child("slot-1"))
+    let list = desk_scroller(s)
+    assert s.page == .QuickPick && s.quick.picking == 1
+    assert desk_key_tab(mut v,mut s,mut win,list.child("find").child("query"))
+    v.input_with(mut s,.Commit { text:"ШВИДКА" },desk_draw,desk_on)
+    desk_key_frame(mut v,mut s,mut win)
+    assert s.quick.query == "ШВИДКА"
+    assert v.rect_of(list.child("role-two-main")).is_none()
+    assert desk_key_enter(mut v,mut s,mut win,list.child("role-one-fast"))
+    assert s.page == .QuickEdit && s.quick.first.model == "small" && s.quick.query.is_empty()
+    assert desk_key_enter(mut v,mut s,mut win,edit.child("slot-2"))
+    assert v.rect_of(list.child("role-one-fast")).is_none()
+    assert desk_key_enter(mut v,mut s,mut win,list.child("role-two-max"))
+    assert s.quick.second.account == "two" && s.job.cmd.is_empty() && !desk_quick_pair(s.state.quick)
+    assert desk_key_enter(mut v,mut s,mut win,edit.child("actions").child("review"))
+    assert s.job.cmd == "quick-preview" && !desk_on_window(s.job.cmd)
+    assert s.job.args == "save|one|fast|two|max|${desk_quick_rev()}".split("|")
+    desk_quick_ok(mut s)
+    assert s.page == .QuickReview && s.job.cmd.is_empty()
+    let replay = desk_quick_msg(s,"confirm")
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("actions").child("confirm"))
+    assert s.job.cmd == "quick-set" && !desk_on_window(s.job.cmd) && s.quick.approval.is_empty()
+    assert s.job.args == "save|one|fast|two|max|${desk_quick_token()}".split("|")
+    let next = desk_quick_fixture(true).state
+    next.quick.revision = desk_quick_token()
+    assert desk_accept(mut s,"quick-set",UiReply { ok:true,snapshot:move next })
+    assert s.page == .Quick && s.state.quick.active == 0 && !s.state.quick.armed && s.state.policy == "round-robin"
+    desk_update(mut s,move replay)
+    assert s.job.cmd.is_empty() && !desk_quick_dirty(s)
+    desk_back(mut s)
+    assert s.page == .Policy
+}
+
+test "desktop quick platform shortcuts request review only on a configured home and never capture editors" {
+    let s = desk_quick_fixture(false)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    s.page = .Home
+    s.state.dark = true
+    let mac = std.os.macos()
+    let mods = if mac { ui.Mods { cmd:true } } else { ui.Mods { ctrl:true } }
+    let other = if mac { ui.Mods { ctrl:true } } else { ui.Mods { cmd:true } }
+    assert desk_quick_shortcuts().contains(if mac { "Cmd+1" } else { "Ctrl+1" })
+    desk_key_frame(mut v,mut s,mut win)
+    let button = ui.Id.root().child("app").child("top").child("quick")
+    assert v.rect_of(button).is_none()
+    v.input_with(mut s,.Key { key:.Char { ch:49 },mods },desk_draw,desk_on)
+    assert s.job.cmd.is_empty()
+    s.state.quick = desk_quick_fixture(true).state.quick
+    desk_key_frame(mut v,mut s,mut win)
+    assert v.rect_of(button) is .Some(_)
+    v.input_with(mut s,.Key { key:.Char { ch:49 } },desk_draw,desk_on)
+    v.input_with(mut s,.Key { key:.Char { ch:49 },mods:other },desk_draw,desk_on)
+    assert s.job.cmd.is_empty()
+    v.input_with(mut s,.Key { key:.Char { ch:49 },mods },desk_draw,desk_on)
+    assert s.job.cmd == "quick-preview" && s.job.args[0] == "first"
+    desk_quick_ok(mut s)
+    desk_key_frame(mut v,mut s,mut win)
+    v.input_with(mut s,.Key { key:.Char { ch:50 },mods },desk_draw,desk_on)
+    assert s.job.cmd.is_empty() && s.page == .QuickReview && s.quick.action == "first"
+    v.input_with(mut s,.Key { key:.Escape },desk_draw,desk_on)
+    assert s.page == .Home && s.quick.approval.is_empty() && s.job.cmd.is_empty()
+    desk_key_frame(mut v,mut s,mut win)
+    v.input_with(mut s,.Key { key:.Char { ch:50 },mods },desk_draw,desk_on)
+    assert s.job.cmd == "quick-preview" && s.job.args[0] == "second"
+    desk_quick_ok(mut s)
+    desk_quick_do(mut s,"confirm")
+    assert s.job.cmd == "quick-set" && s.job.args[0] == "second"
+    let done = s.state.clone()
+    done.quick.active = 2
+    done.quick.revision = desk_quick_token()
+    done.policy = "manual"
+    done.model = "large"
+    done.accounts[0].active = false
+    done.accounts[1].active = true
+    assert desk_accept(mut s,"quick-set",UiReply { ok:true,snapshot:move done })
+    assert s.page == .Home && desk_active_id(s.state) == "two" && s.state.model == "large"
+    desk_go(mut s,.Change)
+    assert s.page == .Change && s.model == "example"
+    assert desk_key_tab(mut v,mut s,mut win,desk_test_body(.Change).child("model").child("value").child("model"))
+    v.input_with(mut s,.Key { key:.Char { ch:49 },mods },desk_draw,desk_on)
+    assert s.job.cmd.is_empty() && s.page == .Change && s.model == "example"
+}
+
+test "desktop quick role selection never offers subscriptions, disabled accounts, hidden models or another access scope" {
+    let s = desk_quick_fixture(false)
+    s.state.accounts.push(UiAccount { id:"codex",kind:"codex",model:"subscription" })
+    s.state.accounts.push(UiAccount { id:"private",model:"secret-model",private_only:true })
+    s.state.accounts.push(UiAccount { id:"group",model:"team-model",pools_only:true })
+    s.state.accounts.push(UiAccount { id:"disabled",model:"retired",enabled:false })
+    s.state.codex_profiles.push(UiAccount { id:"chat",kind:"codex",model:"chat" })
+    s.state.blocked_models.push("large")
+    s.state.accounts[1].cooldown = 60
+    s.state.accounts[0].max_model = "example"
+    desk_quick_do(mut s,"open")
+    desk_quick_do(mut s,"pick1")
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    desk_key_frame(mut v,mut s,mut win)
+    let list = desk_scroller(s)
+    for name in ["role-two-max","role-codex-main","role-private-main","role-group-main","role-disabled-main"] {
+        assert v.rect_of(list.child(name)).is_none()
+    }
+    assert desk_key_enter(mut v,mut s,mut win,list.child("role-one-main"))
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("slot-2"))
+    assert v.rect_of(list.child("role-one-max")).is_none()
+    assert desk_key_enter(mut v,mut s,mut win,list.child("role-two-main"))
+    assert desk_quick_allowed(s,"save") && s.quick.first.model == s.quick.second.model
+    desk_quick_do(mut s,"pick2")
+    let duplicate = UiQuickSlot { account:"one",role:"max",model:"example" }
+    desk_update(mut s,.QuickChoice(s.quick.stamp,move duplicate))
+    assert s.page == .QuickPick && s.problem && s.quick.second.account == "two"
+    desk_update(mut s,.QuickChoice(s.quick.stamp,UiQuickSlot { account:"one",role:"fast",model:"small" }))
+    assert s.page == .QuickEdit && s.quick.second.account == "one" && desk_quick_allowed(s,"save")
+    desk_quick_do(mut s,"reorder")
+    assert s.quick.first.model == "small" && s.quick.second.model == "example"
+    desk_update(mut s,.Tab(.Accounts))
+    assert s.page == .QuickDiscard && s.job.cmd.is_empty()
+    desk_back(mut s)
+    assert s.page == .QuickEdit && s.quick.first.model == "small"
+    desk_update(mut s,.Home)
+    desk_quick_do(mut s,"discard")
+    assert s.page == .Home && s.quick.first.account.is_empty() && !desk_quick_pair(s.state.quick)
+}
+
+test "desktop quick applies only one fresh approval for swap, once, direct selection, deactivation and removal" {
+    for cmd in ["first","second","swap","once","off","clear"] {
+        let s = desk_quick_fixture(true)
+        s.state.quick.active = 1
+        s.state.policy = "manual"
+        s.state.model = "small"
+        desk_quick_do(mut s,"open")
+        if cmd == "clear" { desk_quick_do(mut s,"edit") }
+        desk_quick_do(mut s,cmd)
+        assert s.job.cmd == "quick-preview" && s.job.args == "$cmd|${desk_quick_rev()}".split("|")
+        desk_quick_ok(mut s)
+        assert s.page == .QuickReview && s.quick.action == cmd && s.job.cmd.is_empty()
+        let stale = desk_quick_msg(s,"confirm")
+        desk_back(mut s)
+        desk_update(mut s,move stale)
+        assert s.job.cmd.is_empty() && s.quick.approval.is_empty() && s.state.quick.active == 1
+        desk_quick_do(mut s,cmd)
+        desk_quick_ok(mut s)
+        desk_quick_do(mut s,"confirm")
+        assert s.job.cmd == "quick-set" && s.job.args == "$cmd|${desk_quick_token()}".split("|")
+        let same = s.state.clone()
+        assert desk_accept(mut s,"quick-set",UiReply { snapshot:move same,detail:"unavailable",message:"Недоступно." })
+        desk_quick_do(mut s,"confirm")
+        assert s.job.cmd.is_empty() && s.problem && s.quick.approval.is_empty()
+    }
+}
+
+test "desktop quick protects the draft, shortcut and review against stale access, blocked choices or changed roles" {
+    let s = desk_quick_fixture(true)
+    for cmd in ["quick-preview","quick-set","quick-window"] {
+        desk_update(mut s,.Run(cmd.clone()))
+        assert s.job.cmd.is_empty()
+    }
+    desk_update(mut s,.Go(.QuickReview))
+    assert s.page == .Policy
+    desk_quick_do(mut s,"open")
+    let stale = desk_quick_msg(s,"first")
+    desk_quick_do(mut s,"once")
+    desk_quick_ok(mut s)
+    let changed = s.state.clone()
+    changed.quick.revision = desk_quick_token()
+    changed.quick.active = 2
+    assert desk_accept(mut s,"state",UiReply { ok:true,snapshot:move changed })
+    assert s.page == .Quick && s.problem && s.quick.approval.is_empty()
+    desk_update(mut s,move stale)
+    desk_quick_do(mut s,"confirm")
+    assert s.job.cmd.is_empty()
+    desk_quick_do(mut s,"edit")
+    desk_quick_do(mut s,"pick1")
+    desk_update(mut s,.QuickChoice(s.quick.stamp,UiQuickSlot { account:"one",role:"main",model:"example" }))
+    desk_quick_do(mut s,"save")
+    desk_quick_ok(mut s)
+    assert s.page == .QuickReview
+    let updated = s.state.clone()
+    updated.accounts[0].model = "replacement"
+    assert desk_accept(mut s,"state",UiReply { ok:true,snapshot:move updated })
+    desk_quick_do(mut s,"confirm")
+    assert s.job.cmd.is_empty() && s.quick.approval.is_empty() && s.problem
+    s.state.quick.second.ready = false
+    desk_quick_do(mut s,"once")
+    assert s.job.cmd.is_empty()
+    desk_quick_do(mut s,"second")
+    assert s.job.cmd.is_empty()
+    desk_quick_do(mut s,"first")
+    assert s.job.cmd == "quick-preview"
+    let late = s.state.clone()
+    late.blocked_models.push("small")
+    assert desk_accept(mut s,"quick-preview",UiReply { ok:true,snapshot:move late,revision:desk_quick_token(),detail:"Вибір 1" })
+    desk_quick_do(mut s,"confirm")
+    assert s.job.cmd.is_empty() && s.quick.approval.is_empty() && s.page != .QuickReview
+}
+
+test "desktop quick tracks the actual shared model and ignores that override on private keys or subscriptions" {
+    let s = desk_quick_fixture(true)
+    s.state.policy = "manual"
+    s.state.quick.active = 1
+    s.state.quick.armed = true
+    s.state.model = "small"
+    s.state.accounts[0].grant = true
+    s.state.accounts[0].status = 200
+    s.state.blocked_models.push("EXAMPLE")
+    assert desk_quick_model(s.state,s.state.accounts[0]) == "small"
+    assert desk_can_test(s) && desk_test_candidate(s.state) is .Some(0) && !desk_blocked_test(s)
+    assert desk_agy_issue(s.state,"").is_empty() && !desk_upstream_issue(s.state)
+    assert !desk_verified(s.state) && !desk_route_attention(s.state,s.state.clients[0])
+    assert desk_model_current(s) == "example" && !desk_agy_issue(s.state,"one").is_empty()
+    s.state.clients[0].account_id = "one"
+    s.test_for = "one"
+    assert !desk_can_test(s) && desk_blocked_test(s) && desk_route_attention(s.state,s.state.clients[0])
+    s.state.blocked_models = "SMALL".split("|")
+    assert desk_can_test(s) && desk_client_verified(s.state,s.state.clients[0]) && !desk_blocked_test(s)
+    s.state.clients[0].account_id = ""
+    s.test_for = ""
+    assert !desk_can_test(s) && desk_blocked_test(s) && desk_upstream_issue(s.state) && !desk_verified(s.state)
+    s.state.blocked_models.clear()
+    s.state.quick.first.ready = false
+    assert !desk_can_test(s) && desk_upstream_issue(s.state)
+    s.state.quick.first.ready = true
+    desk_quick_do(mut s,"open")
+    let after = s.state.clone()
+    after.quick.active = 2
+    after.quick.armed = false
+    after.quick.revision = desk_quick_token()
+    after.accounts[0].active = false
+    after.accounts[1].active = true
+    after.model = "large"
+    assert desk_accept(mut s,"state",UiReply { ok:true,snapshot:move after })
+    assert s.page == .Quick && s.state.quick.active == 2 && !s.state.quick.armed && !s.problem && s.job.cmd.is_empty()
+    assert desk_test_candidate(s.state) is .Some(1) && desk_active_name(s.state) == "Офіс"
+}
+
+test "desktop quick floating launcher is Windows only, explicit and independent of the worker profile" {
+    let s = desk_quick_fixture(true)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_quick_do(mut s,"open")
+    let id = desk_scroller(s).child("title").child("window")
+    desk_key_frame(mut v,mut s,mut win)
+    if std.path.host_flavor() is .Windows {
+        assert desk_key_enter(mut v,mut s,mut win,id)
+        assert s.job.cmd == "quick-window" && s.job.args.is_empty() && desk_on_window(s.job.cmd)
+        assert desk_accept(mut s,"quick-window",UiReply { ok:true,message:"Відкрито." })
+        assert s.state.accounts.len() == 2 && desk_quick_current(s)
+    } else {
+        assert v.rect_of(id).is_none()
+        desk_quick_do(mut s,"window")
+        assert s.job.cmd.is_empty()
+    }
+}
+
+test "desktop quick ignores stale filtered rows and drops an invalid review before a second attempt" {
+    let s = desk_quick_fixture(true)
+    desk_quick_do(mut s,"open")
+    desk_quick_do(mut s,"edit")
+    desk_quick_do(mut s,"pick1")
+    let delayed = DeskMsg.QuickChoice(s.quick.stamp,UiQuickSlot { account:"one",role:"main",model:"example" })
+    desk_update(mut s,.Find(.QuickPick,"Інший акаунт"))
+    desk_update(mut s,move delayed)
+    assert s.page == .QuickPick && s.quick.first.model == "small"
+    s.key = "synthetic-private-value"
+    desk_update(mut s,.Find(.QuickPick,"synthetic-private-value"))
+    assert s.quick.query.is_empty() && s.problem && !s.notice.contains("synthetic")
+    desk_back(mut s)
+    desk_back(mut s)
+    assert s.page == .Quick && !desk_quick_dirty(s)
+    desk_quick_do(mut s,"once")
+    let snapshot = s.state.clone()
+    assert desk_accept(mut s,"quick-preview",UiReply { ok:true,snapshot:move snapshot,revision:"short",detail:"Огляд" })
+    assert s.page == .Quick && s.problem && s.quick.approval.is_empty()
+    desk_quick_do(mut s,"once")
+    desk_quick_ok(mut s)
+    let stale = desk_quick_msg(s,"confirm")
+    assert desk_accept(mut s,"state",UiReply { message:"Профіль недоступний." })
+    desk_update(mut s,move stale)
+    assert s.sync_failed && s.quick.approval.is_empty() && s.job.cmd.is_empty() && s.page == .Policy
+}
+
+test "desktop quick controls stay inside a short viewport and long reviews can be confirmed by keyboard" {
+    let s = desk_quick_fixture(true)
+    let v = ui.Scene.new<DeskMsg>(624.0,280.0)
+    v.prefer(.Instant)
+    let win = ui.Window.headless(.Light)
+    desk_key_frame(mut v,mut s,mut win)
+    let heading = desk_scroller(s).child("heading")
+    let .Some(title) = v.rect_of(heading.child("title")) else { assert false; return }
+    let .Some(button) = v.rect_of(heading.child("quick")) else { assert false; return }
+    let .Some(pools) = v.rect_of(heading.child("pools")) else { assert false; return }
+    assert title.x + title.w <= button.x && button.x + button.w <= pools.x && pools.x + pools.w <= 624.0
+    assert desk_key_enter(mut v,mut s,mut win,heading.child("quick"))
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("actions").child("once"))
+    let snapshot = s.state.clone()
+    let details = "Варіант з довгою назвою для перевірки перенесення тексту.\n"
+    for _i in 0..4 { details = "$details$details" }
+    let approved = UiReply { ok:true,snapshot:move snapshot,detail:move details,revision:desk_quick_token() }
+    assert desk_accept(mut s,"quick-preview",move approved)
+    desk_key_frame(mut v,mut s,mut win)
+    assert s.page == .QuickReview && s.can_scroll_down
+    for _i in 0..10 {
+        if !s.can_scroll_down { break }
+        v.input_with(mut s,.Key { key:.PageDown },desk_draw,desk_on)
+        desk_key_frame(mut v,mut s,mut win)
+    }
+    let confirm = desk_scroller(s).child("actions").child("confirm")
+    assert desk_key_tab(mut v,mut s,mut win,confirm)
+    let .Some(box) = v.rect_of(confirm) else { assert false; return }
+    let .Some(view) = v.rect_of(desk_scroller(s)) else { assert false; return }
+    assert box.y >= view.y && box.y + box.h <= view.y + view.h
+    v.input_with(mut s,.Key { key:.Enter },desk_draw,desk_on)
+    assert s.job.cmd == "quick-set" && s.job.args[0] == "once"
+}

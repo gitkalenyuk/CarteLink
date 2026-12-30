@@ -18,7 +18,10 @@ fn desk_model_owner(s: Desk) -> str {
 
 fn desk_model_current(s: Desk) -> str {
     if !desk_model_link_ok(s) { return "" }
-    if s.model_for.is_empty() { return s.state.model.clone() }
+    if s.model_for.is_empty() {
+        if s.state.quick.active != 0 && desk_active(s.state) is .Some(i) { return s.state.accounts[i].model.clone() }
+        return s.state.model.clone()
+    }
     let .Some(i) = desk_account_id(s.state, s.model_for) else { return "" }
     s.state.accounts[i].model.clone()
 }

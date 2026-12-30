@@ -14,6 +14,7 @@ enum DeskPage {
     Priority, VertexLocation,
     Prompt, PromptEditor, PromptReader, PromptRules, PromptReason, PromptReview, PromptDiscard,
     Blocked, BlockAdd, BlockReview, BlockDiscard,
+    Quick, QuickEdit, QuickPick, QuickReview, QuickDiscard,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, ApiBudget, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
@@ -97,6 +98,7 @@ struct Desk {
     api_budget: DeskApiBudget = DeskApiBudget {}
     prompt: DeskPrompt = DeskPrompt {}
     blocked: DeskBlock = DeskBlock {}
+    quick: DeskQuick = DeskQuick {}
     billing: DeskBillingTarget = DeskBillingTarget {}
     weight: DeskWeight = DeskWeight {}
     priority: DeskPriority = DeskPriority {}
@@ -132,6 +134,8 @@ struct Desk {
 }
 
 enum DeskMsg {
+    QuickAction(u64, str, str)
+    QuickChoice(u64, UiQuickSlot)
     BlockAction(DeskBlockAction, u64)
     BlockItem(u64, str)
     BlockQuery(u64, str)
@@ -342,13 +346,15 @@ fn desk_verified(state: UiState) -> bool {
     let .Some(i) = desk_active(state) else { return false }
     let a = state.accounts[i]
     state.running && state.error.is_empty() && desk_has_clients(state) && a.status >= 200 && a.status < 300 &&
-        !a.daily_blocked && a.cooldown == 0 && a.error.is_empty() && a.model == state.model && !desk_blocked_main(state,a)
+        !a.daily_blocked && a.cooldown == 0 && a.error.is_empty() && a.model == state.model &&
+        !desk_quick_blocked(state,a) && desk_quick_available(state)
 }
 
 fn desk_upstream_issue(state: UiState) -> bool {
     let .Some(i) = desk_active(state) else { return false }
     let a = state.accounts[i]
-    a.daily_blocked || a.cooldown > 0 || !a.error.is_empty() || a.status >= 400 || desk_blocked_main(state,a)
+    a.daily_blocked || a.cooldown > 0 || !a.error.is_empty() || a.status >= 400 ||
+        desk_quick_blocked(state,a) || !desk_quick_available(state)
 }
 
 fn desk_active_name(state: UiState) -> str {
@@ -451,6 +457,7 @@ priv fn desk_has_accounts_for_resume(state: UiState) -> bool {
 }
 
 fn desk_home(mut s: Desk) {
+    desk_quick_reset(mut s)
     desk_block_reset(mut s)
     desk_prompt_reset(mut s)
     s.edits = DeskEdits {}
@@ -507,6 +514,7 @@ fn desk_home(mut s: Desk) {
 }
 
 fn desk_go(mut s: Desk, to: DeskPage) {
+    if desk_quick_page(to) || (desk_quick_page(s.page) && to != .Notice) { return }
     if desk_block_page(to) || (desk_block_page(s.page) && to != .Notice) { return }
     if desk_prompt_page(to) || (desk_prompt_page(s.page) && to != .Notice) { return }
     if s.page == to || !desk_access_open(s, to) { return }
@@ -575,6 +583,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 }
 
 fn desk_back(mut s: Desk) {
+    if desk_quick_page(s.page) { desk_quick_back(mut s); return }
     if desk_block_page(s.page) { desk_block_back(mut s); return }
     if desk_prompt_page(s.page) {
         desk_prompt_back(mut s)
