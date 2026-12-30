@@ -43,9 +43,14 @@ priv fn subscription_config_key(kind: str) -> str {
 }
 
 priv fn subscription_environment(kind: str, home: str) -> Vec<str> needs { Platform } {
+    if !subscription_known(kind) || !codex_path_ok(home) { return Vec.new<str>() }
+    terminal_base_environment(kind, home, subscription_config_key(kind))
+}
+
+priv fn terminal_base_environment(kind: str, home: str, isolated: str) -> Vec<str> needs { Platform } {
     let list = Vec.new<str>()
-    if !subscription_known(kind) || !codex_path_ok(home) { return list }
-    let isolated = subscription_config_key(kind)
+
+    if !codex_path_ok(home) { return list }
     let folder = app_join(home, "Config")
     if std.os.macos() {
         for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "TERM_PROGRAM", "SHELL", "SSH_AUTH_SOCK"] {

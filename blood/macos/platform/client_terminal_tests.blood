@@ -1,0 +1,14 @@
+namespace cartelink
+
+test "macOS connected client Terminal handoff is one use with a fixed helper and no project data" {
+    let token = "1234567890abcdef1234567890abcdef"
+    let grant = TerminalGrant { ticket: token.clone(), program: "/Users/name/.local/bin/claude",
+        project: "/Users/name/Work & other", name: "claude", created: 12, binding: "route" }
+    assert apple_grant_live(grant, 12) && apple_grant_live(grant, 101)
+    assert !apple_grant_live(grant, 102) && !apple_grant_live(grant, 11)
+    let doc = apple_terminal_document("/Applications/CarteLink.app/Contents/MacOS/CarteLink",
+        "/Users/name/Library/Application Support/CarteLink", token, .Client)
+    assert doc.ends_with("--client-terminal $token\n") && doc.contains("exec /usr/bin/env -i ")
+    assert !doc.contains(grant.program) && !doc.contains(grant.project)
+    assert !doc.contains("PATH=") && !doc.contains("TOKEN") && !doc.contains("API_KEY")
+}

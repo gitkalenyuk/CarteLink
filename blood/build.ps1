@@ -131,6 +131,8 @@ try {
                 if ($LASTEXITCODE) { throw 'Isolated subscription launcher test failed' }
                 & node.exe (Join-Path $PSScriptRoot 'test/agy-launch.mjs') $source $compiler $env:CARTELINK_FIXTURE_EXE
                 if ($LASTEXITCODE) { throw 'Isolated Antigravity API session test failed' }
+                & node.exe (Join-Path $PSScriptRoot 'test/client-launch.mjs') $source $compiler $env:CARTELINK_FIXTURE_EXE
+                if ($LASTEXITCODE) { throw 'Isolated connected client launch test failed' }
             }
         }
         $opt = if ($Release) { '--release' } else { '--dev' }

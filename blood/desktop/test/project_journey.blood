@@ -1,0 +1,57 @@
+namespace cartelink
+
+// Exercise the real worker, command line bridge and Blood scenes. Only the
+// answer from the OS folder picker is substituted in the headless harness.
+priv fn project_journey(mut win: ui.Window, move ctx: ClientContext, id: str, folder: str,
+    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>) -> u8
+    needs { ui.WindowHost, Platform, std.sys.Clock, std.sys.Fs } {
+    let v = ui.Scene.new<DeskMsg>(1120.0, 700.0)
+    v.prefer(.Instant)
+    let s = Desk {}
+    s.job.cmd = "open-profile"
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 12 }
+    if !s.state.running || s.state.accounts.len() != 2 || !s.state.subscriptions.is_empty() { return 13 }
+    desk_update(mut s, .Tab(.Clients))
+    desk_update(mut s, .Client(id.clone()))
+    if s.page != .Client || s.client != id { return 14 }
+    if !journey_click(mut v, mut s, mut win, "launch/project") || !desk_project_picking(s) { return 15 }
+    if !desk_accept(mut s, "client-open-browse", UiReply { ok: true, detail: folder.clone() }) { return 16 }
+    if s.job.cmd != "client-open-preview" || s.job.args.len() != 2 || s.job.args[1] != folder { return 17 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .ProjectReview { return 18 }
+    if s.project.revision.len() != 64 || !s.project.detail.contains(folder) { return 19 }
+    for _i in 0..24 {
+        journey_render(mut v, mut s, mut win)
+        if s.project.reviewed && !s.can_scroll_down { break }
+        v.input_with(mut s, .Key { key: .PageDown }, desk_draw, desk_on)
+    }
+    journey_render(mut v, mut s, mut win)
+    if !s.project.reviewed || !s.job.cmd.is_empty() { return 20 }
+    if std.sys.Fs.exists(app_join(folder, "ready")) ?? true { return 21 }
+    if !journey_click(mut v, mut s, mut win, "actions/open") || s.job.cmd != "client-open" ||
+       s.job.args.len() != 3 || s.job.args[0] != id || s.job.args[1] != folder { return 22 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Client ||
+       !s.project.folder.is_empty() || !s.project.detail.is_empty() || s.problem { return 23 }
+    0
+}
+
+priv fn project_test_window(id: str, folder: str) -> u8
+    needs { Platform, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, GatewayWin, std.sys.Process, std.sys.Random, std.sys.Env } {
+    let home = app_client_home()
+    if !app_clients().contains(id) || home != platform_env("USERPROFILE") || app_home() != app_join(home, "Vault") ||
+       !folder.starts_with("$home\\Proj ") ||
+       (std.sys.Fs.read_text(app_join(home, "scenario.txt")) ?? "") != "connected-launch" ||
+       (std.sys.Fs.read_text(app_join(home, "fixture.txt")) ?? "") != "disposable" { return 5 }
+    let win = ui.Window.headless_with(.Light, .Headless { scale: .Scale1x }, ui.Capabilities.none())
+    let ctx = client_scan_plan(home)
+    let queue = std.sync.Channel.new<DeskRequest>(1)
+    let done = std.sync.Channel.new<DeskDelivery>(1)
+    defer std.sync.Channel.release(move queue)
+    defer std.sync.Channel.release(move done)
+    scope {
+        let service = fork { desk_worker(queue, done) }
+        let status = project_journey(mut win, move ctx, id, folder, queue, done)
+        std.sync.Channel.close(queue)
+        std.tasks.Task.join_ok(move service)
+        status
+    }
+}

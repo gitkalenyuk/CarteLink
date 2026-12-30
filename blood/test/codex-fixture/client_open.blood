@@ -1,0 +1,30 @@
+namespace fixture
+
+// This branch runs only in a named disposable directory with the two
+// fixture markers checked by sub_fixture. No arbitrary paths are reported.
+fn client_open_fixture(root: str, name: str, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Fs.resolve(".") ?? return 101
+    let cwd = if path.starts_with("\\\\?\\") { path[4..path.len()].clone() } else { path.clone() }
+    if !cwd.starts_with("$root\\Proj ") || read_case(join(cwd, "client.txt")) != name { return 102 }
+    if (std.os.env("HOME") ?? "") != root || (std.os.env("NO_PROXY") ?? "") != "127.0.0.1,localhost,::1" { return 103 }
+    for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
+                "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "KIMI_API_KEY", "GITHUB_TOKEN", "OPENAI_BASE_URL",
+                "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "CARTELINK_HOME", "NODE_OPTIONS"] {
+        if std.sys.Env.var(key).is_some() { return 104 }
+    }
+    for key in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_CLI_HOME", "OPENCODE_CONFIG", "XDG_CONFIG_HOME",
+                "QWEN_HOME", "COPILOT_HOME", "KIMI_CODE_HOME"] {
+        let value = std.os.env(key) ?? ""
+        if name == "claude.exe" && key == "CLAUDE_CONFIG_DIR" {
+            let expected = read_case(join(cwd, "override.txt"))
+            if value != expected { return 105 }
+        } else if !value.is_empty() { return 106 }
+    }
+    if name == "copilot.exe" {
+        if args.len() != 1 || args[0] != "--model=cartelink/main" { return 107 }
+    } else if name == "node.exe" {
+        if args.len() != 1 || args[0] != "$root\\Tools\\node_modules\\@qwen-code\\qwen-code\\cli-entry.js" { return 108 }
+    } else if !args.is_empty() { return 109 }
+    std.sys.Fs.write_atomic(join(cwd, "ready"), "ok") ?? return 110
+    0
+}

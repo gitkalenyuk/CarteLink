@@ -1,0 +1,121 @@
+namespace cartelink
+
+// Only specific configuration paths can cross a delayed Terminal handoff.
+// Do not serialize a full client context. It may contain unrelated overrides.
+@derive(std.Json)
+priv struct ClientOpenPaths {
+    home: str = ""
+    directory: str = ""
+    file: str = ""
+    xdg: str = ""
+    policy: str = ""
+}
+
+// Windows keeps only a random epoch. A pending macOS Terminal handoff also
+// lives in the sealed profile. The command document contains a random ticket.
+@derive(std.Json)
+priv struct ClientOpenReceipt {
+    epoch: str = ""
+    terminal: TerminalGrant = TerminalGrant {}
+    paths: ClientOpenPaths = ClientOpenPaths {}
+}
+
+priv fn client_open_paths(id: str, ctx: ClientContext) -> ClientOpenPaths {
+    let v = ClientOpenPaths { home: ctx.home.clone() }
+    match id {
+        "codex" => { v.directory = ctx.codex_home.clone() }
+        "claude" => { v.directory = ctx.claude_config_dir.clone() }
+        "gemini" => { v.directory = ctx.gemini_cli_home.clone() }
+        "qwen" => { v.directory = ctx.qwen_home.clone() }
+        "kimi" => {
+            v.directory = ctx.kimi_home.clone()
+            v.policy = ctx.kimi_policy.clone()
+        }
+        "copilot" => {
+            v.directory = ctx.copilot_home.clone()
+            v.file = ctx.copilot_config.clone()
+        }
+        "opencode" => {
+            v.directory = ctx.opencode_dir.clone()
+            v.file = ctx.opencode_config.clone()
+            v.xdg = ctx.xdg_config_home.clone()
+        }
+        _ => { return ClientOpenPaths {} }
+    }
+    move v
+}
+
+priv fn client_open_context(id: str, paths: ClientOpenPaths) -> ClientContext {
+    let v = ClientContext { home: paths.home.clone() }
+    match id {
+        "codex" => { v.codex_home = paths.directory.clone() }
+        "claude" => { v.claude_config_dir = paths.directory.clone() }
+        "gemini" => { v.gemini_cli_home = paths.directory.clone() }
+        "qwen" => { v.qwen_home = paths.directory.clone() }
+        "kimi" => {
+            v.kimi_home = paths.directory.clone()
+            v.kimi_policy = paths.policy.clone()
+        }
+        "copilot" => {
+            v.copilot_home = paths.directory.clone()
+            v.copilot_config = paths.file.clone()
+        }
+        "opencode" => {
+            v.opencode_dir = paths.directory.clone()
+            v.opencode_config = paths.file.clone()
+            v.xdg_config_home = paths.xdg.clone()
+        }
+        _ => { return ClientContext {} }
+    }
+    move v
+}
+
+priv fn client_open_safe_paths(id: str, v: ClientOpenPaths) -> bool {
+    if !app_clients().contains(id) || v.home.is_empty() { return false }
+    if (!v.file.is_empty() && id != "opencode" && id != "copilot") ||
+       (!v.xdg.is_empty() && id != "opencode") || (!v.policy.is_empty() && id != "kimi") { return false }
+    for path in [v.home.clone(), v.directory.clone(), v.file.clone(), v.xdg.clone(), v.policy.clone()] {
+        if !path.is_empty() && (!client_absolute(path) || !codex_path_ok(path)) { return false }
+    }
+    true
+}
+
+priv fn client_open_args(id: str, program: SubscriptionProgram) -> Vec<str> {
+    let args = Vec.new<str>()
+    if !program.script.is_empty() { args.push(program.script.clone()) }
+    if id == "copilot" { args.push("--model=cartelink/main") }
+    args
+}
+
+// Select a fixed set of ordinary terminal variables using the same builder
+// as official sign-in. No provider token or project-supplied argument is added.
+priv fn client_open_environment(id: str, v: ClientOpenPaths) -> Vec<str> needs { Platform } {
+    let env = Vec.new<str>()
+    if !client_open_safe_paths(id, v) { return env }
+    for pair in terminal_base_environment(id, v.home, "") {
+        if pair.starts_with("HTTP_PROXY=") || pair.starts_with("HTTPS_PROXY=") ||
+           pair.starts_with("ALL_PROXY=") || pair.starts_with("NO_PROXY=") { continue }
+        if pair.starts_with("HOME=") || pair.starts_with("USERPROFILE=") { continue }
+        env.push(pair.clone())
+    }
+    if env.is_empty() { return env }
+    env.push("NO_PROXY=127.0.0.1,localhost,::1")
+    env.push("HOME=${v.home}")
+    if !std.os.macos() { env.push("USERPROFILE=${v.home}") }
+    if !v.directory.is_empty() {
+        let key = match id {
+            "codex" => "CODEX_HOME"
+            "opencode" => "OPENCODE_CONFIG_DIR"
+            "qwen" => "QWEN_HOME"
+            _ => subscription_config_key(id)
+        }
+        if key.is_empty() { return Vec.new<str>() }
+        env.push("$key=${v.directory}")
+    }
+    if !v.file.is_empty() {
+        let name = if id == "copilot" { "COPILOT_PROVIDERS_CONFIG" } else { "OPENCODE_CONFIG" }
+        env.push("$name=${v.file}")
+    }
+    if !v.xdg.is_empty() { env.push("XDG_CONFIG_HOME=${v.xdg}") }
+    move env
+}

@@ -55,6 +55,7 @@ priv fn subscription_npm_entries(kind: str) -> Vec<str> {
         "commandcode" => "command-code\\dist\\index.mjs".split("|")
         "codebuddy" => "@tencent-ai\\codebuddy-code\\bin\\codebuddy".split("|")
         "gemini" => "@google\\gemini-cli\\bundle\\gemini.js|@google\\gemini-cli\\dist\\index.js".split("|")
+        "qwen" => "@qwen-code\\qwen-code\\cli-entry.js|@qwen-code\\qwen-code\\dist\\index.js".split("|")
         "opencode" => "@opencode\\cli\\bin\\opencode.exe|@opencode\\cli\\node_modules\\@opencode\\cli-windows-x64\\bin\\opencode.exe|@opencode\\cli-windows-x64\\bin\\opencode.exe|opencode-ai\\bin\\opencode.exe|opencode-ai\\node_modules\\opencode-windows-x64\\bin\\opencode.exe|opencode-windows-x64\\bin\\opencode.exe".split("|")
         "kimi" => "@moonshot-ai\\kimi-code\\dist\\main.mjs".split("|")
         "copilot" => "@github\\copilot-win32-x64\\copilot.exe|@github\\copilot\\node_modules\\@github\\copilot-win32-x64\\copilot.exe|@github\\copilot\\copilot.exe".split("|")
@@ -69,7 +70,7 @@ priv fn subscription_npm_marker(folder: str, id: str) -> bool needs { std.sys.Fs
 }
 
 priv fn subscription_windows_program(kind: str, bins: Vec<str>) -> SubscriptionProgram needs { std.sys.Fs } {
-    let id = subscription_binary_name(kind)
+    let id = if kind == "qwen" { "qwen" } else { subscription_binary_name(kind) }
     if id.is_empty() { return SubscriptionProgram {} }
     let npm = !subscription_npm_entries(kind).is_empty()
     // Keep PATH order even when a newer installation uses npm and an
@@ -97,7 +98,7 @@ priv fn subscription_windows_program(kind: str, bins: Vec<str>) -> SubscriptionP
 
 priv fn subscription_automatic(kind: str, bins: Vec<str>) -> SubscriptionProgram needs { Platform, std.sys.Fs } {
     if kind == "codex" { return SubscriptionProgram { exe: app_codex_default() } }
-    if !subscription_known(kind) { return SubscriptionProgram {} }
+    if !subscription_known(kind) && kind != "qwen" { return SubscriptionProgram {} }
     let explicit = subscription_override(kind)
     if !explicit.is_empty() {
         let usable = if std.os.macos() { client_macos_command(explicit) }
@@ -106,7 +107,7 @@ priv fn subscription_automatic(kind: str, bins: Vec<str>) -> SubscriptionProgram
         return SubscriptionProgram {}
     }
     if std.os.macos() {
-        let id = subscription_binary_name(kind)
+        let id = if kind == "qwen" { "qwen" } else { subscription_binary_name(kind) }
         let home = app_client_home()
         let paths = client_macos_default_bins(id, home, platform_env("PATH"), "")
         for name in ["NPM_CONFIG_PREFIX", "npm_config_prefix", "BUN_INSTALL", "VOLTA_HOME"] {

@@ -1,0 +1,60 @@
+namespace cartelink
+
+test "connected client launch binds the user selection to a short-lived single use preview" {
+    let epoch = "old-epoch"
+    let grant = "reviewed-route"
+    let approval = client_open_approval(epoch, grant, 1199)
+    assert approval.len() == 64
+    assert client_open_accepted(epoch, grant, approval, 1199)
+    assert client_open_accepted(epoch, grant, approval, 1201)
+    assert !client_open_accepted(epoch, grant, approval, 1800)
+    assert !client_open_accepted("new-epoch", grant, approval, 1201)
+    assert !client_open_accepted(epoch, "other", approval, 1201)
+    assert !client_open_accepted(epoch, grant, "", 1199)
+}
+
+test "connected projects receive only the selected configuration paths and fixed arguments" {
+    provide { Platform, std.sys.Host } {
+        let home = if std.os.macos() { "/Users/Test" } else { "C:\\Test" }
+        let dir = app_join(home, "Custom config")
+        let file = app_join(dir, "client.json")
+        let xdg = app_join(home, "Other")
+        let ctx = ClientContext {
+            home: home.clone(), codex_home: dir.clone(), gemini_cli_home: dir.clone(), claude_config_dir: dir.clone(),
+            qwen_home: dir.clone(), copilot_home: dir.clone(), copilot_config: file.clone(), kimi_home: dir.clone(),
+            opencode_dir: dir.clone(), opencode_config: file.clone(), xdg_config_home: xdg.clone()
+        }
+        let keys = "CODEX_HOME|OPENCODE_CONFIG_DIR|CLAUDE_CONFIG_DIR|GEMINI_CLI_HOME|QWEN_HOME|COPILOT_HOME|KIMI_CODE_HOME".split("|")
+        let ids = app_clients()
+        assert keys.len() == ids.len()
+        for i in 0..ids.len() {
+            let id = ids[i]
+            let paths = client_open_paths(id, ctx)
+            assert client_open_safe_paths(id, paths)
+            let restored = client_open_paths(id, client_open_context(id, paths))
+            assert paths.home == restored.home && paths.directory == restored.directory
+            assert paths.file == restored.file && paths.xdg == restored.xdg && paths.policy == restored.policy
+            let env = client_open_environment(id, paths)
+            assert env.contains("HOME=$home") && env.contains("NO_PROXY=127.0.0.1,localhost,::1")
+            assert env.contains("OPENCODE_CONFIG=$file") == (id == "opencode")
+            assert env.contains("XDG_CONFIG_HOME=$xdg") == (id == "opencode")
+            assert env.contains("COPILOT_PROVIDERS_CONFIG=$file") == (id == "copilot")
+            for j in 0..ids.len() { assert env.contains("${keys[j]}=$dir") == (i == j) }
+            let program = SubscriptionProgram {}
+            let args = client_open_args(id, program)
+            if id == "copilot" {
+                assert args.len() == 1 && args[0] == "--model=cartelink/main"
+            } else { assert args.is_empty() }
+            let route = client_open_route(Profile {}, id, paths, "base")
+            assert route != client_open_route(Profile { generation: "next" }, id, paths, "base")
+            assert route != client_open_route(Profile {}, id, paths, "other")
+        }
+        let script = app_join(home, "cli-entry.js")
+        let node = SubscriptionProgram { script: script.clone() }
+        let args = client_open_args("qwen", node)
+        assert args.len() == 1 && args[0] == script
+        assert !client_open_safe_paths("opencode", ClientOpenPaths { home: home.clone(), xdg: "relative" })
+        assert !client_open_safe_paths("codex", ClientOpenPaths { home: home.clone(), file: file.clone() })
+        assert !client_open_safe_paths("other", ClientOpenPaths { home: home.clone() })
+    }
+}

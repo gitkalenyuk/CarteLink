@@ -1,0 +1,81 @@
+namespace cartelink
+
+priv fn client_open_changed() -> UiReply {
+    app_error("Підтвердження втратило чинність. Перегляньте програму, теку та доступ ще раз.")
+}
+
+priv fn client_open_route(p: Profile, id: str, paths: ClientOpenPaths, plan: str) -> str {
+    let v = client_hash("${paths.home}\n${paths.directory}\n${paths.file}\n${paths.xdg}\n${paths.policy}")
+    let choice = subscription_choice(p, id)
+    let selected = subscription_binding(choice, "")
+    client_hash("project-v1\n${p.generation}\n$selected\n$v\n$plan")
+}
+
+// Review is read-only. A confirmed launch changes a random epoch before
+// starting the client. Two confirmations of the same view cannot both win.
+priv fn client_open_approval(epoch: str, route: str, now: u64) -> str {
+    let bucket = now / 600
+    client_hash("project-review-v1\n$epoch\n$route\n$bucket")
+}
+
+priv fn client_open_accepted(epoch: str, route: str, review: str, now: u64) -> bool {
+    if review.len() != 64 || now == 0 { return false }
+    review == client_open_approval(epoch, route, now) ||
+        (now > 600 && review == client_open_approval(epoch, route, now - 600))
+}
+
+priv fn client_open_project_review(p: Profile, ctx: ClientContext, args: Vec<str>, program: SubscriptionProgram, now: u64) -> UiReply
+    needs { Platform, std.sys.Fs } {
+    let id = args[0]
+    if !p.active || !engine_live(p.generation) {
+        return app_error("Спершу запустіть сервер CarteLink. Перевірте його стан на головному екрані.")
+    }
+    if program.exe.is_empty() {
+        let hint = if id == "qwen" { "Перевірте встановлення Qwen Code та Node.js." }
+                   else { "Перевірте встановлення програми або вкажіть її файл у розділі «Підписки»." }
+        return app_error("Не вдалося знайти команду для запуску. $hint")
+    }
+    let paths = client_open_paths(id, ctx)
+    if !client_open_safe_paths(id, paths) { return app_error("Перевірте шлях до налаштувань програми.") }
+    let plan = client_open_plan(p, ctx, id, args[1], program, now)
+    if !plan.ok { return plan }
+    if plan.revision.len() != 64 || plan.detail.is_empty() || plan.detail.len() > 8192 { return app_bad_args() }
+    let route = client_open_route(p, id, paths, plan.revision)
+    if args.len() == 3 && !client_open_accepted(p.client_open.epoch, route, args[2], now) { return client_open_changed() }
+    plan.revision = if args.len() == 2 { client_open_approval(p.client_open.epoch, route, now) } else { route }
+    move plan
+}
+
+priv fn client_open_command(cmd: str, args: Vec<str>, ctx: ClientContext) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, GatewayWin } {
+    let preview = cmd == "client-open-preview"
+    if (!preview && cmd != "client-open") || args.len() != (if preview { 2u64 } else { 3u64 }) ||
+       !app_clients().contains(args[0]) { return app_bad_args() }
+    let id = args[0]
+    let read = profile_readonly()
+    if read.busy { return profile_busy() }
+    if !read.error.is_empty() { return app_error(read.error) }
+    let program = subscription_program(read.config, id)
+    let init = client_open_project_review(read.config, ctx, args, program, app_now())
+    if !init.ok || preview { return init }
+    let access = client_open_access(read.config, ctx, id, app_now())
+    if !access.error.is_empty() { return app_error(access.error) }
+    // This checks the running local process only. Do not send a model request
+    // and never hold the profile lock while contacting the listener.
+    let verified = engine_verify_key(read.config, access.key)
+    if !verified.ok { return verified }
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return profile_busy() }
+    defer platform_unlock(lock)
+    let fresh = read_profile(false)
+    if !fresh.error.is_empty() { return app_error(fresh.error) }
+    let p = move fresh.config
+    if p.generation != read.config.generation { return client_open_changed() }
+    let selected = subscription_program(p, id)
+    let checked = client_open_project_review(p, ctx, args, selected, app_now())
+    if !checked.ok { return checked }
+    if init.revision != checked.revision { return client_open_changed() }
+    let epoch = app_nonce(16)
+    if epoch.is_empty() { return app_serialize_error() }
+    client_open_launch(mut p, id, args[1], selected, client_open_paths(id, ctx), checked.revision, epoch)
+}

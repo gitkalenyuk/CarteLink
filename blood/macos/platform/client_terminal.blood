@@ -1,0 +1,81 @@
+namespace cartelink
+
+priv fn client_open_launch(mut p: Profile, id: str, folder: str, program: SubscriptionProgram,
+    paths: ClientOpenPaths, route: str, epoch: str) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    if !client_open_safe_paths(id, paths) || !program.script.is_empty() || !program.companion.is_empty() ||
+       !client_macos_command(program.exe) || !client_posix_path(folder) || route.len() != 64 || epoch.len() != 32 {
+        return app_bad_args()
+    }
+    let old = p.client_open.terminal
+    let now = app_now()
+    if apple_grant_live(old, now) {
+        return app_error("Завершіть попередній запуск у Terminal або повторіть через 90 секунд.")
+    }
+    let ticket = app_nonce(16)
+    if !codex_id_ok(ticket) { return app_serialize_error() }
+    if codex_id_ok(old.ticket) { apple_remove_command(old.ticket) }
+    let grant = TerminalGrant {
+        ticket: ticket.clone(), created: now, program: program.exe.clone(), name: id.clone(),
+        project: folder.clone(), binding: route.clone()
+    }
+    p.client_open = ClientOpenReceipt { epoch: epoch.clone(), terminal: move grant, paths: paths.clone() }
+    if !save_profile(p) { return app_serialize_error() }
+    let started = apple_terminal_request(ticket, .Client)
+    if !started.ok {
+        p.client_open = ClientOpenReceipt { epoch: epoch.clone() }
+        if !save_profile(p) { return app_serialize_error() }
+    }
+    move started
+}
+
+// Only the sealed record identifies the program, configuration, approved
+// route and project. Terminal itself carries no model or client settings.
+priv fn apple_client_command(p: Profile, entry: ClientOpenReceipt, now: u64) -> Option<std.sys.Command>
+    needs { Platform, std.sys.Fs } {
+    let grant = entry.terminal
+    let id = grant.name
+    if !apple_grant_live(grant, now) || !client_open_safe_paths(id, entry.paths) ||
+       !client_macos_command(grant.program) || !grant.companion.is_empty() || !grant.model.is_empty() ||
+       !p.active || !engine_live(p.generation) { return .None }
+    let ctx = client_open_context(id, entry.paths)
+    let program = SubscriptionProgram { exe: grant.program.clone() }
+    let plan = client_open_plan(p, ctx, id, grant.project, program, now)
+    if !plan.ok || plan.revision.len() != 64 || grant.binding != client_open_route(p, id, entry.paths, plan.revision) {
+        return .None
+    }
+    let values = client_open_environment(id, entry.paths)
+    if values.is_empty() { return .None }
+    let env = apple_subscription_env(values, grant.program)
+    if env.is_empty() { return .None }
+    let cmd = std.sys.command(grant.program)
+    cmd.args = client_open_args(id, program)
+    cmd.env = .Some(move env)
+    std.sys.in_dir(mut cmd, grant.project)
+    .Some(move cmd)
+}
+
+priv fn apple_client_claim(ticket: str) -> Option<std.sys.Command>
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !codex_id_ok(ticket) { return .None }
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return .None }
+    defer platform_unlock(lock)
+    let read = read_profile(false)
+    if !read.error.is_empty() || ticket != read.config.client_open.terminal.ticket { return .None }
+    let entry = read.config.client_open.clone()
+    apple_remove_command(ticket)
+    read.config.client_open = ClientOpenReceipt { epoch: entry.epoch.clone() }
+    if !save_profile(read.config) { return .None }
+    apple_client_command(read.config, entry, app_now())
+}
+
+priv fn apple_client_terminal(ticket: str) -> u8
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return 1 }
+    let cmd = apple_client_claim(ticket) ?? {
+        std.sys.Stdio.write_out("Підтвердження втратило чинність. Перевірте доступ і проєкт у CarteLink.\n") ?? return 1
+        return 1
+    }
+    apple_foreground(cmd)
+}

@@ -214,6 +214,12 @@ pub fn ui_backend(cmd: str, args: Vec<str>) -> UiReply
 priv fn ui_backend_for(cmd: str, args: Vec<str>, ctx: ClientContext) -> UiReply
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
     if cmd == "balance" { return app_balance(args, ctx) }
+    if cmd == "client-open-preview" || cmd == "client-open" {
+        let reply = client_open_command(cmd, args, ctx)
+        let current = app_locked_with("state", Vec.new<str>(), "", ctx)
+        if current.ok { reply.snapshot = current.snapshot }
+        return reply
+    }
     if cmd == "agy-preview" || cmd == "agy-open" {
         let reply = agy_command(cmd, args, ctx)
         let current = app_locked_with("state", Vec.new<str>(), "", ctx)

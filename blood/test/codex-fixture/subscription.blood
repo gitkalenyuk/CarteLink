@@ -13,6 +13,9 @@ fn sub_fixture(args: Vec<str>, exe: str) -> u8
     if name != "gemini.exe" && !project.is_empty() { return 79 }
     if std.sys.Env.var("GOOGLE_CLOUD_PROJECT_ID").is_some() { return 80 }
     if exe != join(join(root, "Tools"), name) { return 56 }
+    if read_case(join(root, "scenario.txt")) == "connected-launch" {
+        return client_open_fixture(root, name, args)
+    }
     if name == "agy.exe" && args.len() == 3 && args[0] == "--no-server" {
         if args[1] != "--settings" || args[2] != "{\"modelProvider\":\"gemini\"}" { return 81 }
         for key in ["OPENAI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",

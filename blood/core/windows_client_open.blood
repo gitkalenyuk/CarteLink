@@ -1,0 +1,30 @@
+namespace cartelink
+
+// The project directory is passed as lpCurrentDirectory only. No shell is
+// involved, including when resolving an official npm entry through node.exe.
+priv fn client_open_launch(mut p: Profile, id: str, folder: str, program: SubscriptionProgram,
+    paths: ClientOpenPaths, route: str, epoch: str) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    if !client_windows_path(program.exe) || !program.exe.ascii_lower_str().ends_with(".exe") ||
+       !client_windows_path(folder) || !program.companion.is_empty() || route.len() != 64 || epoch.len() != 32 {
+        return app_bad_args()
+    }
+    let pairs = client_open_environment(id, paths)
+    if pairs.is_empty() { return app_error("Перевірте налаштування програми й шлях до домашньої теки.") }
+    let env = subscription_windows_block(move pairs)
+    // Recheck the reviewed configuration and physical paths while the new
+    // thread is still suspended. It cannot run until the receipt is saved.
+    let child = app_prepare_terminal(program.exe, client_open_args(id, program), folder, env, true)
+    let created = if child.process == 0 { 0u64 } else { codex_start_time(child.process) }
+    let current = client_open_plan(p, client_open_context(id, paths), id, folder, program, app_now())
+    if child.process != 0 && (!current.ok || route != client_open_route(p, id, paths, current.revision) ||
+       !engine_live(p.generation)) {
+        app_close(child.thread)
+        app_stop_child(child.process)
+        return client_open_changed()
+    }
+    p.client_open = ClientOpenReceipt { epoch: epoch.clone() }
+    let started = app_start_terminal(child, created, p, true)
+    if !started.ok { return started }
+    app_ok("Термінал програми відкрито. Перевірте проєкт і модель у програмі.")
+}
