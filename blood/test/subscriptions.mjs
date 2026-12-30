@@ -34,6 +34,7 @@ const idName = kind => kind === 'antigravity' ? 'agy' : kind === 'kiro' ? 'kiro-
 const binary = kind => join(tools, idName(kind) + '.exe')
 for (const key of ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY',
   'GEMINI_API_KEY', 'GITHUB_TOKEN', 'NODE_OPTIONS', 'GOOGLE_APPLICATION_CREDENTIALS', 'AGY_ADC_AUTH',
+  'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT_ID',
   'WINDSURF_API_KEY', 'CARTELINK_CODEX_EXE', 'KIMI_API_KEY', 'ANTHROPIC_BASE_URL', 'OPENCODE_CLAUDE_PATH',
   'CLAUDE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'COPILOT_HOME', 'KIMI_CODE_HOME']) {
   env[key] = 'test-private-must-not-pass'
@@ -102,7 +103,7 @@ async function blockReplacement(callback) {
     assert.equal(await closed, 0, 'Unable to hold the disposable profile open')
   }
 }
-async function opened(args, mode, kind, command, folderName, config, expectActive = false) {
+async function opened(args, mode, kind, command, folderName, config, expectActive = false, project = '') {
   assert(launch)
   await rm(handoff, { force: true })
   await scenario(mode)
@@ -117,11 +118,12 @@ async function opened(args, mode, kind, command, folderName, config, expectActiv
     await no('subscription-status', ...fields(entry))
   }
   await until(() => file(handoff))
-  const [name, invocation, working, directory] = (await readFile(handoff, 'utf8')).split('\n')
+  const [name, invocation, working, directory, transmitted] = (await readFile(handoff, 'utf8')).split('\n')
   assert.equal(name, idName(kind) + '.exe')
   assert.equal(invocation, command)
   assert.equal(working, folderName || join(home(entry.id), 'Start'))
   assert.equal(directory, config ? join(home(entry.id), 'Config') : '')
+  assert.equal(transmitted, project)
   count.terminals++
   return until(async () => {
     const latest = card(await state(), entry.id)
@@ -258,6 +260,38 @@ try {
   assert(!expiredAgy.verified)
   const signedOut = card((await yes('subscription-status', ...fields(expiredAgy))).snapshot, agy.id)
   assert(!signedOut.verified && signedOut.checked > 0)
+  const gv = app(initial, 'gemini').revision
+  for (const invalid of ['too', 'custom-team-', 'a.b-customer', '12345678', 'foo\nBAR=other', 'project-A']) {
+    await no('subscription-add', 'gemini', 'Invalid', gv, invalid)
+  }
+  await no('subscription-add', 'claude', 'Unexpected', app(initial, 'claude').revision, 'lab-project')
+  await no('subscription-gemini-edit', ...fields(loggedOut), 'Other', 'lab-project')
+  const workspace = await yes('subscription-add', 'gemini', 'QA', gv, 'lab-one-123')
+  const team = card(workspace.snapshot, workspace.detail)
+  assert.equal(team.cloud_project, 'lab-one-123')
+  const separate = await yes('subscription-add', 'gemini', 'QA 2', gv, 'lab-two-456')
+  const otherTeam = card(separate.snapshot, separate.detail)
+  assert.notEqual(team.id, otherTeam.id)
+  assert.equal(otherTeam.cloud_project, 'lab-two-456')
+  let selected = team
+  let another = otherTeam
+  if (launch) {
+    selected = await opened(['subscription-login', ...fields(team)], 'normal', 'gemini', '', '', true, false, 'lab-one-123')
+    another = await opened(['subscription-open', ...fields(otherTeam), folder], 'normal', 'gemini', '', folder, true, false, 'lab-two-456')
+    selected = await opened(['subscription-open', ...fields(selected), folder], 'normal', 'gemini', '', folder, true, false, 'lab-one-123')
+  }
+  await no('subscription-gemini-edit', ...fields(selected), 'QA', 'INVALID')
+  const edit = await yes('subscription-gemini-edit', ...fields(selected), 'QA cloud', 'lab-zone-123')
+  const currentTeam = card(edit.snapshot, team.id)
+  assert.equal(currentTeam.name, 'QA cloud')
+  assert.equal(currentTeam.cloud_project, 'lab-zone-123')
+  assert.equal(card(edit.snapshot, otherTeam.id).cloud_project, 'lab-two-456')
+  await no('subscription-preflight', ...fields(selected), folder)
+  const removed = await yes('subscription-gemini-edit', ...fields(currentTeam), 'QA', '')
+  const blank = card(removed.snapshot, team.id)
+  assert.equal(blank.cloud_project, '')
+  await yes('subscription-forget', ...fields(blank))
+  await yes('subscription-forget', ...fields(another))
   const gemini = await add(initial, 'gemini', 'Workspace')
   await no('subscription-status', ...fields(gemini))
   await no('subscription-logout', ...fields(gemini))
@@ -338,9 +372,10 @@ try {
         cwd: root, env, windowsHide: true, timeout: 30000, encoding: 'utf8'
       })
       assert.equal(step.status, 0, 'Subscription journey ' + kind + ' stopped at ' + step.status)
-      const [program, , cwd] = (await readFile(handoff, 'utf8')).split('\n')
+      const [program, , cwd, , project] = (await readFile(handoff, 'utf8')).split('\n')
       assert.equal(program, idName(kind) + '.exe')
       assert.equal(cwd, folder)
+      if (kind === 'gemini') assert.equal(project, 'qa-team-2026')
       const after = await state()
       assert(!after.subscriptions.length && !after.codex_profiles.length && !after.accounts.length)
       for (const path of decoys) assert.equal(await readFile(join(root, path), 'utf8'), 'decoy')

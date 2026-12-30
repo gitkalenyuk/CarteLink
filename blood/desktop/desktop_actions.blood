@@ -384,6 +384,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .SubscriptionNew(kind, revision) => desk_sub_new(mut s, kind, revision)
         .SubscriptionProfile(kind, id) => desk_sub_profile(mut s, kind, id)
         .SubscriptionName(id, value) => desk_sub_name(mut s, id, move value)
+        .SubscriptionCloud(id, value) => desk_sub_cloud(mut s, id, move value)
         .SubscriptionFolder(id, path) => desk_sub_path(mut s, id, move path)
         .SubscriptionAction(action, id, revision) => desk_sub_action(mut s, action, id, revision)
         .SubscriptionAgent(target) => desk_sub_agent_start(mut s, target)

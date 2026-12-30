@@ -256,6 +256,33 @@ test "desktop subscription rename login refresh and failed creation use the retu
     assert !created.state.subscriptions[0].active && !created.state.subscriptions[0].verified
 }
 
+test "desktop subscription Gemini edits cannot launch without saving the selected Google Cloud project" {
+    let s = desk_sub_signed("gemini")
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    desk_update(mut s, .SubscriptionCloud("sub-1", "demo-team-123"))
+    desk_update(mut s, .SubscriptionAction(.Login, "sub-1", "v1"))
+    assert s.job.cmd.is_empty() && desk_sub_changed(s)
+    let fresh = s.state.clone()
+    assert desk_accept(mut s, "state", UiReply { ok:true, snapshot: fresh.clone() })
+    assert s.sub.cloud_project == "demo-team-123" && s.sub.saved_project.is_empty()
+    let edit = desk_scroller(s).child("rename")
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("save"))
+    assert s.job.cmd == "subscription-gemini-edit" && s.job.args.len() == 4 && s.job.args[3] == "demo-team-123"
+    fresh.subscriptions[0].revision = "v2"
+    fresh.subscriptions[0].cloud_project = "demo-team-123"
+    assert desk_accept(mut s, "subscription-gemini-edit", UiReply { ok:true, snapshot: move fresh })
+    assert !desk_sub_changed(s) && s.sub.cloud_project == "demo-team-123"
+    desk_update(mut s, .SubscriptionCloud("sub-1", "INVALID ID"))
+    desk_update(mut s, .SubscriptionAction(.Rename, "sub-1", "v2"))
+    assert s.problem && s.job.cmd.is_empty() && desk_sub_changed(s)
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("cancel"))
+    assert s.page == .SubscriptionProfile && !desk_sub_changed(s) && s.sub.saved_project == "demo-team-123"
+    let other = desk_sub_signed("claude")
+    desk_update(mut other, .SubscriptionCloud("sub-1", "demo-team-123"))
+    assert other.sub.cloud_project.is_empty() && !desk_sub_changed(other)
+}
+
 test "desktop subscription stale forms cannot create rename or forget a replacement" {
     let s = desk_sub_fixture()
     desk_update(mut s, .Subscription("claude"))

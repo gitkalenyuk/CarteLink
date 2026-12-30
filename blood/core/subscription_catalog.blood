@@ -39,7 +39,7 @@ priv fn subscription_card(kind: str) -> UiSubscriptionApp {
         "gemini" => UiSubscriptionApp {
             kind: "gemini", title: "Gemini CLI", service: "Google Workspace", multiple: true,
             hint: "Для сумісних робочих планів. З особистим Google виберіть Antigravity CLI.",
-            instruction: "У терміналі виберіть вхід через Google або введіть /auth. Завершіть вхід і вийдіть із сеансу командою /quit. Статус акаунта показує Gemini CLI."
+            instruction: "Для роботи або навчання вкажіть ID проєкту від адміністратора. У терміналі виберіть Google або введіть /auth. Завершіть вхід і введіть /quit."
         }
         "opencode" => UiSubscriptionApp {
             kind: "opencode", title: "OpenCode", service: "ChatGPT", multiple: true,

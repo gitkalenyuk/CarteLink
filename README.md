@@ -7,7 +7,7 @@
 
 Відкрийте проєкт зі своїм профілем Claude, ChatGPT або Google. Для роботи через API зберіть кілька акаунтів у чергу та виберіть, коли CarteLink має перейти до наступного.
 
-**4.0.0-alpha.2 · Windows x64 · Blood** · [Порт для Mac](blood/macos/README.md)
+**4.0.0-alpha.3 · Windows x64 · Blood** · [Порт для Mac](blood/macos/README.md)
 
 Це гілка розробки. Збірку 4.0 для неї ще не опубліковано. [Публічні випуски](https://github.com/gitkalenyuk/CarteLink/releases) можуть містити попередню версію. Для перевірки 4.0 [зіберіть її з коду](#збірка-на-windows).
 

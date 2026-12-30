@@ -75,7 +75,7 @@ test "account scope rejects ambiguous versions and remains protected across queu
         let p = pool_test_profile()
         assert account_scope_set(mut p, 0, "pools", 10).ok
         assert pool_profile_valid(p)
-        for version in [0u32, 1u32, 2u32, 8u32] {
+        for version in [0u32, 1u32, 2u32, 9u32] {
             p.schema = version
             assert !pool_profile_valid(p)
         }

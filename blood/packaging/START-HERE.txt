@@ -1,4 +1,4 @@
-CarteLink 4.0.0-alpha.2 для Windows 10 і 11 x64
+CarteLink 4.0.0-alpha.3 для Windows 10 і 11 x64
 
 Розпакуйте архів у власну теку. Запустіть CarteLink.exe.
 

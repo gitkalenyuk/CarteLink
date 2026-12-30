@@ -21,6 +21,12 @@ priv fn subscription_index(p: Profile, id: str) -> u64 {
 
 // Once a subscription is registered an older build must not rewrite this
 // profile and inadvertently discard the link to the client's own directory.
+priv fn subscription_cloud_id(kind: str, value: str) -> bool {
+    if value.is_empty() { return true }
+    kind == "gemini" && identity_project(value) && std.text.is_ascii_alpha(value.byte(0)) &&
+        !app_credential_like(value) && !gitlab_secret(value)
+}
+
 priv fn subscriptions_valid(p: Profile) -> bool {
     if p.subscriptions.is_empty() { return true }
     if p.schema < 7 { return false }
@@ -29,6 +35,8 @@ priv fn subscriptions_valid(p: Profile) -> bool {
     for space in p.subscriptions {
         if !subscription_known(space.kind) || !pool_id_valid(space.id, "", 32) ||
            !pool_id_valid(space.version, "", 32) || !app_name_valid(space.name) || ids.contains(space.id) { return false }
+        if !subscription_cloud_id(space.kind, space.cloud_project) ||
+           (p.schema < 8 && !space.cloud_project.is_empty()) { return false }
         ids.insert(space.id.clone(), true)
         let card = subscription_card(space.kind)
         if !card.multiple {
@@ -46,13 +54,13 @@ priv fn subscriptions_valid(p: Profile) -> bool {
 }
 
 priv fn subscription_revision(space: SubscriptionSpace, binary: str) -> str {
-    client_hash("space-v1\n${space.kind}\n${space.id}\n${space.version}\n${space.name}\n$binary")
+    client_hash("space-v1\n${space.kind}\n${space.id}\n${space.version}\n${space.name}\n${space.cloud_project}\n$binary")
 }
 
 priv fn subscription_card_for(space: SubscriptionSpace, binary: str) -> UiSubscription needs { Platform } {
     let card = UiSubscription {
         id: space.id.clone(), kind: space.kind.clone(), name: space.name.clone(),
-        revision: subscription_revision(space, binary), active: subscription_running(space)
+        cloud_project: space.cloud_project.clone(), revision: subscription_revision(space, binary), active: subscription_running(space)
     }
     if space.checked > 0 && !binary.is_empty() && space.checked_binary == binary {
         card.checked = space.checked

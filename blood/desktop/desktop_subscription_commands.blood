@@ -19,11 +19,11 @@ priv fn desk_sub_permitted(s: Desk, action: DeskSubAction) -> bool {
     }
     let .Some(j) = desk_sub_index(s.state, s.sub.kind, s.sub.id) else { return false }
     let a = s.state.subscriptions[j]
-    if a.active || a.revision != s.sub.revision || a.name != s.sub.original { return false }
+    if a.active || a.revision != s.sub.revision || a.name != s.sub.original || a.cloud_project != s.sub.saved_project { return false }
     if !s.sub.agent.is_empty() && ((action != .Open && action != .Browse) ||
         desk_sub_agent_revision(s) != s.sub.agent) { return false }
     if action == .Rename { return true }
-    if s.sub.name != s.sub.original { return false }
+    if desk_sub_changed(s) { return false }
     if action == .Forget { return true }
     if !app.found { return false }
     match action {
@@ -39,6 +39,12 @@ priv fn desk_sub_name(mut s: Desk, id: str, move value: str) {
     if s.sub.id != id || (s.page != .SubscriptionProfile && s.page != .SubscriptionCreate) { return }
     if desk_bad_paste(mut s, value) { s.sub.name = ""; return }
     s.sub.name = move value
+}
+
+priv fn desk_sub_cloud(mut s: Desk, id: str, move value: str) {
+    if s.sub.kind != "gemini" || s.sub.id != id || (s.page != .SubscriptionProfile && s.page != .SubscriptionCreate) { return }
+    if desk_bad_paste(mut s, value) { s.sub.cloud_project = s.sub.saved_project.clone(); return }
+    s.sub.cloud_project = move value
 }
 
 priv fn desk_sub_path(mut s: Desk, id: str, move path: str) {
@@ -87,17 +93,28 @@ priv fn desk_sub_action(mut s: Desk, action: DeskSubAction, id: str, revision: s
             desk_alert(mut s, "Перевірте назву профілю. Не вказуйте ключів або паролів.", true)
             return
         }
+        let project = s.sub.cloud_project.trim()
+        if !subscription_cloud_id(s.sub.kind, project) {
+            desk_alert(mut s, "ID проєкту має починатися з літери й містити 6–30 малих латинських літер, цифр або дефісів.", true)
+            return
+        }
         if action == .Create {
             desk_queue(mut s, "subscription-create")
             s.job.args.push(id.clone())
             s.job.args.push(move name)
             s.job.args.push(revision.clone())
-        } else if name != s.sub.original {
-            desk_queue(mut s, "subscription-rename")
+            if !project.is_empty() { s.job.args.push(project.clone()) }
+        } else if name != s.sub.original || project != s.sub.saved_project {
+            let cloud = project != s.sub.saved_project
+            desk_queue(mut s, if cloud { "subscription-gemini-edit" } else { "subscription-rename" })
             s.job.args.push(id.clone())
             s.job.args.push(revision.clone())
             s.job.args.push(move name)
-        } else { s.sub.name = s.sub.original.clone() }
+            if cloud { s.job.args.push(project.clone()) }
+        } else {
+            s.sub.name = s.sub.original.clone()
+            s.sub.cloud_project = s.sub.saved_project.clone()
+        }
         return
     }
     let cmd = match action {
@@ -170,7 +187,7 @@ priv fn desk_sub_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         if s.page == .SubscriptionAgent { desk_back(mut s) }
         if desk_sub_index(s.state, s.sub.kind, s.sub.id) is .Some(i) {
             let a = s.state.subscriptions[i].clone()
-            if !failed || cmd != "subscription-rename" || a.revision != s.sub.revision {
+            if !failed || (cmd != "subscription-rename" && cmd != "subscription-gemini-edit") || a.revision != s.sub.revision {
                 desk_sub_load(mut s, a)
             }
         } else if s.page == .SubscriptionProfile { desk_back(mut s) }

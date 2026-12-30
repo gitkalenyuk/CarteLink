@@ -71,6 +71,7 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "subscription-usage" { "Запитую залишок лімітів в Antigravity CLI…" }
     else if cmd == "subscription-logout" { "Завершую сеанс цього профілю…" }
     else if cmd == "subscription-forget" { "Прибираю профіль із CarteLink…" }
+    else if cmd == "subscription-gemini-edit" { "Зберігаю профіль Gemini…" }
     else if cmd == "subscription-rename" { "Зберігаю назву профілю…" }
     else if cmd == "codex-open" { "Відкриваю Codex CLI…" }
     else if cmd == "codex-logout" { "Завершую сеанс цього профілю…" }

@@ -116,10 +116,11 @@ priv fn apple_subscription_args(kind: str, action: str) -> Option<Vec<str>> {
     .Some(move args)
 }
 
-priv fn apple_subscription_command(kind: str, grant: TerminalGrant, home: str) -> Option<std.sys.Command>
+priv fn apple_subscription_command(kind: str, grant: TerminalGrant, home: str, project: str) -> Option<std.sys.Command>
     needs { Platform } {
     let args = apple_subscription_args(kind, grant.model) ?? return .None
-    let values = subscription_launch_environment(kind, home, grant.model, grant.companion)
+    let values = subscription_launch_environment(kind, home, grant.model, grant.companion, project)
+    if values.is_empty() { return .None }
     let env = apple_subscription_env(values, grant.program)
     if env.is_empty() { return .None }
     if !grant.companion.is_empty() && !env.contains("OPENCODE_CLAUDE_PATH=${grant.companion}") { return .None }
@@ -139,13 +140,13 @@ priv fn apple_subscription_granted(grant: TerminalGrant) -> SubscriptionProgram 
 
 priv fn apple_subscription_seal(space: SubscriptionSpace, grant: TerminalGrant, home: str, files: str) -> str {
     if !codex_id_ok(space.id) || !codex_id_ok(space.version) || !codex_id_ok(grant.ticket) ||
-       !app_name_valid(space.name) || space.name != grant.name || grant.created == 0 || files.is_empty() ||
+       !subscription_cloud_id(space.kind, space.cloud_project) || !app_name_valid(space.name) || space.name != grant.name || grant.created == 0 || files.is_empty() ||
        !subscription_interactive(space.kind, grant.model) ||
        !apple_subscription_pair(space.kind, grant.model, apple_subscription_granted(grant)) ||
        !codex_path_ok(home) || !codex_path_ok(grant.project) { return "" }
     if subscription_login_action(grant.model) && grant.project != app_join(home, "Start") { return "" }
     if !grant.companion.is_empty() && (!space.verified || space.checked_binary.is_empty()) { return "" }
-    let identity = "${space.kind}\n${space.id}\n${space.version}\n${space.name}"
+    let identity = "${space.kind}\n${space.id}\n${space.version}\n${space.name}\n${space.cloud_project}"
     let purpose = "${grant.ticket}\n${grant.created}\n${grant.model}"
     let programs = "${grant.program}\n${grant.companion}\n${space.checked_binary}"
     client_hash("subscription-terminal-v2\n$identity\n$purpose\n$programs\n${grant.project}\n$home\n$files")
@@ -252,7 +253,7 @@ priv fn apple_subscription_terminal(ticket: str) -> u8
         std.sys.Stdio.write_out("Профіль, програма чи тека змінилися. Перевірте вибір у CarteLink.\n") ?? return 1
         return 1
     }
-    let cmd = apple_subscription_command(space.kind, grant, home) ?? return 1
+    let cmd = apple_subscription_command(space.kind, grant, home, space.cloud_project) ?? return 1
     if !apple_grant_live(grant, app_now()) || grant.binding != apple_subscription_binding(space, grant, home) { return 1 }
     apple_foreground(cmd)
 }

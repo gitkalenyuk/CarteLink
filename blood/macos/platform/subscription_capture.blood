@@ -63,7 +63,7 @@ priv fn subscription_capture(kind: str, program: SubscriptionProgram, home: str,
     if apple_subscription_directory(folder).is_empty() || apple_subscription_workspace(home, kind).is_empty() ||
        !apple_subscription_binary(program.exe) { return SubscriptionCapture {} }
     let grant = TerminalGrant { project: start, program: program.exe.clone(), model: action.clone() }
-    let cmd = apple_subscription_command(kind, grant, home) ?? return SubscriptionCapture {}
+    let cmd = apple_subscription_command(kind, grant, home, "") ?? return SubscriptionCapture {}
     let pipe = apple_capture_pipe(kind, action)
     let begin = std.sys.Clock.now()
     std.sys.timeout(mut cmd, 20_000_000_000)

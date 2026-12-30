@@ -18,8 +18,10 @@ priv fn subscription_opencode_workspace(home: str) -> bool needs { Platform, std
     true
 }
 
-priv fn subscription_launch_environment(kind: str, home: str, action: str, companion: str) -> Vec<str> needs { Platform } {
+priv fn subscription_launch_environment(kind: str, home: str, action: str, companion: str, project: str) -> Vec<str> needs { Platform } {
+    if !subscription_cloud_id(kind, project) { return Vec.new<str>() }
     let list = subscription_environment(kind, home)
+    if !list.is_empty() && !project.is_empty() { list.push("GOOGLE_CLOUD_PROJECT=$project") }
     if list.is_empty() || subscription_runner(kind, action) != "opencode" { return list }
     let root = app_join(home, "OpenCode")
     let config = app_join(root, "Config")

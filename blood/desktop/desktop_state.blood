@@ -149,6 +149,7 @@ enum DeskMsg {
     SubscriptionNew(str, str)
     SubscriptionProfile(str, str)
     SubscriptionName(str, str)
+    SubscriptionCloud(str, str)
     SubscriptionFolder(str, str)
     SubscriptionAction(DeskSubAction, str, str)
     SubscriptionAgent(DeskSubTarget)

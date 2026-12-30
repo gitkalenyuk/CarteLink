@@ -13,9 +13,9 @@ priv fn subscription_key_before(left: str, right: str) -> bool {
     false
 }
 
-priv fn subscription_windows_env(kind: str, home: str, action: str, companion: str) -> Vec<u16> needs { Platform } {
+priv fn subscription_windows_env(kind: str, home: str, action: str, companion: str, project: str) -> Vec<u16> needs { Platform } {
     let block = Vec.new<u16>()
-    let pairs = subscription_launch_environment(kind, home, action, companion)
+    let pairs = subscription_launch_environment(kind, home, action, companion, project)
     for i in 0..pairs.len() {
         let j = i
         while j > 0 && subscription_key_before(pairs[j], pairs[j - 1]) {
@@ -47,7 +47,7 @@ priv fn subscription_launch(mut p: Profile, i: u64, program: SubscriptionProgram
        !client_windows_path(cwd) || (subscription_login_action(action) && cwd != app_join(home, "Start")) {
         return app_bad_args()
     }
-    let env = subscription_windows_env(kind, home, action, program.companion)
+    let env = subscription_windows_env(kind, home, action, program.companion, p.subscriptions[i].cloud_project)
     if env.len() < 3 { return app_bad_args() }
     let app = app_prepare_terminal(program.exe, subscription_windows_args(program, kind, action), cwd, env, true)
     let created = if app.process == 0 { 0u64 } else { codex_start_time(app.process) }
@@ -64,7 +64,7 @@ priv fn subscription_launch(mut p: Profile, i: u64, program: SubscriptionProgram
 priv fn subscription_capture(kind: str, program: SubscriptionProgram, home: str, action: str) -> SubscriptionCapture
     needs { Platform } {
     if !subscription_can_capture(kind, action) || !client_windows_path(home) { return SubscriptionCapture {} }
-    let env = subscription_windows_env(kind, home, action, "")
+    let env = subscription_windows_env(kind, home, action, "", "")
     if env.len() < 3 { return SubscriptionCapture {} }
     let output = app_pipe(true)
     if output.read == 0 { return SubscriptionCapture {} }

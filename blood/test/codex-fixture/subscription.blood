@@ -9,6 +9,9 @@ fn sub_fixture(args: Vec<str>, exe: str) -> u8
     if !std.path.is_fully_qualified_win(root) || !(std.path.file_name_in(win, root) ?? "").starts_with("subscription-tests-") ||
        read_case(join(root, "fixture.txt")) != "disposable" { return 56 }
     let name = std.path.file_name_in(win, exe) ?? return 56
+    let project = std.os.env("GOOGLE_CLOUD_PROJECT") ?? ""
+    if name != "gemini.exe" && !project.is_empty() { return 79 }
+    if std.sys.Env.var("GOOGLE_CLOUD_PROJECT_ID").is_some() { return 80 }
     if exe != join(join(root, "Tools"), name) { return 56 }
     for key in "OPENAI_API_KEY|CARTELINK_HOME|CARTELINK_CODEX_EXE|CARTELINK_CLAUDE_EXE|CODEX_HOME|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CODE_OAUTH_TOKEN|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_APPLICATION_CREDENTIALS|GH_TOKEN|GITHUB_TOKEN|AGY_ADC_AUTH|NODE_OPTIONS|WINDSURF_API_KEY|KIMI_API_KEY".split("|") {
         if std.sys.Env.var(key).is_some() { return 57 }
@@ -98,7 +101,7 @@ fn sub_fixture(args: Vec<str>, exe: str) -> u8
     if name == "kimi.exe" { config = std.os.env("KIMI_CODE_HOME") ?? return 74 }
     if name == "copilot.exe" { config = std.os.env("COPILOT_HOME") ?? return 75 }
     if !config.is_empty() && !config.starts_with(auth) { return 76 }
-    let report = "$name\n$cmd\n$cwd\n$config"
+    let report = "$name\n$cmd\n$cwd\n$config\n$project"
     std.sys.Fs.write_atomic(join(root, "handoff.txt"), report) ?? return 77
     if mode == "window" { std.sys.Clock.sleep(std.time.millis(2300)) }
     0

@@ -80,6 +80,8 @@ priv fn sub_journey(mut win: ui.Window, kind: str, folder: str, home: str, move 
     if s.page != .SubscriptionApp { return 17 }
     if !journey_click(mut v, mut s, mut win, "create") || s.page != .SubscriptionCreate { return 18 }
     if !journey_type(mut v, mut s, mut win, "name", " QA") || !s.sub.name.contains("QA") { return 19 }
+    if kind == "gemini" &&
+       (!journey_type(mut v, mut s, mut win, "cloud", "qa-team-2026") || s.sub.cloud_project != "qa-team-2026") { return 43 }
     if !journey_click(mut v, mut s, mut win, "actions/create") || s.job.cmd != "subscription-create" { return 20 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 21 }
     if !sub_journey_wait(mut v, mut s, mut win, queue, done, ctx) { return 22 }
@@ -88,6 +90,7 @@ priv fn sub_journey(mut win: ui.Window, kind: str, folder: str, home: str, move 
     let launched = std.sys.Fs.read_text(report) ?? return 24
     let exe = subscription_binary_name(kind)
     if !launched.starts_with("$exe.exe\n") || !launched.contains(app_join(subscription_home(s.sub.id, false), "Start")) { return 25 }
+    if kind == "gemini" && (!launched.ends_with("\nqa-team-2026") || s.sub.saved_project != "qa-team-2026") { return 44 }
     if kind == "claude" || kind == "antigravity" {
         if !journey_click(mut v, mut s, mut win, "status/check") || s.job.cmd != "subscription-status" { return 26 }
         if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || !s.state.subscriptions[0].verified { return 27 }

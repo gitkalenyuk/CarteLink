@@ -11,6 +11,8 @@ struct DeskSubscription {
     id: str = ""
     revision: str = ""
     original: str = ""
+    cloud_project: str = ""
+    saved_project: str = ""
     name: str = ""
     folder: str = ""
     agent: str = ""
@@ -67,7 +69,7 @@ priv fn desk_sub_default(state: UiState, app: UiSubscriptionApp) -> str {
     for a in state.subscriptions {
         if a.kind == app.kind { used.push(std.text.lower(a.name)) }
     }
-    let name = "Особистий"
+    let name = if app.kind == "gemini" { "Робочий" } else { "Особистий" }
     let suffix = 2u64
     while used.contains(std.text.lower(name)) {
         name = "Профіль $suffix"
@@ -146,13 +148,18 @@ priv fn desk_sub_new(mut s: Desk, kind: str, revision: str) {
     desk_go(mut s, .SubscriptionCreate)
 }
 
+priv fn desk_sub_changed(s: Desk) -> bool {
+    s.sub.name != s.sub.original || s.sub.cloud_project != s.sub.saved_project
+}
+
 priv fn desk_sub_load(mut s: Desk, a: UiSubscription) {
     let terminal = if a.active && a.id == s.sub.id && a.revision == s.sub.revision { s.sub.terminal.clone() } else { "" }
     let quotas = if a.kind == "antigravity" && a.id == s.sub.id && a.revision == s.sub.revision &&
         a.verified && a.checked != 0 && !a.active { s.sub.quotas.clone() } else { Vec.new<UiPlanQuota>() }
     s.sub = DeskSubscription { terminal: move terminal, quotas: move quotas,
         kind: a.kind.clone(), via: s.sub.via.clone(), id: a.id.clone(),
-        revision: a.revision.clone(), original: a.name.clone(), name: a.name.clone()
+        revision: a.revision.clone(), original: a.name.clone(), name: a.name.clone(),
+        cloud_project: a.cloud_project.clone(), saved_project: a.cloud_project.clone()
     }
 }
 
@@ -178,7 +185,7 @@ priv fn desk_sub_sync(mut s: Desk) -> bool {
             if desk_sub_index(s.state, s.sub.kind, s.sub.id) is .Some(i) {
                 let a = s.state.subscriptions[i].clone()
                 if s.page == .SubscriptionProfile {
-                    if s.sub.name == s.sub.original { desk_sub_load(mut s, a) }
+                    if !desk_sub_changed(s) { desk_sub_load(mut s, a) }
                     return false
                 }
                 let action = if s.page == .SubscriptionProject || s.page == .SubscriptionAgent { DeskSubAction.Open } else { s.sub.review }

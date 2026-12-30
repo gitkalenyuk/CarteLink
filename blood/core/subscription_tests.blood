@@ -124,6 +124,26 @@ test "subscription CLI flags are fixed, including agy status and isolated OpenCo
     }
 }
 
+test "subscription Google Cloud project belongs only to its Gemini profile and to the approved version" {
+    let p = Profile { schema: 7 }
+    let sample = subscription_sample("gemini")
+    p.subscriptions.push(sample.clone())
+    let approved = subscription_revision(sample, "executable")
+    p.subscriptions[0].cloud_project = "team-1234"
+    assert !pool_profile_valid(p)
+    p.schema = 8
+    assert pool_profile_valid(p)
+    assert subscription_revision(p.subscriptions[0], "executable") != approved
+    let restored = std.json.decode<Profile>(std.json.encode(p))?
+    assert restored.subscriptions[0].cloud_project == "team-1234"
+    p.subscriptions[0].kind = "antigravity"
+    assert !pool_profile_valid(p)
+    for project in ["-team-123", "team-123-", "team 123", "123456", "demo", "team-ABC", "team=abc", "demo-.abc"] {
+        assert !subscription_cloud_id("gemini", project)
+    }
+    assert subscription_cloud_id("gemini", "") && subscription_cloud_id("gemini", "demo-team-123")
+}
+
 test "subscription profile and program revisions bind approval across status and installation changes" {
     provide { std.sys.Host, Platform } {
         let p = Profile { schema: 7 }

@@ -59,7 +59,11 @@ priv fn subscription_start(mut p: Profile, i: u64, program: SubscriptionProgram,
 
 priv fn subscription_create(args: Vec<str>) -> UiReply
     needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
-    if args.len() != 3 || !subscription_known(args[0]) { return app_bad_args() }
+    if (args.len() != 3 && args.len() != 4) || !subscription_known(args[0]) { return app_bad_args() }
+    let project = if args.len() == 4 { args[3].trim() } else { "" }
+    if (args.len() == 4 && args[0] != "gemini") || !subscription_cloud_id(args[0], project) {
+        return app_error("Перевірте ID проєкту Google Cloud. Приклад — demo-team-123.")
+    }
     let kind = args[0]
     let program = subscription_program(kind)
     let binary = subscription_program_revision(kind, program)
@@ -78,6 +82,11 @@ priv fn subscription_create(args: Vec<str>) -> UiReply
     if !read.error.is_empty() { return app_error(read.error) }
     let created = subscription_register(mut read.config, kind, args[1].trim(), id, version)
     if !created.ok { return created }
+    if !project.is_empty() {
+        let index = read.config.subscriptions.len() - 1
+        read.config.subscriptions[index].cloud_project = project
+        if read.config.schema < 8 { read.config.schema = 8 }
+    }
     let home = subscription_home(id, true)
     if home.is_empty() { return app_error("Не вдалося створити окрему теку профілю.") }
     if !save_profile(read.config) { return app_serialize_error() }
@@ -90,7 +99,7 @@ priv fn subscription_modify(cmd: str, args: Vec<str>) -> UiReply
     let count: u64 = match cmd {
         "subscription-forget" | "subscription-login" | "subscription-status" | "subscription-logout" | "subscription-usage" => 2
         "subscription-rename" | "subscription-open" | "subscription-preflight" | "subscription-opencode-login" => 3
-        "subscription-opencode-open" => 4
+        "subscription-opencode-open" | "subscription-gemini-edit" => 4
         _ => return app_bad_args()
     }
     if args.len() != count || !pool_id_valid(args[0], "", 32) || !pool_id_valid(args[1], "", 64) { return app_bad_args() }
@@ -114,7 +123,8 @@ priv fn subscription_modify(cmd: str, args: Vec<str>) -> UiReply
     let kind = read.config.subscriptions[i].kind.clone()
     let program = subscription_program(kind)
     let binary = subscription_program_revision(kind, program)
-    let need_program = cmd != "subscription-forget" && cmd != "subscription-rename"
+    let edit = cmd == "subscription-rename" || cmd == "subscription-gemini-edit"
+    let need_program = cmd != "subscription-forget" && !edit
     let ready = subscription_ready(read.config, id, args[1], binary, need_program)
     if !ready.ok { return ready }
     if cmd == "subscription-forget" {
@@ -122,16 +132,24 @@ priv fn subscription_modify(cmd: str, args: Vec<str>) -> UiReply
         if !save_profile(read.config) { return app_serialize_error() }
         return app_ok("Профіль прибрано з CarteLink. Дані та вхід офіційної програми залишено на комп’ютері.")
     }
-    if cmd == "subscription-rename" {
+    if edit {
         let name = args[2].trim()
         let valid = subscription_name(read.config, kind, id, name)
         if !valid.ok { return valid }
+        if cmd == "subscription-gemini-edit" {
+            let project = args[3].trim()
+            if kind != "gemini" || !subscription_cloud_id(kind, project) {
+                return app_error("Перевірте ID проєкту Google Cloud. Приклад — demo-team-123.")
+            }
+            if !project.is_empty() && read.config.schema < 8 { read.config.schema = 8 }
+            read.config.subscriptions[i].cloud_project = project
+        }
         let version = app_nonce(16)
         if version.is_empty() { return app_serialize_error() }
         read.config.subscriptions[i].version = version
         read.config.subscriptions[i].name = name
         if !save_profile(read.config) { return app_serialize_error() }
-        return app_ok("Назву профілю змінено.")
+        return app_ok(if cmd == "subscription-gemini-edit" { "Профіль Gemini оновлено." } else { "Назву профілю змінено." })
     }
     let home = subscription_home(id, false)
     if home.is_empty() { return app_error("Перевірте теку окремого профілю.") }

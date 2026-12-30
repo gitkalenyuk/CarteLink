@@ -1,6 +1,6 @@
 # Що залишилося з CarteLink 3
 
-Порівняння [вихідного коду CarteLink 3.0.0](https://github.com/gitkalenyuk/CarteLink/tree/7e51465450b7c8d39018c8658b267e067ffd5891) та локальної гілки Blood 4.0.0-alpha.2. Ця збірка поки не замінює v3 за всіма сценаріями. Збережіть стару версію та її дані, якщо покладаєтесь на функції, перелічені [нижче](#чого-ще-бракує).
+Порівняння [вихідного коду CarteLink 3.0.0](https://github.com/gitkalenyuk/CarteLink/tree/7e51465450b7c8d39018c8658b267e067ffd5891) та локальної гілки Blood 4.0.0-alpha.3. Ця збірка поки не замінює v3 за всіма сценаріями. Збережіть стару версію та її дані, якщо покладаєтесь на функції, перелічені [нижче](#чого-ще-бракує).
 
 ## Де моя програма
 
@@ -11,7 +11,7 @@
 | Claude Code | Claude від Anthropic. Кілька профілів, перевірка входу та вихід | Так, зі скасуванням змін |
 | Codex CLI | ChatGPT. Кілька профілів, моделі, ліміти й вибір теки | Так, зі скасуванням змін |
 | Antigravity CLI | Google через `agy`. Один поточний вхід на комп’ютері, перевірка статусу та залишку лімітів сумісного плану | Немає. У v3 Antigravity був провайдером |
-| Gemini CLI | Сумісні робочі акаунти Google. Окремі профілі. Для [особистих планів Google](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) використовуйте Antigravity | Так, зі скасуванням змін |
+| Gemini CLI | Сумісні робочі акаунти Google. Окремі профілі зі своїми ID проєктів Google Cloud. Для [особистих планів Google](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) використовуйте Antigravity | Так, зі скасуванням змін |
 | OpenCode | ChatGPT через OpenCode. Claude Agent через перевірений профіль Claude Code й OpenCode 2 | Так, зі скасуванням змін |
 | Kimi Code CLI 2 | Kimi. Окремі профілі | Так, зі скасуванням змін |
 | GitHub Copilot CLI | Вхід у GitHub через Copilot CLI | Так, після перезапуску виберіть модель |

@@ -8,6 +8,15 @@ priv fn desk_sub_field(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
         .SubscriptionName(id.clone(), move value)
     }
     v.describe_label("Назва профілю в CarteLink")
+    if s.sub.kind == "gemini" {
+        desk_field_title(mut v, p, "cloud-label", "ID проєкту Google Cloud для робочого акаунта")
+        let ref = s.sub.id.clone()
+        let input = desk_field_style(mut v, p)
+        v.field("cloud", "Наприклад, demo-team-123", s.sub.cloud_project, input) { move value =>
+            .SubscriptionCloud(ref.clone(), move value)
+        }
+        v.describe_label("Ідентифікатор проєкту Google Cloud для входу в Gemini CLI. Лише для цього профілю.")
+    }
 }
 
 priv fn desk_sub_instruction(mut v: ui.View<DeskMsg>, p: DeskPaint, app: UiSubscriptionApp, width: f32) {
@@ -60,9 +69,9 @@ priv fn desk_sub_details(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
     let app = s.state.subscription_apps[i]
     let a = s.state.subscriptions[j]
     if s.sync_failed { desk_sub_missing(mut v, p); return }
-    if s.sub.revision != a.revision || s.sub.original != a.name {
+    if s.sub.revision != a.revision || s.sub.original != a.name || s.sub.saved_project != a.cloud_project {
         desk_title(mut v, p, "Профіль змінився", 27.0)
-        desk_paragraph(mut v, "stale", "Нова назва не збережена. Відкрийте актуальні дані профілю й повторіть зміну.", p.muted, 15.0, width - 18.0)
+        desk_paragraph(mut v, "stale", "Зміни не збережено. Відкрийте актуальні дані профілю й повторіть зміну.", p.muted, 15.0, width - 18.0)
         desk_button(mut v, p, "reload", "Оновити профіль", .Normal, .SubscriptionProfile(app.kind.clone(), a.id.clone()))
         return
     }
@@ -82,10 +91,10 @@ priv fn desk_sub_details(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
         return
     }
     desk_sub_field(s, mut v, p)
-    if s.sub.name != s.sub.original {
+    if desk_sub_changed(s) {
         v.row("rename", ui.Box.row(8.0)) { mut v =>
-            desk_button(mut v, p, "save", "Зберегти назву", .Primary, .SubscriptionAction(.Rename, a.id.clone(), a.revision.clone()))
-            desk_button(mut v, p, "cancel", "Скасувати", .Quiet, .SubscriptionName(a.id.clone(), a.name.clone()))
+            desk_button(mut v, p, "save", if app.kind == "gemini" { "Зберегти зміни" } else { "Зберегти назву" }, .Primary, .SubscriptionAction(.Rename, a.id.clone(), a.revision.clone()))
+            desk_button(mut v, p, "cancel", "Скасувати", .Quiet, .SubscriptionProfile(app.kind.clone(), a.id.clone()))
         }
         return
     }
@@ -162,6 +171,10 @@ priv fn desk_sub_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f
     desk_field_title(mut v, p, "app", if agent { "OpenCode 2 · Claude Agent · профіль Claude Code" } else { app.title.clone() })
     desk_codex_exact(mut v, p, "name", s.sub.original, width - 18.0)
     if open {
+        if app.kind == "gemini" && !s.sub.saved_project.is_empty() {
+            desk_field_title(mut v, p, "cloud-title", "Проєкт Google Cloud")
+            desk_codex_exact(mut v, p, "cloud-id", s.sub.saved_project, width - 18.0)
+        }
         desk_field_title(mut v, p, "folder-label", "Тека проєкту")
         desk_codex_exact(mut v, p, "folder", s.sub.folder, width - 18.0)
     }

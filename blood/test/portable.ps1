@@ -74,7 +74,7 @@ function Get-CarteNativeImports([byte[]]$Image, [int]$Pe) {
 
 function Test-CartePortableImage([string]$Path, [bool]$Console) {
     $item = Get-Item -LiteralPath $Path
-    if ($item.VersionInfo.ProductVersion -ne '4.0.0-alpha.2') { throw 'Invalid version resource' }
+    if ($item.VersionInfo.ProductVersion -ne '4.0.0-alpha.3') { throw 'Invalid version resource' }
     $image = [IO.File]::ReadAllBytes($Path)
     $pe = [BitConverter]::ToInt32($image,0x3c)
     if ([BitConverter]::ToInt32($image,$pe) -ne 0x4550 -or

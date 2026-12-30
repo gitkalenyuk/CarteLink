@@ -1,4 +1,4 @@
-CarteLink 4.0.0-alpha.2 для Mac з Apple Silicon
+CarteLink 4.0.0-alpha.3 для Mac з Apple Silicon
 Потрібна macOS 15 або новіша.
 
 Цей пакет для перевірки. Він має локальний технічний підпис.
