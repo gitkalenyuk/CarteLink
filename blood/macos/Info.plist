@@ -11,7 +11,7 @@
   <key>CFBundleName</key><string>CarteLink</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>4.0.0</string>
-  <key>CFBundleVersion</key><string>40004</string>
+  <key>CFBundleVersion</key><string>40005</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>

@@ -46,6 +46,12 @@ priv fn public_accounts(mut s: Desk) {
         id: "spare", name: "Резервний", model: "openai/gpt-6.2-sol", kind: "compat", preset: "openrouter",
         base: "https://openrouter.ai/api/v1"
     })
+    for a in mut s.state.accounts {
+        a.scope_revision = "demo-scope"
+        a.weight_revision = "demo-weight"
+        a.priority_revision = "demo-priority"
+        a.tier_revision = "demo-roles"
+    }
     s.revision = "preview"
     desk_binding_reset(mut s)
 }
@@ -663,6 +669,19 @@ priv fn public_per_account(mut win: ui.Window, dark: bool, art: DeskArt) -> bool
     s.page = .Accounts
     desk_update(mut s, .Account("work"))
     if s.page != .Account || !public_frame(mut win, mut s, .Account, "compact-roles-account") { return false }
+    let priority = s.clone()
+    desk_update(mut priority, .Go(.Priority))
+    desk_update(mut priority, .PriorityInput("demo-priority", "-1"))
+    if priority.page != .Priority || !public_frame(mut win, mut priority, .Priority, "compact-priority") { return false }
+    let live = s.clone()
+    live.state.running = true
+    live.state.clients[0].connected = true
+    live.state.clients[0].pool_id = ""
+    live.state.accounts[2].priority = -1
+    live.state.accounts[1].model = "gpt-5.3-codex"
+    public_queue(mut live)
+    live.state.upcoming = "work|personal|work|personal".split("|")
+    if !public_frame(mut win, mut live, .Home, "compact-upcoming") { return false }
     let edit = s.clone()
     desk_update(mut edit, .Go(.Tiers))
     edit.tiers.fast = "gpt-5-mini"

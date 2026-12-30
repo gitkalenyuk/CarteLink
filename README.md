@@ -7,7 +7,7 @@
 
 Відкрийте проєкт зі своїм профілем Claude, ChatGPT або Google. Для роботи через API зберіть кілька акаунтів у чергу та виберіть, коли CarteLink має перейти до наступного.
 
-**4.0.0-alpha.4 · Windows x64 · Blood** · [Порт для Mac](blood/macos/README.md)
+**4.0.0-alpha.5 · Windows x64 · Blood** · [Порт для Mac](blood/macos/README.md)
 
 Це гілка розробки. Збірку 4.0 для неї ще не опубліковано. [Публічні випуски](https://github.com/gitkalenyuk/CarteLink/releases) можуть містити попередню версію. Для перевірки 4.0 [зіберіть її з коду](#збірка-на-windows).
 
@@ -95,9 +95,11 @@
 | --- | --- |
 | Підписки | [Вхід через дванадцять офіційних програм](blood/docs/providers.md#вхід-за-підпискою), ручний вибір профілю, відкриття теки проєкту |
 | Автоналаштування й відкат | Codex CLI, OpenCode, Claude Code, Gemini CLI, Qwen Code, [GitHub Copilot CLI та Kimi Code CLI 2](blood/docs/clients.md#copilot-cli-та-kimi-code-cli) |
+| Antigravity CLI | [Окремий API-сеанс у теці проєкту](blood/docs/clients.md#antigravity-cli-через-api) або вхід за підпискою Google |
 | Підключення вручну | [Ще 19 інструкцій](blood/docs/clients.md) |
 | Протоколи | [Responses, Chat Completions, Anthropic Messages, Gemini](blood/engine/README.md), звичайні й потокові відповіді |
-| Ключі API | Готові адреси та власний сумісний сервер. Модель і доступ залежать від провайдера |
+| Ключі API | Готові адреси та власний сумісний сервер. [Ліміти, дата та дозволені моделі](blood/docs/usage.md#обмеження-окремого-ключа) |
+| Розподіл запитів | [Резервні рівні](blood/docs/usage.md#як-залишити-один-акаунт-у-резерві), частки в межах рівня, [швидка, основна й потужна моделі](blood/docs/usage.md#моделі-для-різних-задач) |
 | Вхід для API | OpenRouter, Hugging Face, Google Gemini, Vertex AI та Azure OpenAI через Microsoft Entra. [Вимоги](blood/identity/README.md) |
 | GitLab Duo | [Окремий персональний токен і обмін на короткостроковий доступ](blood/docs/gitlab.md) для Responses або Messages |
 | Профілі Codex | Ручний запуск офіційного Codex CLI в теці проєкту, список моделей та ліміти ChatGPT. Потрібен доступ до сховища облікових даних Windows |
