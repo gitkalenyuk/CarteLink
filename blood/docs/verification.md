@@ -70,7 +70,7 @@ pwsh -NoProfile -File .\blood\test\run.ps1 -Offline
 | `-Bootstrap` | Підготовка компілятора й LLVM у `target/`. Запускайте окремо від `-Offline` |
 | `-SkipBuild` | Перевірка останньої збірки Release з попереднім `-Test -Package` |
 | `-Clients` | Встановлені Codex CLI та OpenCode, включно з локальним запитом через кожен формат |
-| `-PinnedClients` | Codex CLI 0.180.0, OpenCode 2.7.0, Copilot CLI 1.0.129 і Kimi Code CLI 2.11.1. Перевіряє SHA-512 архівів, SHA-256 програм і маніфест Kimi Code. Системний PATH і встановлені програми без змін |
+| `-PinnedClients` | Codex CLI 0.180.0, OpenCode 2.7.0, Claude Code 2.1.358, Copilot CLI 1.0.129 і Kimi Code CLI 2.11.1. Перевіряє SHA-512 архівів, SHA-256 програм і маніфест Kimi Code. Системний PATH і встановлені програми без змін |
 | `-AllClients` | П’ять встановлених клієнтів, зокрема Claude Code, Gemini CLI й Qwen Code. Для Copilot CLI і Kimi Code CLI використовує перевірені пакети з `target/clients-dev` |
 | `-Sdk` | Офіційні SDK OpenAI, Anthropic і Google на Node.js 22+. Перший запуск `node blood/engine/test/sdk/run.mjs` завантажує зафіксовані пакети npm до `target/sdk-dev`. Наступні запуски підтримують `-Offline` |
 | `-Screens` | Нативний рендеринг стандартних і компактних екранів у двох темах на вигаданих даних |

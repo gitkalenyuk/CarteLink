@@ -1,0 +1,95 @@
+name: Build the universal Mac app with a separate Blood compiler
+
+on:
+  workflow_call:
+    inputs:
+      system:
+        type: string
+        default: macos-15-intel
+  workflow_dispatch:
+    inputs:
+      system:
+        description: Intel Mac for linking, signing and testing
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-26-intel
+
+permissions:
+  contents: read
+
+jobs:
+  emit:
+    name: Generate the two Apple targets with Blood
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.ir.outputs.digest }}
+      artifact: ${{ steps.transfer.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compile the locked packages to LLVM IR
+        id: ir
+        shell: bash
+        run: |
+          bash blood/macos/emit-ir.sh
+          digest=$(sha256sum target/macos/ir.tar.gz | awk '{print $1}')
+          [[ $digest =~ ^[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Transfer the compiler output
+        id: transfer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-ir-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/macos/ir.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  link:
+    name: Link with Xcode and exercise the universal package on Intel
+    needs: emit
+    runs-on: ${{ inputs.system == 'macos-26-intel' && 'macos-26-intel' || 'macos-15-intel' }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.emit.outputs.artifact }}
+          merge-multiple: true
+          path: target/macos
+          digest-mismatch: error
+      - name: Build a signed universal ZIP with the system SDK
+        shell: bash
+        env:
+          CARTE_IR_SHA256: ${{ needs.emit.outputs.digest }}
+        run: bash blood/macos/link-ir.sh
+      - name: Verify the packaged app, Keychain, UI and clients
+        shell: bash
+        run: |
+          CARTELINK_EXPECTED_UNIVERSAL=$(shasum -a 256 target/macos/Universal/CarteLink-macOS-universal.zip | awk '{print $1}')
+          CARTELINK_EXPECTED_JOURNEY=$(shasum -a 256 target/macos/qa-intel/journey | awk '{print $1}')
+          export CARTELINK_EXPECTED_UNIVERSAL CARTELINK_EXPECTED_JOURNEY
+          bash blood/macos/ci.sh --intel-check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: CarteLink-universal-intel-host-${{ github.sha }}
+          path: |
+            target/macos/Universal/CarteLink-macOS-universal.zip
+            target/macos/Universal/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
