@@ -149,7 +149,7 @@ $status.snapshot.clients | Select-Object id, connected, account_id, stale_route,
 
 `account_id` відповідає полю `id` у `snapshot.accounts`. Воно залишається заповненим, коли закріплений акаунт вимкнено. За `connected = True` та порожнього `account_id` програма використовує спільну чергу. `stale_route = True` означає, що збережений порт або ключ уже не відповідає профілю CarteLink. Потрібне нове підтвердження.
 
-## Ще 19 способів підключення вручну
+## Ще 20 способів підключення вручну
 
 У розділі програм відкрийте **Вручну** й знайдіть свою назву. Ці інструкції допомагають заповнити поля у вашій програмі. CarteLink не редагує її файлів. Підтримка власного сервера залежить від версії та налаштувань клієнта.
 
@@ -168,6 +168,7 @@ $status.snapshot.clients | Select-Object id, connected, account_id, stale_route,
 | [Goose](https://goose-docs.ai/docs/getting-started/providers/) | У конфігурації OpenAI використайте `OPENAI_HOST` без `/v1` і `OPENAI_BASE_PATH` зі значенням `v1/chat/completions`. |
 | [Cline](https://docs.cline.bot/provider-config/openai-compatible), [Roo Code](https://github.com/RooCodeInc/Roo-Code-Docs/blob/main/docs/providers/openai-compatible.md), [Kilo Code](https://kilocode.ai/docs/providers/openai-compatible) | Виберіть OpenAI Compatible та заповніть три поля з таблиці. |
 | [Continue](https://docs.continue.dev/customize/model-providers/top-level/openai) | Використайте `provider: openai`, `apiBase`, `apiKey` і `model`. |
+| [Mira (Mirasim)](https://mira.pro/docs/models) | Відкрийте **Settings → Models → Model providers** у локальному застосунку. Додайте адресу CarteLink як OpenAI Compatible зі своїм локальним ключем. Знайдіть `cartelink-main` і додайте її до **Your models**. Для локальної роботи виберіть власне джерело оплати. Залиште спільний доступ до ключа вимкненим. |
 | [Zed](https://zed.dev/docs/ai/use-api-access) | Додайте OpenAI-сумісного провайдера до налаштувань агента. |
 | [GitHub Copilot у VS Code](https://code.visualstudio.com/docs/agent-customization/language-models) | У Language Models перевірте наявність власного провайдера для чату. Для поля повної адреси запиту використайте `/v1/chat/completions`. |
 | [JetBrains AI Assistant](https://www.jetbrains.com/help/ai-assistant/use-custom-models.html) | Додайте OpenAI-сумісну адресу, потім призначте модель потрібним функціям. |

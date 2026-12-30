@@ -67,7 +67,10 @@ test "Windows UTF-8 markers, JSON comments and empty arrays are handled safely" 
 
 test "the manual catalog lists unique names and uses the selected local port" {
     let ids = client_manual_ids()
-    assert ids.len() == 19
+    assert ids.len() == 20
+    let mira = client_manual("mira", "http://127.0.0.1:38123")
+    assert client_manual_name("mira").contains("Mirasim") && mira.contains("Model providers")
+    assert mira.contains("http://127.0.0.1:38123/v1") && mira.contains("Your models")
     let seen = Map.new<str, bool>()
     for id in ids {
         assert !seen.contains(id)

@@ -96,7 +96,7 @@
 | Підписки | [Вхід через 14 офіційних програм](blood/docs/providers.md#вхід-за-підпискою), єдиний список профілів і пошук за назвою програми чи акаунта, відкриття теки проєкту |
 | Автоналаштування й відкат | Codex CLI, OpenCode, Claude Code, Gemini CLI, Qwen Code, [GitHub Copilot CLI та Kimi Code CLI 2](blood/docs/clients.md#copilot-cli-та-kimi-code-cli) |
 | Antigravity CLI | [Окремий API-сеанс у теці проєкту](blood/docs/clients.md#antigravity-cli-через-api) або вхід за підпискою Google |
-| Підключення вручну | [Ще 19 інструкцій](blood/docs/clients.md) |
+| Підключення вручну | [Ще 20 інструкцій](blood/docs/clients.md) |
 | Протоколи | [Responses, Chat Completions, Anthropic Messages, Gemini](blood/engine/README.md), звичайні й потокові відповіді |
 | Ключі API | Готові адреси та власний сумісний сервер. [Обмеження локального ключа](blood/docs/usage.md#обмеження-окремого-ключа) та [спільна межа для моделей одного API-ключа](blood/docs/usage.md#спільний-ліміт-api-ключа) |
 | Розподіл запитів | [Резервні рівні](blood/docs/usage.md#як-залишити-один-акаунт-у-резерві), частки в межах рівня, [швидка, основна й потужна моделі](blood/docs/usage.md#моделі-для-різних-задач) |

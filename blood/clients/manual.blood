@@ -5,7 +5,7 @@ namespace cartelink
 pub fn client_manual_ids() -> Vec<str> {
     let ids = Vec.new<str>()
     for id in ["aider", "crush", "goose", "cline", "roo-code", "kilo-code", "continue", "zed",
-        "copilot-vscode", "jetbrains-ai", "cursor", "windsurf", "open-webui", "librechat",
+        "copilot-vscode", "jetbrains-ai", "cursor", "windsurf", "open-webui", "librechat", "mira",
         "cherry-studio", "chatbox", "openai-sdk", "anthropic-sdk", "curl"] {
         ids.push(id.clone())
     }
@@ -28,6 +28,7 @@ pub fn client_manual_name(id: str) -> str {
         "windsurf" => "Windsurf",
         "open-webui" => "Open WebUI",
         "librechat" => "LibreChat",
+        "mira" => "Mira (Mirasim)",
         "cherry-studio" => "Cherry Studio",
         "chatbox" => "Chatbox",
         "openai-sdk" => "OpenAI SDK",
@@ -63,6 +64,7 @@ pub fn client_manual(id: str, base: str) -> str {
         "cursor" | "windsurf" => "Спершу перевірте, чи ваша версія підтримує власну адресу OpenAI та локальні запити.\nХмарний сервер не бачить 127.0.0.1 вашого ПК. Не публікуйте локальний ключ.\nДля локального режиму\n$shared",
         "open-webui" => "Відкрийте Admin Panel → Settings → Connections та додайте OpenAI.\n$shared\nВебсервер має бачити цю адресу на вашому ПК. Контейнер має власну адресу 127.0.0.1.",
         "librechat" => "У librechat.yaml додайте endpoints.custom та перезапустіть сервер.\nbaseURL = $url\napiKey = <локальний ключ CarteLink>\nМодель cartelink-main\nЗапустіть сервер на цьому ПК. У Docker адреса 127.0.0.1 веде до контейнера.",
+        "mira" => "У Mira відкрийте Settings → Models → Model providers. Додайте локального провайдера OpenAI Compatible.\n$shared\nУ Your models виберіть cartelink-main. Установіть власне джерело оплати. Не надавайте спільний доступ до ключа.",
         "cherry-studio" | "chatbox" => "Додайте провайдера OpenAI.\nAPI Host = $base\nAPI Key = <локальний ключ CarteLink>\nМодель cartelink-main\nПеревірте, що повна адреса запиту — $url/chat/completions",
         "openai-sdk" => "Передайте параметри клієнту OpenAI.\nbase_url (JS — baseURL) = $url\napi_key (JS — apiKey) = <локальний ключ CarteLink>\nВикличте responses.create з model = cartelink-main.",
         "anthropic-sdk" => "Передайте параметри клієнту Anthropic.\nbase_url (JS — baseURL) = $base\napi_key (JS — apiKey) = <локальний ключ CarteLink>\nВикличте messages.create з model = cartelink-main.",
