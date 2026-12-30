@@ -21,7 +21,9 @@ tar -xzf "$scratch/linux.tar.gz" -C "$scratch/sdk"
 compiler="$scratch/sdk/blood"
 [[ -x $compiler && -d $scratch/sdk/std-store ]]
 export BLOOD_CPU=generic BLOOD_JOBS=2
-export BLOOD_HOME="$scratch/home" BLOOD_CACHE="$scratch/cache"
+# Blood refuses package caches inside the repository.
+cache_root=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/cartelink-compiler.XXXXXXXX")
+export BLOOD_HOME="$cache_root/home" BLOOD_CACHE="$cache_root/cache"
 export BLOOD_CACHE_DIR="$BLOOD_CACHE" BLOOD_PKG_CACHE="$BLOOD_CACHE/packages"
 export BLOOD_CC="$(command -v clang)"
 "$compiler" --version | tee "$scratch/compiler.txt"
