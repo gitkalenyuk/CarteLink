@@ -44,7 +44,7 @@ function reply(body, res, model, marker) {
   res.end()
 }
 
-export function responsesFixture(secrets, model, marker) {
+export function responsesFixture(secrets, model, marker, permitted = [], observe) {
   const seen = []
   let exhausted = -1
   const server = http.createServer(async (req, res) => {
@@ -65,7 +65,8 @@ export function responsesFixture(secrets, model, marker) {
         assert(raw.length < 4000000, 'Fixture request too large')
       }
       const body = JSON.parse(raw)
-      assert(body.model === model, 'Alias was not routed to the configured model')
+      assert(body.model === model || permitted.includes(body.model), 'Alias was not routed to the configured model')
+      if (observe) observe(body.model)
       assert(body.input, 'Missing Responses input')
       const limited = exhausted === account
       seen.push({ account, limited, stream: body.stream === true, prompt: body.prompt_cache_key })
@@ -75,7 +76,7 @@ export function responsesFixture(secrets, model, marker) {
         res.end(JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'Synthetic account limit' } }))
         return
       }
-      reply(body, res, model, marker)
+      reply(body, res, body.model, marker)
     } catch {
       res.writeHead(400, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: { message: 'Unexpected fixture request' } }))

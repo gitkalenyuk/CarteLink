@@ -644,6 +644,60 @@ priv fn public_billing(mut win: ui.Window, dark: bool, art: DeskArt) -> bool nee
     true
 }
 
+// Public examples drive the same page transitions and validation without
+// a profile, file reads, external clients or a worker.
+priv fn public_per_account(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
+    let s = public_wizard(dark, art)
+    s.setup = false
+    public_accounts(mut s)
+    public_pools(mut s)
+    s.state.accounts[1].tier_revision = "tiers-demo"
+    s.state.accounts[1].models = "gpt-6.2-sol|gpt-5-mini|gpt-5.4-pro".split("|")
+    s.state.accounts[1].grant = true
+    s.state.accounts[1].key_limits = UiKeyLimits {
+        revision:"demo-pin", rpm:30, daily:200, used_minute:3, used_today:65, expires:"2030-07-01"
+    }
+    s.state.pools[0].key_limits = UiKeyLimits {
+        revision:"demo-group", rpm:60, daily:500, used_minute:12, used_today:117
+    }
+    s.page = .Accounts
+    desk_update(mut s, .Account("work"))
+    if s.page != .Account || !public_frame(mut win, mut s, .Account, "compact-roles-account") { return false }
+    let edit = s.clone()
+    desk_update(mut edit, .Go(.Tiers))
+    edit.tiers.fast = "gpt-5-mini"
+    edit.tiers.maximum = "gpt-5.4-pro"
+    if edit.page != .Tiers || !public_frame(mut win, mut edit, .Tiers, "compact-roles") { return false }
+    let pick = edit.clone()
+    desk_tier_list(mut pick, .Fast)
+    if pick.page != .TierModels || !public_frame(mut win, mut pick, .TierModels, "compact-role-list") { return false }
+    desk_update(mut edit, .TierPreview(edit.tiers.clone()))
+    let choice = "Акаунт · Робочий\nОсновна · gpt-6.2-sol\nШвидка · gpt-5-mini\nПотужна · gpt-5.4-pro"
+    let before = edit.state.clone()
+    if !desk_accept(mut edit, "tier-preview", UiReply { ok:true, revision:"demo-choice", detail:choice, snapshot:move before }) { return false }
+    if edit.page != .TierReview || !public_frame(mut win, mut edit, .TierReview, "compact-role-review") { return false }
+    let pin = s.clone()
+    desk_update(mut pin, .Go(.Grant))
+    desk_update(mut pin, .Go(.KeyLimits))
+    if pin.page != .KeyLimits || !public_frame(mut win, mut pin, .KeyLimits, "compact-key-limits") { return false }
+    let group = s.clone()
+    group.page = .Pools
+    desk_update(mut group, .OpenPool("pool-team"))
+    desk_update(mut group, .Go(.KeyLimits))
+    group.issued.minute = "15"
+    group.issued.models = "gpt-6.2-sol"
+    if group.page != .KeyLimits || !public_frame(mut win, mut group, .KeyLimits, "compact-pool-key-limits") { return false }
+    let list = group.clone()
+    desk_update(mut list, .Go(.KeyAllow))
+    if list.page != .KeyAllow || !public_frame(mut win, mut list, .KeyAllow, "compact-key-allow") { return false }
+    desk_update(mut group, .KeyReview(group.issued.clone()))
+    let rules = KeyRules { rpm:15, daily:500, models:"gpt-6.2-sol".split("|") }
+    let overview = key_limit_review("Команда", true, rules, 0)
+    let snap = group.state.clone()
+    if !desk_accept(mut group, "key-limits-preview", UiReply { ok:true, revision:"demo-rules", detail:overview, snapshot:move snap }) { return false }
+    group.page == .KeyLimitReview && public_frame(mut win, mut group, .KeyLimitReview, "compact-key-confirm")
+}
+
 priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
     let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !win.is_open() { return 12 }
@@ -657,6 +711,7 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_doctor(mut win, dark, art) { return 105 }
     if !public_more_clients(mut win, dark, art) { return 112 }
     if !public_subscriptions(mut win, dark, art) { return 179 }
+    if !public_per_account(mut win, dark, art) { return 180 }
     if !public_pool_scenes(mut win, dark, art) { return 144 }
     if !public_balance(mut win, dark, art) { return 145 }
     if !public_scope(mut win, dark, art) { return 146 }

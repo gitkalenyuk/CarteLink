@@ -16,7 +16,7 @@ const manifest = await readFile(path.join(root, 'blood/package.blood'), 'utf8')
 const version = manifest.match(/^\s*version:\s*"(\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?)"/m)?.[1]
 assert(version, 'Missing the CarteLink version')
 const tag = 'v' + version
-const icons = ['windows', 'github', 'claude-code', 'qwen-icon', 'opencode-icon', 'openai', 'gemini', 'github-copilot', 'moonshot-ai-icon']
+const icons = ['windows', 'github', 'claude-code', 'qwen-icon', 'opencode-icon', 'openai', 'gemini', 'google-icon', 'github-copilot', 'moonshot-ai-icon']
 const screens = ['first', 'subscriptions', 'login', 'preview', 'home', 'accounts', 'policy', 'pool', 'activity', 'usage', 'stats', 'doctor']
 const assets = [
   'index.html', '.nojekyll', 'favicon.ico', 'assets/brand/cartelink-128.webp',

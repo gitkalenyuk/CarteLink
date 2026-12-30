@@ -58,7 +58,8 @@ async function evaluate(bundle, browser, base, mode, width, height){
     assert(await page.locator('.skip').evaluate(el=>getComputedStyle(el).pointerEvents==='none'))
   }
   const partners = page.locator('.partners')
-  assert.equal(await partners.locator('li img').count(), 7)
+  assert.equal(await partners.locator('li img').count(), 8)
+  assert.match(await partners.innerText(), /Antigravity CLI/)
   const bounds = await partners.evaluate(el => {
     const row = el.getBoundingClientRect()
     return Array.from(el.querySelectorAll('li')).every(li => {
@@ -150,6 +151,8 @@ async function evaluate(bundle, browser, base, mode, width, height){
     ['account-weights', /Частка запитів.+×2.+×1.+дві з трьох/],
     ['account-access', /Доступ нових акаунтів.+Окремі черги.+Лише окремий ключ/],
     ['daily-totals', /Статистика.+всіх API-акаунтів.+7 або 30 днів.+вимкнено/],
+    ['model-roles', /Моделі для задач.+Haiku.+Sonnet.+Opus.+CarteLink Fast.+CarteLink Max/],
+    ['key-rules', /окремий ключ.+60 секунд.+добу UTC.+дозволені моделі/],
     ['provider-balance', /DeepSeek.+Kimi API.+OpenRouter.+бюджет/]
   ]) {
     const faq=page.locator('#'+id)

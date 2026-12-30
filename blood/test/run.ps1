@@ -76,6 +76,9 @@ try {
     Invoke-CarteNode 'limits for specific accounts and queue keys' @('blood/test/key-limits.mjs')
     Invoke-CarteNode 'automatic priority groups with separate positions' @('blood/test/priority.mjs')
     $queues = @('blood/clients/test/queues.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
+    if ($AllClients -or $PinnedClients) {
+        Invoke-CarteNode 'role aliases from Codex, Claude Code and OpenCode on loopback' @('blood/test/tier-clients.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
+    }
     if ($PinnedClients) { $queues += @('--clients','codex,opencode') }
     Invoke-CarteNode 'separate account queues for each client and shared quotas' $queues
     Invoke-CarteNode 'weighted shared and independent queues' @('blood/clients/test/queues/weights.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')

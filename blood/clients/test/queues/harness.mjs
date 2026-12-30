@@ -83,8 +83,10 @@ function providers() {
     pending.set(account, { status, started, wait, variant })
     return { entered, release }
   }
-  function expectModel(account, name) {
-    fixtures[account] = responsesFixture([upstream[account]], name, marker)
+  function expectModel(account, name, permitted = []) {
+    const actual = []
+    fixtures[account] = responsesFixture([upstream[account]], name, marker, permitted, model => actual.push(model))
+    return actual
   }
   return { server, trace, fail, expectModel }
 }
@@ -257,9 +259,9 @@ async function setup(session, cli, providers, options) {
     await catalog(token, null)
     await ask(token, [], aliases[0], [401])
   }
-  async function smoke(id) {
+  async function smoke(id, role) {
     assert(!mac, 'Use blood/macos/clients/live.mjs for the real macOS binaries')
-    const [result] = await runClientSmoke({ home, port, clients: [id], expect: marker })
+    const [result] = await runClientSmoke({ home, port, clients: [id], expect: marker, role })
     const version = result.version.match(/\d+\.\d+\.\d+/)?.[0]
     assert(version)
     return { id, version }

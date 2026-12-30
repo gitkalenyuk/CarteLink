@@ -136,7 +136,7 @@ function answer(id, stdout) {
   return json.result
 }
 
-export async function runClientSmoke({ home, port, clients = ['codex', 'opencode'], expect = 'CARTELINK_IS_OK', cpuInference = false }) {
+export async function runClientSmoke({ home, port, clients = ['codex', 'opencode'], expect = 'CARTELINK_IS_OK', cpuInference = false, role = '' }) {
   assert(home && port, 'Specify --home <sandbox> and --port <loopback port>')
   assert(/^[1-9]\d{0,4}$/.test(String(port)) && +port <= 65535, 'Invalid port')
   assert(/^[A-Za-z0-9._ -]{1,128}$/.test(expect), 'Invalid test marker')
@@ -151,6 +151,13 @@ export async function runClientSmoke({ home, port, clients = ['codex', 'opencode
     claude: ['-p', prompt, '--output-format', 'json', '--no-session-persistence', '--tools', ''],
     gemini: ['-p', prompt, '--output-format', 'json'],
     qwen: ['-p', prompt, '--output-format', 'json']
+  }
+  if (role) {
+    assert(!cpuInference && (role === 'fast' || role === 'max'))
+    const alias = 'cartelink-' + role
+    args.codex.splice(1, 0, '--model', alias)
+    args.opencode.splice(1, 0, '--model', 'cartelink/' + alias)
+    args.claude.push('--model', role === 'fast' ? 'haiku' : 'opus')
   }
   const results = []
   for (const id of clients) {
