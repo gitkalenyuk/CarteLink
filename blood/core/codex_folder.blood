@@ -30,7 +30,7 @@ priv fn codex_folder() -> UiReply needs { Platform } {
     // RPC_E_CHANGED_MODE: the drawing backend may already own an MTA.
     if owned < 0 && owned != -2147417850 { return app_error("Не вдалося відкрити вибір теки.") }
     defer { if owned >= 0 { Platform.com_end() } }
-    let text = std.sys.utf8_to_utf16_nul("Виберіть теку проєкту для Codex")
+    let text = std.sys.utf8_to_utf16_nul("Виберіть теку проєкту")
     let label = Platform.allocate(64, text.len() * 2)
     if label == 0 { return app_error("Немає пам’яті для назви діалогу.") }
     defer { let _ = Platform.free(label) }

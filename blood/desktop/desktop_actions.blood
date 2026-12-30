@@ -187,6 +187,7 @@ fn desk_save_key(mut s: Desk) {
 
 fn desk_run(mut s: Desk, cmd: str) {
     // Only explicit, revision-bound controls can submit these operations.
+    if cmd.starts_with("subscription-") || (desk_sub_page(s.page) && cmd != "state") { return }
     if cmd == "review-edits" || cmd == "accept-edits" { return }
     if cmd == "stats" || cmd == "weight" || cmd == "balance" || cmd == "scope" || cmd == "default-scope" ||
        cmd == "billing-fallback" || cmd == "billing-resume" { return }
@@ -285,7 +286,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             s.all_apps = false
             desk_go(mut s, .Programs)
         }
-        .Apps => s.all_apps = !s.all_apps
+        .Apps => { s.all_apps = !s.all_apps; s.program_query = "" }
         .ReviewEdits(id) => desk_edits_request(mut s, id)
         .AcceptEdits(id, revision) => desk_edits_apply(mut s, id, revision)
         .Client(id) => {
@@ -374,9 +375,23 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             s.oauth_tenant = move value
         }
         .Portal(id) => { desk_queue(mut s, "portal"); s.job.args.push(move id) }
+        .SubscriptionFind(value) => {
+            if s.page != .Subscriptions { return }
+            if desk_bad_paste(mut s, value) { s.subscription_query = ""; return }
+            s.subscription_query = move value
+        }
+        .Subscription(kind) => desk_sub_choose(mut s, kind)
+        .SubscriptionNew(kind, revision) => desk_sub_new(mut s, kind, revision)
+        .SubscriptionProfile(kind, id) => desk_sub_profile(mut s, kind, id)
+        .SubscriptionName(id, value) => desk_sub_name(mut s, id, move value)
+        .SubscriptionFolder(id, path) => desk_sub_path(mut s, id, move path)
+        .SubscriptionAction(action, id, revision) => desk_sub_action(mut s, action, id, revision)
+        .SubscriptionAgent(target) => desk_sub_agent_start(mut s, target)
+        .SubscriptionAgentLogin(target) => desk_sub_agent_login(mut s, target)
+        .SubscriptionConfirm(action, target) => desk_sub_confirm(mut s, action, target)
         .CodexAccess => {
             if s.page != .Login || !s.setup || s.client != "codex" { return }
-            if s.state.codex_profiles.is_empty() && desk_found(s.state, "codex") {
+            if s.state.codex_profiles.is_empty() && desk_sub_detected(s.state, "codex") {
                 desk_codex_new(mut s)
             } else { desk_go(mut s, .CodexProfiles) }
         }
@@ -478,6 +493,11 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             }
         }
         .Search(value) => {
+            if s.page == .Programs || s.page == .Clients {
+                if desk_bad_paste(mut s, value) { s.program_query = ""; return }
+                s.program_query = move value
+                return
+            }
             if desk_bad_paste(mut s, value) { s.search = ""; return }
             s.search = move value
         }
@@ -560,6 +580,7 @@ fn desk_finished_login(mut s: Desk) {
 }
 
 fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd.starts_with("subscription-") { desk_sub_reply(mut s, cmd, move reply); return }
     if cmd == "balance" { desk_balance_reply(mut s, move reply); return }
     if cmd == "open-profile" {
         desk_begin(mut s, move reply.snapshot)
@@ -604,7 +625,8 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     // Busy and unreadable profiles do not contain a complete snapshot.
     // Keep progress while suppressing any previously healthy status.
     if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() {
-        if s.page == .VertexReview || s.page == .StatsConfirm || s.page == .EditReview { desk_back(mut s) }
+        if s.page == .VertexReview || s.page == .StatsConfirm || s.page == .EditReview ||
+           s.page == .SubscriptionReview || s.page == .SubscriptionCreate { desk_back(mut s) }
         s.sync_failed = true
         s.state.error = reply.message.clone()
         desk_balance_clear(mut s)
@@ -620,6 +642,8 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if !s.state.recording { s.logging_choice = "" }
     if cmd == "state" {
         if !reply.ok && s.page == .EditReview { desk_edits_abort(mut s) }
+        if !reply.ok && s.page == .SubscriptionReview { desk_back(mut s) }
+        if reply.ok && desk_sub_sync(mut s) { return }
         if s.edits.saved {
             let recent = if desk_client_id(s.state, s.edits.client) is .Some(i) {
                 desk_edits_recent(s, s.state.clients[i])

@@ -1,0 +1,149 @@
+namespace cartelink
+
+priv fn subscription_sample(kind: str) -> SubscriptionSpace {
+    SubscriptionSpace { id: "0123456789abcdef0123456789abcdef", kind: kind.clone(), name: "Окремий профіль",
+        version: "fedcba9876543210fedcba9876543210" }
+}
+
+test "subscription catalogue distinguishes sign-in tools, real client settings and API routes" {
+    let ids = std.Set.new<str>()
+    for kind in subscription_kinds() {
+        let card = subscription_card(kind)
+        assert card.kind == kind && !card.title.is_empty() && !card.service.is_empty()
+        assert !card.hint.is_empty() && !card.instruction.is_empty() && !card.found
+        assert !subscription_binary_name(kind).is_empty()
+        assert identity_portal_url("subscription-$kind").starts_with("https://")
+        assert subscription_known(kind) == (kind != "codex")
+        assert !ids.contains(kind)
+        let _ = ids.insert(kind.clone())
+    }
+    for bad in ["", "CODEX", "claude.exe", "agy", "..", "https://example.invalid", "gemini --help", "custom"] {
+        assert subscription_binary_name(bad).is_empty()
+        assert identity_portal_url("subscription-$bad").is_empty()
+        assert !subscription_interactive(bad, "login")
+    }
+    assert subscription_binary_name("antigravity") == "agy"
+    assert subscription_binary_name("kiro") == "kiro-cli"
+    assert subscription_card("antigravity").can_check && !subscription_card("antigravity").multiple
+    assert subscription_card("claude").can_check && subscription_card("claude").multiple
+    assert subscription_card("gemini").multiple && !subscription_card("gemini").can_check
+    assert !subscription_card("opencode").can_check && subscription_card("opencode").multiple
+}
+
+test "subscription registration is independent from API grants, activity and rotation" {
+    let p = Profile { schema: 6, policy: "round-robin" }
+    let sample = subscription_sample("claude")
+    assert subscription_register(mut p, "claude", sample.name, sample.id, sample.version).ok
+    assert p.schema == 7 && pool_profile_valid(p)
+    assert p.accounts.is_empty() && p.pools.is_empty() && p.codex_profiles.is_empty()
+    assert p.selected.is_empty() && p.cursor.is_empty() && p.policy == "round-robin" && !app_can_resume(p)
+    assert !subscription_register(mut p, "codex", "ChatGPT", sample.version, sample.id).ok
+    assert !subscription_register(mut p, "claude", sample.name, sample.version, sample.id).ok
+    assert subscription_register(mut p, "claude", "Work", sample.version, sample.id).ok
+    p.schema = 6
+    assert !pool_profile_valid(p)
+    p.schema = 7
+    let restored = std.json.decode<Profile>(std.json.encode(p))?
+    assert pool_profile_valid(restored) && restored.subscriptions.len() == 2
+    p.subscriptions[1].id = sample.id.clone()
+    assert !pool_profile_valid(p)
+}
+
+test "subscription system account is a single session, never multiple labels for one login" {
+    let p = Profile {}
+    let sample = subscription_sample("antigravity")
+    assert subscription_register(mut p, sample.kind, sample.name, sample.id, sample.version).ok
+    assert !subscription_register(mut p, sample.kind, "Друга назва", sample.version, sample.id).ok
+    let copy = sample.clone()
+    copy.id = sample.version.clone()
+    p.subscriptions.push(copy)
+    assert !subscriptions_valid(p)
+}
+
+test "subscription metadata never carries an arbitrary provider plan or unchecked status" {
+    let p = Profile { schema: 7 }
+    let row = subscription_sample("claude")
+    p.subscriptions.push(row)
+    p.subscriptions[0].verified = true
+    assert !subscriptions_valid(p)
+    p.subscriptions[0].checked = 7
+    p.subscriptions[0].checked_binary = client_hash("program")
+    p.subscriptions[0].plan = "Max"
+    assert subscriptions_valid(p)
+    p.subscriptions[0].plan = "account@example.invalid"
+    assert !subscriptions_valid(p)
+    p.subscriptions[0].plan = ""
+    p.subscriptions[0].kind = "gemini"
+    assert !subscriptions_valid(p)
+}
+
+test "subscription Claude JSON can confirm only a first-party login in its own directory" {
+    let home = if std.os.macos() { "/Users/test/profile" } else { "C:\\Test\\profile" }
+    let name = std.json.encode(app_join(home, "Config"))
+    let ok = "{\"loggedIn\":true,\"apiProvider\":\"firstParty\",\"authMethod\":\"claude.ai\",\"configDirectory\":$name,"
+    let reply = SubscriptionCapture { ok: true, code: 0, output: "$ok\"email\":\"unit@example.invalid\",\"subscriptionType\":\"max\"}" }
+    let result = subscription_claude_status(reply, home)
+    assert result.ok && result.verified && result.plan == "Max"
+    assert !result.note.contains("@")
+    assert !subscription_claude_status(reply, app_join(home, "other")).ok
+    reply.output = "$ok\"subscriptionType\":\"arbitrary name\"}"
+    assert subscription_claude_status(reply, home).plan.is_empty()
+    reply.output = reply.output.replace("claude.ai", "api_key")
+    assert !subscription_claude_status(reply, home).verified
+    reply.code = 1
+    assert !subscription_claude_status(reply, home).ok
+    reply.output = "{\"loggedIn\":false,\"configDirectory\":$name}"
+    let out = subscription_claude_status(reply, home)
+    assert out.ok && !out.verified
+    for junk in ["{}", "[]", "false", "{\"loggedIn\":\"false\"}", "not json"] {
+        reply.output = junk.clone()
+        assert !subscription_claude_status(reply, home).ok
+    }
+}
+
+test "subscription CLI flags are fixed, including agy status and isolated OpenCode versions" {
+    assert std.text.join(subscription_args("claude", "login"), "/") == "auth/login"
+    assert subscription_args("gemini", "login").is_empty()
+    assert std.text.join(subscription_args("antigravity", "login"), "/") == "login"
+    assert std.text.join(subscription_args("antigravity", "status"), "/") == "login/--status"
+    assert std.text.join(subscription_args("opencode", "login"), "/") == "auth/login/openai/--standalone"
+    assert std.text.join(subscription_args("opencode", "open"), "/") == "--standalone"
+    assert std.text.join(subscription_args("opencode", "login-v1"), "/") == "auth/login/--provider/openai"
+    assert std.text.join(subscription_args("claude", "opencode-login"), "/") == "auth/login/claude-agent/--standalone"
+    assert subscription_runner("claude", "opencode-open") == "opencode"
+    assert !subscription_can_capture("antigravity", "logout")
+    assert !subscription_interactive("opencode", "opencode-open")
+    assert !subscription_interactive("claude", "login-v1")
+    assert !subscription_interactive("claude", "status")
+    assert subscription_interactive("claude", "opencode-login")
+    assert !subscription_supports_status(SubscriptionCapture { ok: true, code: 0, output: "login\n--status-code" })
+    assert subscription_supports_status(SubscriptionCapture { ok: true, code: 0, output: "login\n  --status  Check current authentication" })
+    assert subscription_opencode_major("2.7.0\r\n") == 2 && subscription_opencode_major("opencode v1.19.6") == 1
+    for bad in ["2", "2..1", "3.0.0", "version 2.0.0", "1.1.dev", "2.3.4\nanother line"] {
+        assert subscription_opencode_major(bad) == 0
+    }
+}
+
+test "subscription profile and program revisions bind approval across status and installation changes" {
+    provide { std.sys.Host, Platform } {
+        let p = Profile { schema: 7 }
+        let row = subscription_sample("claude")
+        let current = client_hash("current binary")
+        let replacement = client_hash("new binary")
+        let approved = subscription_revision(row, current)
+        let id = row.id.clone()
+        p.subscriptions.push(move row)
+        assert subscription_ready(p, id, approved, current, true).ok
+        assert !subscription_ready(p, id, approved, replacement, true).ok
+        assert subscription_store_check(mut p, id, approved, current, SubscriptionCheck { ok: true, verified: true, plan: "Max" }, 9).ok
+        assert !subscription_ready(p, id, approved, current, true).ok
+        let now = subscription_card_for(p.subscriptions[0], current)
+        assert now.verified && now.checked == 9 && now.plan == "Max"
+        let late = subscription_card_for(p.subscriptions[0], replacement)
+        assert !late.verified && late.checked == 0 && late.plan.is_empty()
+        assert !subscription_store_check(mut p, id, approved, current, SubscriptionCheck {}, 11).ok
+        assert p.subscriptions[0].verified
+        assert !subscription_store_check(mut p, id, now.revision, current, SubscriptionCheck {}, 11).ok
+        assert !p.subscriptions[0].verified && p.subscriptions[0].checked == 0
+    }
+}

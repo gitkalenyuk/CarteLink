@@ -1,0 +1,195 @@
+namespace cartelink
+
+// Subscription profiles are launched by the official CLI. Never reuse
+// s.account, s.client or a pending API connection to identify a profile.
+@derive(Copy, Eq)
+enum DeskSubAction { Idle, Create, Rename, Login, Status, Browse, Open, Logout, Forget }
+
+struct DeskSubscription {
+    kind: str = ""
+    via: str = ""
+    id: str = ""
+    revision: str = ""
+    original: str = ""
+    name: str = ""
+    folder: str = ""
+    agent: str = ""
+    terminal: str = ""
+    review: DeskSubAction = .Idle
+}
+
+priv fn desk_sub_page(page: DeskPage) -> bool {
+    match page {
+        .Subscriptions | .SubscriptionApp | .SubscriptionCreate | .SubscriptionProfile |
+        .SubscriptionProject | .SubscriptionAgent | .SubscriptionReview => true
+        _ => false
+    }
+}
+
+priv fn desk_sub_app(state: UiState, kind: str) -> Option<u64> {
+    if kind.is_empty() { return .None }
+    for i in 0..state.subscription_apps.len() {
+        if state.subscription_apps[i].kind == kind { return .Some(i) }
+    }
+    .None
+}
+
+// An API client can be detected by a shell shim. Launching a profile
+// requires an executable that the subscription resolver can actually use.
+// Older snapshots have no subscription catalogue.
+priv fn desk_sub_detected(state: UiState, kind: str) -> bool {
+    let .Some(i) = desk_sub_app(state, kind) else { return desk_found(state, kind) }
+    state.subscription_apps[i].found
+}
+
+priv fn desk_sub_index(state: UiState, kind: str, id: str) -> Option<u64> {
+    if id.is_empty() || kind.is_empty() || kind == "codex" { return .None }
+    for i in 0..state.subscriptions.len() {
+        let a = state.subscriptions[i]
+        if a.kind == kind && a.id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn desk_sub_count(state: UiState, kind: str) -> u64 {
+    if kind == "codex" { return state.codex_profiles.len() }
+    let count = 0u64
+    for a in state.subscriptions {
+        if a.kind == kind && !a.id.is_empty() { count = count + 1 }
+    }
+    count
+}
+
+priv fn desk_sub_default(state: UiState, app: UiSubscriptionApp) -> str {
+    if !app.multiple { return app.title.clone() }
+    let used = Vec.new<str>()
+    for a in state.subscriptions {
+        if a.kind == app.kind { used.push(std.text.lower(a.name)) }
+    }
+    let name = "Особистий"
+    let suffix = 2u64
+    while used.contains(std.text.lower(name)) {
+        name = "Профіль $suffix"
+        suffix = suffix + 1
+    }
+    move name
+}
+
+priv fn desk_sub_new_ok(state: UiState, app: UiSubscriptionApp) -> bool {
+    app.kind != "codex" && app.found && !app.revision.is_empty() &&
+        (app.multiple || desk_sub_count(state, app.kind) == 0)
+}
+
+priv fn desk_sub_allowed(s: Desk, to: DeskPage) -> bool {
+    if !desk_sub_page(to) || to == .Subscriptions { return true }
+    let .Some(i) = desk_sub_app(s.state, s.sub.kind) else { return false }
+    let app = s.state.subscription_apps[i]
+    if app.kind == "codex" { return false }
+    if to == .SubscriptionApp { return true }
+    if to == .SubscriptionCreate {
+        return s.page == .SubscriptionApp && !s.sync_failed && desk_sub_new_ok(s.state, app) &&
+            s.sub.id.is_empty() && s.sub.revision == app.revision
+    }
+    if desk_sub_index(s.state, app.kind, s.sub.id) is .None { return false }
+    if to == .SubscriptionProfile { return s.page == .SubscriptionApp }
+    if to == .SubscriptionAgent {
+        return s.page == .SubscriptionProfile && !s.sub.agent.is_empty() && desk_sub_agent_revision(s) == s.sub.agent
+    }
+    if to == .SubscriptionProject {
+        return (s.page == .SubscriptionProfile || s.page == .SubscriptionAgent) && desk_sub_permitted(s, .Open)
+    }
+    to == .SubscriptionReview && desk_sub_review_action(s.sub.review) &&
+        desk_sub_permitted(s, s.sub.review) &&
+        (if s.sub.review == .Open { s.page == .SubscriptionProject && desk_sub_folder(s.sub.folder) }
+         else { s.page == .SubscriptionProfile })
+}
+
+priv fn desk_sub_back(mut s: Desk) -> bool {
+    if s.page == .SubscriptionReview { s.sub.review = .Idle }
+    else if s.page == .SubscriptionProject { s.sub.folder = "" }
+    else if s.page == .SubscriptionAgent { s.sub.agent = "" }
+    else if s.page == .SubscriptionCreate || s.page == .SubscriptionProfile {
+        s.sub = DeskSubscription { kind: s.sub.kind.clone(), via: s.sub.via.clone() }
+    } else if s.page == .SubscriptionApp {
+        if !s.sub.via.is_empty() {
+            s.sub = DeskSubscription { kind: s.sub.via.clone() }
+            return true
+        }
+        s.sub = DeskSubscription {}
+    }
+    false
+}
+
+priv fn desk_sub_choose(mut s: Desk, kind: str) {
+    if desk_sub_app(s.state, kind) is .None { return }
+    if s.page == .SubscriptionApp {
+        if (s.sub.kind == "gemini" && kind == "antigravity") || (s.sub.kind == "opencode" && kind == "claude") {
+            s.sub = DeskSubscription { kind: kind.clone(), via: s.sub.kind.clone() }
+        }
+        return
+    }
+    if s.page != .Programs && s.page != .Login && s.page != .Subscriptions &&
+       s.page != .Clients && s.page != .Client && s.page != .Providers && s.page != .Manual { return }
+    if kind == "codex" { desk_go(mut s, .CodexProfiles); return }
+    s.sub = DeskSubscription { kind: kind.clone() }
+    desk_go(mut s, .SubscriptionApp)
+}
+
+priv fn desk_sub_new(mut s: Desk, kind: str, revision: str) {
+    if s.page != .SubscriptionApp || s.sub.kind != kind || s.sync_failed { return }
+    let .Some(i) = desk_sub_app(s.state, kind) else { return }
+    let app = s.state.subscription_apps[i]
+    if revision != app.revision || !desk_sub_new_ok(s.state, app) { return }
+    s.sub.name = desk_sub_default(s.state, app)
+    s.sub.revision = revision.clone()
+    desk_go(mut s, .SubscriptionCreate)
+}
+
+priv fn desk_sub_load(mut s: Desk, a: UiSubscription) {
+    let terminal = if a.active && a.id == s.sub.id && a.revision == s.sub.revision { s.sub.terminal.clone() } else { "" }
+    s.sub = DeskSubscription { terminal: move terminal,
+        kind: a.kind.clone(), via: s.sub.via.clone(), id: a.id.clone(),
+        revision: a.revision.clone(), original: a.name.clone(), name: a.name.clone()
+    }
+}
+
+priv fn desk_sub_profile(mut s: Desk, kind: str, id: str) {
+    if (s.page != .SubscriptionApp && !(s.page == .SubscriptionProfile && s.sub.id == id)) || s.sub.kind != kind { return }
+    let .Some(i) = desk_sub_index(s.state, kind, id) else { return }
+    let a = s.state.subscriptions[i].clone()
+    desk_sub_load(mut s, a)
+    desk_go(mut s, .SubscriptionProfile)
+}
+
+// A passive refresh may change the state of a terminal. Preserve a draft,
+// and never carry a stale revision into a new launch or confirmation.
+priv fn desk_sub_sync(mut s: Desk) -> bool {
+    if s.page == .SubscriptionCreate {
+        if desk_sub_app(s.state, s.sub.kind) is .Some(i) {
+            let app = s.state.subscription_apps[i]
+            if !s.sync_failed && s.sub.revision == app.revision && desk_sub_new_ok(s.state, app) { return false }
+        }
+        desk_back(mut s)
+    } else if s.page == .SubscriptionProfile || s.page == .SubscriptionProject || s.page == .SubscriptionAgent || s.page == .SubscriptionReview {
+        if !s.sync_failed && desk_sub_app(s.state, s.sub.kind) is .Some(_) {
+            if desk_sub_index(s.state, s.sub.kind, s.sub.id) is .Some(i) {
+                let a = s.state.subscriptions[i].clone()
+                if s.page == .SubscriptionProfile {
+                    if s.sub.name == s.sub.original { desk_sub_load(mut s, a) }
+                    return false
+                }
+                let action = if s.page == .SubscriptionProject || s.page == .SubscriptionAgent { DeskSubAction.Open } else { s.sub.review }
+                if desk_sub_permitted(s, action) { return false }
+            }
+        }
+        if s.page == .SubscriptionReview { desk_back(mut s) }
+        if s.page == .SubscriptionProject { desk_back(mut s) }
+        if s.page == .SubscriptionAgent { desk_back(mut s) }
+        if desk_sub_index(s.state, s.sub.kind, s.sub.id) is .Some(i) {
+            let a = s.state.subscriptions[i].clone()
+            desk_sub_load(mut s, a)
+        } else { desk_back(mut s) }
+    } else { return false }
+    desk_alert(mut s, "Програма або профіль змінилися. Перегляньте дані ще раз.", true)
+    true
+}

@@ -66,6 +66,7 @@ try {
     Invoke-CarteNode 'universal archive transfer with synthetic bytes' @('blood/test/universal.mjs')
     Invoke-CarteNode 'profile, grants and rollback' @('blood/test/profile.mjs')
     Invoke-CarteNode 'isolated Codex sign-in' @('blood/test/signin.mjs')
+    Invoke-CarteNode 'official subscription clients with disposable profiles' @('blood/test/subscriptions.mjs')
     Invoke-CarteNode 'Vertex AI service account' @('blood/test/vertex.mjs')
     Invoke-CarteNode 'GitLab Duo isolated accounts and token replacement' @('blood/test/gitlab.mjs')
     Invoke-CarteNode 'cloud account endpoint shortcuts' @('blood/test/hosted.mjs')
@@ -123,7 +124,7 @@ try {
         Invoke-CarteScript 'native connection, success and error motion' (@('blood/desktop/test/render.ps1','-Motion') + $extra)
         $screenFiles = Get-ChildItem -LiteralPath 'docs/assets/screens' -Filter '*.png' -File
         foreach ($tone in @('light','dark')) {
-            foreach ($screen in @('first','login','preview','home','accounts','policy','pool','activity','usage','stats','doctor')) {
+            foreach ($screen in @('first','subscriptions','login','preview','home','accounts','policy','pool','activity','usage','stats','doctor')) {
                 if ($screenFiles.Name -notcontains "$tone-$screen.png") { throw "Missing $tone-$screen.png" }
             }
         }

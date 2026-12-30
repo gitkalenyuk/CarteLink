@@ -1,0 +1,75 @@
+namespace cartelink
+
+@derive(Copy)
+priv enum AppleCapturePipe { None, Stdout, Stderr }
+
+// Only help for agy requires stderr. Its login status is determined by the
+// exit code. Logout has no useful output and must never return CLI messages.
+priv fn apple_capture_pipe(kind: str, action: str) -> AppleCapturePipe {
+    if action == "logout" { return .None }
+    if kind == "antigravity" {
+        return if action == "help-status" { .Stderr } else { .None }
+    }
+    .Stdout
+}
+
+priv fn apple_capture_time(start: u64, now: u64) -> u64 {
+    if now < start || now - start >= 20_000_000_000 { return 0 }
+    20_000_000_000 - (now - start)
+}
+
+priv fn apple_capture_reply(status: std.sys.Exit, move bytes: std.bytes.Bytes, pipe: AppleCapturePipe) -> SubscriptionCapture {
+    let .Code { code } = status else { return SubscriptionCapture {} }
+    if bytes.len() > 16384 { return SubscriptionCapture {} }
+    let text = if pipe is .None { "" } else { bytes.into_str() ?? return SubscriptionCapture {} }
+    SubscriptionCapture { ok: true, code: code.to_u32(), output: move text }
+}
+
+// One deadline covers both reading and reaping. Other streams go directly
+// to /dev/null, so a noisy CLI cannot block on an unread second pipe.
+priv fn apple_capture_wait(move child: std.sys.IoChild, pipe: AppleCapturePipe, start: u64) -> SubscriptionCapture
+    needs { std.sys.Process, std.sys.Clock } {
+    let bytes = std.bytes.Bytes.new()
+    if !(pipe is .None) {
+        loop {
+            let budget = apple_capture_time(start, std.sys.Clock.now())
+            if budget == 0 { std.sys.IoChild.abort(move child); return SubscriptionCapture {} }
+            let count = try {
+                if pipe is .Stderr { child.read_stderr_within(mut bytes, budget)? }
+                else { child.read_stdout_within(mut bytes, budget)? }
+            } catch {
+                std.sys.IoError { .. } => { std.sys.IoChild.abort(move child); return SubscriptionCapture {} }
+            }
+            if bytes.len() > 16384 { std.sys.IoChild.abort(move child); return SubscriptionCapture {} }
+            if count == 0 { break }
+        }
+    }
+    let remaining = apple_capture_time(start, std.sys.Clock.now())
+    if remaining == 0 { std.sys.IoChild.abort(move child); return SubscriptionCapture {} }
+    let exited = child.wait_within(remaining) ?? .None
+    if exited is .None { std.sys.IoChild.abort(move child); return SubscriptionCapture {} }
+    let status = std.sys.IoChild.wait(move child) ?? return SubscriptionCapture {}
+    apple_capture_reply(status, move bytes, pipe)
+}
+
+priv fn subscription_capture(kind: str, program: SubscriptionProgram, home: str, action: str) -> SubscriptionCapture
+    needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if !subscription_can_capture(kind, action) || subscription_interactive(kind, action) ||
+       !program.companion.is_empty() || !apple_subscription_selected(kind, action, program) ||
+       !codex_path_ok(home) { return SubscriptionCapture {} }
+    let start = app_join(home, "Start")
+    let folder = std.sys.Fs.lstat(start) ?? return SubscriptionCapture {}
+    if apple_subscription_directory(folder).is_empty() || apple_subscription_workspace(home, kind).is_empty() ||
+       !apple_subscription_binary(program.exe) { return SubscriptionCapture {} }
+    let grant = TerminalGrant { project: start, program: program.exe.clone(), model: action.clone() }
+    let cmd = apple_subscription_command(kind, grant, home) ?? return SubscriptionCapture {}
+    let pipe = apple_capture_pipe(kind, action)
+    let begin = std.sys.Clock.now()
+    std.sys.timeout(mut cmd, 20_000_000_000)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: if pipe is .Stdout { .Capture } else { .Null },
+        stderr: if pipe is .Stderr { .Capture } else { .Null },
+        own_group: true, reset_sigpipe: true
+    }) ?? return SubscriptionCapture {}
+    apple_capture_wait(move child, pipe, begin)
+}

@@ -1,0 +1,132 @@
+namespace cartelink
+
+// Codex remains on its existing app-server path. All other sign-in commands
+// are fixed here. A provider ID, label or project is never a CLI argument.
+priv fn subscription_kinds() -> Vec<str> {
+    "claude|codex|antigravity|gemini|opencode|kimi|copilot|kiro|devin|grok".split("|")
+}
+
+priv fn subscription_known(kind: str) -> bool {
+    kind != "codex" && subscription_kinds().contains(kind)
+}
+
+priv fn subscription_binary_name(kind: str) -> str {
+    match kind {
+        "antigravity" => "agy"
+        "kiro" => "kiro-cli"
+        "claude" | "codex" | "gemini" | "opencode" | "kimi" | "copilot" | "devin" | "grok" => kind.clone()
+        _ => ""
+    }
+}
+
+priv fn subscription_card(kind: str) -> UiSubscriptionApp {
+    match kind {
+        "claude" => UiSubscriptionApp {
+            kind: "claude", title: "Claude Code", service: "Claude", multiple: true, can_check: true,
+            hint: "Вхід з акаунтом Anthropic. Особистий і робочий профілі можна зберегти окремо.",
+            instruction: "Підтвердьте вхід у браузері. Коли термінал входу закриється, натисніть «Перевірити вхід». Для іншого акаунта додайте окремий профіль."
+        }
+        "codex" => UiSubscriptionApp {
+            kind: "codex", title: "Codex CLI", service: "ChatGPT", multiple: true,
+            hint: "Особистий і робочий ChatGPT в окремих профілях Codex.",
+            instruction: "Увійдіть у ChatGPT через офіційний Codex. У профілі можна вибрати модель, переглянути ліміти та відкрити проєкт."
+        }
+        "antigravity" => UiSubscriptionApp {
+            kind: "antigravity", title: "Antigravity CLI", service: "Google", can_check: true,
+            hint: "Для особистого Google, Google AI Pro та Ultra через офіційний agy.",
+            instruction: "Увійдіть у Google й поверніться для перевірки. Antigravity використовує поточний вхід на комп’ютері. Щоб змінити акаунт, виконайте /logout в agy та увійдіть знову."
+        }
+        "gemini" => UiSubscriptionApp {
+            kind: "gemini", title: "Gemini CLI", service: "Google Workspace", multiple: true,
+            hint: "Для сумісних робочих планів. З особистим Google виберіть Antigravity CLI.",
+            instruction: "У терміналі виберіть вхід через Google або введіть /auth. Завершіть вхід і вийдіть із сеансу командою /quit. Статус акаунта показує Gemini CLI."
+        }
+        "opencode" => UiSubscriptionApp {
+            kind: "opencode", title: "OpenCode", service: "ChatGPT", multiple: true,
+            hint: "Вхід у ChatGPT через OpenCode. Для Claude спершу увійдіть у Claude Code.",
+            instruction: "Виберіть вхід через ChatGPT у терміналі OpenCode. Відкрийте проєкт і виберіть модель OpenAI через /models. Цей профіль окремий від Codex і черг API."
+        }
+        "kimi" => UiSubscriptionApp {
+            kind: "kimi", title: "Kimi Code CLI", service: "Kimi", multiple: true,
+            hint: "Вхід за кодом у Kimi Code 2. Для кожного профілю є окремі налаштування.",
+            instruction: "Відкрийте посилання з термінала й підтвердьте код на сторінці Kimi. Програма сама повідомить про успішний вхід."
+        }
+        "copilot" => UiSubscriptionApp {
+            kind: "copilot", title: "GitHub Copilot CLI", service: "GitHub Copilot",
+            hint: "Увійдіть із GitHub через Copilot CLI. Доступ залежить від плану й організації.",
+            instruction: "Виберіть вхід через браузер або за кодом. Свій акаунт можна змінити в Copilot CLI командою /login."
+        }
+        "kiro" => UiSubscriptionApp {
+            kind: "kiro", title: "Kiro CLI", service: "Kiro",
+            hint: "AWS Builder ID, Google, GitHub або робочий вхід. На Windows потрібна версія 11.",
+            instruction: "Виберіть спосіб входу в Kiro CLI та завершіть його в браузері. Використовується поточний акаунт Kiro на комп’ютері."
+        }
+        "devin" => UiSubscriptionApp {
+            kind: "devin", title: "Devin CLI", service: "Devin",
+            hint: "Особистий чи робочий акаунт Devin в офіційному клієнті.",
+            instruction: "Дотримуйтесь підказок Devin CLI для входу. У програмі можна переглянути поточний акаунт за допомогою /login-status."
+        }
+        "grok" => UiSubscriptionApp {
+            kind: "grok", title: "Grok Build", service: "Grok · xAI",
+            hint: "Вхід у поточний акаунт Grok Build з термінала.",
+            instruction: "Дотримуйтесь підказок grok login. Для виходу із системного акаунта можна виконати grok logout у терміналі."
+        }
+        _ => UiSubscriptionApp {}
+    }
+}
+
+priv fn subscription_can_capture(kind: str, action: str) -> bool {
+    (kind == "opencode" && action == "version") ||
+    (kind == "claude" && (action == "status" || action == "logout")) ||
+    (kind == "antigravity" && (action == "status" || action == "help-status"))
+}
+
+priv fn subscription_interactive(kind: str, action: str) -> bool {
+    if !subscription_known(kind) { return false }
+    if action == "open" || action == "login" { return true }
+    if kind == "opencode" { return action == "login-v1" || action == "open-v1" }
+    kind == "claude" && (action == "opencode-login" || action == "opencode-open")
+}
+
+priv fn subscription_login_action(action: str) -> bool {
+    action == "login" || action == "login-v1" || action == "opencode-login"
+}
+
+priv fn subscription_runner(kind: str, action: str) -> str {
+    if kind == "claude" && (action == "opencode-login" || action == "opencode-open") { return "opencode" }
+    kind.clone()
+}
+
+priv fn subscription_args(kind: str, action: str) -> Vec<str> {
+    if kind == "opencode" {
+        if action == "version" { return "--version".split("|") }
+        if action == "login" { return "auth|login|openai|--standalone".split("|") }
+        if action == "open" { return "--standalone".split("|") }
+        if action == "login-v1" { return "auth|login|--provider|openai".split("|") }
+    }
+    if kind == "claude" && action == "opencode-login" { return "auth|login|claude-agent|--standalone".split("|") }
+    if kind == "claude" && action == "opencode-open" { return "--standalone".split("|") }
+    if action == "login" {
+        if kind == "claude" || kind == "devin" { return "auth|login".split("|") }
+        if kind == "antigravity" || kind == "kimi" || kind == "copilot" || kind == "kiro" || kind == "grok" {
+            return "login".split("|")
+        }
+        // Gemini CLI runs /auth interactively on first start.
+    }
+    if kind == "claude" && action == "status" { return "auth|status|--json".split("|") }
+    if kind == "claude" && action == "logout" { return "auth|logout".split("|") }
+    if kind == "antigravity" && action == "help-status" { return "help|login".split("|") }
+    if kind == "antigravity" && action == "status" { return "login|--status".split("|") }
+    Vec.new<str>()
+}
+
+priv fn subscription_guide(kind: str) -> str {
+    match kind {
+        "antigravity" => "https://antigravity.google/docs/getting-started/?tab=cli"
+        "devin" => "https://docs.devin.ai/work-with-devin/devin-cli"
+        "grok" => "https://docs.grok.com/build/overview"
+        "kiro" => "https://kiro.dev/docs/getting-started/installation/"
+        "claude" | "codex" | "gemini" | "opencode" | "kimi" | "copilot" => identity_portal_url("install-$kind")
+        _ => ""
+    }
+}

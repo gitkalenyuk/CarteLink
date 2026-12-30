@@ -1,0 +1,573 @@
+namespace cartelink
+
+// Only synthetic state and keystrokes. No picker, account, profile, browser,
+// model or terminal is touched by any of these tests.
+priv fn desk_sub_fixture() -> Desk {
+    let s = desk_key_wizard()
+    s.state.clients.push(ClientInfo { id: "claude", found: true })
+    s.state.clients.push(ClientInfo { id: "kimi", found: true })
+    s.state.clients.push(ClientInfo { id: "copilot", found: true })
+    for kind in subscription_kinds() {
+        let app = subscription_card(kind)
+        app.revision = "app-test"
+        app.found = desk_found(s.state, kind) || kind == "antigravity"
+        s.state.subscription_apps.push(move app)
+    }
+    move s
+}
+
+priv fn desk_sub_signed(kind: str) -> Desk {
+    let s = desk_sub_fixture()
+    if desk_sub_app(s.state, kind) is .Some(i) { s.state.subscription_apps[i].found = true }
+    s.state.subscriptions.push(UiSubscription { id: "sub-1", kind: kind.clone(), name: "Особистий", revision: "v1" })
+    desk_update(mut s, .Go(.Subscriptions))
+    desk_update(mut s, .Subscription(kind.clone()))
+    desk_update(mut s, .SubscriptionProfile(kind.clone(), "sub-1"))
+    move s
+}
+
+priv fn desk_sub_test_path() -> str {
+    if std.os.macos() { "/Users/Example/Робочі  проєкти/Демо" } else { "C:\\Робочі  проєкти\\Демо" }
+}
+
+test "desktop subscription compact catalogue works before installation with a distinct real Codex profile entry" {
+    let s = desk_sub_fixture()
+    for i in 0..s.state.clients.len() { s.state.clients[i].found = false }
+    for i in 0..s.state.subscription_apps.len() { s.state.subscription_apps[i].found = false }
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Programs).child("subscriptions"))
+    assert s.page == .Subscriptions && s.job.cmd.is_empty()
+    let catalog = desk_scroller(s)
+    let side = ui.Id.root().child("app").child("settings").child("navigation")
+    let .Some(end) = v.rect_of(side.child("help")) else { assert false; return }
+    assert end.y + end.h <= 433.0
+    let at = 0u64
+    for app in s.state.subscription_apps {
+        let key = catalog.child("pair-${(at / 2) * 2}").child("subscription-${app.kind}")
+        let .Some(cell) = v.rect_of(key) else { assert false; return }
+        assert cell.x >= 0.0 && cell.y >= 57.0 && cell.x + cell.w <= 717.0 && cell.y + cell.h <= 433.0
+        at = at + 1
+    }
+    assert desk_key_enter(mut v, mut s, mut win, catalog.child("pair-2").child("subscription-gemini"))
+    assert s.page == .SubscriptionApp && s.sub.kind == "gemini"
+    let app = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, app.child("google"))
+    assert s.page == .SubscriptionApp && s.sub.kind == "antigravity"
+    assert desk_key_enter(mut v, mut s, mut win, app.child("install").child("guide"))
+    assert s.job.cmd == "portal" && s.job.args[0] == "subscription-antigravity"
+    s.job = DeskJob {}
+    desk_update(mut s, .Back)
+    assert s.page == .SubscriptionApp && s.sub.kind == "gemini"
+    desk_update(mut s, .Back)
+    assert s.page == .Subscriptions
+    assert desk_key_enter(mut v, mut s, mut win, catalog.child("pair-0").child("subscription-codex"))
+    assert s.page == .CodexProfiles && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, side.child("subscriptions"))
+    assert s.page == .Subscriptions
+    assert desk_key_enter(mut v, mut s, mut win, side.child("profiles"))
+    assert s.page == .CodexProfiles
+}
+
+test "desktop subscription wizard still offers both routes with an active API account" {
+    for kind in ["claude", "codex", "gemini", "opencode", "kimi", "copilot"] {
+        let s = desk_sub_fixture()
+        let .Some(i) = desk_client_id(s.state, kind) else { assert false; return }
+        let .Some(j) = desk_sub_app(s.state, kind) else { assert false; return }
+        s.state.clients[i].found = true
+        s.state.subscription_apps[j].found = true
+        s.state.accounts.push(UiAccount { id: "api-only", name: "Експеримент", enabled: true, active: true })
+        desk_update(mut s, .Setup(kind.clone()))
+        assert s.page == .Login && s.setup && s.client == kind && s.job.cmd.is_empty()
+        let v = desk_key_scene()
+        let win = ui.Window.headless(.Dark)
+        let login = desk_test_body(.Login)
+        let target = if kind == "codex" { "profiles" } else { "subscription" }
+        assert desk_key_enter(mut v, mut s, mut win, login.child(target))
+        if kind == "codex" { assert s.page == .CodexLogin }
+        else { assert s.page == .SubscriptionApp && s.sub.kind == kind }
+        assert s.job.cmd.is_empty() && s.state.accounts.len() == 1
+        desk_update(mut s, .Back)
+        assert s.page == .Login
+        assert desk_key_enter(mut v, mut s, mut win, login.child("login").child("api"))
+        assert s.job.cmd == "preview" && s.job.args.len() == 1 && s.job.args[0] == kind
+    }
+    let other = desk_sub_fixture()
+    other.state.subscription_apps.clear()
+    other.state.accounts.push(UiAccount { id: "one", active: true, enabled: true })
+    desk_update(mut other, .Setup("opencode"))
+    assert other.job.cmd == "preview" && other.job.args[0] == "opencode"
+}
+
+test "desktop subscription Claude keyboard creates checks launches then forgets only on explicit actions" {
+    let s = desk_sub_fixture()
+    let win = ui.Window.headless(.Light)
+    let v = desk_key_scene()
+    desk_update(mut s, .Subscription("claude"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("create"))
+    assert s.page == .SubscriptionCreate && s.job.cmd.is_empty()
+    desk_update(mut s, .SubscriptionName("", "Робочий"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("create"))
+    assert s.job.cmd == "subscription-create" && s.job.args.len() == 3
+    assert s.job.args[0] == "claude" && s.job.args[1] == "Робочий" && s.job.args[2] == "app-test"
+    let first = s.state.clone()
+    first.subscriptions.push(UiSubscription { id:"cli-profile", kind:"claude", name:"Робочий", revision:"v1", active:true })
+    assert desk_accept(mut s, "subscription-create", UiReply { ok:true, detail:"cli-profile", snapshot: move first })
+    assert s.page == .SubscriptionProfile && s.sub.id == "cli-profile"
+    assert s.state.accounts.is_empty() && s.state.codex_profiles.is_empty()
+    let profile = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, profile.child("refresh"))
+    assert s.job.cmd == "state" && s.job.args.is_empty()
+    s.job = DeskJob {} // The poll worker consumes this before returning.
+    let closed = s.state.clone()
+    closed.subscriptions[0].active = false
+    assert desk_accept(mut s, "state", UiReply { ok:true, snapshot: move closed })
+    assert !s.state.subscriptions[0].verified && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, profile.child("status").child("check"))
+    assert s.job.cmd == "subscription-status" && s.job.args.len() == 2 && s.job.args[0] == "cli-profile" && s.job.args[1] == "v1"
+    let checked = s.state.clone()
+    checked.subscriptions[0].verified = true
+    checked.subscriptions[0].checked = 1798560222
+    checked.subscriptions[0].revision = "v2"
+    assert desk_accept(mut s, "subscription-status", UiReply { ok: true, snapshot: move checked })
+    assert s.sub.revision == "v2" && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, profile.child("actions").child("project"))
+    assert s.page == .SubscriptionProject && s.job.cmd.is_empty()
+    let path = desk_sub_test_path()
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("browse"))
+    assert desk_on_window(s.job.cmd) && s.job.cmd == "subscription-browse" && s.job.args.is_empty()
+    assert desk_accept(mut s, "subscription-browse", UiReply { ok: true, detail: path.clone() })
+    assert s.page == .SubscriptionReview && s.sub.folder == path && s.job.cmd.is_empty()
+    let actions = desk_scroller(s).child("actions")
+    assert desk_key_enter(mut v, mut s, mut win, actions.child("confirm"))
+    assert s.job.cmd == "subscription-open" && !desk_on_window(s.job.cmd) && s.job.args.len() == 3
+    assert s.job.args[0] == "cli-profile" && s.job.args[1] == "v2" && s.job.args[2] == path
+    let after = s.state.clone()
+    assert desk_accept(mut s, "subscription-open", UiReply { ok:true, snapshot: move after })
+    assert s.page == .SubscriptionProfile && s.sub.folder.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, profile.child("manage").child("forget"))
+    assert s.page == .SubscriptionReview && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, actions.child("confirm"))
+    assert s.job.cmd == "subscription-forget" && s.job.args[0] == "cli-profile" && s.job.args[1] == "v2"
+    let forgotten = s.state.clone()
+    forgotten.subscriptions.clear()
+    assert desk_accept(mut s, "subscription-forget", UiReply { ok:true, snapshot: move forgotten })
+    assert s.page == .SubscriptionApp && s.sub.id.is_empty() && s.sub.kind == "claude"
+}
+
+test "desktop subscription manual project entry and confirmation bind the exact profile revision and full path" {
+    let path = desk_sub_test_path()
+    let s = desk_sub_signed("gemini")
+    desk_update(mut s, .Go(.SubscriptionProject))
+    assert s.page == .SubscriptionProject
+    desk_update(mut s, .SubscriptionAction(.Browse, "sub-1", "v1"))
+    assert desk_accept(mut s, "subscription-browse", UiReply { ok:true })
+    assert s.page == .SubscriptionProject && s.sub.folder.is_empty()
+    for bad in ["../other", "relative", "C:\\project\\..\\other", "folder\nname"] {
+        desk_update(mut s, .SubscriptionFolder("sub-1", bad.clone()))
+        desk_update(mut s, .SubscriptionAction(.Open, "sub-1", "v1"))
+        assert s.job.cmd.is_empty() && s.page == .SubscriptionProject
+    }
+    desk_update(mut s, .SubscriptionFolder("sub-1", path.clone()))
+    desk_update(mut s, .SubscriptionAction(.Open, "sub-1", "v1"))
+    assert s.page == .SubscriptionReview && s.job.cmd.is_empty()
+    desk_update(mut s, .SubscriptionConfirm(.Open, DeskSubTarget { id:"other", revision:"v1", folder:path.clone() }))
+    desk_update(mut s, .SubscriptionConfirm(.Open, DeskSubTarget { id:"sub-1", revision:"old", folder:path.clone() }))
+    desk_update(mut s, .SubscriptionConfirm(.Open, DeskSubTarget { id:"sub-1", revision:"v1", folder:"$path-other" }))
+    desk_update(mut s, .SubscriptionConfirm(.Forget, DeskSubTarget { id:"sub-1", revision:"v1", folder:"" }))
+    desk_update(mut s, .Run("subscription-open"))
+    assert s.job.cmd.is_empty()
+    let changed = s.state.clone()
+    changed.subscriptions[0].revision = "v2"
+    assert desk_accept(mut s, "state", UiReply { ok:true, snapshot: move changed })
+    assert s.page == .SubscriptionProfile && s.problem && s.sub.folder.is_empty() && s.sub.review == .Idle
+    desk_update(mut s, .SubscriptionConfirm(.Open, DeskSubTarget { id:"sub-1", revision:"v1", folder:path.clone() }))
+    assert s.job.cmd.is_empty()
+}
+
+test "desktop subscription active terminals cannot be replaced and only supported clients report a checked result" {
+    for kind in ["claude", "antigravity", "gemini", "copilot", "kimi", "kiro", "devin"] {
+        let s = desk_sub_signed(kind)
+        let .Some(i) = desk_sub_app(s.state, kind) else { assert false; return }
+        let app = s.state.subscription_apps[i].clone()
+        let checkable = kind == "claude" || kind == "antigravity"
+        assert app.can_check == checkable && s.page == .SubscriptionProfile
+        s.state.subscriptions[0].active = true
+        for action in [DeskSubAction.Login, .Status, .Forget, .Logout, .Rename, .Open] {
+            desk_update(mut s, .SubscriptionAction(action, "sub-1", "v1"))
+            assert s.page == .SubscriptionProfile && s.job.cmd.is_empty()
+        }
+        desk_update(mut s, .Go(.SubscriptionProject))
+        assert s.page == .SubscriptionProfile && !s.state.subscriptions[0].verified
+        s.state.subscriptions[0].active = false
+        let a = s.state.subscriptions[0].clone()
+        a.verified = true
+        a.plan = "Synthetic"
+        assert !desk_sub_state(app, a).contains("Synthetic")
+        desk_update(mut s, .SubscriptionAction(.Status, "sub-1", "v1"))
+        assert (s.job.cmd == "subscription-status") == checkable
+        s.job = DeskJob {}
+        desk_update(mut s, .SubscriptionAction(.Logout, "sub-1", "v1"))
+        if kind == "claude" {
+            assert s.page == .SubscriptionReview && s.job.cmd.is_empty()
+            desk_update(mut s, .Back)
+            assert s.page == .SubscriptionProfile && s.job.cmd.is_empty()
+            desk_update(mut s, .SubscriptionAction(.Logout, "sub-1", "v1"))
+            desk_update(mut s, .SubscriptionConfirm(.Logout, DeskSubTarget { id:"sub-1", revision:"v1", folder:"" }))
+            assert s.job.cmd == "subscription-logout" && s.job.args.len() == 2 && s.job.args[1] == "v1"
+            let logged_out = s.state.clone()
+            logged_out.subscriptions[0].revision = "v3"
+            assert desk_accept(mut s, "subscription-logout", UiReply { ok: true, snapshot: move logged_out })
+            assert s.page == .SubscriptionProfile && s.state.subscriptions.len() == 1
+        } else {
+            assert s.job.cmd.is_empty() && s.page == .SubscriptionProfile
+            desk_update(mut s, .Back)
+            desk_update(mut s, .SubscriptionNew(kind.clone(), "app-test"))
+            assert (s.page == .SubscriptionCreate) == app.multiple
+            if app.multiple { assert s.sub.name != "Особистий" }
+        }
+    }
+}
+
+test "desktop subscription rename login refresh and failed creation use the returned snapshot" {
+    let s = desk_sub_signed("antigravity")
+    desk_update(mut s, .SubscriptionName("sub-1", "Назва"))
+    desk_update(mut s, .SubscriptionAction(.Rename, "sub-1", "v1"))
+    assert s.job.cmd == "subscription-rename" && s.job.args.len() == 3 && s.job.args[0] == "sub-1"
+    assert s.job.args[1] == "v1" && s.job.args[2] == "Назва"
+    let fresh = s.state.clone()
+    fresh.subscriptions[0].name = "Назва"
+    fresh.subscriptions[0].revision = "v2"
+    assert desk_accept(mut s, "subscription-rename", UiReply { ok: true, snapshot: move fresh })
+    assert s.sub.revision == "v2" && s.sub.original == "Назва"
+    desk_update(mut s, .SubscriptionAction(.Login, "sub-1", "v1"))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .SubscriptionAction(.Login, "sub-1", "v2"))
+    assert s.job.cmd == "subscription-login" && s.job.args.len() == 2 && s.job.args[1] == "v2"
+    let created = desk_sub_fixture()
+    desk_update(mut created, .Subscription("antigravity"))
+    desk_update(mut created, .SubscriptionNew("antigravity", "app-test"))
+    desk_update(mut created, .SubscriptionAction(.Create, "antigravity", "app-test"))
+    assert created.job.cmd == "subscription-create"
+    let partial = created.state.clone()
+    partial.subscriptions.push(UiSubscription { id:"new", name:"Новий", kind:"antigravity", revision:"v1" })
+    assert desk_accept(mut created, "subscription-create", UiReply { ok:false, snapshot: move partial, detail:"new", message:"Термінал не відкрився." })
+    assert created.page == .SubscriptionProfile && created.problem && created.sub.id == "new"
+    assert !created.state.subscriptions[0].active && !created.state.subscriptions[0].verified
+}
+
+test "desktop subscription stale forms cannot create rename or forget a replacement" {
+    let s = desk_sub_fixture()
+    desk_update(mut s, .Subscription("claude"))
+    desk_update(mut s, .SubscriptionNew("claude", "app-test"))
+    let newer = s.state.clone()
+    newer.subscription_apps[0].revision = "changed"
+    assert desk_accept(mut s, "state", UiReply { ok: true, snapshot: move newer })
+    assert s.page == .SubscriptionApp && s.problem
+    desk_update(mut s, .SubscriptionAction(.Create, "claude", "app-test"))
+    assert s.job.cmd.is_empty()
+    let r = desk_sub_signed("claude")
+    desk_update(mut r, .SubscriptionName("sub-1", "Чернетка"))
+    let edited = r.state.clone()
+    edited.subscriptions[0].revision = "moved"
+    assert desk_accept(mut r, "state", UiReply { ok:true, snapshot: move edited })
+    assert r.sub.revision == "v1"
+    desk_update(mut r, .SubscriptionAction(.Rename, "sub-1", "v1"))
+    desk_update(mut r, .SubscriptionAction(.Rename, "sub-1", "moved"))
+    assert r.job.cmd.is_empty()
+    let f = desk_sub_signed("claude")
+    desk_update(mut f, .SubscriptionAction(.Forget, "sub-1", "v1"))
+    let missing = f.state.clone()
+    missing.subscriptions[0].kind = "antigravity"
+    assert desk_accept(mut f, "state", UiReply { ok:true, snapshot: move missing })
+    desk_update(mut f, .SubscriptionConfirm(.Forget, DeskSubTarget { id:"sub-1", revision:"v1", folder:"" }))
+    assert f.job.cmd.is_empty() && f.page == .SubscriptionApp && f.sub.id.is_empty()
+}
+
+test "desktop subscription programme search includes missing linked and subscription-only apps" {
+    let s = desk_sub_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_update(mut s, .Go(.Clients))
+    desk_update(mut s, .Search("AGY"))
+    let clients = desk_scroller(s).child("clients")
+    assert desk_key_enter(mut v, mut s, mut win, clients.child("subscription-antigravity"))
+    assert s.page == .SubscriptionApp && s.sub.kind == "antigravity"
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Search("GEMINI"))
+    assert desk_key_enter(mut v, mut s, mut win, clients.child("gemini"))
+    assert s.page == .Client && s.client == "gemini"
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("subscription"))
+    assert s.page == .SubscriptionApp && s.sub.kind == "gemini"
+    desk_update(mut s, .Tab(.Accounts))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("subscriptions"))
+    assert s.page == .Subscriptions
+    s.state.subscription_apps.push(UiSubscriptionApp { kind: "example", title: "Приклад", service:"Тест" })
+    desk_update(mut s, .SubscriptionFind("ПРИКЛАД"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("pair-0").child("subscription-example"))
+    assert s.page == .SubscriptionApp && s.sub.kind == "example" && s.job.cmd.is_empty()
+}
+
+priv fn desk_sub_agent_fixture() -> Desk {
+    let s = desk_sub_signed("claude")
+    s.state.subscriptions[0].verified = true
+    s.state.subscriptions[0].checked = 1798560222
+    s.state.subscriptions.push(UiSubscription { id:"other", kind:"opencode", name:"В OpenCode", revision:"chatgpt" })
+    s.state.accounts.push(UiAccount { id:"api", name:"Для черги", kind:"api", enabled:true, active:true })
+    move s
+}
+
+test "desktop subscription OpenCode ChatGPT chooses its own profile or directs Claude users to Claude Code" {
+    let s = desk_sub_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_update(mut s, .Setup("opencode"))
+    assert s.page == .Login
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Login).child("subscription"))
+    let program = desk_scroller(s)
+    assert s.page == .SubscriptionApp && s.sub.kind == "opencode"
+    assert desk_key_enter(mut v, mut s, mut win, program.child("claude"))
+    assert s.sub.kind == "claude" && s.page == .SubscriptionApp
+    desk_update(mut s, .Back)
+    assert s.sub.kind == "opencode" && s.page == .SubscriptionApp
+    assert desk_key_enter(mut v, mut s, mut win, program.child("create"))
+    assert s.page == .SubscriptionCreate && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("create"))
+    assert s.job.cmd == "subscription-create" && s.job.args[0] == "opencode"
+    assert s.state.accounts.is_empty() && s.state.codex_profiles.is_empty()
+}
+
+test "desktop subscription OpenCode Agent uses the verified Claude profile and review binds both revisions" {
+    let s = desk_sub_agent_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let profile = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, profile.child("actions").child("agent"))
+    assert s.page == .SubscriptionAgent && s.sub.agent == "app-test" && s.job.cmd.is_empty()
+    let agent = desk_scroller(s)
+    let login = s.clone()
+    assert desk_key_enter(mut v, mut login, mut win, agent.child("login"))
+    assert login.job.cmd == "subscription-opencode-login" && login.job.args.len() == 3
+    assert login.job.args[0] == "sub-1" && login.job.args[1] == "v1" && login.job.args[2] == "app-test"
+    let failure = login.state.clone()
+    assert desk_accept(mut login, "subscription-opencode-login", UiReply {
+        ok:false, snapshot:move failure, message:"Оновіть OpenCode до версії 2."
+    })
+    assert login.page == .SubscriptionAgent && login.problem && login.notice.contains("2")
+    assert desk_key_enter(mut v, mut s, mut win, agent.child("project"))
+    let path = desk_sub_test_path()
+    desk_update(mut s, .SubscriptionFolder("sub-1", path.clone()))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("next"))
+    assert s.page == .SubscriptionReview && s.job.cmd.is_empty()
+    let target = desk_sub_target(s)
+    assert target.id == "sub-1" && target.agent == "app-test" && target.revision == "v1"
+    let plain = target.clone()
+    plain.agent = ""
+    desk_update(mut s, .SubscriptionConfirm(.Open, move plain))
+    let swapped = target.clone()
+    swapped.id = "other"
+    desk_update(mut s, .SubscriptionConfirm(.Open, move swapped))
+    assert s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("confirm"))
+    assert s.job.cmd == "subscription-opencode-open" && s.job.args.len() == 4
+    assert s.job.args[0] == "sub-1" && s.job.args[1] == "v1" && s.job.args[2] == "app-test" && s.job.args[3] == path
+    let done = s.state.clone()
+    done.subscriptions[0].active = true
+    assert desk_accept(mut s, "subscription-opencode-open", UiReply { ok:true, snapshot: move done })
+    assert s.page == .SubscriptionProfile && s.sub.id == "sub-1" && s.sub.folder.is_empty() && s.sub.agent.is_empty()
+    assert s.state.accounts[0].active && !s.state.subscriptions[1].active && s.job.cmd.is_empty()
+}
+
+test "desktop subscription OpenCode Agent disappears for unavailable stale and unsigned profiles" {
+    for mode in ["absent","update","signed-out","other-session","profile"] {
+        let s = desk_sub_agent_fixture()
+        let .Some(i) = desk_sub_app(s.state,"opencode") else { assert false; return }
+        let target = DeskSubTarget { id:"sub-1", revision:"v1", agent:"app-test" }
+        desk_update(mut s, .SubscriptionAgent(target.clone()))
+        desk_update(mut s, .Go(.SubscriptionProject))
+        desk_sub_picked(mut s, desk_sub_test_path())
+        assert s.page == .SubscriptionReview && s.sub.agent == "app-test"
+        let old = desk_sub_target(s)
+        let changed = s.state.clone()
+        if mode == "absent" { changed.subscription_apps[i].found = false }
+        if mode == "update" { changed.subscription_apps[i].revision = "another" }
+        if mode == "signed-out" { changed.subscriptions[0].verified = false }
+        if mode == "other-session" { changed.subscriptions[0].active = true }
+        if mode == "profile" { changed.subscriptions[0].revision = "v2" }
+        assert desk_accept(mut s, "state", UiReply { ok:true, snapshot: move changed })
+        assert s.page == .SubscriptionProfile && s.sub.agent.is_empty() && s.problem
+        desk_update(mut s, .SubscriptionAgent(target.clone()))
+        desk_update(mut s, .SubscriptionAgentLogin(target.clone()))
+        desk_update(mut s, .SubscriptionConfirm(.Open, old.clone()))
+        assert s.page == .SubscriptionProfile && s.job.cmd.is_empty()
+    }
+    let unverified = desk_sub_signed("claude")
+    desk_update(mut unverified, .SubscriptionAgent(DeskSubTarget { id:"sub-1", revision:"v1", agent:"app-test" }))
+    assert unverified.page == .SubscriptionProfile && unverified.job.cmd.is_empty()
+}
+
+test "desktop subscription keyboard reaches every compact action when a short display must scroll" {
+    let v = ui.Scene.new<DeskMsg>(738.0,356.0)
+    v.prefer(.Instant)
+    let win = ui.Window.headless(.Light)
+    let s = desk_sub_agent_fixture()
+    let agent = desk_scroller(s).child("actions").child("agent")
+    assert desk_key_enter(mut v, mut s, mut win, agent)
+    assert s.page == .SubscriptionAgent
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("project"))
+    desk_update(mut s, .SubscriptionFolder("sub-1", desk_sub_test_path()))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("next"))
+    assert s.page == .SubscriptionReview && s.job.cmd.is_empty()
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .SubscriptionProject && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .SubscriptionAgent && s.sub.folder.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .SubscriptionProfile && s.sub.agent.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("manage").child("forget"))
+    assert s.page == .SubscriptionReview && s.job.cmd.is_empty()
+}
+
+test "desktop subscription only caches public app descriptors and never treats the terminal as proof of sign-in" {
+    let s = desk_sub_fixture()
+    let context = ClientContext {}
+    desk_cache_clients(mut context, s.state)
+    assert context.subscription_apps.len() == s.state.subscription_apps.len()
+    assert context.subscription_apps[2].kind == "antigravity" && context.subscription_apps[2].found
+    assert !context.found.contains("antigravity")
+    let start = desk_sub_signed("claude")
+    desk_update(mut start, .SubscriptionAction(.Login, "sub-1", "v1"))
+    let pending = start.state.clone()
+    pending.subscriptions[0].active = true
+    assert desk_accept(mut start, "subscription-login", UiReply { ok:true, snapshot:move pending })
+    let poll = start.state.clone()
+    assert desk_accept(mut start, "state", UiReply { ok:true, snapshot:move poll })
+    assert start.sub.terminal == "subscription-login" && !start.state.subscriptions[0].verified
+    let done = start.state.clone()
+    done.subscriptions[0].active = false
+    assert desk_accept(mut start, "state", UiReply { ok:true, snapshot:move done })
+    assert start.sub.terminal.is_empty() && start.job.cmd.is_empty() && !start.state.subscriptions[0].verified
+}
+
+test "desktop subscription account methods search direct first run and prefilled keys stay separate" {
+    let s = desk_sub_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_update(mut s, .Setup("opencode"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Login).child("choices").child("other"))
+    desk_update(mut s, .Search("Gemini"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("subscription-gemini"))
+    assert s.page == .SubscriptionApp && s.sub.kind == "gemini" && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .Providers && s.search == "Gemini" && s.client == "opencode"
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Back)
+    assert s.page == .Programs
+    desk_update(mut s, .Apps)
+    desk_update(mut s, .Search("KiRo"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_test_body(.Programs).child("programs").child("subscription-kiro"))
+    assert s.page == .SubscriptionApp && s.sub.kind == "kiro" && s.job.cmd.is_empty()
+    let ready = desk_sub_signed("antigravity")
+    let restored = Desk {}
+    let snapshot = ready.state.clone()
+    desk_begin(mut restored, move snapshot)
+    assert restored.page == .Subscriptions && restored.job.cmd.is_empty()
+    let claimed = desk_sub_signed("claude")
+    claimed.key = "synthetic-entry-never-uploaded"
+    desk_update(mut claimed, .SubscriptionName("sub-1", "synthetic-entry-never-uploaded"))
+    assert claimed.sub.name.is_empty() && claimed.problem && claimed.job.cmd.is_empty()
+}
+
+test "desktop subscription Codex requires a launchable CLI while the API client remains independent" {
+    let s = desk_sub_fixture()
+    let .Some(i) = desk_sub_app(s.state, "codex") else { assert false; return }
+    let .Some(j) = desk_client_id(s.state, "codex") else { assert false; return }
+    s.state.subscription_apps[i].found = false
+    s.state.subscription_apps[i].revision = ""
+    assert desk_found(s.state, "codex") && !desk_sub_detected(s.state, "codex")
+    desk_update(mut s, .Setup("codex"))
+    desk_update(mut s, .CodexAccess)
+    desk_update(mut s, .CodexNew)
+    desk_update(mut s, .Run("login"))
+    assert s.page == .CodexProfiles && s.job.cmd.is_empty()
+    let next = s.state.clone()
+    next.clients[j].found = false
+    next.subscription_apps[i].found = true
+    next.subscription_apps[i].revision = "updated"
+    assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move next })
+    assert !desk_found(s.state, "codex") && desk_sub_detected(s.state, "codex")
+    desk_update(mut s, .CodexNew)
+    assert s.page == .CodexLogin && s.job.cmd.is_empty()
+    let legacy = desk_key_wizard()
+    assert desk_sub_detected(legacy.state, "codex")
+}
+
+test "desktop subscription custom executable appears among installed programs without enabling API setup" {
+    let s = desk_sub_fixture()
+    let .Some(i) = desk_client_id(s.state, "claude") else { assert false; return }
+    s.state.clients[i].found = false
+    assert desk_program_detected(s.state, s.state.clients[i], true)
+    assert !desk_program_detected(s.state, s.state.clients[i], false)
+    desk_update(mut s, .Setup("claude"))
+    assert s.page == .Programs && s.job.cmd.is_empty()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_update(mut s, .Go(.Clients))
+    desk_update(mut s, .Search("Claude"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("clients").child("claude"))
+    assert s.page == .Client && v.rect_of(desk_scroller(s).child("install")) is .None
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("subscription"))
+    assert s.page == .SubscriptionApp && s.sub.kind == "claude"
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("create"))
+    assert s.page == .SubscriptionCreate && s.job.cmd.is_empty()
+}
+
+test "desktop subscription manual search cannot hide a saved program filter after returning" {
+    let s = desk_sub_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    desk_update(mut s, .Go(.Clients))
+    desk_update(mut s, .Search("GROK"))
+    desk_update(mut s, .Go(.Manual))
+    desk_update(mut s, .Search("Cursor"))
+    desk_update(mut s, .Back)
+    assert s.page == .Clients && s.program_query == "GROK"
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("clients").child("subscription-grok"))
+    assert s.page == .SubscriptionApp && s.sub.kind == "grok" && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.program_query == "GROK"
+    desk_update(mut s, .Back)
+    assert s.page == .Programs && s.program_query.is_empty()
+    desk_update(mut s, .Apps)
+    desk_update(mut s, .Search("Claude"))
+    desk_update(mut s, .Setup("claude"))
+    desk_update(mut s, .Go(.Providers))
+    desk_update(mut s, .Search("OpenAI"))
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Back)
+    assert s.page == .Programs && s.all_apps && s.program_query == "Claude"
+    desk_update(mut s, .Back)
+    assert !s.all_apps && s.program_query.is_empty()
+}
+
+test "desktop subscription status after a binary update replaces the stale revision before retry" {
+    assert desk_scan_command("subscription-status") && desk_scan_command("subscription-opencode-login")
+    assert desk_scan_command("login") && desk_scan_command("codex-open")
+    assert !desk_scan_command("subscription-browse") && !desk_scan_command("codex-browse")
+    let s = desk_sub_signed("claude")
+    desk_update(mut s, .SubscriptionAction(.Status, "sub-1", "v1"))
+    assert s.job.cmd == "subscription-status"
+    let changed = s.state.clone()
+    let .Some(i) = desk_sub_app(changed, "claude") else { assert false; return }
+    changed.subscription_apps[i].revision = "updated"
+    changed.subscriptions[0].revision = "v2"
+    let context = ClientContext {}
+    desk_cache_clients(mut context, changed)
+    assert context.subscription_apps[i].revision == "updated"
+    assert desk_accept(mut s, "subscription-status", UiReply { message:"Оновіть список.", snapshot:move changed })
+    assert s.problem && s.page == .SubscriptionProfile && s.sub.revision == "v2"
+    desk_update(mut s, .SubscriptionAction(.Status, "sub-1", "v1"))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .SubscriptionAction(.Status, "sub-1", "v2"))
+    assert s.job.cmd == "subscription-status" && s.job.args[1] == "v2"
+}

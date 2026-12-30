@@ -1,0 +1,104 @@
+namespace cartelink
+
+priv fn subscription_running(space: SubscriptionSpace) -> bool needs { Platform } {
+    codex_running(CodexSpace { pid: space.pid, created: space.created })
+}
+
+priv fn subscription_key_before(left: str, right: str) -> bool {
+    for i in 0..std.num.min(left.len(), right.len()) {
+        if left.byte(i) == '=' { return right.byte(i) != '=' }
+        if right.byte(i) == '=' { return false }
+        if left.byte(i) != right.byte(i) { return left.byte(i) < right.byte(i) }
+    }
+    false
+}
+
+priv fn subscription_windows_env(kind: str, home: str, action: str, companion: str) -> Vec<u16> needs { Platform } {
+    let block = Vec.new<u16>()
+    let pairs = subscription_launch_environment(kind, home, action, companion)
+    for i in 0..pairs.len() {
+        let j = i
+        while j > 0 && subscription_key_before(pairs[j], pairs[j - 1]) {
+            pairs.swap(j, j - 1)
+            j -= 1
+        }
+    }
+    for word in pairs {
+        for unit in std.sys.utf8_to_utf16_nul(word) { block.push(unit) }
+    }
+    block.push(0)
+    block
+}
+
+priv fn subscription_windows_args(program: SubscriptionProgram, kind: str, action: str) -> Vec<str> {
+    let args = Vec.new<str>()
+    if !program.script.is_empty() { args.push(program.script.clone()) }
+    for value in subscription_args(kind, action) { args.push(value.clone()) }
+    args
+}
+
+// Only the interactive actions reach CREATE_NEW_CONSOLE. A project is passed
+// solely as the native working directory, never as text to be evaluated.
+priv fn subscription_launch(mut p: Profile, i: u64, program: SubscriptionProgram, cwd: str, home: str, action: str) -> UiReply
+    needs { Platform, std.sys.Fs } {
+    if i >= p.subscriptions.len() || !subscription_interactive(p.subscriptions[i].kind, action) { return app_bad_args() }
+    let kind = p.subscriptions[i].kind.clone()
+    if !subscription_known(kind) || home.is_empty() || home != subscription_home(p.subscriptions[i].id, false) ||
+       !client_windows_path(cwd) || (subscription_login_action(action) && cwd != app_join(home, "Start")) {
+        return app_bad_args()
+    }
+    let env = subscription_windows_env(kind, home, action, program.companion)
+    if env.len() < 3 { return app_bad_args() }
+    let app = app_prepare_terminal(program.exe, subscription_windows_args(program, kind, action), cwd, env, true)
+    let created = if app.process == 0 { 0u64 } else { codex_start_time(app.process) }
+    p.subscriptions[i].pid = app.pid
+    p.subscriptions[i].created = created
+    let started = app_start_terminal(app, created, p, true)
+    if !started.ok { return started }
+    if subscription_login_action(action) { app_ok("Відкрито термінал. Завершіть вхід в офіційній програмі.") }
+    else { app_ok("Відкрито термінал у вибраній теці.") }
+}
+
+// A hidden status query is a separate, directly spawned process. Only read
+// the selected stream, up to 16 KiB, and never return the text to the UI.
+priv fn subscription_capture(kind: str, program: SubscriptionProgram, home: str, action: str) -> SubscriptionCapture
+    needs { Platform } {
+    if !subscription_can_capture(kind, action) || !client_windows_path(home) { return SubscriptionCapture {} }
+    let env = subscription_windows_env(kind, home, action, "")
+    if env.len() < 3 { return SubscriptionCapture {} }
+    let output = app_pipe(true)
+    if output.read == 0 { return SubscriptionCapture {} }
+    defer app_close(output.read)
+    defer app_close(output.write)
+    let other = app_pipe(true)
+    if other.read == 0 { return SubscriptionCapture {} }
+    defer app_close(other.read)
+    defer app_close(other.write)
+    let input = app_pipe(false)
+    if input.read == 0 { return SubscriptionCapture {} }
+    defer app_close(input.read)
+    let help = action == "help-status"
+    let batch = AppStartup { flags: 256, input: input.read, output: if help { other.write } else { output.write },
+        error: if help { output.write } else { other.write } }
+    let handle = app_spawn(program.exe, subscription_windows_args(program, kind, action), app_join(home, "Start"), env, batch)
+    app_close(input.write)
+    if handle == 0 { return SubscriptionCapture {} }
+    defer app_stop_child(handle)
+    // The output and diagnostic pipes each have 64 KiB of capacity. The
+    // official status replies are small. Fail closed on a noisy subprocess.
+    if Platform.wait(handle, 20000) != 0 { return SubscriptionCapture {} }
+    let code: u32 = 1
+    if Platform.exit_code(handle, mut code) == 0 { return SubscriptionCapture {} }
+    if action == "logout" || (kind == "antigravity" && action == "status") {
+        return SubscriptionCapture { ok: true, code }
+    }
+    let length: u32 = 0
+    if Platform.pipe_check(output.read, 0, 0, 0, mut length, 0) == 0 || length == 0 || length > 16384 {
+        return SubscriptionCapture {}
+    }
+    let bytes = Vec.zeroed_u8(length.to_u64())
+    let count: u32 = 0
+    if Platform.pipe_read(output.read, mut bytes.view_of_mut(), length, mut count, 0) == 0 || count != length { return SubscriptionCapture {} }
+    let text = bytes.to_str() ?? return SubscriptionCapture {}
+    SubscriptionCapture { ok: true, code, output: text }
+}

@@ -194,6 +194,13 @@ pub fn ui_backend(cmd: str, args: Vec<str>) -> UiReply
 priv fn ui_backend_for(cmd: str, args: Vec<str>, ctx: ClientContext) -> UiReply
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
     if cmd == "balance" { return app_balance(args, ctx) }
+    if cmd.starts_with("subscription-") {
+        let reply = subscription_command(cmd, args)
+        let current = app_locked_with("state", Vec.new<str>(), "", ctx)
+        if !current.ok { return current }
+        reply.snapshot = current.snapshot
+        return reply
+    }
     if cmd == "doctor" {
         if !args.is_empty() { return app_bad_args() }
         return app_doctor(ctx)

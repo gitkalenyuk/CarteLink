@@ -1,0 +1,74 @@
+namespace cartelink
+
+priv fn subscription_claude_link(cmd: str) -> bool {
+    cmd == "subscription-opencode-login" || cmd == "subscription-opencode-open"
+}
+
+// Never broker a subscription as an HTTP API. For OpenCode use its own
+// OpenAI connection, or its Claude Agent integration with the chosen copy
+// of the official Claude CLI. Do not populate or parse either login store.
+priv fn subscription_handoff(cmd: str, args: Vec<str>) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
+    let linked = subscription_claude_link(cmd)
+    let login = cmd == "subscription-login" || cmd == "subscription-opencode-login"
+    let read = profile_readonly()
+    if read.busy { return profile_busy() }
+    if !read.error.is_empty() { return app_error(read.error) }
+    let id = args[0]
+    let i = subscription_index(read.config, id)
+    if i == read.config.subscriptions.len() { return app_bad_id() }
+    let space = read.config.subscriptions[i]
+    let kind = space.kind
+    let program = subscription_program(kind)
+    let source = subscription_program_revision(kind, program)
+    let approved = subscription_ready(read.config, id, args[1], source, true)
+    if !approved.ok { return approved }
+    let home = subscription_home(id, false)
+    if home.is_empty() { return app_error("Перевірте теку окремого профілю.") }
+    let folder = if login { "" } else { args[args.len() - 1].clone() }
+    if !login {
+        let path = subscription_project(folder)
+        if !path.ok { return path }
+    }
+    let action = if login { "login" } else { "open" }
+    let binary = source.clone()
+    if linked || kind == "opencode" {
+        if linked {
+            if kind != "claude" || !space.verified || space.checked_binary != source {
+                return app_error("Спершу перевірте вхід у профілі Claude Code.")
+            }
+            if !program.script.is_empty() { return app_error("Для Claude Agent установіть офіційну окрему програму Claude Code.") }
+        }
+        let other = if linked { subscription_program("opencode") } else { program.clone() }
+        let other_id = subscription_program_revision("opencode", other)
+        if other_id.is_empty() || (linked && args[2] != other_id) { return subscription_stale() }
+        if !subscription_opencode_workspace(home) { return app_error("Перевірте окрему теку для даних OpenCode.") }
+        let result = subscription_capture("opencode", other, home, "version")
+        let major = if result.ok && result.code == 0 { subscription_opencode_major(result.output) } else { 0 }
+        if major == 0 { return app_error("Не вдалося визначити версію OpenCode. Оновіть програму й повторіть спробу.") }
+        if linked {
+            if major != 2 { return app_error("Для Claude Agent потрібен OpenCode 2. Можна відкрити проєкт у Claude Code.") }
+            let check = subscription_inspect("claude", program, home, false)
+            if !check.ok || !check.verified {
+                let recorded = subscription_finish_check(id, kind, args[1], source, home, check)
+                if !recorded.ok { return recorded }
+                return app_error("Claude Code не підтвердив вхід. Увійдіть у профіль ще раз.")
+            }
+            other.companion = program.exe.clone()
+            action = if login { "opencode-login" } else { "opencode-open" }
+        } else if major == 1 { action = if login { "login-v1" } else { "open-v1" } }
+        if subscription_program_revision("opencode", subscription_program("opencode")) != other_id { return subscription_stale() }
+        program = move other
+        binary = subscription_program_revision("opencode", program)
+    }
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return profile_busy() }
+    defer platform_unlock(lock)
+    let fresh = read_profile(false)
+    if !fresh.error.is_empty() { return app_error(fresh.error) }
+    let current = subscription_ready(fresh.config, id, args[1], source, true)
+    if !current.ok { return current }
+    if linked && subscription_program_revision(kind, subscription_program(kind)) != source { return subscription_stale() }
+    let index = subscription_index(fresh.config, id)
+    subscription_start(mut fresh.config, index, program, binary, home, action, folder)
+}

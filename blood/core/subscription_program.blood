@@ -1,0 +1,160 @@
+namespace cartelink
+
+// Discovery is metadata-only. A command in a project folder must not shadow
+// the application the user picked. On Windows we never execute a shell shim.
+priv fn subscription_override(kind: str) -> str needs { Platform } {
+    let variable = kind.ascii_upper_str()
+    let path = platform_env("CARTELINK_${variable}_EXE")
+    if !path.is_empty() || kind != "antigravity" { return path }
+    platform_env("CARTELINK_AGY_EXE")
+}
+
+priv fn subscription_windows_bins(home: str) -> Vec<str> needs { Platform } {
+    let bins = std.Set.new<str>()
+    let local = platform_env("LOCALAPPDATA")
+    for folder in std.path.split_paths_in(.Windows, platform_env("PATH")) {
+        client_windows_bin(mut bins, folder, "")
+    }
+    client_windows_bin(mut bins, home, ".local\\bin")
+    client_windows_bin(mut bins, local, "agy\\bin")
+    client_windows_bin(mut bins, home, ".kimi-code\\bin")
+    client_windows_bin(mut bins, home, ".opencode\\bin")
+    client_windows_bin(mut bins, home, ".kiro\\bin")
+    client_windows_bin(mut bins, home, ".devin\\bin")
+    client_windows_bin(mut bins, home, ".grok\\bin")
+    client_windows_bin(mut bins, local, "Programs\\Kiro CLI\\bin")
+    client_windows_bin(mut bins, platform_env("NPM_CONFIG_PREFIX"), "")
+    client_windows_bin(mut bins, platform_env("APPDATA"), "npm")
+    let pnpm = platform_env("PNPM_HOME")
+    client_windows_bin(mut bins, pnpm, "bin")
+    client_windows_bin(mut bins, pnpm, "")
+    client_windows_bin(mut bins, local, "pnpm\\bin")
+    client_windows_bin(mut bins, local, "pnpm")
+    client_windows_bin(mut bins, platform_env("BUN_INSTALL"), "bin")
+    client_windows_bin(mut bins, home, ".bun\\bin")
+    client_windows_bin(mut bins, platform_env("VOLTA_HOME"), "bin")
+    client_windows_bin(mut bins, platform_env("NVM_SYMLINK"), "")
+    client_windows_bin(mut bins, platform_env("ProgramFiles"), "nodejs")
+    bins.items()
+}
+
+priv fn subscription_node_bin(bins: Vec<str>) -> str needs { std.sys.Fs } {
+    for folder in bins {
+        let path = client_join(folder, "node.exe")
+        if client_command_file(path) { return path }
+    }
+    ""
+}
+
+priv fn subscription_npm_entries(kind: str) -> Vec<str> {
+    match kind {
+        "claude" => "@anthropic-ai\\claude-code\\bin\\claude.exe|@anthropic-ai\\claude-code-win32-x64\\claude.exe|@anthropic-ai\\claude-code\\node_modules\\@anthropic-ai\\claude-code-win32-x64\\claude.exe|@anthropic-ai\\claude-code\\cli.js".split("|")
+        "gemini" => "@google\\gemini-cli\\bundle\\gemini.js|@google\\gemini-cli\\dist\\index.js".split("|")
+        "opencode" => "@opencode\\cli\\bin\\opencode.exe|@opencode\\cli\\node_modules\\@opencode\\cli-windows-x64\\bin\\opencode.exe|@opencode\\cli-windows-x64\\bin\\opencode.exe|opencode-ai\\bin\\opencode.exe|opencode-ai\\node_modules\\opencode-windows-x64\\bin\\opencode.exe|opencode-windows-x64\\bin\\opencode.exe".split("|")
+        "kimi" => "@moonshot-ai\\kimi-code\\dist\\main.mjs".split("|")
+        "copilot" => "@github\\copilot-win32-x64\\copilot.exe|@github\\copilot\\node_modules\\@github\\copilot-win32-x64\\copilot.exe|@github\\copilot\\copilot.exe".split("|")
+        _ => Vec.new<str>()
+    }
+}
+
+// Never interpret wrapper scripts. Only use their presence to locate a
+// supported native binary or a fixed package entry point via Node.
+priv fn subscription_npm_marker(folder: str, id: str) -> bool needs { std.sys.Fs } {
+    client_command_file(client_join(folder, "$id.cmd")) || client_command_file(client_join(folder, "$id.ps1"))
+}
+
+priv fn subscription_windows_program(kind: str, bins: Vec<str>) -> SubscriptionProgram needs { std.sys.Fs } {
+    let id = subscription_binary_name(kind)
+    if id.is_empty() { return SubscriptionProgram {} }
+    let entries = subscription_npm_entries(kind)
+    // Keep PATH order even when a newer installation uses npm and an
+    // older standalone copy is still present in a fallback directory.
+    for folder in bins {
+        let path = client_join(folder, "$id.exe")
+        if client_command_file(path) { return SubscriptionProgram { exe: path } }
+        if kind == "opencode" {
+            let alternative = client_join(folder, "opencode2.exe")
+            if client_command_file(alternative) { return SubscriptionProgram { exe: alternative } }
+        }
+        if entries.is_empty() { continue }
+        if !subscription_npm_marker(folder, id) &&
+           !(kind == "opencode" && subscription_npm_marker(folder, "opencode2")) { continue }
+        let modules = client_join(folder, "node_modules")
+        for entry in entries {
+            let path = client_join(modules, entry)
+            if !client_command_file(path) { continue }
+            if entry.ends_with(".exe") { return SubscriptionProgram { exe: path } }
+            let node = subscription_node_bin(bins)
+            if !node.is_empty() { return SubscriptionProgram { exe: node, script: path } }
+        }
+    }
+    SubscriptionProgram {}
+}
+
+priv fn subscription_resolve(kind: str, bins: Vec<str>) -> SubscriptionProgram needs { Platform, std.sys.Fs } {
+    if kind == "codex" { return SubscriptionProgram { exe: app_codex_binary() } }
+    if !subscription_known(kind) { return SubscriptionProgram {} }
+    let explicit = subscription_override(kind)
+    if !explicit.is_empty() {
+        let usable = if std.os.macos() { client_macos_command(explicit) }
+            else { client_windows_path(explicit) && explicit.ascii_lower_str().ends_with(".exe") && client_command_file(explicit) }
+        if usable { return SubscriptionProgram { exe: explicit } }
+        return SubscriptionProgram {}
+    }
+    if std.os.macos() {
+        let id = subscription_binary_name(kind)
+        let home = app_client_home()
+        let paths = client_macos_default_bins(id, home, platform_env("PATH"), "")
+        for name in ["NPM_CONFIG_PREFIX", "npm_config_prefix", "BUN_INSTALL", "VOLTA_HOME"] {
+            client_macos_add_bin(mut paths, platform_env(name), "bin")
+        }
+        client_macos_add_bin(mut paths, platform_env("NVM_BIN"), "")
+        let pnpm = platform_env("PNPM_HOME")
+        client_macos_add_bin(mut paths, pnpm, "")
+        client_macos_add_bin(mut paths, pnpm, "bin")
+        if kind == "antigravity" { client_macos_add_bin(mut paths, home, ".agy/bin") }
+        if kind == "kiro" { client_macos_add_bin(mut paths, home, ".kiro/bin") }
+        if kind == "devin" { client_macos_add_bin(mut paths, home, ".devin/bin") }
+        if kind == "grok" { client_macos_add_bin(mut paths, home, ".grok/bin") }
+        return SubscriptionProgram { exe: client_macos_resolve(id, paths) }
+    }
+    subscription_windows_program(kind, bins)
+}
+
+priv fn subscription_bins() -> Vec<str> needs { Platform } {
+    if std.os.macos() { return Vec.new<str>() }
+    subscription_windows_bins(app_client_home())
+}
+
+priv fn subscription_program(kind: str) -> SubscriptionProgram needs { Platform, std.sys.Fs } {
+    subscription_resolve(kind, subscription_bins())
+}
+
+priv fn subscription_signature(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "" }
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return ""
+    if info.kind != .File || info.len == 0 { return "" }
+    client_hash("$path\n${info.dev}/${info.inode_hi}/${info.inode}/${info.len}/${info.modified.ns}/${info.changed.ns}")
+}
+
+priv fn subscription_program_revision(kind: str, program: SubscriptionProgram) -> str needs { std.sys.Fs } {
+    let binary = subscription_signature(program.exe)
+    if binary.is_empty() { return "" }
+    let script = subscription_signature(program.script)
+    if script.is_empty() && !program.script.is_empty() { return "" }
+    let companion = subscription_signature(program.companion)
+    if companion.is_empty() && !program.companion.is_empty() { return "" }
+    client_hash("cli-v2\n$kind\n$binary\n$script\n$companion")
+}
+
+priv fn subscription_catalog() -> Vec<UiSubscriptionApp> needs { Platform, std.sys.Fs } {
+    let apps = Vec.new<UiSubscriptionApp>()
+    let bins = subscription_bins()
+    for kind in subscription_kinds() {
+        let item = subscription_card(kind)
+        item.revision = subscription_program_revision(kind, subscription_resolve(kind, bins))
+        item.found = !item.revision.is_empty()
+        apps.push(move item)
+    }
+    apps
+}

@@ -1,0 +1,74 @@
+namespace cartelink
+
+priv fn subscription_directory(root: str, id: str, create: bool) -> str
+    needs { Platform, std.sys.Fs } fails { std.sys.IoError } {
+    if !codex_id_ok(id) || !codex_path_ok(root) || !codex_real_dir(root) { return "" }
+    let base = app_join(root, "Subscriptions")
+    if create && !std.sys.Fs.exists(base)? { std.sys.Fs.make_dir_all(base)? }
+    if !codex_real_dir(base) { return "" }
+    let home = app_join(base, id)
+    let marker = app_join(home, ".cartelink-subscription")
+    let fresh = create && !std.sys.Fs.exists(home)?
+    if fresh {
+        std.sys.Fs.make_dir_all(home)?
+        if !codex_real_dir(home) { return "" }
+        std.sys.Fs.make_dir_all(app_join(home, "Config"))?
+        std.sys.Fs.make_dir_all(app_join(home, "Start"))?
+        std.sys.Fs.write_atomic(marker, id)?
+    }
+    if !codex_real_dir(home) { return "" }
+    let tag = std.sys.Fs.read_regular_bounded_nofollow(marker, 32)?
+    if (tag.to_str() ?? "") != id { return "" }
+    for name in ["Config", "Start"] {
+        if !codex_real_dir(app_join(home, name)) { return "" }
+    }
+    home
+}
+
+priv fn subscription_home(id: str, create: bool) -> str needs { Platform, std.sys.Fs } {
+    subscription_directory(app_home(), id, create) ?? ""
+}
+
+// Pass an allowlist to the CLI. In particular do not inherit API secrets,
+// proxy endpoints for model APIs, code injection options or other profiles.
+// A CLI that only has a system login keeps using its own official login.
+priv fn subscription_config_key(kind: str) -> str {
+    match kind {
+        "claude" => "CLAUDE_CONFIG_DIR"
+        "gemini" => "GEMINI_CLI_HOME"
+        "kimi" => "KIMI_CODE_HOME"
+        "copilot" => "COPILOT_HOME"
+        _ => ""
+    }
+}
+
+priv fn subscription_environment(kind: str, home: str) -> Vec<str> needs { Platform } {
+    let list = Vec.new<str>()
+    if !subscription_known(kind) || !codex_path_ok(home) { return list }
+    let isolated = subscription_config_key(kind)
+    let folder = app_join(home, "Config")
+    if std.os.macos() {
+        for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "TERM_PROGRAM", "SHELL", "SSH_AUTH_SOCK"] {
+            let value = platform_env(key)
+            if !value.is_empty() { list.push("$key=$value") }
+        }
+        let parent = platform_env("PATH")
+        let standard = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        list.push(if parent.is_empty() { "PATH=$standard" } else { "PATH=$parent:$standard" })
+        if !isolated.is_empty() { list.push("$isolated=$folder") }
+        return list
+    }
+    // CreateProcessW requires a sorted double-NUL-terminated environment.
+    let keys = "ALL_PROXY|APPDATA|CLAUDE_CODE_GIT_BASH_PATH|CLAUDE_CONFIG_DIR|COLORTERM|COMPUTERNAME|COMSPEC|COPILOT_HOME|GEMINI_CLI_HOME|HOMEDRIVE|HOMEPATH|HTTPS_PROXY|HTTP_PROXY|KIMI_CODE_HOME|LANG|LOCALAPPDATA|NUMBER_OF_PROCESSORS|NO_PROXY|OS|PATH|PATHEXT|PROCESSOR_ARCHITECTURE|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES(X86)|PROGRAMW6432|PUBLIC|SYSTEMDRIVE|SYSTEMROOT|TEMP|TERM|TMP|USERDOMAIN|USERNAME|USERPROFILE|WINDIR".split("|")
+    for key in keys {
+        if key == isolated {
+            list.push("$key=$folder")
+            continue
+        }
+        if key == "CLAUDE_CONFIG_DIR" || key == "GEMINI_CLI_HOME" || key == "KIMI_CODE_HOME" || key == "COPILOT_HOME" ||
+           (key == "CLAUDE_CODE_GIT_BASH_PATH" && kind != "claude") { continue }
+        let value = platform_env(key)
+        if !value.is_empty() { list.push("$key=$value") }
+    }
+    list
+}

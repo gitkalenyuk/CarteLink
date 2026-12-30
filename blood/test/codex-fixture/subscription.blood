@@ -1,0 +1,94 @@
+namespace fixture
+
+// The same test-only program represents the official CLI tools when copied
+// under one of their executable names in a marked disposable directory.
+fn sub_fixture(args: Vec<str>, exe: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let win = std.path.host_flavor()
+    let root = std.os.env("USERPROFILE") ?? return 55
+    if !std.path.is_fully_qualified_win(root) || !(std.path.file_name_in(win, root) ?? "").starts_with("subscription-tests-") ||
+       read_case(join(root, "fixture.txt")) != "disposable" { return 56 }
+    let name = std.path.file_name_in(win, exe) ?? return 56
+    if exe != join(join(root, "Tools"), name) { return 56 }
+    for key in "OPENAI_API_KEY|CARTELINK_HOME|CARTELINK_CODEX_EXE|CARTELINK_CLAUDE_EXE|CODEX_HOME|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CODE_OAUTH_TOKEN|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_APPLICATION_CREDENTIALS|GH_TOKEN|GITHUB_TOKEN|AGY_ADC_AUTH|NODE_OPTIONS|WINDSURF_API_KEY|KIMI_API_KEY".split("|") {
+        if std.sys.Env.var(key).is_some() { return 57 }
+    }
+    let mode = read_case(join(root, "mode.txt"))
+    let cmd = ""
+    for arg in args {
+        if !cmd.is_empty() { cmd.push(" ") }
+        cmd.push(arg)
+    }
+    let base = std.sys.Fs.resolve(".") ?? return 58
+    let cwd = if base.starts_with("\\\\?\\") { base[4..base.len()].clone() } else { base.clone() }
+    let config = std.os.env("CLAUDE_CONFIG_DIR") ?? ""
+    let auth = join(root, "Subscriptions")
+    if name == "claude.exe" {
+        if !config.starts_with(auth) || !config.ends_with("\\Config") { return 59 }
+        let home = std.path.parent_in(win, config) ?? return 60
+        if (std.path.parent_in(win, home) ?? "") != auth || read_case(join(home, ".cartelink-subscription")) !=
+           (std.path.file_name_in(win, home) ?? "") { return 61 }
+        let marker = join(home, "test-state")
+        if cmd == "auth status --json" {
+            if cwd != join(home, "Start") { return 62 }
+            if mode == "bad-json" {
+                std.sys.Stdio.write_out("test-private-text") ?? return 63
+                return 0
+            }
+            if mode == "hold" {
+                std.sys.Fs.write_atomic(join(home, "held"), "1") ?? return 63
+                for i in 0..250 {
+                    if read_case(join(home, "release")) == "1" { break }
+                    std.sys.Clock.sleep(std.time.millis(20))
+                }
+            }
+            let location = if mode == "mismatch" { root.clone() } else { config.clone() }
+            let failed = read_case(marker) != "active"
+            let response = if failed { "{\"loggedIn\":false,\"authMethod\":\"none\"" } else {
+                "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\",\"email\":\"test-private@example.invalid\",\"subscriptionType\":\"max\""
+            }
+            response.push(",\"configDirectory\":")
+            response.push(std.json.encode(location))
+            response.push("}\n")
+            std.sys.Stdio.eprintln("test-private-diagnostic")
+            std.sys.Stdio.write_out(response) ?? return 63
+            return if failed { 1 } else { 0 }
+        }
+        if cmd == "auth logout" {
+            if cwd != join(home, "Start") { return 62 }
+            std.sys.Fs.write_atomic(marker, "") ?? return 64
+            return 0
+        }
+        if cmd == "auth login" { std.sys.Fs.write_atomic(marker, "active") ?? return 65 }
+    } else if name == "agy.exe" {
+        if cmd == "help login" {
+            std.sys.Stdio.eprintln(if mode == "old-agy" { "Usage: agy login\n--no-browser" }
+                else { "Usage: agy login\n  --status   Check authentication" })
+            return 0
+        }
+        if cmd == "login --status" {
+            std.sys.Fs.write_atomic(join(root, "status-called"), "1") ?? return 66
+            std.sys.Stdio.write_out("test-private-identity") ?? return 67
+            return if mode == "agy-in" { 0 } else { 1 }
+        }
+    } else if name == "opencode.exe" {
+        if cmd == "--version" {
+            std.sys.Stdio.write_out(if mode == "old-open" { "1.19.6\n" } else { "2.7.0\n" }) ?? return 68
+            return 0
+        }
+        if !(std.os.env("XDG_DATA_HOME") ?? "").starts_with(auth) ||
+           !(std.os.env("OPENCODE_CONFIG_DIR") ?? "").ends_with("\\OpenCode\\Config\\opencode") { return 69 }
+        if !config.is_empty() {
+            if (std.os.env("OPENCODE_CLAUDE_PATH") ?? "") != join(join(root, "Tools"), "claude.exe") { return 70 }
+            if !(std.os.env("OPENCODE_CONFIG_CONTENT") ?? "").contains(std.json.encode(config)) { return 71 }
+        } else if std.sys.Env.var("OPENCODE_CLAUDE_PATH").is_some() { return 72 }
+    }
+    if name == "gemini.exe" { config = std.os.env("GEMINI_CLI_HOME") ?? return 73 }
+    if name == "kimi.exe" { config = std.os.env("KIMI_CODE_HOME") ?? return 74 }
+    if name == "copilot.exe" { config = std.os.env("COPILOT_HOME") ?? return 75 }
+    if !config.is_empty() && !config.starts_with(auth) { return 76 }
+    let report = "$name\n$cmd\n$cwd\n$config"
+    std.sys.Fs.write_atomic(join(root, "handoff.txt"), report) ?? return 77
+    if mode == "window" { std.sys.Clock.sleep(std.time.millis(2300)) }
+    0
+}

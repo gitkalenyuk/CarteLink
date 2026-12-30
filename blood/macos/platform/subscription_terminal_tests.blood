@@ -1,0 +1,203 @@
+namespace cartelink
+
+// Pure fixtures. No Terminal, CLI, project files or account access.
+test "macOS subscription document accepts only two absolute paths and a nonce" {
+    let ticket = "1234567890abcdef1234567890abcdef"
+    let doc = apple_terminal_document("/Applications/Carte Link", "/Users/O'Neil/Data", ticket, .Subscription)
+    assert doc.ends_with("--subscription-terminal $ticket\n")
+    assert doc.contains("exec /usr/bin/env -i ") && doc.contains(r#"HOME="$HOME""#)
+    assert doc.contains("'/Applications/Carte Link'") && doc.contains("O'\\''Neil")
+    assert !doc.contains("--codex-terminal") && !doc.contains("claude")
+    assert apple_terminal_document("/Applications/App", "/Users/Data", "abc;exit", .Subscription).is_empty()
+    assert apple_terminal_document("relative", "/Users/Data", ticket, .Subscription).is_empty()
+}
+
+test "macOS subscription approval binds the session, binary, folder and action" {
+    let home = "/Users/Test/Accounts/A"
+    let space = SubscriptionSpace {
+        id: "1234567890abcdef1234567890abcdef", kind: "claude",
+        name: "Приклад", version: "0123456789abcdef0123456789abcdef"
+    }
+    let grant = TerminalGrant {
+        ticket: "abcdef0123456789abcdef0123456789", created: 100, model: "login",
+        name: "Приклад", program: "/opt/homebrew/bin/claude", project: app_join(home, "Start")
+    }
+    let seal = apple_subscription_seal(space, grant, home, "files")
+    assert !seal.is_empty() && apple_grant_live(grant, 189) && !apple_grant_live(grant, 190)
+    assert apple_subscription_seal(space, grant, home, "different") != seal
+    let stale = space.clone()
+    stale.version = space.id.clone()
+    assert apple_subscription_seal(stale, grant, home, "files") != seal
+    stale = space.clone()
+    stale.id = space.version.clone()
+    assert apple_subscription_seal(stale, grant, home, "files") != seal
+    stale = space.clone()
+    stale.name = "Renamed"
+    assert apple_subscription_seal(stale, grant, home, "files").is_empty()
+    stale = space.clone()
+    stale.kind = "gemini"
+    assert apple_subscription_seal(stale, grant, home, "files") != seal
+    let changed = grant.clone()
+    changed.program = "/usr/local/bin/claude"
+    assert apple_subscription_seal(space, changed, home, "files") != seal
+    changed = grant.clone()
+    changed.model = "open"
+    assert apple_subscription_seal(space, changed, home, "files") != seal
+    changed.model = "logout"
+    assert apple_subscription_seal(space, changed, home, "files").is_empty()
+    changed = grant.clone()
+    changed.project = "/Users/Test/Work"
+    assert apple_subscription_seal(space, changed, home, "files").is_empty()
+    changed.model = "open"
+    let approved = apple_subscription_seal(space, changed, home, "files")
+    assert !approved.is_empty()
+    changed.project = "/Users/Test/Another"
+    assert apple_subscription_seal(space, changed, home, "files") != approved
+}
+
+test "macOS subscription launcher rejects script substitution and relative PATH elements" {
+    let program = SubscriptionProgram { exe: "/opt/homebrew/bin/agy" }
+    assert apple_subscription_program("antigravity", program, "")
+    assert !apple_subscription_program("claude", program, "")
+    assert !apple_subscription_program("codex", SubscriptionProgram { exe: "/usr/bin/codex" }, "")
+    program.script = "/tmp/other.js"
+    assert !apple_subscription_program("antigravity", program, "")
+    let custom = SubscriptionProgram { exe: "/opt/tools/my-claude" }
+    assert !apple_subscription_program("claude", custom, "")
+    assert apple_subscription_program("claude", custom, custom.exe)
+    assert !apple_subscription_program("claude", custom, "/usr/local/bin/claude")
+    let gemini = "/opt/homebrew/bin/gemini"
+    assert apple_subscription_program("gemini", SubscriptionProgram { exe: gemini.clone() }, "")
+    assert !apple_subscription_program("gemini", SubscriptionProgram { exe: "/tmp/./gemini" }, "")
+    assert !apple_subscription_program("gemini", SubscriptionProgram { exe: "gemini" }, "")
+    let env = Vec.new<str>()
+    env.push("HOME=/Users/Test")
+    env.push("PATH=.:bin::/old/./bin:/usr/local/bin:/opt/homebrew/bin")
+    let clean = apple_subscription_env(env, gemini)
+    assert clean.len() == 2 && clean[1] == "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    env.push("GEMINI_API_KEY=synthetic")
+    assert apple_subscription_env(env, gemini).is_empty()
+}
+
+test "macOS OpenCode profile identity rejects directory substitutions before Terminal" {
+    let info = std.sys.Stat { kind: .Dir, len: 4096, modified: std.time.Timestamp { ns: 1 }, inode: 7, dev: 2, mode: 448u16 }
+    let approved = apple_subscription_directory(info)
+    assert !approved.is_empty()
+    info.inode = 8
+    assert apple_subscription_directory(info) != approved
+    info.inode = 7
+    info.dev = 3
+    assert apple_subscription_directory(info) != approved
+    info.mode = 511u16
+    assert apple_subscription_directory(info).is_empty()
+    info.mode = 448u16
+    info.kind = .Symlink
+    assert apple_subscription_directory(info).is_empty()
+    info.kind = .File
+    assert apple_subscription_directory(info).is_empty()
+}
+
+test "macOS subscription commands follow the official login and capture argument lists" {
+    let .Some(login) = apple_subscription_args("gemini", "login") else { assert false; return }
+    assert login.is_empty()
+    let .Some(claude) = apple_subscription_args("claude", "login") else { assert false; return }
+    assert claude.len() == 2 && claude[0] == "auth" && claude[1] == "login"
+    let .Some(agy) = apple_subscription_args("antigravity", "status") else { assert false; return }
+    assert agy.len() == 2 && agy[0] == "login" && agy[1] == "--status"
+    assert apple_subscription_args("antigravity", "logout") is .None
+    assert apple_subscription_args("codex", "login") is .None
+    assert apple_subscription_args("unknown", "open") is .None
+}
+
+test "macOS OpenCode keeps v1 and v2 login, project and version commands separate" {
+    let exe = SubscriptionProgram { exe: "/usr/local/bin/opencode2" }
+    assert apple_subscription_program("opencode", exe, "")
+    assert !apple_subscription_program("claude", exe, "")
+    assert !apple_subscription_program("claude", exe, exe.exe)
+    let .Some(v1) = apple_subscription_args("opencode", "login-v1") else { assert false; return }
+    assert v1.len() == 4 && v1[0] == "auth" && v1[1] == "login" && v1[2] == "--provider" && v1[3] == "openai"
+    let .Some(old) = apple_subscription_args("opencode", "open-v1") else { assert false; return }
+    assert old.is_empty()
+    let .Some(v2) = apple_subscription_args("opencode", "login") else { assert false; return }
+    assert v2.len() == 4 && v2[0] == "auth" && v2[1] == "login" && v2[2] == "openai" && v2[3] == "--standalone"
+    let .Some(current) = apple_subscription_args("opencode", "open") else { assert false; return }
+    assert current.len() == 1 && current[0] == "--standalone"
+    let .Some(version) = apple_subscription_args("opencode", "version") else { assert false; return }
+    assert version.len() == 1 && version[0] == "--version"
+    assert apple_capture_pipe("opencode", "version") is .Stdout
+    assert !subscription_interactive("opencode", "version") && !subscription_can_capture("opencode", "login")
+    assert apple_subscription_args("opencode", "opencode-open") is .None
+    assert apple_subscription_args("claude", "login-v1") is .None
+}
+
+test "macOS Claude Agent requires two approved executables and its own OpenCode settings" {
+    let home = "/Users/Test/Accounts/A"
+    let space = SubscriptionSpace {
+        id: "1234567890abcdef1234567890abcdef", kind: "claude",
+        name: "Приклад", version: "0123456789abcdef0123456789abcdef",
+        verified: true, checked_binary: "checked-helper-A"
+    }
+    let grant = TerminalGrant {
+        ticket: "abcdef0123456789abcdef0123456789", created: 100, model: "opencode-login",
+        name: "Приклад", program: "/opt/homebrew/bin/opencode", project: app_join(home, "Start"),
+        companion: "/usr/local/bin/claude"
+    }
+    let .Some(login) = apple_subscription_args("claude", grant.model) else { assert false; return }
+    assert login.len() == 4 && login[2] == "claude-agent" && login[3] == "--standalone"
+    let program = apple_subscription_granted(grant)
+    assert apple_subscription_pair("claude", "opencode-login", program)
+    assert !apple_subscription_pair("claude", "login", program)
+    assert !apple_subscription_pair("opencode", "login", program)
+    assert !apple_subscription_pair("opencode", "version", program)
+    let seal = apple_subscription_seal(space, grant, home, "main-helper-A")
+    assert !seal.is_empty() && apple_subscription_seal(space, grant, home, "main-helper-B") != seal
+    let stale = space.clone()
+    stale.verified = false
+    assert apple_subscription_seal(stale, grant, home, "main-helper-A").is_empty()
+    stale = space.clone()
+    stale.checked_binary = "checked-helper-B"
+    assert apple_subscription_seal(stale, grant, home, "main-helper-A") != seal
+    let changed = grant.clone()
+    changed.companion = ""
+    assert apple_subscription_seal(space, changed, home, "main-helper-A").is_empty()
+    changed.companion = grant.program.clone()
+    assert apple_subscription_seal(space, changed, home, "main-helper-A").is_empty()
+    changed.companion = "/new/bin/claude"
+    assert apple_subscription_seal(space, changed, home, "main-helper-A") != seal
+    changed.project = "/Users/Test/Work"
+    assert apple_subscription_seal(space, changed, home, "main-helper-A").is_empty()
+    changed.model = "opencode-open"
+    assert !apple_subscription_seal(space, changed, home, "main-helper-A").is_empty()
+    let values = Vec.new<str>()
+    values.push("CLAUDE_CONFIG_DIR=$home/Config")
+    values.push("OPENCODE_CLAUDE_PATH=${grant.companion}")
+    values.push("XDG_DATA_HOME=$home/OpenCode/Data")
+    values.push("OPENCODE_DISABLE_PROJECT_CONFIG=1")
+    let env = apple_subscription_env(values, grant.program)
+    for pair in values { assert env.contains(pair) }
+}
+
+test "macOS subscription capture enforces a single deadline, byte limit and private streams" {
+    assert apple_capture_time(10, 9) == 0
+    assert apple_capture_time(10, 10) == 20_000_000_000
+    assert apple_capture_time(10, 20_000_000_010) == 0
+    assert apple_capture_pipe("claude", "status") is .Stdout
+    assert apple_capture_pipe("claude", "logout") is .None
+    assert apple_capture_pipe("antigravity", "status") is .None
+    assert apple_capture_pipe("antigravity", "help-status") is .Stderr
+    let data = std.bytes.Bytes.new()
+    data.push_str("synthetic private data")
+    let code = apple_capture_reply(.Code { code: 1 }, move data, .None)
+    assert code.ok && code.code == 1 && code.output.is_empty()
+    let page = std.bytes.Bytes.new()
+    page.push_str("login --status")
+    let help = apple_capture_reply(.Code { code: 0 }, move page, .Stderr)
+    assert help.ok && help.output == "login --status"
+    let full = std.bytes.Bytes.new()
+    let overflow = std.bytes.Bytes.new()
+    for i in 0..16384 { full.push_byte(65); overflow.push_byte(65) }
+    overflow.push_byte(65)
+    assert apple_capture_reply(.Code { code: 0 }, move full, .Stdout).output.len() == 16384
+    assert !apple_capture_reply(.Code { code: 0 }, move overflow, .Stdout).ok
+    assert !apple_capture_reply(.Unknown, std.bytes.Bytes.new(), .Stdout).ok
+}

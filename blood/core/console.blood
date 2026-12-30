@@ -11,6 +11,15 @@ priv fn console_usage() -> str {
     text.push("  review-edits <codex|opencode>  |  accept-edits <codex|opencode> <revision>\n")
     text.push("  To pin a client, first use grant-create <account-id>. Without an ID you choose the shared policy.\n")
     text.push("  login [name] [codex-profile-id]  |  cancel-login  (official Codex only)\n")
+    text.push("  subscription-create <kind> <name> <app-revision>  Start sign-in in the official CLI.\n")
+    text.push("  subscription-add <kind> <name> <app-revision>     Save a profile without starting the CLI.\n")
+    text.push("  subscription-login|subscription-status <id> <revision>  Status is available for Claude and Antigravity.\n")
+    text.push("  subscription-open|subscription-preflight <id> <revision> <project-directory>\n")
+    text.push("  subscription-opencode-login <claude-id> <revision> <opencode-revision>  Link Claude Agent.\n")
+    text.push("  subscription-opencode-open <claude-id> <revision> <opencode-revision> <project-directory>\n")
+    text.push("  subscription-rename <id> <revision> <name>  |  subscription-forget <id> <revision>\n")
+    text.push("  subscription-logout <id> <revision>  Claude only. Forget keeps the client's own data.\n")
+    text.push("  Find app revisions in state.subscription_apps and profile revisions in state.subscriptions.\n")
     text.push("  codex-open <profile-id> <project-directory>  |  codex-rename <profile-id> <name>\n")
     text.push("  codex-check <profile-id> <project-directory>  (preflight, no interactive window)\n")
     text.push("  codex-models <profile-id>  |  codex-model <profile-id> <model>  |  codex-logout <profile-id>\n")
@@ -104,7 +113,7 @@ priv fn app_console(argv: Vec<str>) -> u8
         return 0
     }
     if argv[0] == "version" || argv[0] == "--version" {
-        std.sys.Stdio.write_out("CarteLink 4.0.0-alpha.1 · Blood · ${app_platform_label()}\n") ?? return 1
+        std.sys.Stdio.write_out("CarteLink 4.0.0-alpha.2 · Blood · ${app_platform_label()}\n") ?? return 1
         return 0
     }
     let reply = app_cli_args(argv)

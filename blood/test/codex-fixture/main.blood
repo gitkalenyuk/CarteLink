@@ -23,6 +23,8 @@ fn wait_for(needle: str) -> bool needs { std.sys.Stdio } {
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
+        let exe = std.sys.Process.self_path() ?? return 54
+        if !exe.ends_with("codex-test-fixture.exe") { return sub_fixture(args, exe) }
         if args.len() < 5 || args[0] != "-c" || args[1] != "cli_auth_credentials_store=\"keyring\"" ||
            args[2] != "-c" || args[3] != "model_provider=\"openai\"" { return 1 }
         let home = std.os.env("CODEX_HOME") ?? return 2

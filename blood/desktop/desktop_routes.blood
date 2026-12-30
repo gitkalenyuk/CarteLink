@@ -196,6 +196,13 @@ fn desk_client_setup(mut s: Desk, id: str, routes: bool) {
     s.revision = ""
     s.changes = ""
     desk_binding_reset(mut s)
+    // The initial choice still belongs to the user when an API account
+    // is already active. Explicit routing and reconnection skip this step.
+    if !routes && s.page == .Programs && desk_sub_app(s.state, id) is .Some(_) &&
+       !desk_client_known(s.state.clients[i]) && !desk_settings_conflict(s.state.clients[i]) {
+        desk_add(mut s, true)
+        return
+    }
     if routes || !desk_client_issue(s.state, s.state.clients[i]).is_empty() ||
        (s.binding.owner.is_empty() && !desk_any_enabled(s.state) && desk_route_enabled(s.state)) {
         desk_go(mut s, .Routes)

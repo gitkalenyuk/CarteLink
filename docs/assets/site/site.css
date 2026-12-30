@@ -71,6 +71,8 @@ h2 { font-size: clamp(34px, 3.8vw, 56px); line-height: 1.12; margin-left: -.038e
 .quiet:hover { background: var(--panel); border-color: var(--sub) }
 .hero-detail, .fine { color: var(--sub); font-size: 13px; font-weight: 550; line-height: 1.62 }
 .hero-detail span { margin: 0 4px }
+.hero-detail a { color: var(--rust); font-weight: 720; white-space: nowrap }
+.hero-detail a:hover { text-decoration: underline; text-underline-offset: 3px }
 .product { position: relative; isolation: isolate; display: grid; place-items: center; aspect-ratio: 1.2; min-width: 0 }
 .product::before { content: ""; position: absolute; inset: -6% -8% -6% -10%; z-index: -2; background: radial-gradient(ellipse at 54% 54%, var(--glow), transparent 68%); opacity: .64 }
 .dots { position: absolute; inset: 0 -4%; z-index: -1; opacity: .35; background-image: radial-gradient(var(--texture) .9px, transparent .95px); background-size: 17px 17px; mask-image: radial-gradient(ellipse, #000 35%, transparent 76%) }
@@ -340,7 +342,7 @@ footer nav { gap: 26px; margin-left: auto }
   .hero-actions { flex-direction: column; margin-bottom: 8px; gap: 4px }
   .hero-actions .action { width: min(100%, 310px); font-size: 15px }
   .hero-actions .quiet { border: 0; height: 42px; font-size: 14px }
-  .hero-detail { display: none }
+  .hero-detail span { display: none }
   .product { margin-top: -6px }
   .partners ul { gap: 14px 14px }
   .partners li { font-size: 13px }

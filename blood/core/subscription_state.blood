@@ -1,0 +1,99 @@
+namespace cartelink
+
+priv fn subscription_plan(value: str) -> str {
+    match value.ascii_lower_str() {
+        "free" => "Free"
+        "pro" => "Pro"
+        "max" => "Max"
+        "ultra" => "Ultra"
+        "team" => "Team"
+        "enterprise" => "Enterprise"
+        _ => ""
+    }
+}
+
+priv fn subscription_index(p: Profile, id: str) -> u64 {
+    for i in 0..p.subscriptions.len() {
+        if p.subscriptions[i].id == id { return i }
+    }
+    p.subscriptions.len()
+}
+
+// Once a subscription is registered an older build must not rewrite this
+// profile and inadvertently discard the link to the client's own directory.
+priv fn subscriptions_valid(p: Profile) -> bool {
+    if p.subscriptions.is_empty() { return true }
+    if p.schema < 7 { return false }
+    let ids = Map.new<str, bool>()
+    let unique = Map.new<str, bool>()
+    for space in p.subscriptions {
+        if !subscription_known(space.kind) || !pool_id_valid(space.id, "", 32) ||
+           !pool_id_valid(space.version, "", 32) || !app_name_valid(space.name) || ids.contains(space.id) { return false }
+        ids.insert(space.id.clone(), true)
+        let card = subscription_card(space.kind)
+        if !card.multiple {
+            if unique.contains(space.kind) { return false }
+            unique.insert(space.kind.clone(), true)
+        }
+        if space.checked > 0 {
+            if !card.can_check || !pool_id_valid(space.checked_binary, "", 64) { return false }
+        } else if space.verified || !space.checked_binary.is_empty() { return false }
+        if !space.plan.is_empty() && (!space.verified || space.kind != "claude" || subscription_plan(space.plan) != space.plan) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn subscription_revision(space: SubscriptionSpace, binary: str) -> str {
+    client_hash("space-v1\n${space.kind}\n${space.id}\n${space.version}\n${space.name}\n$binary")
+}
+
+priv fn subscription_card_for(space: SubscriptionSpace, binary: str) -> UiSubscription needs { Platform } {
+    let card = UiSubscription {
+        id: space.id.clone(), kind: space.kind.clone(), name: space.name.clone(),
+        revision: subscription_revision(space, binary), active: subscription_running(space)
+    }
+    if space.checked > 0 && !binary.is_empty() && space.checked_binary == binary {
+        card.checked = space.checked
+        card.verified = space.verified
+        card.plan = space.plan.clone()
+    }
+    card
+}
+
+priv fn subscription_snapshot(p: Profile, mut view: UiState, ctx: ClientContext) needs { Platform, std.sys.Fs } {
+    view.subscription_apps = if ctx.subscription_apps.is_empty() { subscription_catalog() } else { ctx.subscription_apps.clone() }
+    for space in p.subscriptions {
+        let binary = ""
+        for app in view.subscription_apps {
+            if app.kind == space.kind { binary = app.revision.clone(); break }
+        }
+        view.subscriptions.push(subscription_card_for(space, binary))
+    }
+}
+
+priv fn subscription_name(p: Profile, kind: str, id: str, name: str) -> UiReply {
+    if app_field_private(p, name) { return app_error(app_private_field_issue()) }
+    if !app_name_valid(name) { return app_error("Вкажіть коротку назву профілю.") }
+    for space in p.subscriptions {
+        if space.kind == kind && space.id != id && space.name.ascii_lower_str() == name.ascii_lower_str() {
+            return app_error("Така назва для цієї програми вже є. Виберіть іншу.")
+        }
+    }
+    app_ok("")
+}
+
+priv fn subscription_stale() -> UiReply {
+    app_error("Профіль або програма змінилися. Оновіть список і підтвердьте вибір ще раз.")
+}
+
+priv fn subscription_ready(p: Profile, id: str, expected: str, binary: str, required: bool) -> UiReply needs { Platform } {
+    let i = subscription_index(p, id)
+    if i == p.subscriptions.len() { return app_bad_id() }
+    let space = p.subscriptions[i]
+    if required && binary.is_empty() { return app_error("Не знайдено програму. Установіть її та оновіть список.") }
+    if expected != subscription_revision(space, binary) { return subscription_stale() }
+    if subscription_running(space) { return app_error("Цей профіль відкрито. Спершу закрийте його сеанс у терміналі.") }
+    app_ok("")
+}

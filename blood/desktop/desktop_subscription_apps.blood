@@ -1,0 +1,289 @@
+namespace cartelink
+
+priv fn desk_sub_search(app: UiSubscriptionApp, query: str) -> bool {
+    if query.is_empty() || app.kind.contains(query) || std.text.lower(app.title).contains(query) ||
+        std.text.lower(app.service).contains(query) || query == "підписка" || query == "підписки" { return true }
+    if app.kind == "antigravity" { return "agy google antigravity".contains(query) }
+    if app.kind == "gemini" { return "google gemini".contains(query) }
+    if app.kind == "claude" { return "anthropic claude".contains(query) }
+    (app.kind == "codex" || app.kind == "opencode") && "openai chatgpt".contains(query)
+}
+
+priv fn desk_sub_client_matches(state: UiState, id: str, query: str) -> bool {
+    if query.is_empty() || std.text.lower(desk_client_title(id)).contains(query) ||
+        std.text.lower(desk_client_maker(id)).contains(query) || id.contains(query) { return true }
+    let .Some(i) = desk_sub_app(state, id) else { return false }
+    desk_sub_search(state.subscription_apps[i], query)
+}
+
+priv fn desk_sub_card(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, title: str, note: str,
+                      width: f32, tag: str, emphasis: bool, move action: DeskMsg) {
+    let compact = v.height() < 588.0
+    let style = desk_card(mut v, p, true, emphasis)
+    let room = width - if tag.is_empty() { 118.0 } else { 231.0 }
+    v.row(key, ui.Box {
+        h: .Fixed(if compact { 57.0 } else { 70.0 }), pad: ui.Insets.xy(13.0, 0.0),
+        align: .Center, gap: 10.0, style
+    }) { mut v =>
+        desk_icon_tile(mut v, "icon", .Account, p.link, if emphasis { p.card } else { p.tint }, 33.0)
+        v.col("text", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+            desk_line(mut v, "title", title, p.ink, 16.5, ui.FACE_SEMIBOLD, room)
+            desk_line(mut v, "note", note, p.muted, 13.5, ui.FACE_REGULAR, room)
+        }
+        if !tag.is_empty() { desk_badge(mut v, "tag", tag, p.muted, p.soft) }
+        desk_icon(mut v, "go", .Arrow, p.link)
+    }
+    v.on_click(move action)
+    v.describe_label("$title. $note. $tag")
+}
+
+priv fn desk_sub_entry(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    desk_sub_card(mut v, p, "subscriptions", "Увійти за підпискою",
+        "Claude · ChatGPT · Gemini · Antigravity", width, "", true, .Go(.Subscriptions))
+}
+
+priv fn desk_sub_choice(mut v: ui.View<DeskMsg>, p: DeskPaint, app: UiSubscriptionApp, width: f32) {
+    let note = if !app.found { "Як установити ${app.title} для входу" }
+               else if app.kind == "codex" { "Відкрити профілі ChatGPT" }
+               else if app.kind == "opencode" { "ChatGPT в OpenCode · Claude Agent" }
+               else if app.kind == "gemini" { "Gemini CLI та Antigravity CLI" }
+               else { "Вхід через ${app.title}" }
+    let label = if app.kind == "opencode" { "Підписки OpenCode" } else { "Підписка · ${app.service}" }
+    desk_sub_card(mut v, p, "subscription", label, note, width, "", false,
+        .Subscription(app.kind.clone()))
+}
+
+// The subscription catalogue is independent of gateway adapters. An app
+// missing from PATH is still reachable and offers installation guidance.
+priv fn desk_sub_tile(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
+                      app: UiSubscriptionApp, width: f32) {
+    let count = desk_sub_count(state, app.kind)
+    let tag = if !app.found { "Установити" } else if count > 0 { "Профілі · $count" } else { "Знайдено" }
+    let note = if app.kind == "codex" { "ChatGPT · профілі Codex" }
+               else if app.kind == "opencode" { "ChatGPT · вхід в OpenCode" }
+               else if app.kind == "antigravity" { "Google · особисті плани" }
+               else if app.kind == "gemini" { "Google Workspace" }
+               else { "${app.service} · вхід у програмі" }
+    desk_sub_card(mut v, p, "subscription-${app.kind}", app.title, note, width, tag, false,
+        .Subscription(app.kind.clone()))
+}
+
+priv fn desk_sub_results(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState, width: f32, query: str) -> u64 {
+    if query.is_empty() { return 0 }
+    let count = 0u64
+    for app in state.subscription_apps {
+        if desk_sub_search(app, query) {
+            desk_sub_tile(mut v, p, state, app, width)
+            count = count + 1
+        }
+    }
+    count
+}
+
+// The first screen lists API-capable clients. Full lists also include an
+// existing client with a usable subscription executable outside PATH.
+priv fn desk_program_detected(state: UiState, c: ClientInfo, all: bool) -> bool {
+    c.found || (all && desk_sub_detected(state, c.id))
+}
+
+// Keep unavailable and subscription-only programs searchable without
+// manufacturing ClientInfo rows, routes, model tests or config writes.
+priv fn desk_program_list(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
+                          width: f32, query: str, all: bool, manage: bool) {
+    let count = 0u64
+    for installed in [true, false] {
+        if !all && !installed { continue }
+        // Never put unavailable extras ahead of an installed program.
+        for c in state.clients {
+            if desk_program_detected(state, c, all) == installed && desk_sub_client_matches(state, c.id, query) {
+                desk_app_card(mut v, p, state, c, manage)
+                count = count + 1
+            }
+        }
+        if all {
+            for app in state.subscription_apps {
+                if app.found == installed && desk_client_id(state, app.kind) is .None && desk_sub_search(app, query) {
+                    desk_sub_tile(mut v, p, state, app, width)
+                    count = count + 1
+                }
+            }
+        }
+    }
+    if count == 0 && !query.is_empty() {
+        desk_label(mut v, "none", "Немає збігів. Спробуйте іншу назву.", p.muted, 14.5, ui.FACE_REGULAR)
+    }
+}
+
+priv fn desk_sub_cell(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
+                      app: UiSubscriptionApp, width: f32) {
+    let count = desk_sub_count(state, app.kind)
+    let room = width - if width >= 294.0 { 105.0 } else { 60.0 }
+    let status = if !app.found { "Установити" } else if count > 0 { "Профілі · $count" } else { "Знайдено" }
+    let service = if app.kind == "antigravity" { "Google AI" }
+                  else if app.kind == "gemini" && width < 285.0 { "Workspace" }
+                  else { app.service.clone() }
+    let full = "$service · $status"
+    let note = if v.measure_text(full, ui.Font { size_pt: 13.0 }) > room { status.clone() } else { full.clone() }
+    let style = desk_card(mut v, p, true, false)
+    v.row("subscription-${app.kind}", ui.Box { style, w: .Fixed(width),
+          h: .Fixed(if v.height() < 588.0 { 52.0 } else { 77.0 }),
+          pad: ui.Insets.xy(12.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
+        if width >= 294.0 {
+            desk_icon_tile(mut v, "icon", if app.multiple { .Account } else { .Terminal }, p.link, p.tint, 36.0)
+        }
+        v.col("text", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            desk_line(mut v, "title", app.title, p.ink, 16.5, ui.FACE_SEMIBOLD, room)
+            desk_line(mut v, "status", note, p.muted, 13.0, ui.FACE_REGULAR, room)
+        }
+        desk_icon(mut v, "go", .Arrow, p.link)
+    }
+    v.on_click(.Subscription(app.kind.clone()))
+    v.describe_label("${app.title}. $note")
+}
+
+priv fn desk_sub_catalog(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    v.row("top", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+        desk_title(mut v, p, "Підписки", 30.0)
+        if s.state.subscription_apps.len() > 8 || !s.subscription_query.is_empty() {
+            let field = desk_field_style(mut v, p)
+            v.field("filter", "Програма або сервіс", s.subscription_query, field) { move value => .SubscriptionFind(move value) }
+            v.describe_label("Пошук підписок")
+        }
+    }
+    desk_paragraph(mut v, "intro",
+        "Виберіть програму для входу поза чергою API.",
+        p.muted, 15.0, width - 18.0)
+    if s.state.subscription_apps.is_empty() {
+        desk_button(mut v, p, "refresh", "Оновити список", .Normal, .Run("state"))
+        return
+    }
+    let query = std.text.lower(s.subscription_query.trim())
+    let ids = Vec.new<u64>()
+    for i in 0..s.state.subscription_apps.len() {
+        if desk_sub_search(s.state.subscription_apps[i], query) { ids.push(i) }
+    }
+    if ids.is_empty() { desk_label(mut v, "none", "Немає збігів. Спробуйте іншу назву.", p.muted, 14.5, ui.FACE_REGULAR) }
+    let column = (width - 20.0) * 0.5
+    let at = 0u64
+    while at < ids.len() {
+        if column < 213.0 {
+            desk_sub_tile(mut v, p, s.state, s.state.subscription_apps[ids[at]], width)
+            at = at + 1
+        } else {
+            v.row("pair-$at", ui.Box.row(10.0)) { mut v =>
+                desk_sub_cell(mut v, p, s.state, s.state.subscription_apps[ids[at]], column)
+                if at + 1 < ids.len() {
+                    desk_sub_cell(mut v, p, s.state, s.state.subscription_apps[ids[at + 1]], column)
+                }
+            }
+            at = at + 2
+        }
+    }
+}
+
+priv fn desk_sub_install(mut v: ui.View<DeskMsg>, p: DeskPaint, app: UiSubscriptionApp, width: f32) {
+    desk_paragraph(mut v, "missing",
+        "Не вдалося знайти ${app.title} для входу. Перевірте встановлення за офіційною інструкцією й оновіть список.",
+        p.muted, 15.0, width - 15.0)
+    v.row("install", ui.Box.row(8.0)) { mut v =>
+        desk_button(mut v, p, "guide", "Як установити  ↗", .Primary, .Portal("subscription-${app.kind}"))
+        desk_button(mut v, p, "refresh", "Оновити список", .Normal, .Run("state"))
+    }
+}
+
+priv fn desk_sub_missing(mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    desk_title(mut v, p, "Дані змінилися", 27.0)
+    desk_button(mut v, p, "retry", "Оновити список", .Normal, .Run("state"))
+    desk_back_button(mut v, p)
+}
+
+priv fn desk_sub_state(app: UiSubscriptionApp, a: UiSubscription) -> str {
+    if a.active { return "Термінал відкрито" }
+    if !app.can_check { return "Входом керує ${app.title}" }
+    if a.checked == 0 { return "Вхід ще не перевіряли" }
+    if !a.verified { return "Під час перевірки вхід не виконано" }
+    if a.plan.is_empty() || app_credential_like(a.plan) { return "Вхід підтверджено під час перевірки" }
+    "Вхід підтверджено · ${a.plan}"
+}
+
+priv fn desk_sub_program(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let .Some(i) = desk_sub_app(s.state, s.sub.kind) else { desk_sub_missing(mut v, p); return }
+    let app = s.state.subscription_apps[i]
+    let count = desk_sub_count(s.state, app.kind)
+    let create = !s.sync_failed && desk_sub_new_ok(s.state, app)
+    desk_title(mut v, p, app.title, 30.0)
+    desk_paragraph(mut v, "hint", app.hint, p.muted, 15.0, width - 17.0)
+    if app.kind == "gemini" && desk_sub_app(s.state, "antigravity") is .Some(_) {
+        desk_button(mut v, p, "google", "Особистий план Google · Antigravity CLI  →", .Link, .Subscription("antigravity"))
+    }
+    if app.kind == "opencode" && desk_sub_app(s.state, "claude") is .Some(_) {
+        desk_button(mut v, p, "claude", "Відкрити профілі Claude Code  →", .Link, .Subscription("claude"))
+    }
+    if !app.found { desk_sub_install(mut v, p, app, width) }
+    if create && count == 0 {
+        desk_button(mut v, p, "create", "Увійти через ${app.title}  →", .Primary, .SubscriptionNew(app.kind.clone(), app.revision.clone()))
+    }
+    if count > 0 {
+        v.row("profiles", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "label", if app.multiple { "Профілі" } else { "Системний вхід" }, p.ink, 17.0, ui.FACE_SEMIBOLD)
+            if create {
+                desk_button(mut v, p, "create", "+  Новий профіль", .Normal, .SubscriptionNew(app.kind.clone(), app.revision.clone()))
+            }
+        }
+        for a in s.state.subscriptions {
+            if a.kind != app.kind || a.id.is_empty() { continue }
+            desk_sub_card(mut v, p, a.id, a.name, desk_sub_state(app, a), width, "", false,
+                .SubscriptionProfile(app.kind.clone(), a.id.clone()))
+        }
+    }
+    if !app.found { return }
+    let note = if app.multiple { "Для іншого акаунта додайте ще один профіль. Переходьте між ними вручну." }
+               else { "Ця програма використовує один системний вхід. Акаунт можна перемкнути в самій програмі." }
+    desk_paragraph(mut v, "scope", note, p.muted, 14.5, width - 17.0)
+}
+
+// Offer the two independent paths even if an existing API account could
+// have skipped the login step. API-only setup keeps its original shortcut.
+priv fn desk_sub_login(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize, preset: str) -> bool {
+    if !s.setup || s.back.is_empty() || s.back[s.back.len() - 1] != .Programs { return false }
+    let .Some(i) = desk_sub_app(s.state, s.client) else { return false }
+    let app = s.state.subscription_apps[i]
+    desk_steps(mut v, p, 2)
+    desk_title(mut v, p, app.title, if m.compact { 29.0 } else { 34.0 })
+    if app.kind == "codex" {
+        let label = if !s.state.codex_profiles.is_empty() { "Відкрити профілі ChatGPT" }
+                    else if app.found { "Увійти через ChatGPT" } else { "Як установити Codex CLI" }
+        desk_sub_card(mut v, p, "profiles", label,
+            "Профілі Codex · запуск у теці проєкту", m.column, "", true, .CodexAccess)
+    } else {
+        let note = if !app.found { "Як установити ${app.title} для входу" }
+                   else if app.kind == "gemini" { "Особисті плани · Antigravity CLI" }
+                   else if app.kind == "opencode" { "Профілі ChatGPT або Claude Agent" }
+                   else if app.multiple { "Окремий вхід в офіційній програмі" }
+                   else { "Системний вхід в офіційній програмі" }
+        let label = if app.kind == "opencode" { "Вхід через OpenCode" } else { "Підписка · ${app.service}" }
+        desk_sub_card(mut v, p, "subscription", label, note, m.column, "", true,
+            .Subscription(app.kind.clone()))
+    }
+    let style = desk_card(mut v, p, false, false)
+    v.col("login", ui.Box { style, gap: 7.0, pad: ui.Insets.all(if m.compact { 12.0 } else { 16.0 }) }) { mut v =>
+        desk_label(mut v, "title", "Автоматична черга API", p.ink, 17.0, ui.FACE_SEMIBOLD)
+        desk_paragraph(mut v, "note", "CarteLink перемикатиме лише акаунти API за вашим правилом.", p.muted, 14.5, m.column - 48.0)
+        if desk_any_enabled(s.state) || desk_route_enabled(s.state) {
+            desk_button(mut v, p, "api", "Підключити через API  →", .Normal, .Setup(s.client.clone()))
+        } else if preset == "openrouter" {
+            desk_button(mut v, p, "browser", "Увійти через OpenRouter  →", .Normal, .Authorization("openrouter"))
+        } else {
+            let label = if app.kind == "codex" { "Додати ключ OpenAI API" }
+                        else if app.kind == "claude" { "Додати ключ Anthropic API" }
+                        else if app.kind == "gemini" { "Додати ключ Gemini API" }
+                        else { "Додати ключ API" }
+            desk_button(mut v, p, "api", label, .Normal, .SelectPreset(preset.clone()))
+        }
+    }
+    v.row("choices", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_back_button(mut v, p)
+        desk_button(mut v, p, "other", "Інші способи  →", .Link, .Go(.Providers))
+    }
+    true
+}

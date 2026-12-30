@@ -1,0 +1,258 @@
+namespace cartelink
+
+priv fn subscription_running(space: SubscriptionSpace) -> bool needs { Platform } {
+    apple_terminal_busy(space.terminal, space.id, "subscription-active")
+}
+
+// Check the discovery result in the approving process. A configured absolute
+// override may have a different filename. The Terminal helper later uses only
+// the approved path and its recorded file identity, never an ambient override.
+priv fn apple_subscription_program(kind: str, program: SubscriptionProgram, explicit: str) -> bool {
+    if !subscription_known(kind) || !program.script.is_empty() || !codex_path_ok(program.exe) ||
+       program.exe.contains(":") { return false }
+    if kind != "opencode" && program.exe.ends_with("/opencode2") { return false }
+    if !explicit.is_empty() { return program.exe == explicit }
+    let name = subscription_binary_name(kind)
+    (!name.is_empty() && program.exe.ends_with("/$name")) ||
+        (kind == "opencode" && program.exe.ends_with("/opencode2"))
+}
+
+// Claude Agent runs the official Claude CLI from the approved OpenCode
+// process. No other session is allowed to supply a companion executable.
+priv fn apple_subscription_pair(kind: str, action: str, program: SubscriptionProgram) -> bool {
+    if !subscription_known(kind) || !program.script.is_empty() ||
+       !codex_path_ok(program.exe) || program.exe.contains(":") { return false }
+    if kind != "claude" || subscription_runner(kind, action) != "opencode" {
+        return program.companion.is_empty()
+    }
+    codex_path_ok(program.companion) && !program.companion.contains(":") && program.companion != program.exe
+}
+
+priv fn apple_subscription_selected(kind: str, action: str, program: SubscriptionProgram) -> bool needs { Platform } {
+    if !apple_subscription_pair(kind, action, program) { return false }
+    let runner = subscription_runner(kind, action)
+    if !apple_subscription_program(runner, program, subscription_override(runner)) { return false }
+    if program.companion.is_empty() { return true }
+    let companion = SubscriptionProgram { exe: program.companion.clone() }
+    apple_subscription_program("claude", companion, subscription_override("claude"))
+}
+
+priv fn apple_subscription_binary(path: str) -> bool needs { std.sys.Fs } {
+    let parts = path.rsplit_once("/") ?? return false
+    if !client_posix_path(parts.before) || !client_macos_command(path) { return false }
+    let bin = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(parts.before)) ?? return false
+    // Apply the same no-world-write and execution requirements to the
+    // containing directory before opening Terminal or running a status check.
+    bin.kind == .Dir && client_macos_executable(bin.mode)
+}
+
+priv fn apple_subscription_directory(info: std.sys.Stat) -> str {
+    if info.kind != .Dir || !client_macos_executable(info.mode) ||
+       (info.inode == 0 && info.inode_hi == 0) { return "" }
+    "${info.dev}:${info.inode_hi}:${info.inode}"
+}
+
+// Terminal may accept the ticket up to 90 seconds after approval. Recheck
+// the isolated XDG roots with lstat so neither a new folder nor a symlink can
+// redirect a previously approved OpenCode session into another profile.
+priv fn apple_subscription_workspace(home: str, runner: str) -> str needs { std.sys.Fs } {
+    if !codex_path_ok(home) { return "" }
+    let paths = Vec.new<str>()
+    paths.push(home.clone())
+    paths.push(app_join(home, "Config"))
+    if runner == "opencode" {
+        let root = app_join(home, "OpenCode")
+        paths.push(root.clone())
+        for folder in ["Config", "Data", "Cache", "State"] {
+            let path = app_join(root, folder)
+            paths.push(path.clone())
+            paths.push(app_join(path, "opencode"))
+        }
+    }
+    let entries = ""
+    for path in paths {
+        let info = std.sys.Fs.lstat(path) ?? return ""
+        let identity = apple_subscription_directory(info)
+        if identity.is_empty() { return "" }
+        entries.push("$identity\n")
+    }
+    client_hash(entries)
+}
+
+// Use only the shared allowlist. Resolve the CLI by its approved absolute
+// path. Its sibling Node interpreter takes precedence for npm launchers.
+// Neither '.' nor an empty PATH element may address a project executable.
+priv fn apple_subscription_env(values: Vec<str>, exe: str) -> Vec<str> {
+    let env = Vec.new<str>()
+    let folder = exe.rsplit_once("/") ?? return env
+    let paths = folder.before.clone()
+    if !client_posix_path(paths) || paths.contains(":") { return env }
+    for pair in values {
+        let parts = pair.split_once("=") ?? return Vec.new<str>()
+        let key = parts.before
+        if key == "PATH" {
+            for path in parts.after.split(":") {
+                if client_posix_path(path) && path != folder.before { paths.push(":$path") }
+            }
+        } else {
+            if key.is_empty() || key.ends_with("_KEY") || key.ends_with("_TOKEN") ||
+               key.ends_with("_SECRET") || key == "NODE_OPTIONS" || key.starts_with("DYLD_") {
+                return Vec.new<str>()
+            }
+            env.push(pair.clone())
+        }
+    }
+    if env.is_empty() { return env }
+    env.push("PATH=$paths:/usr/bin:/bin:/usr/sbin:/sbin")
+    env
+}
+
+priv fn apple_subscription_args(kind: str, action: str) -> Option<Vec<str>> {
+    if !subscription_interactive(kind, action) && !subscription_can_capture(kind, action) { return .None }
+    let args = subscription_args(kind, action)
+    // Gemini login and OpenCode 1.x both start the normal interactive CLI.
+    if args.is_empty() && action != "open" && action != "open-v1" &&
+       !(kind == "gemini" && action == "login") { return .None }
+    .Some(move args)
+}
+
+priv fn apple_subscription_command(kind: str, grant: TerminalGrant, home: str) -> Option<std.sys.Command>
+    needs { Platform } {
+    let args = apple_subscription_args(kind, grant.model) ?? return .None
+    let values = subscription_launch_environment(kind, home, grant.model, grant.companion)
+    let env = apple_subscription_env(values, grant.program)
+    if env.is_empty() { return .None }
+    if !grant.companion.is_empty() && !env.contains("OPENCODE_CLAUDE_PATH=${grant.companion}") { return .None }
+    let cmd = std.sys.command(grant.program)
+    cmd.args = move args
+    cmd.env = .Some(move env)
+    std.sys.in_dir(mut cmd, grant.project)
+    .Some(move cmd)
+}
+
+// The shared TerminalGrant.model slot holds the action for subscriptions.
+// The sealed profile contains the full approval. Only its random ticket is
+// handed to Terminal. A rename, replacement or change of action invalidates it.
+priv fn apple_subscription_granted(grant: TerminalGrant) -> SubscriptionProgram {
+    SubscriptionProgram { exe: grant.program.clone(), companion: grant.companion.clone() }
+}
+
+priv fn apple_subscription_seal(space: SubscriptionSpace, grant: TerminalGrant, home: str, files: str) -> str {
+    if !codex_id_ok(space.id) || !codex_id_ok(space.version) || !codex_id_ok(grant.ticket) ||
+       !app_name_valid(space.name) || space.name != grant.name || grant.created == 0 || files.is_empty() ||
+       !subscription_interactive(space.kind, grant.model) ||
+       !apple_subscription_pair(space.kind, grant.model, apple_subscription_granted(grant)) ||
+       !codex_path_ok(home) || !codex_path_ok(grant.project) { return "" }
+    if subscription_login_action(grant.model) && grant.project != app_join(home, "Start") { return "" }
+    if !grant.companion.is_empty() && (!space.verified || space.checked_binary.is_empty()) { return "" }
+    let identity = "${space.kind}\n${space.id}\n${space.version}\n${space.name}"
+    let purpose = "${grant.ticket}\n${grant.created}\n${grant.model}"
+    let programs = "${grant.program}\n${grant.companion}\n${space.checked_binary}"
+    client_hash("subscription-terminal-v2\n$identity\n$purpose\n$programs\n${grant.project}\n$home\n$files")
+}
+
+priv fn apple_subscription_binding(space: SubscriptionSpace, grant: TerminalGrant, home: str) -> str
+    needs { std.sys.Fs } {
+    let program = apple_subscription_granted(grant)
+    if home.is_empty() || grant.project.is_empty() || !subscription_interactive(space.kind, grant.model) ||
+       !apple_subscription_pair(space.kind, grant.model, program) || !apple_subscription_binary(program.exe) ||
+       (!program.companion.is_empty() && !apple_subscription_binary(program.companion)) { return "" }
+    if !program.companion.is_empty() {
+        let helper = SubscriptionProgram { exe: program.companion.clone() }
+        let checked = subscription_program_revision("claude", helper)
+        if checked.is_empty() || checked != space.checked_binary { return "" }
+    }
+    if subscription_login_action(grant.model) {
+        let start = std.sys.Fs.lstat(grant.project) ?? return ""
+        if apple_subscription_directory(start).is_empty() { return "" }
+    }
+    let project = apple_binding(grant.program, grant.project)
+    let runner = subscription_runner(space.kind, grant.model)
+    let profile = apple_subscription_workspace(home, runner)
+    let binary = subscription_program_revision(runner, program)
+    if project.is_empty() || profile.is_empty() || binary.is_empty() { return "" }
+    apple_subscription_seal(space, grant, home, "$binary:$project:$profile")
+}
+
+priv fn subscription_launch(mut p: Profile, i: u64, program: SubscriptionProgram, cwd: str, home: str, action: str) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
+    if i >= p.subscriptions.len() { return app_bad_args() }
+    let space = p.subscriptions[i].clone()
+    if !codex_id_ok(space.id) || !subscription_interactive(space.kind, action) ||
+       !apple_subscription_selected(space.kind, action, program) ||
+       home.is_empty() || subscription_home(space.id, false) != home { return app_bad_args() }
+    if subscription_running(space) { return app_error("Закрийте попередній сеанс цього профілю.") }
+    let folder = if subscription_login_action(action) { app_join(home, "Start") } else { cwd.clone() }
+    let grant = TerminalGrant {
+        ticket: app_nonce(16), created: app_now(), project: move folder, program: program.exe.clone(),
+        name: space.name.clone(), model: action.clone(), companion: program.companion.clone()
+    }
+    grant.binding = apple_subscription_binding(space, grant, home)
+    if grant.binding.is_empty() { return app_error("Перевірте теку профілю, проєкт і встановлену програму.") }
+    let root = std.sys.Fs.lstat(app_home()) ?? return app_bad_args()
+    if apple_subscription_directory(root).is_empty() { return app_error("Перевірте дозволи теки CarteLink.") }
+    // The backend owns the profile lock until the new approval is saved.
+    let opened = apple_terminal_request(grant.ticket, .Subscription)
+    if !opened.ok { return opened }
+    apple_remove_command(space.terminal.ticket)
+    p.subscriptions[i].terminal = move grant
+    if !save_profile(p) {
+        apple_remove_command(p.subscriptions[i].terminal.ticket)
+        return app_serialize_error()
+    }
+    opened
+}
+
+priv struct AppleSubscriptionSession {
+    space: SubscriptionSpace = SubscriptionSpace {}
+    lock: u64 = 0
+}
+
+priv fn apple_claim_subscription(ticket: str) -> AppleSubscriptionSession
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if !codex_id_ok(ticket) { return AppleSubscriptionSession {} }
+    let guard = platform_lock("profile", 8000)
+    if guard == 0 { return AppleSubscriptionSession {} }
+    defer platform_unlock(guard)
+    let read = read_profile(false)
+    if !read.error.is_empty() { return AppleSubscriptionSession {} }
+    let count = read.config.subscriptions.len()
+    let index = count
+    for i in 0..count {
+        if read.config.subscriptions[i].terminal.ticket != ticket { continue }
+        if index != count { return AppleSubscriptionSession {} }
+        index = i
+    }
+    if index == count { return AppleSubscriptionSession {} }
+    let space = read.config.subscriptions[index].clone()
+    apple_remove_command(ticket)
+    read.config.subscriptions[index].terminal = TerminalGrant {}
+    if !save_profile(read.config) || !apple_grant_live(space.terminal, app_now()) ||
+       !codex_id_ok(space.id) || space.terminal.binding.is_empty() { return AppleSubscriptionSession {} }
+    let lock = platform_lock("subscription-active.${space.id}", 0)
+    if lock == 0 { return AppleSubscriptionSession {} }
+    AppleSubscriptionSession { space, lock }
+}
+
+priv fn apple_subscription_terminal(ticket: str) -> u8
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return 1 }
+    let session = apple_claim_subscription(ticket)
+    if session.lock == 0 {
+        std.sys.Stdio.write_out("Підтвердження втратило чинність. Відкрийте профіль через CarteLink ще раз.\n") ?? return 1
+        return 1
+    }
+    defer platform_unlock(session.lock)
+    let space = session.space
+    let grant = space.terminal
+    let home = subscription_home(space.id, false)
+    // The Terminal environment can have a different PATH. Never search it
+    // for a replacement binary, even when the approved program has moved.
+    if grant.binding != apple_subscription_binding(space, grant, home) {
+        std.sys.Stdio.write_out("Профіль, програма чи тека змінилися. Перевірте вибір у CarteLink.\n") ?? return 1
+        return 1
+    }
+    let cmd = apple_subscription_command(space.kind, grant, home) ?? return 1
+    if !apple_grant_live(grant, app_now()) || grant.binding != apple_subscription_binding(space, grant, home) { return 1 }
+    apple_foreground(cmd)
+}

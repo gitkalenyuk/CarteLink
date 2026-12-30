@@ -1,6 +1,7 @@
 namespace cartelink
 
 fn desk_settings_page(page: DeskPage) -> bool {
+    if desk_sub_page(page) { return true }
     match page {
         .CodexProfiles | .CodexProfile | .CodexModels | .Pools | .Pool | .PoolEdit | .PoolApps => true
         .Accounts | .Account | .Usage | .Billing | .Weight | .Stats | .StatsConfirm | .Grant | .Access | .DefaultAccess | .Clients | .Client | .EditReview | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
@@ -61,7 +62,15 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "discover" || cmd == "discover-for" || cmd == "draft-models" { "Запитую список моделей…" }
     else if cmd == "limits" { "Запитую ліміти ChatGPT…" }
     else if cmd == "codex-models" { "Запитую моделі в Codex CLI…" }
-    else if cmd == "codex-browse" { "Виберіть теку проєкту…" }
+    else if cmd == "codex-browse" || cmd == "subscription-browse" { "Виберіть теку проєкту…" }
+    else if cmd == "subscription-create" || cmd == "subscription-login" { "Відкриваю вхід в офіційній програмі…" }
+    else if cmd == "subscription-opencode-login" { "Відкриваю підключення Claude Agent в OpenCode…" }
+    else if cmd == "subscription-opencode-open" { "Відкриваю проєкт в OpenCode з Claude Agent…" }
+    else if cmd == "subscription-open" { "Відкриваю проєкт у терміналі…" }
+    else if cmd == "subscription-status" { "Перевіряю стан входу…" }
+    else if cmd == "subscription-logout" { "Завершую сеанс цього профілю…" }
+    else if cmd == "subscription-forget" { "Прибираю профіль із CarteLink…" }
+    else if cmd == "subscription-rename" { "Зберігаю назву профілю…" }
     else if cmd == "codex-open" { "Відкриваю Codex CLI…" }
     else if cmd == "codex-logout" { "Завершую сеанс цього профілю…" }
     else if cmd == "balance" { "Отримую дані від сервісу…" }
@@ -170,16 +179,23 @@ priv fn desk_nav_gap(height: f32) -> f32 {
     if height < 380.0 { 1.0 } else if height < 480.0 { 3.0 } else if height < 588.0 { 4.0 } else { 6.0 }
 }
 
-priv fn desk_nav_height(width: f32, height: f32) -> f32 {
+priv fn desk_nav_height(width: f32, height: f32, subscriptions: bool) -> f32 {
+    if subscriptions {
+        let body = desk_page_size(width, height).height
+        let reserved = if height < 355.0 { 0.0 } else if height < 480.0 { 36.0 } else { 60.0 }
+        let gaps = if height >= 480.0 { 11.0 } else { 9.0 }
+        return desk_min(if height < 588.0 { 38.0 } else { 44.0 },
+            desk_max(20.0, std.f32.floor((body - reserved - gaps * desk_nav_gap(height)) / 8.0)))
+    }
     if height >= 480.0 { return if height < 588.0 { 38.0 } else { 44.0 } }
     let body = desk_page_size(width, height).height
     let reserved = if height < 355.0 { 0.0 } else { 36.0 }
     desk_min(38.0, desk_max(20.0, std.f32.floor((body - reserved - 8.0 * desk_nav_gap(height)) / 7.0)))
 }
 
-fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, current: DeskPage, key: str,
+fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, h: f32, current: DeskPage, key: str,
                  icon: DeskIcon, title: str, to: DeskPage) {
-    let chosen = current == to || ((current == .Account || current == .Usage || current == .Billing || current == .Weight || current == .Grant || current == .Access) && to == .Accounts) ||
+    let chosen = current == to || (desk_sub_page(current) && to == .Subscriptions) || ((current == .Account || current == .Usage || current == .Billing || current == .Weight || current == .Grant || current == .Access) && to == .Accounts) ||
                  ((current == .CodexProfile || current == .CodexModels) && to == .CodexProfiles) ||
                  ((current == .Activity || current == .Pools || current == .Pool || current == .PoolEdit || current == .PoolApps || current == .DefaultAccess) && to == .Policy) ||
                  ((current == .HelpDetail || desk_doctor_page(current)) && to == .Help) ||
@@ -188,7 +204,6 @@ fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, current: DeskPage, key: 
     let style = v.style(ui.Style {
         bg: .Some(if chosen { p.tint } else { p.paper }), hover_bg: .Some(p.soft), pressed_bg: .Some(p.tint), radius: 11.0
     })
-    let h = desk_nav_height(v.width(), v.height())
     let narrow = v.width() < 738.0
     v.row(key, ui.Box { h: .Fixed(h), pad: ui.Insets.xy(if narrow { 8.0 } else { 13.0 }, 0.0),
         gap: if narrow { 7.0 } else { 11.0 }, align: .Center, style }) { mut v =>
@@ -210,13 +225,16 @@ fn desk_sidebar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, w: f32) {
         let current = if s.page == .Stats || s.page == .StatsConfirm {
             if s.stats.owner.is_empty() { DeskPage.Activity } else { DeskPage.Usage }
         } else { s.page }
-        desk_nav_item(mut v, p, current, "accounts", .Key, "Акаунти", .Accounts)
-        desk_nav_item(mut v, p, current, "strategy", .Loop, "Перемикання", .Policy)
-        desk_nav_item(mut v, p, s.page, "profiles", .Account, "Профілі Codex", .CodexProfiles)
-        desk_nav_item(mut v, p, s.page, "programs", .Terminal, "Програми", .Clients)
-        desk_nav_item(mut v, p, s.page, "server", .Server, "Сервер", .Server)
-        desk_nav_item(mut v, p, s.page, "theme", .Screen, "Вигляд", .Theme)
-        desk_nav_item(mut v, p, s.page, "help", .Help, "Допомога", .Help)
+        let subscriptions = !s.state.subscription_apps.is_empty()
+        let h = desk_nav_height(v.width(), v.height(), subscriptions)
+        desk_nav_item(mut v, p, h, current, "accounts", .Key, "Акаунти", .Accounts)
+        if subscriptions { desk_nav_item(mut v, p, h, current, "subscriptions", .Account, "Підписки", .Subscriptions) }
+        desk_nav_item(mut v, p, h, current, "strategy", .Loop, "Перемикання", .Policy)
+        desk_nav_item(mut v, p, h, s.page, "profiles", .Account, "Профілі Codex", .CodexProfiles)
+        desk_nav_item(mut v, p, h, s.page, "programs", .Terminal, "Програми", .Clients)
+        desk_nav_item(mut v, p, h, s.page, "server", .Server, "Сервер", .Server)
+        desk_nav_item(mut v, p, h, s.page, "theme", .Screen, "Вигляд", .Theme)
+        desk_nav_item(mut v, p, h, s.page, "help", .Help, "Допомога", .Help)
         if v.height() >= 355.0 {
             v.space()
             desk_back_button(mut v, p)

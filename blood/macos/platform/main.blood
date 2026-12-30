@@ -7,6 +7,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() == 3 && args[0] == "--launch-worker" { return apple_spawn_worker(args[1], args[2]) }
         if args.len() == 2 && args[0] == "--codex-terminal" { return apple_terminal(args[1]) }
+        if args.len() == 2 && args[0] == "--subscription-terminal" { return apple_subscription_terminal(args[1]) }
         if !args.is_empty() && args[0] == "--cli" { return app_console(args.slice(1, args.len())) }
         app_dispatch(args)
     }

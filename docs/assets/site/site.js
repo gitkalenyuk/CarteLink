@@ -49,7 +49,7 @@ function installNavigation() {
       link.setAttribute('download','CarteLink-Windows-x64.zip')
       link.querySelector('span').textContent = 'Завантажити для Windows'
     })
-    get('#distribution').textContent = 'Локальна збірка 4.0.0-alpha.1 · ZIP · x64'
+    get('#distribution').textContent = 'Локальна збірка 4.0.0-alpha.2 · ZIP · x64'
   }
 }
 
@@ -108,8 +108,9 @@ function installShowcase() {
   try { preference = localStorage.getItem('cartelink-tone') || 'system' } catch {}
   if (!['light', 'dark', 'system'].includes(preference)) preference = 'system'
   const screens = {
-    first: 'Виберіть знайдену програму. Якщо список порожній, відкрийте «Як установити».',
-    login: 'Для черги додайте ключ API або виберіть «Інші способи». Профіль ChatGPT відкриває Codex у вибраній теці.',
+    first: 'Маєте підписку? Виберіть «Увійти за підпискою». Якщо у вас є ключ API, виберіть програму в нижньому списку.',
+    subscriptions: 'Для Claude виберіть Claude Code, для ChatGPT — Codex CLI або OpenCode, для особистого плану Google — Antigravity CLI. Вхід відбудеться в самій програмі.',
+    login: 'Додайте ключ API або виберіть «Інші способи». Якщо вже маєте акаунти API, можна використати готову чергу.',
     preview: 'Перевірте, які файли зміняться і до яких акаунтів підуть запити. Підтвердьте підключення.',
     home: 'Перевірте стан локального зв’язку. Кнопка «Змінити» відкриває вибір моделі.',
     accounts: 'Після першого підключення виберіть «Додати ще один акаунт». Згодом відкрийте «Ще → Акаунти».',
@@ -145,6 +146,10 @@ function installShowcase() {
     if (viewer.open) showScreen()
     get('#step-info').textContent = screens[current]
   }
+  get('#open-subscriptions').addEventListener('click', () => {
+    current = 'subscriptions'
+    draw()
+  })
   buttons.forEach(b => b.addEventListener('click',() => {
     current = b.dataset.screen
     draw()

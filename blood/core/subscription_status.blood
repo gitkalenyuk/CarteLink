@@ -1,0 +1,138 @@
+namespace cartelink
+
+priv struct SubscriptionCheck {
+    ok: bool = false
+    verified: bool = false
+    plan: str = ""
+    note: str = ""
+}
+
+priv fn subscription_same_directory(actual: str, expected: str) -> bool {
+    if actual.is_empty() || expected.is_empty() { return false }
+    if std.os.macos() { return actual == expected }
+    actual.replace("/", "\\").ascii_lower_str() == expected.replace("/", "\\").ascii_lower_str()
+}
+
+// Read only documented fields from the official client. API keys and
+// Console logins are not subscription confirmations. Never echo the rest
+// of the object (email, organization, paths, or any error text).
+priv fn subscription_claude_status(reply: SubscriptionCapture, home: str) -> SubscriptionCheck {
+    if !reply.ok || reply.output.len() > 16384 || reply.code > 1 { return SubscriptionCheck {} }
+    let status = std.json.Value.parse(reply.output) ?? return SubscriptionCheck {}
+    let field = status.get("loggedIn") ?? return SubscriptionCheck {}
+    let signed = field.as_bool() ?? return SubscriptionCheck {}
+    if signed != (reply.code == 0) { return SubscriptionCheck {} }
+    if !subscription_same_directory(app_field(status, "configDirectory"), app_join(home, "Config")) {
+        return SubscriptionCheck { note: "Не вдалося підтвердити окрему теку входу. Установіть Claude Code 2.1.268 або новішу версію." }
+    }
+    let method = app_field(status, "authMethod")
+    if !signed { return SubscriptionCheck { ok: true, note: "У цьому профілі ще немає входу в Claude." } }
+    if method != "claude.ai" || app_field(status, "apiProvider") != "firstParty" {
+        return SubscriptionCheck { ok: true, note: "Claude Code використовує інший спосіб доступу. Вхід за підпискою не підтверджено." }
+    }
+    SubscriptionCheck { ok: true, verified: true, plan: subscription_plan(app_field(status, "subscriptionType")),
+        note: "Claude Code підтвердив вхід в акаунт Claude." }
+}
+
+priv fn subscription_supports_status(help: SubscriptionCapture) -> bool {
+    if !help.ok || help.code != 0 || !help.output.contains("login") { return false }
+    for line in help.output.split("\n") {
+        let row = line.trim()
+        if row == "--status" || row.starts_with("--status ") || row.starts_with("--status\t") { return true }
+    }
+    false
+}
+
+priv fn subscription_inspect(kind: str, program: SubscriptionProgram, home: str, logout: bool) -> SubscriptionCheck
+    needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    if kind == "claude" {
+        let check = subscription_claude_status(subscription_capture(kind, program, home, "status"), home)
+        if !logout || !check.verified { return check }
+        let end = subscription_capture(kind, program, home, "logout")
+        if !end.ok || end.code != 0 { return SubscriptionCheck { note: "Не вдалося завершити вхід. Перевірте профіль Claude Code." } }
+        let fresh = subscription_claude_status(subscription_capture(kind, program, home, "status"), home)
+        if !fresh.ok || fresh.verified { return SubscriptionCheck { note: "Не вдалося підтвердити вихід. Перевірте профіль ще раз." } }
+        return SubscriptionCheck { ok: true, note: "Вихід із цього профілю Claude виконано." }
+    }
+    if kind == "antigravity" && !logout {
+        // Do not call 'login --status' on an older CLI that could drop the
+        // flag and start an interactive flow when the user requested a check.
+        let help = subscription_capture(kind, program, home, "help-status")
+        if !subscription_supports_status(help) {
+            return SubscriptionCheck { note: "Ця версія agy не підтвердила підтримку перевірки входу. Оновіть Antigravity CLI." }
+        }
+        let result = subscription_capture(kind, program, home, "status")
+        if result.ok && result.code <= 1 {
+            let yes = result.code == 0
+            return SubscriptionCheck { ok: true, verified: yes, note: if yes { "Antigravity CLI підтвердив вхід." }
+                else { "Antigravity CLI не підтвердив вхід. Увійдіть у Google." } }
+        }
+    }
+    SubscriptionCheck {}
+}
+
+priv fn subscription_store_check(mut p: Profile, id: str, expected: str, binary: str, check: SubscriptionCheck, now: u64) -> UiReply
+    needs { Platform, std.sys.Random } {
+    let ready = subscription_ready(p, id, expected, binary, true)
+    if !ready.ok { return ready }
+    let i = subscription_index(p, id)
+    if !subscription_card(p.subscriptions[i].kind).can_check { return app_bad_args() }
+    let version = app_nonce(16)
+    if version.is_empty() { return app_serialize_error() }
+    p.subscriptions[i].version = version
+    p.subscriptions[i].checked = if check.ok { now } else { 0 }
+    p.subscriptions[i].checked_binary = if check.ok { binary.clone() } else { "" }
+    p.subscriptions[i].verified = check.ok && check.verified
+    p.subscriptions[i].plan = if check.ok && check.verified { subscription_plan(check.plan) } else { "" }
+    if !check.ok {
+        if !check.note.is_empty() { return app_error(check.note) }
+        return app_error("Програма не повернула стан входу. Спробуйте ще раз.")
+    }
+    app_ok(check.note)
+}
+
+// Status checks and logout never hold the global API profile lock while an
+// external program is working. Revalidate the exact entry before publishing.
+priv fn subscription_check(id: str, expected: str, logout: bool) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let read = profile_readonly()
+    if read.busy { return profile_busy() }
+    if !read.error.is_empty() { return app_error(read.error) }
+    let i = subscription_index(read.config, id)
+    if i == read.config.subscriptions.len() { return app_bad_id() }
+    let kind = read.config.subscriptions[i].kind
+    if !subscription_card(kind).can_check || (logout && kind != "claude") { return app_bad_args() }
+    let program = subscription_program(kind)
+    let binary = subscription_program_revision(kind, program)
+    let initial = subscription_ready(read.config, id, expected, binary, true)
+    if !initial.ok { return initial }
+    let home = subscription_home(id, false)
+    if home.is_empty() { return app_error("Перевірте теку окремого профілю.") }
+    let check = subscription_inspect(kind, program, home, logout)
+    subscription_finish_check(id, kind, expected, binary, home, check)
+}
+
+// Accept the result only if this exact profile, installation and directory
+// were still selected after the external CLI finished reporting its status.
+priv fn subscription_finish_check(id: str, kind: str, expected: str, binary: str, home: str,
+                                  check: SubscriptionCheck) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return profile_busy() }
+    defer platform_unlock(lock)
+    let fresh = read_profile(false)
+    if !fresh.error.is_empty() { return app_error(fresh.error) }
+    if binary != subscription_program_revision(kind, subscription_program(kind)) || home != subscription_home(id, false) {
+        return subscription_stale()
+    }
+    let current = subscription_index(fresh.config, id)
+    if current == fresh.config.subscriptions.len() { return app_bad_id() }
+    let prior = fresh.config.subscriptions[current].version.clone()
+    let result = subscription_store_check(mut fresh.config, id, expected, binary, check, app_now())
+    // Also invalidate a previously successful check after an inconclusive
+    // refresh. Never leave a stale green check on a failed logout.
+    if fresh.config.subscriptions[current].version != prior {
+        if !save_profile(fresh.config) { return app_serialize_error() }
+    }
+    result
+}

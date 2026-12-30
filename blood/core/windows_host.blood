@@ -90,13 +90,13 @@ priv fn codex_running(space: CodexSpace) -> bool needs { Platform } {
     Platform.wait(handle, 0) == 258 && codex_start_time(handle) == space.created
 }
 
-priv fn codex_launch(mut p: Profile, i: u64, exe: str, cwd: str, home: str, console: bool) -> UiReply needs { Platform } {
-    let app = app_spawn_mode(exe, codex_args("open", p.codex_profiles[i].model), cwd,
-        app_codex_environment(home), AppStartup {}, console)
-    if app == 0 { return app_error("Не вдалося запустити Codex. Перевірте теку й установлення CLI.") }
-    defer app_close(app)
-    p.codex_profiles[i].pid = Platform.process_id(app)
-    p.codex_profiles[i].created = codex_start_time(app)
+priv fn codex_launch(mut p: Profile, i: u64, exe: str, cwd: str, home: str, console: bool) -> UiReply needs { Platform, std.sys.Fs } {
+    let app = app_prepare_terminal(exe, codex_args("open", p.codex_profiles[i].model), cwd, app_codex_environment(home), console)
+    let created = if app.process == 0 { 0u64 } else { codex_start_time(app.process) }
+    p.codex_profiles[i].pid = app.pid
+    p.codex_profiles[i].created = created
+    let started = app_start_terminal(app, created, p, console)
+    if !started.ok { return started }
     app_ok("Codex відкрито в окремому профілі.")
 }
 

@@ -1,0 +1,178 @@
+namespace cartelink
+
+priv fn desk_sub_field(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    desk_field_title(mut v, p, "name-label", "Назва профілю в CarteLink")
+    let field = desk_field_style(mut v, p)
+    let id = s.sub.id.clone()
+    v.field("name", "Наприклад, Робочий", s.sub.name, field) { move value =>
+        .SubscriptionName(id.clone(), move value)
+    }
+    v.describe_label("Назва профілю в CarteLink")
+}
+
+priv fn desk_sub_instruction(mut v: ui.View<DeskMsg>, p: DeskPaint, app: UiSubscriptionApp, width: f32) {
+    if !app.instruction.is_empty() {
+        desk_paragraph(mut v, "instruction", app.instruction, p.muted, 14.5, width - 18.0)
+    }
+}
+
+priv fn desk_sub_create(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let .Some(i) = desk_sub_app(s.state, s.sub.kind) else { desk_sub_missing(mut v, p); return }
+    if !desk_sub_permitted(s, .Create) { desk_sub_missing(mut v, p); return }
+    let app = s.state.subscription_apps[i]
+    desk_title(mut v, p, "Вхід у ${app.title}", 28.0)
+    let scope = if app.multiple { "Для цього акаунта створимо окремий профіль." }
+                else { "Використовуватиметься системний вхід у ${app.title}." }
+    desk_paragraph(mut v, "scope", "$scope Вхід відбудеться в офіційній програмі поза чергою API.",
+        p.muted, 15.0, width - 18.0)
+    desk_sub_field(s, mut v, p)
+    desk_sub_instruction(mut v, p, app, width)
+    v.row("actions", ui.Box.row(8.0)) { mut v =>
+        desk_back_button(mut v, p)
+        desk_button(mut v, p, "create", "Відкрити вхід  →", .Primary, .SubscriptionAction(.Create, app.kind.clone(), s.sub.revision.clone()))
+    }
+}
+
+priv fn desk_sub_status(mut v: ui.View<DeskMsg>, p: DeskPaint, app: UiSubscriptionApp,
+                        a: UiSubscription, width: f32, can_check: bool) {
+    let style = desk_card(mut v, p, false, false)
+    let checked = app.can_check && a.checked != 0 && !a.active
+    let label = desk_sub_state(app, a)
+    v.row("status", ui.Box { align: .Center, style, pad: ui.Insets.xy(12.0, 9.0), gap: 7.0 }) { mut v =>
+        v.col("summary", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            let room = width - if can_check { 200.0 } else { 42.0 }
+            desk_paragraph(mut v, "state", label, if checked && a.verified { p.good } else { p.ink }, 15.0, room)
+            if checked {
+                let stamp = desk_history_time(a.checked)
+                desk_label(mut v, "time", "$stamp UTC", p.muted, 13.0, ui.FACE_REGULAR)
+            }
+        }
+        if can_check {
+            desk_button(mut v, p, "check", "Перевірити вхід", .Normal, .SubscriptionAction(.Status, a.id.clone(), a.revision.clone()))
+            v.describe_label("Перевірити стан входу в офіційній програмі без запиту до моделі")
+        }
+    }
+}
+
+priv fn desk_sub_details(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let .Some(i) = desk_sub_app(s.state, s.sub.kind) else { desk_sub_missing(mut v, p); return }
+    let .Some(j) = desk_sub_index(s.state, s.sub.kind, s.sub.id) else { desk_sub_missing(mut v, p); return }
+    let app = s.state.subscription_apps[i]
+    let a = s.state.subscriptions[j]
+    if s.sync_failed { desk_sub_missing(mut v, p); return }
+    if s.sub.revision != a.revision || s.sub.original != a.name {
+        desk_title(mut v, p, "Профіль змінився", 27.0)
+        desk_paragraph(mut v, "stale", "Нова назва не збережена. Відкрийте актуальні дані профілю й повторіть зміну.", p.muted, 15.0, width - 18.0)
+        desk_button(mut v, p, "reload", "Оновити профіль", .Normal, .SubscriptionProfile(app.kind.clone(), a.id.clone()))
+        return
+    }
+    desk_title(mut v, p, app.title, 28.0)
+    if a.active {
+        desk_line(mut v, "name", a.name, p.ink, 17.0, ui.FACE_SEMIBOLD, width - 16.0)
+        desk_sub_status(mut v, p, app, a, width, false)
+        if s.sub.terminal.starts_with("subscription-opencode-") {
+            desk_paragraph(mut v, "instruction", "В OpenCode 2 виберіть Claude Agent через /models.", p.muted, 14.5, width - 18.0)
+        } else if s.sub.terminal == "subscription-create" || s.sub.terminal == "subscription-login" {
+            desk_sub_instruction(mut v, p, app, width)
+        }
+        desk_paragraph(mut v, "waiting",
+            "Змінити профіль можна після закриття термінала. Відкритий термінал ще не підтверджує вхід.",
+            p.muted, 15.0, width - 18.0)
+        desk_button(mut v, p, "refresh", "Оновити", .Normal, .Run("state"))
+        return
+    }
+    desk_sub_field(s, mut v, p)
+    if s.sub.name != s.sub.original {
+        v.row("rename", ui.Box.row(8.0)) { mut v =>
+            desk_button(mut v, p, "save", "Зберегти назву", .Primary, .SubscriptionAction(.Rename, a.id.clone(), a.revision.clone()))
+            desk_button(mut v, p, "cancel", "Скасувати", .Quiet, .SubscriptionName(a.id.clone(), a.name.clone()))
+        }
+        return
+    }
+    let agent = desk_sub_agent_revision(s)
+    if !app.found { desk_sub_install(mut v, p, app, width) }
+    else {
+        desk_sub_status(mut v, p, app, a, width, desk_sub_permitted(s, .Status))
+        v.row("actions", ui.Box.row(8.0)) { mut v =>
+            let needs_login = app.can_check && a.checked != 0 && !a.verified
+            desk_button(mut v, p, "project", "Відкрити проєкт  →", if needs_login { .Normal } else { .Primary }, .Go(.SubscriptionProject))
+            if !agent.is_empty() {
+                let target = desk_sub_target(s)
+                target.agent = agent.clone()
+                desk_button(mut v, p, "agent", "Відкрити в OpenCode", .Normal, .SubscriptionAgent(move target))
+            } else {
+                desk_button(mut v, p, "login", if a.verified && a.checked != 0 { "Увійти знову" } else { "Увійти" },
+                    if needs_login { .Primary } else { .Normal }, .SubscriptionAction(.Login, a.id.clone(), a.revision.clone()))
+            }
+        }
+        if app.multiple && app.can_check && a.checked != 0 && a.verified {
+            desk_paragraph(mut v, "another", "Для іншого акаунта створіть окремий профіль.", p.muted, 14.5, width - 18.0)
+        } else { desk_sub_instruction(mut v, p, app, width) }
+    }
+    v.row("manage", ui.Box.row(4.0)) { mut v =>
+        if !agent.is_empty() && app.found {
+            desk_button(mut v, p, "login", "Увійти знову", .Link, .SubscriptionAction(.Login, a.id.clone(), a.revision.clone()))
+        }
+        if desk_sub_permitted(s, .Logout) {
+            desk_button(mut v, p, "logout", "Вийти з Claude", .Link, .SubscriptionAction(.Logout, a.id.clone(), a.revision.clone()))
+        }
+        desk_button(mut v, p, "forget", "Прибрати з CarteLink", .Quiet, .SubscriptionAction(.Forget, a.id.clone(), a.revision.clone()))
+    }
+}
+
+priv fn desk_sub_project(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let .Some(i) = desk_sub_app(s.state, s.sub.kind) else { desk_sub_missing(mut v, p); return }
+    if !desk_sub_permitted(s, .Open) { desk_sub_missing(mut v, p); return }
+    let app = s.state.subscription_apps[i]
+    desk_title(mut v, p, "Виберіть проєкт", 29.0)
+    let title = if s.sub.agent.is_empty() { app.title.clone() } else { "OpenCode 2 · Claude Agent" }
+    desk_paragraph(mut v, "profile", "$title · ${s.sub.name}", p.ink, 16.0, width - 18.0)
+    desk_button(mut v, p, "browse", "Вибрати теку…", .Primary,
+        .SubscriptionAction(.Browse, s.sub.id.clone(), s.sub.revision.clone()))
+    desk_field_title(mut v, p, "folder-label", "Або введіть повний шлях до теки")
+    let field = desk_field_style(mut v, p)
+    let id = s.sub.id.clone()
+    let example = if std.os.macos() { "/Users/Example/Projects/Demo" } else { "C:\\Projects\\Demo" }
+    v.field("folder", example, s.sub.folder, field) { move path => .SubscriptionFolder(id.clone(), move path) }
+    v.describe_label("Повний шлях до теки проєкту")
+    desk_paragraph(mut v, "note", "Перед запуском ви зможете перевірити вибрану теку.", p.muted, 14.5, width - 15.0)
+    v.row("actions", ui.Box.row(8.0)) { mut v =>
+        desk_back_button(mut v, p)
+        if !s.sub.folder.is_empty() {
+            desk_button(mut v, p, "next", "Далі  →", .Normal, .SubscriptionAction(.Open, s.sub.id.clone(), s.sub.revision.clone()))
+        }
+    }
+}
+
+priv fn desk_sub_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let .Some(i) = desk_sub_app(s.state, s.sub.kind) else { desk_sub_missing(mut v, p); return }
+    let app = s.state.subscription_apps[i]
+    let action = s.sub.review
+    let open = action == .Open
+    let forget = action == .Forget
+    if !desk_sub_review_action(action) || !desk_sub_permitted(s, action) || (open && !desk_sub_folder(s.sub.folder)) {
+        desk_sub_missing(mut v, p)
+        return
+    }
+    let title = if open { "Відкрити проєкт?" } else if forget { "Прибрати з CarteLink?" } else { "Вийти з Claude?" }
+    desk_title(mut v, p, title, 28.0)
+    let agent = !s.sub.agent.is_empty()
+    desk_field_title(mut v, p, "app", if agent { "OpenCode 2 · Claude Agent · профіль Claude Code" } else { app.title.clone() })
+    desk_codex_exact(mut v, p, "name", s.sub.original, width - 18.0)
+    if open {
+        desk_field_title(mut v, p, "folder-label", "Тека проєкту")
+        desk_codex_exact(mut v, p, "folder", s.sub.folder, width - 18.0)
+    }
+    let note = if open && agent { "OpenCode 2 відкриється в цій теці з вибраним профілем Claude Code. У меню /models виберіть Claude Agent. Відкривайте лише проєкти, яким довіряєте." }
+               else if open && app.multiple { "В окремому терміналі запуститься ${app.title} з цим профілем. Відкривайте лише проєкти, яким довіряєте." }
+               else if open { "В окремому терміналі запуститься ${app.title} із системним входом. Перевірте акаунт у програмі. Відкривайте лише проєкти, яким довіряєте." }
+               else if forget { "CarteLink прибере назву та прив’язку профілю зі списку. Вхід і дані в самій програмі залишаться. Щоб завершити сеанс, спочатку вийдіть з акаунта." }
+               else { "Офіційна програма завершить вхід лише в цьому профілі. Назва залишиться в CarteLink. Для роботи потрібно буде увійти знову." }
+    desk_paragraph(mut v, "effect", note, p.ink, 15.0, width - 18.0)
+    v.row("actions", ui.Box.row(8.0)) { mut v =>
+        desk_back_button(mut v, p)
+        let label = if open && agent { "Відкрити OpenCode" } else if open { "Відкрити ${app.title}" } else if forget { "Прибрати з CarteLink" } else { "Вийти з Claude" }
+        desk_button(mut v, p, "confirm", label, if open { .Primary } else { .Danger },
+            .SubscriptionConfirm(action, desk_sub_target(s)))
+    }
+}

@@ -17,7 +17,7 @@ priv fn codex_path_ok(path: str) -> bool {
 priv fn mac_panel_options(panel: MacPanel) -> ui.desktop.OpenFileOptions {
     match panel {
         .Project => ui.desktop.OpenFileOptions {
-            title: .Some("Виберіть теку проєкту для Codex"), prompt: .Some("Вибрати теку"),
+            title: .Some("Виберіть теку проєкту"), prompt: .Some("Вибрати теку"),
             can_choose_files: false, can_choose_directories: true, allows_multiple: false
         },
         .Configuration => ui.desktop.OpenFileOptions {

@@ -1,0 +1,60 @@
+namespace cartelink
+
+// Both release lines respect XDG roots. Never point either at the user's
+// regular OpenCode database, server or CarteLink API configuration.
+priv fn subscription_opencode_workspace(home: str) -> bool needs { Platform, std.sys.Fs } {
+    if home.is_empty() || !codex_real_dir(home) { return false }
+    let base = app_join(home, "OpenCode")
+    if !app_exists(base) { std.sys.Fs.make_dir_all(base) ?? return false }
+    if !codex_real_dir(base) { return false }
+    for folder in ["Config", "Data", "Cache", "State"] {
+        let path = app_join(base, folder)
+        if !app_exists(path) { std.sys.Fs.make_dir_all(path) ?? return false }
+        if !codex_real_dir(path) { return false }
+        let nested = app_join(path, "opencode")
+        if !app_exists(nested) { std.sys.Fs.make_dir_all(nested) ?? return false }
+        if !codex_real_dir(nested) { return false }
+    }
+    true
+}
+
+priv fn subscription_launch_environment(kind: str, home: str, action: str, companion: str) -> Vec<str> needs { Platform } {
+    let list = subscription_environment(kind, home)
+    if list.is_empty() || subscription_runner(kind, action) != "opencode" { return list }
+    let root = app_join(home, "OpenCode")
+    let config = app_join(root, "Config")
+    let settings = app_join(config, "opencode")
+    let data = app_join(root, "Data")
+    let cache = app_join(root, "Cache")
+    let state = app_join(root, "State")
+    if kind == "claude" {
+        if companion.is_empty() || !codex_path_ok(companion) { return Vec.new<str>() }
+        list.push("OPENCODE_CLAUDE_PATH=$companion")
+        let folder = std.json.encode(app_join(home, "Config"))
+        list.push("OPENCODE_CONFIG_CONTENT={\"providers\":{\"claude-agent\":{\"settings\":{\"configDir\":$folder}}}}")
+    } else if !companion.is_empty() { return Vec.new<str>() }
+    list.push("OPENCODE_CONFIG_DIR=$settings")
+    list.push("OPENCODE_CONFIG_PROJECT_DISABLE=1")
+    list.push("OPENCODE_DISABLE_PROJECT_CONFIG=1")
+    list.push("XDG_CACHE_HOME=$cache")
+    list.push("XDG_CONFIG_HOME=$config")
+    list.push("XDG_DATA_HOME=$data")
+    list.push("XDG_STATE_HOME=$state")
+    list
+}
+
+priv fn subscription_opencode_major(output: str) -> u64 {
+    let raw = output.trim()
+    let version = if raw.starts_with("opencode ") { raw[9..raw.len()].trim() } else { raw.clone() }
+    if version.len() < 5 || version.len() > 48 || !app_plain(version, false, true) { return 0 }
+    let parts = version.split(".")
+    if parts.len() != 3 || parts[1].is_empty() || parts[2].is_empty() { return 0 }
+    for i in 1..3 {
+        for j in 0..parts[i].len() {
+            if !std.text.is_ascii_digit(parts[i].byte(j)) { return 0 }
+        }
+    }
+    if parts[0] == "1" || parts[0] == "v1" { return 1 }
+    if parts[0] == "2" || parts[0] == "v2" { return 2 }
+    0
+}

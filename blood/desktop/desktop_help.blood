@@ -43,8 +43,12 @@ priv fn desk_help_detail(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
     match s.topic {
         .Setup => {
             title = "Програми й акаунти"
-            first = "Відкрийте «Програми». Виберіть програму й додайте акаунт API. У меню «Інші способи» є ключі API та підтримані входи через браузер."
-            second = "Перегляньте зміни й підтвердьте підключення. Перезапустіть програму. Щоб відновити попередні налаштування, виберіть «Скасувати зміни»."
+            first = if s.state.subscription_apps.is_empty() {
+                "Відкрийте «Програми». Виберіть програму й додайте акаунт API. У меню «Інші способи» є ключі API та підтримані входи через браузер."
+            } else {
+                "Для входу за підпискою виберіть «Підписки». Кожна програма відкривається зі своїм акаунтом. Для спільної черги додайте ключ API у «Програмах»."
+            }
+            second = "Для API перегляньте зміни й підтвердьте підключення. Перезапустіть програму. Щоб відновити попередні налаштування, виберіть «Скасувати зміни»."
             third = "У картці акаунта відкрийте «Доступ» для спільної черги, окремих черг або власного ключа. У «Перемиканні» задайте доступ нових акаунтів."
             action = "До програм"
         }
@@ -102,6 +106,9 @@ priv fn desk_help_detail(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         if s.topic == .Troubleshoot { desk_button(mut v, p, "go", action, .Primary, .Run("doctor")) }
         else { desk_button(mut v, p, "go", action, .Normal, .Tab(page)) }
+        if s.topic == .Setup && !s.state.subscription_apps.is_empty() {
+            desk_button(mut v, p, "subscriptions", "Підписки", .Normal, .Tab(.Subscriptions))
+        }
         desk_button(mut v, p, "questions", "Усі питання", .Link, .Back)
     }
 }

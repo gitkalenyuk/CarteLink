@@ -47,14 +47,17 @@ priv fn app_close(handle: u64) needs { Platform } {
 // Launch a fully qualified binary directly. No shell, interpolated script or
 // credential on a command line. The caller owns the returned process handle.
 priv fn app_spawn(exe: str, args: Vec<str>, cwd: str, environment: Vec<u16>, startup: AppStartup) -> u64 needs { Platform } {
-    app_spawn_mode(exe, args, cwd, environment, startup, false)
+    let child = app_create_process(exe, args, cwd, environment, startup, false, false)
+    app_close(child.thread)
+    child.process
 }
 
-// Only an explicit user action can request an interactive console for Codex.
-// Background workers always start with CREATE_NO_WINDOW and without a shell.
-priv fn app_spawn_mode(exe: str, args: Vec<str>, cwd: str, environment: Vec<u16>, startup: AppStartup, console: bool) -> u64 needs { Platform } {
+// Only interactive profile launches need the PID and creation time saved
+// before the client starts. Other children start normally without a window.
+priv fn app_create_process(exe: str, args: Vec<str>, cwd: str, environment: Vec<u16>, startup: AppStartup,
+                           console: bool, wait_for_save: bool) -> AppProcess needs { Platform } {
     if !std.path.is_fully_qualified_win(exe) || !std.path.is_fully_qualified_win(cwd) ||
-       !exe.ascii_lower_str().ends_with(".exe") { return 0 }
+       !exe.ascii_lower_str().ends_with(".exe") { return AppProcess {} }
     let file = std.sys.utf8_to_utf16_nul(exe)
     let command = std.sys.utf8_to_utf16_nul(std.sys.win_build_command_line(exe, args))
     let work = std.sys.utf8_to_utf16_nul(cwd)
@@ -62,11 +65,36 @@ priv fn app_spawn_mode(exe: str, args: Vec<str>, cwd: str, environment: Vec<u16>
     let inherit: i32 = if startup.input != 0 { 1 } else { 0 }
     let env: Option<[u16]> = if environment.is_empty() { .None } else { .Some(environment.view_of()) }
     let flags: u32 = if console { 0x00000410 } else { 0x08000400 }
+    if wait_for_save { flags += 4 } // CREATE_SUSPENDED
     let success = Platform.spawn(file.view_of(), mut command.view_of_mut(), 0, 0, inherit, flags,
         env, work.view_of(), startup, mut info)
-    if success == 0 { return 0 }
-    app_close(info.thread)
-    info.process
+    if success == 0 { return AppProcess {} }
+    info
+}
+
+priv fn app_prepare_terminal(exe: str, args: Vec<str>, cwd: str, environment: Vec<u16>, console: bool) -> AppProcess needs { Platform } {
+    app_create_process(exe, args, cwd, environment, AppStartup {}, console, true)
+}
+
+// Both handles belong to this newly created, not-yet-running client. A
+// failed write must never leave a second untracked login running. After
+// startup we only release the handles and never control the user's session.
+priv fn app_start_terminal(info: AppProcess, created: u64, p: Profile, persist: bool) -> UiReply needs { Platform, std.sys.Fs } {
+    defer app_close(info.thread)
+    if info.process == 0 || info.thread == 0 || info.pid == 0 || created == 0 {
+        app_stop_child(info.process)
+        return app_error("Не вдалося підготувати запуск. Перевірте встановлення програми та доступ до теки.")
+    }
+    if persist && !save_profile(p) {
+        app_stop_child(info.process)
+        return app_serialize_error()
+    }
+    if Platform.resume_primary(info.thread) != 1 {
+        app_stop_child(info.process)
+        return app_error("Не вдалося відкрити термінал. Оновіть профіль і спробуйте ще раз.")
+    }
+    app_close(info.process)
+    app_ok("")
 }
 
 priv fn app_worker(command: str, ticket: str) -> bool needs { Platform, std.sys.Process } {

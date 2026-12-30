@@ -126,6 +126,10 @@ try {
         if ($TestIdentity) {
             & node.exe (Join-Path $PSScriptRoot 'identity/test/run.mjs') $source $compiler
             if ($LASTEXITCODE) { throw 'Isolated identity test failed' }
+            if ($Test) {
+                & node.exe (Join-Path $PSScriptRoot 'test/subscription-launch.mjs') $source $compiler $env:CARTELINK_FIXTURE_EXE
+                if ($LASTEXITCODE) { throw 'Isolated subscription launcher test failed' }
+            }
         }
         $opt = if ($Release) { '--release' } else { '--dev' }
         $consoleExe = Join-Path $workspace 'CarteLink-CLI.exe'

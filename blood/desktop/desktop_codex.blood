@@ -87,14 +87,14 @@ priv fn desk_codex_review_ok(s: Desk, opening: bool) -> bool {
     if a.active || a.enabled != s.codex.reviewed_enabled ||
        a.name != s.codex.reviewed_name || a.model != s.codex.reviewed_model { return false }
     if opening {
-        return a.enabled && desk_found(s.state, "codex") && desk_codex_folder(s.codex.folder)
+        return a.enabled && desk_sub_detected(s.state, "codex") && desk_codex_folder(s.codex.folder)
     }
     !s.state.signing_in
 }
 
 priv fn desk_codex_transition(mut s: Desk, to: DeskPage) -> bool {
     if to == .CodexLogin {
-        if s.state.signing_in || !desk_found(s.state, "codex") { return false }
+        if s.state.signing_in || !desk_sub_detected(s.state, "codex") { return false }
         if s.codex.id.is_empty() {
             return s.page == .CodexProfiles || (s.page == .Login && s.setup && s.client == "codex")
         }
@@ -113,7 +113,7 @@ priv fn desk_codex_transition(mut s: Desk, to: DeskPage) -> bool {
             s.codex.saved = a.model.clone()
         } else {
             if a.active || (to == .CodexLogout && s.state.signing_in) { return false }
-            if to == .CodexLaunch && (!a.enabled || !desk_found(s.state, "codex") ||
+            if to == .CodexLaunch && (!a.enabled || !desk_sub_detected(s.state, "codex") ||
                                      !desk_codex_folder(s.codex.folder)) { return false }
             s.codex.reviewed_id = a.id.clone()
             s.codex.reviewed_name = a.name.clone()
@@ -126,7 +126,7 @@ priv fn desk_codex_transition(mut s: Desk, to: DeskPage) -> bool {
 
 priv fn desk_codex_new(mut s: Desk) {
     if s.page != .CodexProfiles && !(s.page == .Login && s.setup && s.client == "codex") { return }
-    if !desk_found(s.state, "codex") || s.state.signing_in { return }
+    if !desk_sub_detected(s.state, "codex") || s.state.signing_in { return }
     s.codex = DeskCodex { name: desk_free_name(s.state.codex_profiles, "Особистий") }
     desk_go(mut s, .CodexLogin)
 }
@@ -150,7 +150,7 @@ priv fn desk_codex_select_model(mut s: Desk, value: str) {
 
 priv fn desk_codex_command(mut s: Desk, cmd: str) {
     if s.sync_failed { return }
-    let found = desk_found(s.state, "codex")
+    let found = desk_sub_detected(s.state, "codex")
     if cmd == "login" {
         if s.page != .CodexLogin || s.state.signing_in || !found { return }
         let name = s.codex.name.trim()

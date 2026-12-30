@@ -69,9 +69,5 @@ priv fn codex_manage(cmd: str, args: Vec<str>) -> UiReply
     let fresh = codex_approval(read.config, cmd, args)
     if !fresh.ok { return fresh }
     if read.config.codex_profiles[i].match_id != selected.match_id { return app_bad_id() }
-    let launched = codex_launch(mut read.config, i, exe, args[1], home, true)
-    if launched.ok && !save_profile(read.config) {
-        return app_error("Codex відкрито, але стан запуску не збережено. Не запускайте профіль повторно до завершення сеансу.")
-    }
-    launched
+    codex_launch(mut read.config, i, exe, args[1], home, true)
 }

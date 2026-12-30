@@ -6,6 +6,7 @@ namespace cartelink
 enum DeskPage {
     Programs, Login, Providers, Authorization, AuthFields, GitLab, GitLabToken, VertexFile, VertexReview, Key, KeyModels, Waiting, Preview, Changes, Ready,
     CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
+    Subscriptions, SubscriptionApp, SubscriptionCreate, SubscriptionProfile, SubscriptionAgent, SubscriptionProject, SubscriptionReview,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
@@ -68,6 +69,9 @@ struct Desk {
 
     account: str = ""
     codex: DeskCodex = DeskCodex {}
+    sub: DeskSubscription = DeskSubscription {}
+    subscription_query: str = ""
+    program_query: str = ""
     usage: DeskUsage = DeskUsage {}
     billing: DeskBillingTarget = DeskBillingTarget {}
     weight: DeskWeight = DeskWeight {}
@@ -140,6 +144,16 @@ enum DeskMsg {
     OAuthTenant(str)
     Portal(str)
     Account(str)
+    Subscription(str)
+    SubscriptionFind(str)
+    SubscriptionNew(str, str)
+    SubscriptionProfile(str, str)
+    SubscriptionName(str, str)
+    SubscriptionFolder(str, str)
+    SubscriptionAction(DeskSubAction, str, str)
+    SubscriptionAgent(DeskSubTarget)
+    SubscriptionAgentLogin(DeskSubTarget)
+    SubscriptionConfirm(DeskSubAction, DeskSubTarget)
     CodexAccess
     CodexNew
     CodexProfile(str)
@@ -343,6 +357,8 @@ fn desk_begin(mut s: Desk, move state: UiState) {
         s.page = .Waiting
     } else if desk_has_clients(s.state) {
         s.page = .Home
+    } else if !s.state.subscriptions.is_empty() && !s.state.subscription_apps.is_empty() {
+        s.page = .Subscriptions
     } else if !s.state.codex_profiles.is_empty() {
         s.page = .CodexProfiles
     }
@@ -372,6 +388,9 @@ fn desk_home(mut s: Desk) {
     if desk_doctor_page(s.page) { desk_alert(mut s, "", false) }
     s.check = UiCheck {}
     s.codex = DeskCodex {}
+    s.sub = DeskSubscription {}
+    s.subscription_query = ""
+    s.program_query = ""
     s.vertex = DeskVertex {}
     s.gitlab = DeskGitLab {}
     s.back.clear()
@@ -411,7 +430,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if to == .Models && desk_gitlab_model(s) { return }
     if to == .KeyModels && (s.page != .Key || s.key_models.is_empty()) { return }
     if s.page == .KeyModels && to != .Notice { return }
-    if !desk_codex_transition(mut s, to) { return }
+    if !desk_sub_allowed(s, to) || !desk_codex_transition(mut s, to) { return }
     if to == .Usage && (s.page != .Account || !desk_usage_reset(mut s)) { return }
     if to == .Billing && !desk_billing_open(mut s) { return }
     if to == .Weight && !desk_weight_start(mut s) { return }
@@ -454,11 +473,14 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if to == .Change { desk_model_reset(mut s) }
     if to == .Import { desk_clear_import(mut s) }
     if to == .Server { s.port = "${s.state.port}" }
+    if to == .Clients || to == .Programs { s.program_query = "" }
     if to == .Providers || to == .Manual || to == .Models || to == .KeyModels { s.search = "" }
     if to == .Providers { s.via_browser = false }
 }
 
 fn desk_back(mut s: Desk) {
+    if desk_sub_back(mut s) { return }
+    if s.page == .Subscriptions { s.subscription_query = "" }
     if s.page == .EditReview || s.page == .Client { s.edits = DeskEdits {} }
     if s.page == .Accounts { s.account_query = "" }
     if s.page == .PoolEdit { s.pool.query = "" }
@@ -468,6 +490,7 @@ fn desk_back(mut s: Desk) {
     if s.page == .Stats { s.stats = DeskStats {} }
     if s.page == .AccessReview { s.access = DeskAccess {} }
     if s.page == .Usage { desk_balance_clear(mut s) }
+    if s.page == .Programs || s.page == .Clients { s.program_query = "" }
     if s.page == .Programs && s.all_apps { s.all_apps = false; return }
     if s.page == .Doctor { s.check = UiCheck {}; desk_alert(mut s, "", false) }
     if s.page == .DoctorApps { desk_alert(mut s, "", false) }

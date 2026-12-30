@@ -1,0 +1,67 @@
+namespace cartelink
+
+// A Claude Agent launch belongs to a verified Claude Code profile. It is
+// independent of both an OpenCode ChatGPT profile and an OpenCode API route.
+struct DeskSubTarget {
+    id: str
+    revision: str
+    agent: str = ""
+    folder: str = ""
+}
+
+priv fn desk_sub_target(s: Desk) -> DeskSubTarget {
+    DeskSubTarget {
+        id:s.sub.id.clone(), revision:s.sub.revision.clone(),
+        agent:s.sub.agent.clone(), folder:s.sub.folder.clone()
+    }
+}
+
+priv fn desk_sub_agent_revision(s: Desk) -> str {
+    if s.sync_failed || s.sub.kind != "claude" || s.sub.name != s.sub.original { return "" }
+    let .Some(i) = desk_sub_index(s.state, "claude", s.sub.id) else { return "" }
+    let a = s.state.subscriptions[i]
+    if a.active || !a.verified || a.checked == 0 || a.revision.is_empty() || a.revision != s.sub.revision ||
+       a.name != s.sub.original { return "" }
+    let .Some(j) = desk_sub_app(s.state, "opencode") else { return "" }
+    let app = s.state.subscription_apps[j]
+    if app.found { app.revision.clone() } else { "" }
+}
+
+priv fn desk_sub_agent_start(mut s: Desk, target: DeskSubTarget) {
+    if s.page != .SubscriptionProfile || target.agent.is_empty() || target.id != s.sub.id ||
+       target.revision != s.sub.revision || target.agent != desk_sub_agent_revision(s) ||
+       !desk_sub_permitted(s, .Open) { return }
+    s.sub.agent = target.agent.clone()
+    desk_go(mut s, .SubscriptionAgent)
+}
+
+priv fn desk_sub_agent_login(mut s: Desk, target: DeskSubTarget) {
+    if s.page != .SubscriptionAgent || target.agent.is_empty() || target.agent != s.sub.agent ||
+       target.id != s.sub.id || target.revision != s.sub.revision || !desk_sub_permitted(s, .Open) { return }
+    desk_queue(mut s, "subscription-opencode-login")
+    s.job.args.push(target.id.clone())
+    s.job.args.push(target.revision.clone())
+    s.job.args.push(target.agent.clone())
+}
+
+priv fn desk_sub_agent(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if s.sub.agent.is_empty() || !desk_sub_permitted(s, .Open) { desk_sub_missing(mut v, p); return }
+    desk_title(mut v, p, "Claude Agent в OpenCode", 27.0)
+    desk_field_title(mut v, p, "profile-label", "Профіль Claude Code")
+    desk_codex_exact(mut v, p, "name", s.sub.original, width - 18.0)
+    desk_paragraph(mut v, "how",
+        "Потрібен OpenCode 2. Він підключить Claude Agent через цей профіль Claude Code. Черга API та профілі ChatGPT не зміняться.",
+        p.muted, 15.0, width - 18.0)
+    let short = v.height() < 440.0
+    if short {
+        v.row("actions", ui.Box.row(7.0)) { mut v =>
+            desk_button(mut v, p, "login", "Підключити Claude Agent", .Primary, .SubscriptionAgentLogin(desk_sub_target(s)))
+            desk_button(mut v, p, "project", "Відкрити проєкт", .Normal, .Go(.SubscriptionProject))
+        }
+    } else {
+        desk_button(mut v, p, "login", "Підключити Claude Agent", .Primary, .SubscriptionAgentLogin(desk_sub_target(s)))
+    }
+    desk_paragraph(mut v, "models", "Після підключення відкрийте проєкт і виберіть Claude Agent у меню /models в OpenCode.",
+        p.ink, 14.5, width - 18.0)
+    if !short { desk_button(mut v, p, "project", "Відкрити проєкт  →", .Normal, .Go(.SubscriptionProject)) }
+}

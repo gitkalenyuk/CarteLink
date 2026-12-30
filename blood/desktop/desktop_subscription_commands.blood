@@ -1,0 +1,177 @@
+namespace cartelink
+
+priv fn desk_sub_review_action(action: DeskSubAction) -> bool {
+    action == .Open || action == .Forget || action == .Logout
+}
+
+priv fn desk_sub_folder(value: str) -> bool {
+    !value.is_empty() && value.len() <= 32768 && value.trim() == value && !app_credential_like(value) &&
+        !gitlab_secret(value) && desk_codex_folder(value)
+}
+
+priv fn desk_sub_permitted(s: Desk, action: DeskSubAction) -> bool {
+    if s.sync_failed || s.sub.revision.is_empty() || s.sub.kind == "codex" { return false }
+    let .Some(i) = desk_sub_app(s.state, s.sub.kind) else { return false }
+    let app = s.state.subscription_apps[i]
+    if action == .Create {
+        return s.page == .SubscriptionCreate && s.sub.id.is_empty() &&
+            app.revision == s.sub.revision && desk_sub_new_ok(s.state, app)
+    }
+    let .Some(j) = desk_sub_index(s.state, s.sub.kind, s.sub.id) else { return false }
+    let a = s.state.subscriptions[j]
+    if a.active || a.revision != s.sub.revision || a.name != s.sub.original { return false }
+    if !s.sub.agent.is_empty() && ((action != .Open && action != .Browse) ||
+        desk_sub_agent_revision(s) != s.sub.agent) { return false }
+    if action == .Rename { return true }
+    if s.sub.name != s.sub.original { return false }
+    if action == .Forget { return true }
+    if !app.found { return false }
+    match action {
+        .Browse | .Login | .Open => true
+        .Status => app.can_check
+        .Logout => app.kind == "claude" && app.multiple
+        _ => false
+    }
+}
+
+priv fn desk_sub_name(mut s: Desk, id: str, move value: str) {
+    if s.sub.id != id || (s.page != .SubscriptionProfile && s.page != .SubscriptionCreate) { return }
+    if desk_bad_paste(mut s, value) { s.sub.name = ""; return }
+    s.sub.name = move value
+}
+
+priv fn desk_sub_path(mut s: Desk, id: str, move path: str) {
+    if s.page != .SubscriptionProject || s.sub.id != id { return }
+    if desk_bad_paste(mut s, path) { s.sub.folder = ""; return }
+    s.sub.folder = move path
+}
+
+priv fn desk_sub_picked(mut s: Desk, folder: str) {
+    if s.page != .SubscriptionProject || folder.is_empty() || !desk_sub_permitted(s, .Browse) { return }
+    if !desk_sub_folder(folder) {
+        s.sub.folder = ""
+        desk_alert(mut s, "Виберіть іншу теку проєкту.", true)
+        return
+    }
+    s.sub.folder = folder.clone()
+    s.sub.review = .Open
+    desk_go(mut s, .SubscriptionReview)
+}
+
+// Each button identifies the record and revision the user saw. The empty
+// record ID in a creation form is replaced by the application kind.
+priv fn desk_sub_action(mut s: Desk, action: DeskSubAction, id: str, revision: str) {
+    if revision != s.sub.revision || !desk_sub_permitted(s, action) { return }
+    if action == .Create {
+        if id != s.sub.kind { return }
+    } else {
+        if id != s.sub.id { return }
+        if action == .Browse || action == .Open {
+            if s.page != .SubscriptionProject { return }
+        } else if s.page != .SubscriptionProfile { return }
+    }
+    if desk_sub_review_action(action) {
+        if action == .Open && !desk_sub_folder(s.sub.folder) {
+            desk_alert(mut s, "Виберіть теку або вкажіть повний шлях до неї.", true)
+            return
+        }
+        s.sub.review = action
+        desk_go(mut s, .SubscriptionReview)
+        return
+    }
+    if action == .Browse { desk_queue(mut s, "subscription-browse"); return }
+    if action == .Create || action == .Rename {
+        let name = s.sub.name.trim()
+        if !app_name_valid(name) || desk_bad_paste(mut s, name) {
+            desk_alert(mut s, "Перевірте назву профілю. Не вказуйте ключів або паролів.", true)
+            return
+        }
+        if action == .Create {
+            desk_queue(mut s, "subscription-create")
+            s.job.args.push(id.clone())
+            s.job.args.push(move name)
+            s.job.args.push(revision.clone())
+        } else if name != s.sub.original {
+            desk_queue(mut s, "subscription-rename")
+            s.job.args.push(id.clone())
+            s.job.args.push(revision.clone())
+            s.job.args.push(move name)
+        } else { s.sub.name = s.sub.original.clone() }
+        return
+    }
+    if action != .Login && action != .Status { return }
+    desk_queue(mut s, if action == .Status { "subscription-status" } else { "subscription-login" })
+    s.job.args.push(id.clone())
+    s.job.args.push(revision.clone())
+}
+
+priv fn desk_sub_confirm(mut s: Desk, action: DeskSubAction, target: DeskSubTarget) {
+    if s.page != .SubscriptionReview || s.sub.review != action || !desk_sub_review_action(action) ||
+       s.sub.id != target.id || s.sub.revision != target.revision || s.sub.agent != target.agent ||
+       !desk_sub_permitted(s, action) { return }
+    if action == .Open && (s.sub.folder != target.folder || !desk_sub_folder(target.folder)) { return }
+    let cmd = if action == .Open && !target.agent.is_empty() { "subscription-opencode-open" }
+              else if action == .Open { "subscription-open" }
+              else if action == .Logout { "subscription-logout" } else { "subscription-forget" }
+    desk_queue(mut s, cmd)
+    s.job.args.push(target.id.clone())
+    s.job.args.push(target.revision.clone())
+    if !target.agent.is_empty() { s.job.args.push(target.agent.clone()) }
+    if action == .Open { s.job.args.push(target.folder.clone()) }
+}
+
+priv fn desk_sub_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd == "subscription-browse" {
+        if reply.ok { desk_sub_picked(mut s, reply.detail) }
+        else { desk_alert(mut s, "Не вдалося вибрати теку. Вкажіть шлях вручну.", true) }
+        return
+    }
+    let msg = if app_credential_like(reply.message) || gitlab_secret(reply.message) { "" }
+              else { reply.message.clone() }
+    // A user can close a terminal before the worker returns. Only the
+    // post-operation snapshot can tell us whether a profile was retained.
+    if reply.snapshot.subscription_apps.is_empty() && reply.snapshot.clients.is_empty() && reply.snapshot.presets.is_empty() {
+        s.sync_failed = true
+        if s.page == .SubscriptionReview { desk_back(mut s) }
+        desk_alert(mut s, if msg.is_empty() { "Не вдалося прочитати профіль. Оновіть дані." } else { msg.clone() }, true)
+        return
+    }
+    let before = desk_sub_count(s.state, s.sub.kind)
+    let known = desk_sub_index(s.state, s.sub.kind, reply.detail) is .Some(_)
+    s.state = move reply.snapshot
+    s.sync_failed = false
+    let failed = !reply.ok
+    if cmd == "subscription-create" && s.page == .SubscriptionCreate {
+        let kind = s.sub.kind.clone()
+        if !known && desk_sub_index(s.state, kind, reply.detail) is .Some(_) {
+            desk_back(mut s)
+            desk_sub_profile(mut s, kind, reply.detail)
+        } else if !failed || !desk_sub_permitted(s, .Create) || desk_sub_count(s.state, kind) != before {
+            desk_back(mut s)
+            if !failed {
+                desk_alert(mut s, "Профіль не знайдено. Оновіть список перед новим входом.", true)
+                return
+            }
+        }
+    } else if s.page == .SubscriptionReview || s.page == .SubscriptionProfile || s.page == .SubscriptionAgent {
+        if s.page == .SubscriptionReview { desk_back(mut s) }
+        if failed && (s.page == .SubscriptionProject || s.page == .SubscriptionAgent) && desk_sub_permitted(s, .Open) {
+            desk_alert(mut s, if msg.is_empty() { "Не вдалося відкрити програму. Перевірте дані." } else { msg.clone() }, true)
+            return
+        }
+        if s.page == .SubscriptionProject { desk_back(mut s) }
+        if s.page == .SubscriptionAgent { desk_back(mut s) }
+        if desk_sub_index(s.state, s.sub.kind, s.sub.id) is .Some(i) {
+            let a = s.state.subscriptions[i].clone()
+            if !failed || cmd != "subscription-rename" || a.revision != s.sub.revision {
+                desk_sub_load(mut s, a)
+            }
+        } else if s.page == .SubscriptionProfile { desk_back(mut s) }
+    }
+    if s.page == .SubscriptionProfile {
+        if desk_sub_index(s.state, s.sub.kind, s.sub.id) is .Some(i) {
+            if s.state.subscriptions[i].active { s.sub.terminal = cmd.clone() }
+        }
+    }
+    desk_alert(mut s, if msg.is_empty() && failed { "Не вдалося виконати дію. Оновіть дані." } else { msg.clone() }, failed)
+}

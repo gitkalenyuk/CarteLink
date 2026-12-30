@@ -1,6 +1,6 @@
 Package {
     name: "cartelink"
-    version: "4.0.0-alpha.1"
+    version: "4.0.0-alpha.2"
     entry: "cartelink.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },

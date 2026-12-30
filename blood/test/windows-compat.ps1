@@ -15,7 +15,7 @@ if (![BitConverter]::IsLittleEndian) { throw 'A little-endian host is required' 
 # Recheck a changed table with -SdkArchive before updating this baseline.
 # WARP retry adds kernel32!SetEnvironmentVariableW and the startup
 # diagnostic adds user32!MessageBoxW. Both images have the same 348 entries.
-$reviewed = 'c25d4ed963e38c1c09483f224fc9f8f361c9bf397d26e85c439304aff4e2d4d0'
+$reviewed = '3abddaee94a42ab25e19293ac830ad5d193f160972bd33f5dbfa609896ba4529'
 
 function Test-CarteActivation([byte[]]$Image, [int]$Start, [int]$Length) {
     if ($Length -lt 1 -or $Length -gt 65536) { throw 'Unexpected manifest size' }

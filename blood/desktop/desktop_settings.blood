@@ -83,12 +83,17 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         desk_button(mut v, p, "import", if width < 525.0 { "Імпорт" } else { "Імпорт із версії 3" }, .Link, .Go(.Import))
         desk_button(mut v, p, "add", "+  Додати акаунт", .Primary, .StartAdd)
     }
+    if !s.state.subscription_apps.is_empty() {
+        desk_button(mut v, p, "subscriptions", "Увійти за підпискою  →", .Link, .Go(.Subscriptions))
+    }
     if s.state.accounts.is_empty() && s.account_query.is_empty() {
         desk_paragraph(mut v, "empty",
             "Додайте ключ API або увійдіть у сумісний сервіс. За наявності кількох акаунтів можна ввімкнути автоматичне перемикання.",
             p.muted, 16.0, width - 24.0)
         desk_button(mut v, p, "how", "Як працює перемикання?", .Link, .Tab(.Policy))
-        desk_button(mut v, p, "profiles", "Для ChatGPT відкрийте профілі Codex  →", .Link, .Tab(.CodexProfiles))
+        if s.state.subscription_apps.is_empty() {
+            desk_button(mut v, p, "profiles", "Для ChatGPT відкрийте профілі Codex  →", .Link, .Tab(.CodexProfiles))
+        }
         return
     }
     v.row("strategy", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
@@ -277,14 +282,20 @@ fn desk_clients(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         desk_button(mut v, p, "manual", "Підключити вручну  →", .Link, .Go(.Manual))
     }
     let compact = v.height() < 588.0
-    if !compact {
+    let catalogue = !s.state.subscription_apps.is_empty()
+    if catalogue {
+        let field = desk_field_style(mut v, p)
+        v.field("filter", "Назва програми або сервісу", s.program_query, field) { move value => .Search(move value) }
+        v.describe_label("Пошук серед усіх програм")
+    } else if !compact {
         desk_paragraph(mut v, "intro", "Виберіть програму для підключення, перевірки або відновлення налаштувань.",
             p.muted, 15.0, width - 20.0)
     }
+    let query = if catalogue { std.text.lower(s.program_query.trim()) } else { "" }
     v.col("clients", ui.Box { gap: if compact { 7.0 } else { 9.0 } }) { mut v =>
-        for c in s.state.clients { desk_app_card(mut v, p, s.state, c, true) }
+        desk_program_list(mut v, p, s.state, width, query, true, true)
     }
-    if s.state.clients.is_empty() {
+    if s.state.clients.is_empty() && !catalogue {
         desk_paragraph(mut v, "empty", "Не вдалося завантажити список програм. Оновіть його або перевірте локальний сервер.",
             p.muted, 15.0, width - 20.0)
     }
@@ -299,7 +310,16 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let c = s.state.clients[index]
     let name = desk_client_title(c.id)
     desk_edits_client_title(s, mut v, p, c, width)
-    if !c.found {
+    if desk_sub_app(s.state, c.id) is .Some(i) {
+        desk_sub_choice(mut v, p, s.state.subscription_apps[i], width)
+    }
+    if !c.found && desk_sub_detected(s.state, c.id) {
+        desk_status(mut v, p, true, "Доступний вхід за підпискою")
+        desk_paragraph(mut v, "setup",
+            "Для автоматичного підключення через API додайте теку програми до PATH і перезапустіть CarteLink.",
+            p.muted, 15.0, width - 16.0)
+        desk_button(mut v, p, "reload", "Перевірити ще раз", .Normal, .Run("state"))
+    } else if !c.found {
         desk_status(mut v, p, false, "Програму не знайдено")
         let system = if std.os.macos() { "Mac" } else { "Windows" }
         desk_paragraph(mut v, "setup",
@@ -353,7 +373,8 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
                     desk_button(mut v, p, "update", "Оновити підключення", .Normal, .Setup(c.id.clone()))
                 }
             } else {
-                desk_button(mut v, p, "connect", "Підключити ${name}", .Primary, .Setup(c.id.clone()))
+                let label = if desk_sub_app(s.state, c.id) is .Some(_) { "Підключити через API" } else { "Підключити ${name}" }
+                desk_button(mut v, p, "connect", label, .Primary, .Setup(c.id.clone()))
             }
         }
         if c.connected && issue.is_empty() {
@@ -372,7 +393,7 @@ fn desk_manual(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let field = desk_field_style(mut v, p)
     v.field("filter", "Назва програми", s.search, field) { move value => .Search(move value) }
     let query = s.search.trim().lower()
-    let count = 0u64
+    let count = desk_sub_results(mut v, p, s.state, width, query)
     for id in client_manual_ids() {
         let name = client_manual_name(id)
         if query == "" || name.lower().contains(query) || id.contains(query) {
@@ -529,7 +550,10 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 }
 
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
-    let gap = if s.page == .Stats { if v.height() >= 588.0 { 8.0 } else { 5.0 } }
+    let gap = if s.page == .Subscriptions { if v.height() < 588.0 { 6.0 } else { 10.0 } }
+              else if s.page == .Accounts && v.height() < 588.0 && !s.state.subscription_apps.is_empty() { 6.0 }
+              else if desk_sub_page(s.page) { if v.height() < 588.0 { 7.0 } else { 12.0 } }
+              else if s.page == .Stats { if v.height() >= 588.0 { 8.0 } else { 5.0 } }
               else if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .Billing || s.page == .Weight || s.page == .EditReview || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
     v.scroll("settings-${s.page}", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
         match s.page {
@@ -540,6 +564,13 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .Weight => desk_weight_view(s, mut v, p, width)
             .Stats => desk_stats_view(s, mut v, p, width)
             .StatsConfirm => desk_stats_confirm(s, mut v, p, width)
+            .Subscriptions => desk_sub_catalog(s, mut v, p, width)
+            .SubscriptionApp => desk_sub_program(s, mut v, p, width)
+            .SubscriptionCreate => desk_sub_create(s, mut v, p, width)
+            .SubscriptionProfile => desk_sub_details(s, mut v, p, width)
+            .SubscriptionAgent => desk_sub_agent(s, mut v, p, width)
+            .SubscriptionProject => desk_sub_project(s, mut v, p, width)
+            .SubscriptionReview => desk_sub_review(s, mut v, p, width)
             .CodexProfiles => desk_codex_profiles(s, mut v, p, width)
             .CodexProfile => desk_codex_profile(s, mut v, p, width)
             .CodexModels => desk_codex_models(s, mut v, p, width)

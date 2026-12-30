@@ -15,6 +15,7 @@ priv fn public_wizard(dark: bool, art: DeskArt) -> Desk {
     s.state.clients.push(ClientInfo { id: "qwen" })
     s.state.clients.push(ClientInfo { id: "copilot" })
     s.state.clients.push(ClientInfo { id: "kimi" })
+    public_subscription_apps(mut s, true)
     move s
 }
 
@@ -115,7 +116,13 @@ priv fn public_series(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys
     if art.portal.is_none() || art.account.is_none() || art.backup.is_none() || art.ready.is_none() { return 3 }
     let s = public_wizard(dark, art)
     if !public_frame(mut win, mut s, .Programs, "first") { return 4 }
-    if !public_frame(mut win, mut s, .Login, "login") { return 5 }
+    let catalogue = s.clone()
+    catalogue.state.clients[2].found = true
+    public_subscription_apps(mut catalogue, true)
+    if !public_frame(mut win, mut catalogue, .Subscriptions, "subscriptions") { return 178 }
+    desk_update(mut s, .Setup("codex"))
+    if s.page != .Login || !public_frame(mut win, mut s, .Login, "login") { return 5 }
+    s.back.clear()
     public_accounts(mut s)
     if !public_frame(mut win, mut s, .Preview, "preview") { return 6 }
     s.state.running = true
@@ -146,12 +153,57 @@ priv fn public_series(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys
     0
 }
 
+// Public subscription fixtures use only catalogue labels and in-memory
+// snapshots. Do not inspect installed programs or dispatch any command.
+priv fn public_subscription_apps(mut s: Desk, agy: bool) {
+    s.state.subscription_apps.clear()
+    for kind in subscription_kinds() {
+        let app = subscription_card(kind)
+        app.found = if kind == "antigravity" { agy } else { desk_found(s.state, kind) }
+        app.revision = "demo-app"
+        s.state.subscription_apps.push(move app)
+    }
+}
+
+priv fn public_subscriptions(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
+    let s = public_wizard(dark, art)
+    s.setup = false
+    s.state.clients[2].found = true
+    public_subscription_apps(mut s, true)
+    desk_update(mut s, .Go(.Subscriptions))
+    if !public_frame(mut win, mut s, .Subscriptions, "compact-subscriptions") { return false }
+    desk_update(mut s, .Subscription("gemini"))
+    if s.page != .SubscriptionApp || !public_frame(mut win, mut s, .SubscriptionApp, "compact-subscription-gemini") { return false }
+    desk_update(mut s, .Subscription("antigravity"))
+    desk_update(mut s, .SubscriptionNew("antigravity", "demo-app"))
+    if s.page != .SubscriptionCreate || !public_frame(mut win, mut s, .SubscriptionCreate, "compact-subscription-create") { return false }
+    desk_update(mut s, .Tab(.Subscriptions))
+    s.state.subscriptions.push(UiSubscription {
+        id:"work-claude", kind:"claude", name:"Робочий", revision:"demo-profile",
+        checked:1798560222, plan:"Pro", verified:true
+    })
+    desk_update(mut s, .Subscription("claude"))
+    desk_update(mut s, .SubscriptionProfile("claude", "work-claude"))
+    if s.page != .SubscriptionProfile || !public_frame(mut win, mut s, .SubscriptionProfile, "compact-subscription-profile") { return false }
+    desk_update(mut s, .Go(.SubscriptionProject))
+    let folder = if std.os.macos() { "/Users/Example/Projects/Demo" } else { "C:\\Projects\\Демонстрація" }
+    desk_update(mut s, .SubscriptionFolder("work-claude", move folder))
+    if s.page != .SubscriptionProject || !public_frame(mut win, mut s, .SubscriptionProject, "compact-subscription-project") { return false }
+    desk_update(mut s, .SubscriptionAction(.Open, "work-claude", "demo-profile"))
+    s.page == .SubscriptionReview && s.job.cmd.is_empty() &&
+        public_frame(mut win, mut s, .SubscriptionReview, "compact-subscription-review")
+}
+
 // Separate public Codex fixtures. No CLI, picker, OAuth or backend call runs.
 priv fn public_codex(mut win: ui.Window, dark: bool, art: DeskArt) -> bool needs { ui.WindowHost } {
     let s = public_wizard(dark, art)
+    desk_update(mut s, .Setup("codex"))
     if !public_frame(mut win, mut s, .Login, "compact-codex-choice") { return false }
-    s.client = "opencode"
+    s.back.clear()
+    s.page = .Programs
+    desk_update(mut s, .Setup("opencode"))
     if !public_frame(mut win, mut s, .Login, "compact-opencode-choice") { return false }
+    s.back.clear()
     s.client = "codex"
     s.setup = false
     if !public_frame(mut win, mut s, .CodexProfiles, "compact-codex-empty") { return false }
@@ -285,6 +337,7 @@ priv fn public_more_clients(mut win: ui.Window, dark: bool, art: DeskArt) -> boo
         let id = both.state.clients[i].id
         both.state.clients[i].found = id == "copilot" || id == "kimi"
     }
+    public_subscription_apps(mut both, false)
     both.state.presets = app_catalog()
     if !public_frame(mut win, mut both, .Programs, "compact-detected") { return false }
     for id in ["copilot", "kimi"] {
@@ -294,7 +347,9 @@ priv fn public_more_clients(mut win: ui.Window, dark: bool, art: DeskArt) -> boo
         let path = if id == "copilot" { "C:\\Users\\Me\\.copilot\\providers.json" }
                    else { "C:\\Users\\Me\\.kimi-code\\config.toml" }
         s.state.clients[index].path = path.clone()
+        desk_update(mut s, .Setup(id.clone()))
         if !public_frame(mut win, mut s, .Login, "compact-$id-login") { return false }
+        s.back.clear()
         public_accounts(mut s)
         if !public_frame(mut win, mut s, .Preview, "compact-$id-preview") { return false }
         let session = ClientSession {
@@ -585,6 +640,7 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_gitlab(mut win, dark, art) { return 98 }
     if !public_doctor(mut win, dark, art) { return 105 }
     if !public_more_clients(mut win, dark, art) { return 112 }
+    if !public_subscriptions(mut win, dark, art) { return 179 }
     if !public_pool_scenes(mut win, dark, art) { return 144 }
     if !public_balance(mut win, dark, art) { return 145 }
     if !public_scope(mut win, dark, art) { return 146 }
@@ -594,6 +650,7 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     s.state.presets = app_catalog()
     s.state.clients[0].found = false
     s.state.clients[1].found = false
+    public_subscription_apps(mut s, false)
     if !public_frame(mut win, mut s, .Programs, "compact-empty") { return 14 }
     let help = s.clone()
     help.all_apps = true
@@ -615,6 +672,7 @@ priv fn public_compact(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sy
     if !public_frame(mut win, mut queue, .Login, "compact-second-other") { return 111 }
     s.state.clients[0].found = true
     s.state.clients[1].found = true
+    public_subscription_apps(mut s, true)
     if !public_frame(mut win, mut s, .Providers, "compact-providers") { return 15 }
     s.via_browser = true
     if !public_frame(mut win, mut s, .Providers, "compact-browser") { return 16 }

@@ -26,6 +26,7 @@ priv struct TerminalGrant {
     created: u64 = 0
     project: str = ""
     program: str = ""
+    companion: str = ""
     binding: str = ""
     name: str = ""
     model: str = ""

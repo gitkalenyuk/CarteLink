@@ -14,7 +14,7 @@ $null = New-Item $draft,$licenses -ItemType Directory -Force
 try {
     foreach ($exe in @('CarteLink.exe','CarteLink-CLI.exe')) {
         $path = Join-Path $Source $exe
-        if ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion -ne '4.0.0-alpha.1') { throw "Missing or unexpected version in $exe" }
+        if ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion -ne '4.0.0-alpha.2') { throw "Missing or unexpected version in $exe" }
         Copy-Item -LiteralPath $path -Destination $draft
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'packaging\START-HERE.txt'),(Join-Path $PSScriptRoot 'docs\clients.md'),(Join-Path $PSScriptRoot 'docs\usage.md'),(Join-Path $PSScriptRoot 'docs\providers.md'),(Join-Path $PSScriptRoot 'docs\gitlab.md') -Destination $draft
@@ -47,7 +47,7 @@ try {
                 if ($name -match '\.(txt|md|html)$') {
                     $content = [IO.File]::ReadAllText($inputPath).Replace("`r`n","`n")
                     if ($name -eq 'signin.md') {
-                        $content = $content.Replace('../docs/clients.md','clients.md') -creplace '\[([^\]]+)\]\([A-Za-z0-9_]+_tests\.blood\)', '$1'
+                        $content = $content.Replace('../docs/clients.md','clients.md').Replace('../docs/providers.md','providers.md') -creplace '\[([^\]]+)\]\([A-Za-z0-9_]+_tests\.blood\)', '$1'
                     }
                     if ($name -eq 'providers.md') {
                         $content = $content.Replace('../identity/README.md','signin.md').Replace('[catalog.blood](../core/catalog.blood)','catalog.blood')

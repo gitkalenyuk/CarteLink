@@ -16,7 +16,7 @@ priv fn desk_codex_missing(mut v: ui.View<DeskMsg>, p: DeskPaint) {
 }
 
 fn desk_codex_profiles(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
-    let found = desk_found(s.state, "codex")
+    let found = desk_sub_detected(s.state, "codex")
     let empty = s.state.codex_profiles.is_empty()
     v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_title(mut v, p, "Профілі Codex", 29.0)
@@ -27,8 +27,10 @@ fn desk_codex_profiles(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
         }
     }
     if !found {
-        desk_paragraph(mut v, "install",
-            "Codex CLI не знайдено. Установіть його й оновіть список програм.", p.muted, 14.5, width - 18.0)
+        let note = if desk_found(s.state, "codex") {
+            "Для входу в ChatGPT потрібен виконуваний файл Codex CLI. Перевірте встановлення й оновіть список програм."
+        } else { "Codex CLI не знайдено. Установіть його й оновіть список програм." }
+        desk_paragraph(mut v, "install", note, p.muted, 14.5, width - 18.0)
         desk_button(mut v, p, "how-codex", "Як установити Codex CLI  ↗", .Link, .Portal("install-codex"))
     } else {
         desk_paragraph(mut v, "intro",
@@ -38,7 +40,7 @@ fn desk_codex_profiles(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
     if s.state.signing_in {
         desk_button(mut v, p, "waiting", "Повернутися до входу", .Normal, .Go(.Waiting))
     } else if empty && found {
-        desk_button(mut v, p, "first", "Додати профіль ChatGPT  →", .Primary, .CodexNew)
+        desk_button(mut v, p, "first", "Увійти через ChatGPT  →", .Primary, .CodexNew)
     }
     for a in s.state.codex_profiles {
         if a.kind != "codex" || a.id.is_empty() { continue }
@@ -68,7 +70,7 @@ fn desk_codex_login(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
     let adding = s.codex.id.is_empty()
     let width = m.column - 18.0
     desk_title(mut v, p, if adding { "Профіль ChatGPT" } else { "Повторний вхід" }, 31.0)
-    if !desk_found(s.state, "codex") {
+    if !desk_sub_detected(s.state, "codex") {
         desk_paragraph(mut v, "missing", "Встановіть Codex CLI і спробуйте ще раз.", p.muted, 16.0, width)
         desk_back_button(mut v, p)
         return
@@ -115,7 +117,7 @@ fn desk_codex_profile(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32
         return
     }
     let a = s.state.codex_profiles[i]
-    let found = desk_found(s.state, "codex")
+    let found = desk_sub_detected(s.state, "codex")
     v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_title(mut v, p, "Профіль Codex", 29.0)
         desk_codex_badge(mut v, p, a)
@@ -202,11 +204,11 @@ fn desk_codex_models(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32)
     v.row("lookup", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_label(mut v, "label", "Доступні моделі", p.ink, 16.5, ui.FACE_SEMIBOLD)
         if a.discovering { desk_badge(mut v, "busy", "Оновлюю…", p.link, p.tint) }
-        else if desk_found(s.state, "codex") {
+        else if desk_sub_detected(s.state, "codex") {
             desk_button(mut v, p, "refresh", "Запитати Codex", .Normal, .Run("codex-models"))
         }
     }
-    if !desk_found(s.state, "codex") {
+    if !desk_sub_detected(s.state, "codex") {
         desk_paragraph(mut v, "missing", "Установіть Codex CLI, щоб отримати список моделей.", p.muted, 14.0, width - 16.0)
     } else if !a.discovery_note.is_empty() && !a.discovering {
         desk_paragraph(mut v, "note", a.discovery_note, if a.discovery_ok { p.muted } else { p.danger }, 14.0, width - 16.0)
