@@ -61,6 +61,7 @@ priv fn subscription_tool_path(kind: str, path: str, mac: bool) -> str {
     let full = std.path.normalize_in(.Windows, path)
     let name = (std.path.file_name_in(.Windows, full) ?? "").ascii_lower_str()
     if name == "$id.exe" || (kind == "opencode" && name == "opencode2.exe") { return full }
+    if kind == "muse" && (name == "muse.cmd" || subscription_muse_binary(name)) { return full }
     if kind != "codex" && subscription_npm_entries(kind).is_empty() { return "" }
     if name == "$id.cmd" || name == "$id.ps1" ||
        (kind == "opencode" && (name == "opencode2.cmd" || name == "opencode2.ps1")) ||
@@ -77,6 +78,10 @@ priv fn subscription_selected(kind: str, path: str, bins: Vec<str>) -> Subscript
     if !client_command_file(path) { return SubscriptionProgram {} }
     if path.ascii_lower_str().ends_with(".exe") { return SubscriptionProgram { exe: path.clone() } }
     let folder = std.path.parent_in(.Windows, path) ?? return SubscriptionProgram {}
+    if kind == "muse" {
+        let active = subscription_muse_windows(folder)
+        return SubscriptionProgram { exe: active }
+    }
     subscription_windows_npm(kind, folder, bins)
 }
 

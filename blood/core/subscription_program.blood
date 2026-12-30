@@ -17,6 +17,9 @@ priv fn subscription_windows_bins(home: str) -> Vec<str> needs { Platform } {
     }
     client_windows_bin(mut bins, home, ".local\\bin")
     client_windows_bin(mut bins, local, "agy\\bin")
+    client_windows_bin(mut bins, local, "codebuddy\\bin")
+    client_windows_bin(mut bins, local, "cursor-agent")
+    client_windows_bin(mut bins, local, "Programs\\muse")
     client_windows_bin(mut bins, home, ".kimi-code\\bin")
     client_windows_bin(mut bins, home, ".opencode\\bin")
     client_windows_bin(mut bins, home, ".kiro\\bin")
@@ -78,6 +81,10 @@ priv fn subscription_windows_program(kind: str, bins: Vec<str>) -> SubscriptionP
             let alternative = client_join(folder, "opencode2.exe")
             if client_command_file(alternative) { return SubscriptionProgram { exe: alternative } }
         }
+        if kind == "muse" {
+            let active = subscription_muse_windows(folder)
+            if !active.is_empty() { return SubscriptionProgram { exe: active } }
+        }
         if !npm { continue }
         if !subscription_npm_marker(folder, id) &&
            !(kind == "opencode" && subscription_npm_marker(folder, "opencode2")) &&
@@ -113,6 +120,7 @@ priv fn subscription_automatic(kind: str, bins: Vec<str>) -> SubscriptionProgram
         if kind == "kiro" { client_macos_add_bin(mut paths, home, ".kiro/bin") }
         if kind == "devin" { client_macos_add_bin(mut paths, home, ".devin/bin") }
         if kind == "grok" { client_macos_add_bin(mut paths, home, ".grok/bin") }
+        if kind == "codebuddy" { client_macos_add_bin(mut paths, home, ".codebuddy/bin") }
         return SubscriptionProgram { exe: client_macos_resolve(id, paths) }
     }
     subscription_windows_program(kind, bins)

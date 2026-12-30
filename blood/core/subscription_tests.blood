@@ -5,6 +5,33 @@ priv fn subscription_sample(kind: str) -> SubscriptionSpace {
         version: "fedcba9876543210fedcba9876543210" }
 }
 
+test "subscriptions keep Meta and legacy Cursor sign-in separate from provider credentials" {
+    for kind in ["muse", "cursoragent"] {
+        let p = Profile { schema: 16 }
+        let a = subscription_sample(kind)
+        assert subscription_register(mut p, kind, a.name, a.id, a.version).ok
+        assert p.schema == 17 && subscriptions_valid(p)
+        assert !subscription_register(mut p, kind, "Other", a.version, a.id).ok
+        p.schema = 16
+        assert !subscriptions_valid(p)
+    }
+    assert subscription_args("muse", "login").is_empty()
+    assert std.text.join(subscription_args("cursoragent", "login"), "/") == "login"
+    assert subscription_binary_name("cursoragent") == "cursor-agent"
+    assert subscription_tool_path("cursoragent", "C:\\bin\\agent.exe", false).is_empty()
+    assert subscription_tool_path("cursoragent", "C:\\bin\\cursor.exe", false).is_empty()
+    assert subscription_tool_path("muse", "C:\\bin\\muse.cmd", false) == "C:\\bin\\muse.cmd"
+    assert subscription_tool_path("muse", "C:\\bin\\muse-bin-1.0.2-R123.45.exe", false) == "C:\\bin\\muse-bin-1.0.2-R123.45.exe"
+    assert subscription_tool_path("muse", "C:\\bin\\.muse-launcher.ps1", false).is_empty()
+    assert subscription_tool_path("muse", "/Users/test/.local/bin/muse", true) == "/Users/test/.local/bin/muse"
+    assert subscription_tool_path("cursoragent", "/usr/local/bin/cursor-agent", true) == "/usr/local/bin/cursor-agent"
+    assert subscription_muse_version("1.2.3-R4") && subscription_muse_version("1.2.3-R4.0")
+    for value in ["", "R", "1.2.3-r4", "1.2.3-R1-R2", "1.2.3-R1.2.3", ".1.2.3-R4", "1..3-R4", "1.2.3-R4.",
+                  "1.2.3-R4/other", "1.2.3-R4\\other", "1.2.3-R4 & other", "1.2.3-R4\ncmd", "..", "A.2.3-R4"] {
+        assert !subscription_muse_version(value)
+    }
+}
+
 test "official Command Code and Tencent CLI profiles are single system sign-ins" {
     for kind in ["commandcode", "codebuddy"] {
         let p = Profile { schema: 8 }

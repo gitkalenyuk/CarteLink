@@ -44,8 +44,8 @@ const file = async (path, value = 'inert fixture file') => {
 }
 try {
   const started = state()
-  const names = { kiro: 'kiro-cli', antigravity: 'agy', opencode: 'opencode2', commandcode: 'command-code' }
-  assert.equal(started.subscription_apps.length, 12)
+  const names = { kiro: 'kiro-cli', antigravity: 'agy', opencode: 'opencode2', commandcode: 'command-code', cursoragent: 'cursor-agent' }
+  assert.equal(started.subscription_apps.length, 14)
   assert(started.subscription_apps.every(a => !a.found && !a.custom && a.binding && !a.location))
   for (const app of started.subscription_apps) {
     const { kind } = app
@@ -96,6 +96,46 @@ try {
   const unpin = yes(preview, ...intent('codex', '', newer))
   const empty = card(yes(set, ...confirm('codex', newer, unpin)).snapshot, 'codex')
   assert(!empty.found && !empty.custom && empty.binding !== card(started, 'codex').binding)
+  // Match Meta's native installer layout. Neither bootstrap script may execute.
+  const muse = card(before, 'muse')
+  const museDir = join(root, 'Programs', 'muse')
+  const museCmd = await file(join(museDir, 'muse.cmd'), '@echo fake-hidden > unwanted.txt')
+  const museTag = await file(join(museDir, '.muse-version'), '1.2.3-R4.5\r\n')
+  const museBin = await file(join(museDir, 'muse-bin-1.2.3-R4.5.exe'))
+  no(preview, ...intent('muse', museCmd, muse))
+  await file(join(museDir, '.muse-launcher.ps1'), "'fake-hidden' > unwanted.txt")
+  for (const tag of ['../other', '1.2.3-R4.5' + ' '.repeat(130), '1.2.3-R4.5.exe', '1.2.3-R4.5\nbad']) {
+    await file(museTag, tag)
+    no(preview, ...intent('muse', museCmd, muse))
+  }
+  await file(museTag, '\ufeff1.2.3-R4.5\r\n')
+  const selectMuse = yes(preview, ...intent('muse', museCmd, muse))
+  const approvedMuse = card(yes(set, ...confirm('muse', muse, selectMuse)).snapshot, 'muse')
+  assert(approvedMuse.custom && approvedMuse.found && approvedMuse.location === museCmd)
+  await file(museTag, '1.2.4-R6')
+  const updatedMuse = await file(join(museDir, 'muse-bin-1.2.4-R6.exe'))
+  const staleMuse = card(state(), 'muse')
+  assert(staleMuse.custom && !staleMuse.found)
+  const autoMuse = yes(preview, ...intent('muse', '', staleMuse))
+  const nativeMuse = card(yes(set, ...confirm('muse', staleMuse, autoMuse)).snapshot, 'muse')
+  assert(nativeMuse.found && !nativeMuse.custom && nativeMuse.location === updatedMuse)
+  assert(await found(museBin))
+  for (const [kind, relative] of [
+    ['cursoragent', 'cursor-agent/cursor-agent.exe'], ['codebuddy', 'codebuddy/bin/codebuddy.exe']
+  ]) {
+    const current = card(before, kind)
+    const binary = await file(join(root, relative))
+    const reset = yes(preview, ...intent(kind, '', current))
+    const detected = card(yes(set, ...confirm(kind, current, reset)).snapshot, kind)
+    assert(detected.found && !detected.custom && detected.location === binary)
+    await rm(binary)
+    if (kind === 'cursoragent') {
+      await file(join(root, 'cursor-agent', 'cursor.exe'))
+      await file(join(bin, 'agent.exe'))
+      assert(!card(state(), kind).found)
+    }
+    no(preview, ...intent(kind, current.location, detected))
+  }
   const local = join(tools, 'npm', 'node_modules')
   const shim = await file(join(local, '.bin', 'codex.cmd'), '@echo fake-hidden > unwanted.txt')
   const vendor = await file(join(local, '@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'))
@@ -116,7 +156,7 @@ try {
     ['commandcode', 'cmdc.cmd', 'command-code/dist/index.mjs'],
     ['codebuddy', 'codebuddy.cmd', '@tencent-ai/codebuddy-code/bin/codebuddy']
   ]) {
-    const current = card(before, kind)
+    const current = card(state(), kind)
     const launcher = await file(join(local, '.bin', alias), '@echo fake-hidden > unwanted.txt')
     no(preview, ...intent(kind, launcher, current))
     const script = await file(join(local, entry), 'throw Error("fake-hidden")')
@@ -144,7 +184,7 @@ try {
   const sealed = await readFile(join(env.CARTELINK_HOME, 'profile.dat'))
   assert(!sealed.includes(Buffer.from(tools)) && !sealed.includes(Buffer.from(tools, 'utf16le')))
   assert.equal(state().subscriptions.length, 1)
-  console.log('PASS subscription tool choices • ' + checks + ' checks • 12 client names • 0 client launches')
+  console.log('PASS subscription tool choices • ' + checks + ' checks • 14 client names • 0 client launches')
 } finally {
   if (dirname(root) === target && root.startsWith(join(target, 'subscription-tools-'))) {
     await rm(root, { force: true, recursive: true, maxRetries: 3 })

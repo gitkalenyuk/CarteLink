@@ -1,0 +1,40 @@
+namespace cartelink
+
+// Meta's Windows installer places muse.cmd alongside .muse-version and a
+// native muse-bin-<version>.exe. Use the bounded version marker to locate
+// the active executable directly. Never interpret a shell launcher or read
+// the client's credential store. A pinned program still uses the normal
+// approval check after any change of the active executable.
+priv fn subscription_muse_numbers(value: str, min: u64, max: u64) -> bool {
+    if value.is_empty() || value.starts_with(".") || value.ends_with(".") { return false }
+    let parts = value.split(".")
+    if parts.len() < min || parts.len() > max { return false }
+    for p in parts {
+        if p.is_empty() || p.len() > 15 { return false }
+        for i in 0..p.len() { if !std.text.is_ascii_digit(p.byte(i)) { return false } }
+    }
+    true
+}
+
+priv fn subscription_muse_version(value: str) -> bool {
+    if value.is_empty() || value.len() > 80 { return false }
+    let parts = value.split("-R")
+    parts.len() == 2 && subscription_muse_numbers(parts[0], 3, 3) && subscription_muse_numbers(parts[1], 1, 2)
+}
+
+priv fn subscription_muse_binary(name: str) -> bool {
+    let tail = name.strip_prefix("muse-bin-") ?? return false
+    let version = tail.strip_suffix(".exe") ?? return false
+    subscription_muse_version(version.ascii_upper_str())
+}
+
+priv fn subscription_muse_windows(folder: str) -> str needs { std.sys.Fs } {
+    if !client_command_file(client_join(folder, "muse.cmd")) ||
+       !client_command_file(client_join(folder, ".muse-launcher.ps1")) { return "" }
+    let marker = client_join(folder, ".muse-version")
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(marker, 128) ?? return ""
+    let text = client_utf8(bytes.to_str() ?? return "").trim()
+    if !subscription_muse_version(text) { return "" }
+    let path = client_join(folder, "muse-bin-$text.exe")
+    if client_command_file(path) { path } else { "" }
+}

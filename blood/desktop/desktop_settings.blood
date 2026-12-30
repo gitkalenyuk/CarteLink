@@ -573,7 +573,7 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 }
 
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
-    let gap = if s.page == .Subscriptions || s.page == .SubscriptionCatalog { if v.height() < 588.0 { 6.0 } else { 10.0 } }
+    let gap = if s.page == .Subscriptions || s.page == .SubscriptionCatalog { if v.height() < 588.0 { 4.0 } else { 10.0 } }
               else if s.page == .Tiers && v.height() < 588.0 { 5.0 }
               else if s.page == .Accounts && v.height() < 588.0 && !s.state.subscription_apps.is_empty() { 6.0 }
               else if desk_sub_page(s.page) || desk_agy_page(s.page) || desk_tier_page(s.page) { if v.height() < 588.0 { 7.0 } else { 12.0 } }

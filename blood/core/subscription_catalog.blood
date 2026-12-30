@@ -3,10 +3,11 @@ namespace cartelink
 // Codex remains on its existing app-server path. All other sign-in commands
 // are fixed here. A provider ID, label or project is never a CLI argument.
 priv fn subscription_kinds() -> Vec<str> {
-    "claude|codex|antigravity|gemini|opencode|kimi|copilot|kiro|devin|grok|commandcode|codebuddy".split("|")
+    "claude|codex|antigravity|gemini|opencode|kimi|copilot|kiro|devin|grok|commandcode|codebuddy|muse|cursoragent".split("|")
 }
 
 priv fn subscription_minimum_schema(kind: str) -> u32 {
+    if kind == "muse" || kind == "cursoragent" { return 17 }
     if kind == "commandcode" || kind == "codebuddy" { 11 } else { 7 }
 }
 
@@ -20,6 +21,8 @@ priv fn subscription_binary_name(kind: str) -> str {
         "kiro" => "kiro-cli"
         "commandcode" => "command-code"
         "codebuddy" => "codebuddy"
+        "muse" => "muse"
+        "cursoragent" => "cursor-agent"
         "claude" | "codex" | "gemini" | "opencode" | "kimi" | "copilot" | "devin" | "grok" => kind.clone()
         _ => ""
     }
@@ -78,9 +81,19 @@ priv fn subscription_card(kind: str) -> UiSubscriptionApp {
             instruction: "Дозвольте вхід на сторінці Command Code у браузері. Повідомлення про результат буде в терміналі."
         }
         "codebuddy" => UiSubscriptionApp {
-            kind: "codebuddy", title: "CodeBuddy Code", service: "Tencent",
-            hint: "Для користувачів Tencent CodeBuddy. Окремий клієнт WorkBuddy має власні умови доступу.",
+            kind: "codebuddy", title: "CodeBuddy Code", service: "WorkBuddy · Tencent",
+            hint: "Вхід у Tencent CodeBuddy або WorkBuddy Code CLI. Умови доступу залежать від регіону й організації.",
             instruction: "Виберіть регіон або організацію й увійдіть у браузері. Для зміни акаунта введіть /login у CodeBuddy. Після входу закрийте термінал входу."
+        }
+        "muse" => UiSubscriptionApp {
+            kind: "muse", title: "Muse Code", service: "Meta",
+            hint: "Вхід у Meta через Muse Code. Перевірте доступний план і тариф у Meta.",
+            instruction: "У Muse Code виберіть вхід через браузер. Якщо вибір не з’явився, введіть /login. Збережений ключ API має перевагу. Завершивши вхід, закрийте термінал."
+        }
+        "cursoragent" => UiSubscriptionApp {
+            kind: "cursoragent", title: "Cursor Agent", service: "Cursor · CLI",
+            hint: "Для користувачів попереднього клієнта cursor-agent. Новий Grok Build має окремий вхід.",
+            instruction: "Підтвердьте вхід у браузері й поверніться до CarteLink. Для зміни акаунта спершу виконайте cursor-agent logout у терміналі."
         }
         "grok" => UiSubscriptionApp {
             kind: "grok", title: "Grok Build", service: "Grok · xAI",
@@ -124,10 +137,10 @@ priv fn subscription_args(kind: str, action: str) -> Vec<str> {
     if kind == "claude" && action == "opencode-open" { return "--standalone".split("|") }
     if action == "login" {
         if kind == "claude" || kind == "devin" { return "auth|login".split("|") }
-        if kind == "antigravity" || kind == "kimi" || kind == "copilot" || kind == "kiro" || kind == "grok" || kind == "commandcode" {
+        if kind == "antigravity" || kind == "kimi" || kind == "copilot" || kind == "kiro" || kind == "grok" || kind == "commandcode" || kind == "cursoragent" {
             return "login".split("|")
         }
-        // Gemini CLI and CodeBuddy run interactive sign-in on first start.
+        // Gemini CLI, Muse Code and CodeBuddy show sign-in on first start.
     }
     if kind == "claude" && action == "status" { return "auth|status|--json".split("|") }
     if kind == "claude" && action == "logout" { return "auth|logout".split("|") }
@@ -146,6 +159,8 @@ priv fn subscription_guide(kind: str) -> str {
         "kiro" => "https://kiro.dev/docs/getting-started/installation/"
         "commandcode" => "https://commandcode.ai/docs/quickstart"
         "codebuddy" => "https://www.codebuddy.ai/docs/cli/quickstart"
+        "muse" => "https://dev.meta.ai/docs/muse-code"
+        "cursoragent" => "https://docs.grok.com/build/agents-window/cloud-agent/self-hosted/worker-reference#install-cursor-agent"
         "claude" | "codex" | "gemini" | "opencode" | "kimi" | "copilot" => identity_portal_url("install-$kind")
         _ => ""
     }

@@ -43,13 +43,17 @@ priv fn desk_tool_editor(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
     }
     let field = desk_field_style(mut v, p)
     let binary = subscription_binary_name(app.kind)
-    let hint = if std.os.macos() { "/opt/homebrew/bin/$binary" } else { "C:\\…\\$binary.exe" }
+    let hint = if std.os.macos() { "/opt/homebrew/bin/$binary" }
+    else if app.kind == "muse" { "C:\\…\\Programs\\muse\\muse.cmd" }
+    else { "C:\\…\\$binary.exe" }
     v.field("path", hint, s.tool.path, field) { move value =>
         .ToolPath(kind.clone(), binding.clone(), move value)
     }
     v.describe_label("Повний шлях до файлу ${app.title}. Можна ввести вручну.")
     let note = if app.custom && !app.found { desk_tool_unavailable() }
-    else if std.os.macos() || (app.kind != "codex" && subscription_npm_entries(app.kind).is_empty()) {
+    else if !std.os.macos() && app.kind == "muse" {
+        "Виберіть офіційний muse.cmd або muse-bin-…exe. CarteLink визначає активну версію з файлу .muse-version і не запускає сценарії."
+    } else if std.os.macos() || (app.kind != "codex" && subscription_npm_entries(app.kind).is_empty()) {
         "Виберіть виконуваний файл лише з офіційного джерела, якому довіряєте. Перевірка не запускає програму."
     } else {
         "Вибирайте лише офіційну інсталяцію, якій довіряєте. Файли .cmd і .ps1 вказують на пакет npm. CarteLink їх не запускає."

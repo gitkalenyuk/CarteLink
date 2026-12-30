@@ -23,19 +23,19 @@ const tools = join(root, 'Tools')
 const folder = join(root, 'Мій проєкт & (Studio) 20%')
 const caseFile = join(root, 'mode.txt')
 const handoff = join(root, 'handoff.txt')
-const kinds = ['claude', 'codex', 'antigravity', 'gemini', 'opencode', 'kimi', 'copilot', 'kiro', 'devin', 'grok', 'commandcode', 'codebuddy']
+const kinds = ['claude', 'codex', 'antigravity', 'gemini', 'opencode', 'kimi', 'copilot', 'kiro', 'devin', 'grok', 'commandcode', 'codebuddy', 'muse', 'cursoragent']
 const scenario = mode => writeFile(caseFile, mode)
 const env = { CARTELINK_HOME: root, CARTELINK_CLIENT_HOME: root, USERPROFILE: root, HOME: root,
   LOCALAPPDATA: root, APPDATA: root, TEMP: root, TMP: root, PATH: tools, PATHEXT: '.EXE;.CMD' }
 for (const name of ['SystemRoot', 'windir', 'COMSPEC', 'SYSTEMDRIVE']) {
   if (process.env[name]) env[name] = process.env[name]
 }
-const idName = kind => kind === 'antigravity' ? 'agy' : kind === 'kiro' ? 'kiro-cli' : kind === 'commandcode' ? 'command-code' : kind
+const idName = kind => kind === 'antigravity' ? 'agy' : kind === 'kiro' ? 'kiro-cli' : kind === 'commandcode' ? 'command-code' : kind === 'cursoragent' ? 'cursor-agent' : kind
 const binary = kind => join(tools, idName(kind) + '.exe')
 for (const key of ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY',
   'GEMINI_API_KEY', 'GITHUB_TOKEN', 'NODE_OPTIONS', 'GOOGLE_APPLICATION_CREDENTIALS', 'AGY_ADC_AUTH',
   'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT_ID',
-  'WINDSURF_API_KEY', 'CARTELINK_CODEX_EXE', 'KIMI_API_KEY', 'ANTHROPIC_BASE_URL', 'OPENCODE_CLAUDE_PATH',
+  'META_API_KEY', 'MUSE_TRANSPORT_TRACE', 'CURSOR_API_KEY', 'CURSOR_AGENT_API_KEY', 'WINDSURF_API_KEY', 'CARTELINK_CODEX_EXE', 'KIMI_API_KEY', 'ANTHROPIC_BASE_URL', 'OPENCODE_CLAUDE_PATH',
   'CLAUDE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT', 'CODEX_HOME', 'GEMINI_CLI_HOME', 'COPILOT_HOME', 'KIMI_CODE_HOME']) {
   env[key] = 'test-private-must-not-pass'
 }
@@ -347,7 +347,7 @@ try {
     await opened(['subscription-login', ...fields(signedOut)], 'normal', 'antigravity', 'login', '', false)
     for (const [kind, cmd, config] of [
       ['gemini', '', true], ['kimi', 'login', true], ['copilot', 'login', true],
-      ['commandcode', 'login', false], ['codebuddy', '', false],
+      ['commandcode', 'login', false], ['codebuddy', '', false], ['muse', '', false], ['cursoragent', 'login', false],
       ['devin', 'auth login', false], ['kiro', 'login', false], ['grok', 'login', false], ['opencode', 'auth login openai --standalone', false]
     ]) {
       const row = await opened(['subscription-create', kind, 'Profile', app(initial, kind).revision], 'normal', kind, cmd, '', config)

@@ -15,7 +15,9 @@ priv fn desk_sub_terms(kind: str) -> str {
         "grok" => "xai x.ai грок"
         "devin" => "cognition девін"
         "commandcode" => "command-code cmdc комманд код"
-        "codebuddy" => "tencent code buddy cbc"
+        "codebuddy" => "tencent code buddy cbc workbuddy work buddy воркбаді"
+        "muse" => "meta ai facebook інстаграм фейсбук muse мета мюз"
+        "cursoragent" => "cursor agent cursor-agent курсор керсор агент"
         _ => ""
     }
 }
@@ -166,10 +168,11 @@ priv fn desk_sub_cell(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
                   else { app.service.clone() }
     let full = "$service · $status"
     let note = if v.measure_text(full, ui.Font { size_pt: 13.0 }) > room { status.clone() } else { full.clone() }
-    // Reserve room for the title, search field and status bar. The supported
-    // minimum viewport still shows six rows of two launchers without paging.
-    let available = (v.height() - (if v.height() < 588.0 { 227.0 } else { 298.0 })) / 6.0
-    let height = if available < 48.0 { 48.0 } else if available > 77.0 { 77.0 } else { available }
+    // Keep the search and all seven rows accessible at the minimum desktop size.
+    let compact = v.height() < 588.0
+    let reserve = if v.height() < 520.0 { 194.0 } else if compact { 232.0 } else { 308.0 }
+    let available = (v.height() - reserve) / 7.0
+    let height = if available < 42.0 { 42.0 } else if available > 77.0 { 77.0 } else { available }
     let style = desk_card(mut v, p, true, false)
     v.row("subscription-${app.kind}", ui.Box { style, w: .Fixed(width),
           h: .Fixed(height),
@@ -177,8 +180,8 @@ priv fn desk_sub_cell(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
         if width >= 294.0 {
             desk_icon_tile(mut v, "icon", if app.multiple { .Account } else { .Terminal }, p.link, p.tint, 36.0)
         }
-        v.col("text", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-            desk_line(mut v, "title", app.title, p.ink, 16.5, ui.FACE_SEMIBOLD, room)
+        v.col("text", ui.Box { w: .Fill, gap: if compact { 0.0 } else { 3.0 } }) { mut v =>
+            desk_line(mut v, "title", app.title, p.ink, if compact { 15.0 } else { 16.5 }, ui.FACE_SEMIBOLD, room)
             desk_line(mut v, "status", note, p.muted, 13.0, ui.FACE_REGULAR, room)
         }
         desk_icon(mut v, "go", .Arrow, p.link)

@@ -10,7 +10,7 @@ priv fn account_scope_valid(scope: str) -> bool {
     scope == "private" || scope == "pools" || scope == "shared"
 }
 
-priv fn profile_latest_schema() -> u32 { 16 }
+priv fn profile_latest_schema() -> u32 { 17 }
 
 // Schema 3 is sticky. A reader unaware of pools_only would mistake a hidden
 // account for a shared one. Never downgrade after deleting a pool or changing
