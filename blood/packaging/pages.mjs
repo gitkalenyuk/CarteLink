@@ -16,6 +16,7 @@ const manifest = await readFile(path.join(root, 'blood/package.blood'), 'utf8')
 const version = manifest.match(/^\s*version:\s*"(\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?)"/m)?.[1]
 assert(version, 'Missing the CarteLink version')
 const tag = 'v' + version
+const sourceFilename = `CarteLink-Blood-source-${tag}.zip`
 const icons = ['windows', 'github', 'claude-code', 'qwen-icon', 'opencode-icon', 'openai', 'gemini', 'google-icon', 'github-copilot', 'moonshot-ai-icon']
 const screens = ['first', 'subscriptions', 'profiles', 'login', 'preview', 'project', 'home', 'accounts', 'policy', 'quick', 'pool', 'activity', 'usage', 'stats', 'migration', 'doctor']
 const assets = [
@@ -45,9 +46,10 @@ function verifiedAsset(release) {
   const windows = publishedZip(release, filename)
   const arm64 = publishedZip(release, macFilename, true)
   const universal = publishedZip(release, universalFilename, true)
-  const digests = [windows,arm64,universal].filter(Boolean).map(file=>file.digest)
-  assert.equal(new Set(digests).size,digests.length,'The platforms cannot share the same archive')
-  return {windows, macOS: universal ?? arm64}
+  const source = publishedZip(release, sourceFilename, true)
+  const digests = [windows,arm64,universal,source].filter(Boolean).map(file=>file.digest)
+  assert.equal(new Set(digests).size,digests.length,'The release files cannot share the same archive')
+  return {windows, macOS: universal ?? arm64, source}
 }
 
 async function currentRelease() {
@@ -69,12 +71,18 @@ function distribution(html, asset) {
   assert.equal(html.match(/ data-download /g)?.length, 2)
   assert(html.includes('data-download href="#install"') && html.includes(`data-download href="${releases}"`))
   if (!asset) return html
-  const {windows, macOS} = asset
+  const {windows, macOS, source} = asset
+  // Keep the source tied to this exact published tag, even on releases
+  // without a separately uploaded Blood archive. Never use a moving branch.
+  const codeURL = source?.browser_download_url ?? `https://github.com/${repo}/archive/refs/tags/${tag}.zip`
+  assert.equal(html.match(/ data-v4-source /g)?.length, 1)
   let prepared = html.replace(/(<a class="action primary" data-download )href="[^"]+"(>.*?<span>)[^<]+/g,
     `$1href="${windows.browser_download_url}"$2Завантажити для Windows`)
+    .replace(/data-v4-source href="[^"]+"/, `data-v4-source href="${codeURL}"`)
     .replace(/(<p class="fine" id="distribution">)[^<]+<\/p>/, `$1${packageNote(windows,'x64')}`)
   assert.equal(prepared.split(windows.browser_download_url).length, 3)
-  assert(!prepared.includes('На GitHub доступні попередні випуски.'))
+  assert(prepared.includes(`data-v4-source href="${codeURL}"`))
+  assert(!prepared.includes('Виберіть випуск на GitHub'))
   if (!macOS) return prepared
   const universal = macOS.name === universalFilename
   const chip = universal ? 'Apple Silicon або Intel' : 'Apple Silicon'
@@ -85,15 +93,17 @@ function distribution(html, asset) {
     .replace('<img class="ink-icon" src="assets/icons/windows.svg" width="15" height="15" alt=""><span id="platform-label">Windows 10 та 11</span>',
       '<span id="platform-label">Windows і macOS</span>')
     .replace('<span>Windows x64 · Blood</span>', universal ? '<span>Windows x64 · macOS · Blood</span>' : '<span>Windows x64 · Apple Silicon · Blood</span>')
+    .replace('<div id="for-macos" hidden>', '<div id="for-macos">')
     .replace(/<button type="button" class="action primary" id="mac-build".*?<\/button>/,
-      `<a class="action primary" data-mac-download data-arch="${arch}" href="${macOS.browser_download_url}"><svg class="icon"><use href="#download"/></svg><span>Завантажити для Mac</span></a>`)
+      '<p class="mac-signing" id="mac-signing">Збірка не має підпису розробника (Developer ID). macOS може заблокувати запуск.</p>' +
+      `<a class="action primary" data-mac-download data-arch="${arch}" aria-describedby="mac-signing" href="${macOS.browser_download_url}"><svg class="icon"><use href="#download"/></svg><span>Завантажити для Mac</span></a>`)
     .replace(/(<p class="fine" id="mac-distribution">)[^<]+<\/p>/, `$1${packageNote(macOS,arch)}`)
     .replace('Для Mac з чипом Apple Silicon і macOS 15', `Для Mac з чипом ${chip} і macOS 15`)
     .replace(/<p id="mac-status">.*?<\/p>/,
-      `<p id="mac-status">Так, для Mac з чипом ${chip} і macOS 15 або новішою. <a data-for-mac href="#install">Відкрити версію для Mac</a>.</p>`)
+      `<p id="mac-status">Так, для Mac з чипом ${chip} і macOS 15 або новішою. Збірка без підпису Developer ID. <a data-for-mac href="#install">Відкрити версію для Mac</a>. <a href="#previous">Завантажити CarteLink 3.0.0 для Mac</a>.</p>`)
   assert.equal(prepared.split(macOS.browser_download_url).length, 2)
   assert(prepared.includes('Windows і macOS</span>') && prepared.includes(macOS.digest.slice(7)))
-  assert(!prepared.includes('Публічної збірки') && !prepared.includes('mac-build'))
+  assert(!prepared.includes('збірки власноруч') && !prepared.includes('mac-build'))
   return prepared
 }
 
@@ -144,7 +154,8 @@ async function buildPages(asset) {
     files[relative] = createHash('sha256').update(data).digest('hex')
   }
   const report = { version, tag: asset ? tag : null, zipSha256: asset?.windows.digest.slice(7) ?? null,
-    macZipName: asset?.macOS?.name ?? null, macZipSha256: asset?.macOS?.digest.slice(7) ?? null, files }
+    macZipName: asset?.macOS?.name ?? null, macZipSha256: asset?.macOS?.digest.slice(7) ?? null,
+    sourceZipSha256: asset?.source?.digest.slice(7) ?? null, files }
   await writeFile(path.join(job, 'manifest.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' })
   return path.relative(root, output).replaceAll(path.sep, '/')
 }
@@ -155,4 +166,4 @@ if (path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   console.log(await buildPages(asset))
 }
 
-export { assets, distribution, verifiedAsset, filename, macFilename, universalFilename, version, tag, releases, publicFile }
+export { assets, distribution, verifiedAsset, filename, macFilename, universalFilename, sourceFilename, version, tag, releases, publicFile }

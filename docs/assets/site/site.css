@@ -70,7 +70,10 @@ h2 { font-size: clamp(34px, 3.8vw, 56px); line-height: 1.12; margin-left: -.038e
 .quiet .icon { width: 18px; height: 18px; stroke-width: 2 }
 .quiet:hover { background: var(--panel); border-color: var(--sub) }
 .hero-detail, .fine { color: var(--sub); font-size: 13px; font-weight: 550; line-height: 1.62 }
-.hero-detail span { margin: 0 4px }
+.hero-detail { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 18px }
+.hero-detail a { padding-block: 4px }
+.hero-detail a+a { color: var(--sub); text-decoration: underline; text-underline-offset: 3px }
+#mac-note { max-width: 33em; margin-top: 6px }
 .hero-detail a { color: var(--rust); font-weight: 720; white-space: nowrap }
 .hero-detail a:hover { text-decoration: underline; text-underline-offset: 3px }
 .product { position: relative; isolation: isolate; display: grid; place-items: center; aspect-ratio: 1.2; min-width: 0 }
@@ -122,7 +125,7 @@ h2 { font-size: clamp(34px, 3.8vw, 56px); line-height: 1.12; margin-left: -.038e
   .app-guide li { font-size: 15px; gap: 10px }
 }
 #other-programs { scroll-margin-block: 36px }
-.board,.setup,.faq { display: grid; grid-template-columns: .91fr 1.09fr; gap: clamp(60px, 8vw, 128px) }
+.board,.setup,.previous,.faq { display: grid; grid-template-columns: .91fr 1.09fr; gap: clamp(60px, 8vw, 128px) }
 .board { align-items: center }
 .kicker { font-family: var(--mono); color: var(--rust); text-transform: uppercase; margin-bottom: 19px; font-size: 13px; font-weight: 700; line-height: 1.4; letter-spacing: .075em }
 .body { font-size: 17.5px; margin-top: 20px; max-width: 30em }
@@ -226,6 +229,29 @@ html:has(#viewer[open]) { overflow: hidden }
 .setup { align-items: start; border-bottom: 1px solid var(--hair) }
 .setup .action { margin: 30px 0 14px }
 .setup .body { max-width: 25em }
+.alpha-note { margin-top: 14px; font-size: 15px }
+.setup .fine a, .previous a:not(.old-packages a), .source-zip { color: var(--rust); font-weight: 720; text-underline-offset: 4px }
+.setup .fine a, .previous a:not(.old-packages a):hover, .source-zip:hover { text-decoration: underline }
+.setup .fine a { white-space: nowrap }
+.source-zip,.release-link { display: inline-flex; gap: 9px; align-items: center; font-size: 14px; padding-block: 12px; margin-top: 8px }
+.setup .mac-signing { color: var(--ink); margin-top: 12px; max-width: 30em; line-height: 1.55; font-size: 14px; font-weight: 650 }
+.previous { padding-block: clamp(52px,6.6vw,96px); border-bottom: 1px solid var(--hair) }
+.previous h2 { font-size: clamp(30px,3vw,42px) }
+.previous .kicker { color: var(--sub); margin-bottom: 14px }
+.old-packages { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 174px),1fr)); gap: 12px }
+.old-packages a {
+  display: flex; align-items: center; gap: 14px; min-height: 82px; padding: 14px clamp(14px,1.3vw,20px);
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 16px; font-size: 17px; font-weight: 750; letter-spacing: -.025em
+}
+.old-packages a:hover { border-color: var(--rust); background: var(--peach) }
+.old-packages a>svg:last-child { color: var(--rust); margin-left: auto }
+.old-packages small { display: block; color: var(--sub); font-size: 13px; font-weight: 580; letter-spacing: 0; margin-top: 3px }
+.old-variants { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; margin-top: 12px; font-size: 14px; color: var(--sub); font-weight: 550 }
+.old-variants a { padding-block: 10px; white-space: nowrap }
+.old-code { border-top: 1px solid var(--hair); margin-top: 14px; padding-top: 20px }
+.old-code h3 { font-size: 16px; font-weight: 750; letter-spacing: -.02em; margin-bottom: 8px }
+.old-code a { display: flex; align-items: center; gap: 6px 12px; padding-block: 11px; font-size: 14px; line-height: 1.5 }
+.old-code code { margin-left: auto; font-size: 13px; font-weight: 500; color: var(--sub); white-space: nowrap }
 .platforms:not([hidden]) { display: flex; padding: 4px; background: var(--field); width: fit-content; max-width: 100%; margin-top: 26px; border-radius: 14px; gap: 4px }
 .platforms button { color: var(--sub); border-radius: 11px; height: 44px; padding: 0 clamp(12px,2.4vw,22px); display: inline-flex; gap: 8px; align-items: center; justify-content: center; font-size: 15px; font-weight: 720; letter-spacing: -.025em }
 .platforms button:hover { color: var(--rust) }
@@ -273,7 +299,7 @@ footer nav { gap: 26px; margin-left: auto }
   .hero { grid-template-columns: 1.09fr 1fr }
   .action { height: 53px; padding-inline: 18px; gap: 9px; font-size: 15px }
   .hero-actions { margin-top: 26px }
-  .board,.setup,.faq { gap: 5vw }
+  .board,.setup,.previous,.faq { gap: 5vw }
   .device { padding: 26px }
   .partners { padding-block: 28px }
 }
@@ -298,7 +324,7 @@ footer nav { gap: 26px; margin-left: auto }
   .hero-detail { font-size: 12px }
   .partners li { font-size: 14px; gap: 7px }
   .partners li img { width: 22px; height: 22px }
-  .board,.setup,.faq { gap: 36px; grid-template-columns: 1fr 1.12fr }
+  .board,.setup,.previous,.faq { gap: 36px; grid-template-columns: 1fr 1.12fr }
   .device { padding: 20px }
   .meter { padding: 14px 12px; gap: 9px; font-size: 14px }
   .meter .monogram { width: 31px; height: 31px }
@@ -339,7 +365,10 @@ footer nav { gap: 26px; margin-left: auto }
   .partners { padding-block: 24px }
   .partners ul { gap: 16px 10px }
   .partners li { font-size: 14px }
-  .board,.setup,.faq { grid-template-columns: 1fr; gap: 32px }
+  .board,.setup,.previous,.faq { grid-template-columns: 1fr; gap: 32px }
+  .hero-detail { justify-content: center }
+  #mac-note { margin-inline: auto }
+  .previous { gap: 16px }
   .section { padding-block: 68px }
   .kicker { font-size: 12px; margin-bottom: 14px }
   .body { margin-top: 15px }
@@ -381,7 +410,10 @@ footer nav { gap: 26px; margin-left: auto }
   .hero-actions { flex-direction: column; margin-bottom: 8px; gap: 4px }
   .hero-actions .action { width: min(100%, 310px); font-size: 15px }
   .hero-actions .quiet { border: 0; height: 42px; font-size: 14px }
-  .hero-detail span { display: none }
+  .hero-detail { gap: 2px 12px }
+  .old-variants { font-size: 13px; gap: 0 12px }
+  .old-packages { grid-template-columns: 1fr }
+  .old-code a { font-size: 13px; gap: 8px }
   .product { margin-top: -6px }
   .partners ul { gap: 14px 14px }
   .partners li { font-size: 13px }

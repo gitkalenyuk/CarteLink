@@ -3,7 +3,7 @@ import { readFile, readdir, mkdtemp, writeFile, link, rm } from 'node:fs/promise
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
-import { assets, distribution, verifiedAsset, filename, macFilename, universalFilename, version, tag, releases, publicFile } from '../packaging/pages.mjs'
+import { assets, distribution, verifiedAsset, filename, macFilename, universalFilename, sourceFilename, version, tag, releases, publicFile } from '../packaging/pages.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const arg = process.argv[2] || ''
@@ -29,6 +29,31 @@ const delivered = await readFile(path.join(output, 'index.html'), 'utf8')
 const publicZip = `${releases}/download/${tag}/${filename}`
 const publicMac = `${releases}/download/${tag}/${macFilename}`
 const universalMac = `${releases}/download/${tag}/${universalFilename}`
+const sourceZip = `${releases}/download/${tag}/${sourceFilename}`
+const repo = 'https://github.com/gitkalenyuk/CarteLink'
+const fallback = `${repo}/archive/refs/tags/${tag}.zip`
+const old = `${repo}/releases/download/v3.0.0-mac`
+function archives(html, source) {
+  const expected = new Map([
+    ['windows', `${old}/CarteLink-3.0.0-windows.exe`], ['universal', `${old}/CarteLink-3.0.0.dmg`],
+    ['arm64', `${old}/CarteLink-3.0.0-apple-silicon.dmg`], ['intel', `${old}/CarteLink-3.0.0-intel.dmg`],
+    ['tag', `${repo}/archive/refs/tags/v3.0.0-mac.zip`], ['snapshot', `${old}/CarteLink-v3-7e51465-git.zip`]
+  ])
+  const links = [...html.matchAll(/data-previous="([^"]+)" href="([^"]+)"/g)]
+  assert.equal(links.length, expected.size)
+  assert.deepEqual(new Map(links.map(([,kind,href]) => [kind, href])), expected)
+  assert(html.includes(`href="${repo}/releases/tag/v3.0.0-mac"`))
+  assert(html.includes(`data-v4-source href="${source}"`))
+  assert.equal(html.match(/ data-v4-source /g)?.length, 1)
+  assert.match(html,/CarteLink 4\.0 · Альфа/)
+}
+assert.equal(sourceFilename, `CarteLink-Blood-source-${tag}.zip`)
+archives(original, sourceZip)
+if (manifest.sourceZipSha256 !== null) {
+  assert.equal(manifest.tag, tag)
+  assert.match(manifest.sourceZipSha256, /^[0-9a-f]{64}$/)
+}
+archives(delivered, manifest.tag && !manifest.sourceZipSha256 ? fallback : sourceZip)
 if (manifest.macZipSha256 === null) {
   assert.equal(manifest.macZipName,null)
   assert(delivered.includes('id="mac-build"') && !delivered.includes(publicMac) && !delivered.includes(universalMac))
@@ -52,6 +77,7 @@ if (manifest.tag === null) {
 const asset = { name: filename, state: 'uploaded', size: 12 * 1048576, digest: 'sha256:' + 'f'.repeat(64), browser_download_url: publicZip }
 const release = { tag_name: tag, draft: false, published_at: '2026-01-01', html_url: `${releases}/tag/${tag}`, assets: [asset] }
 const released = distribution(original, verifiedAsset(release))
+archives(released, fallback)
 assert(released.includes(tag) && released.includes('12,0 МБ'))
 assert.equal(released.split(publicZip).length, 3)
 assert(released.includes('id="mac-build"') && !released.includes(publicMac))
@@ -65,8 +91,12 @@ assert.equal(both.split(publicZip).length, 3)
 assert.equal(both.split(publicMac).length, 2)
 const universal = {name:universalFilename, state:'uploaded', size:18 * 1048576,
   digest:'sha256:' + 'c'.repeat(64), browser_download_url:universalMac}
-for(const batch of [[asset,universal],[asset,mac,universal]]) {
+const code = {...asset, name:sourceFilename,digest:'sha256:'+'a'.repeat(64), browser_download_url:sourceZip}
+for(const batch of [[asset,universal],[asset,mac,universal,code]]) {
   const full = distribution(original,verifiedAsset({...release,assets:batch}))
+  archives(full,batch.includes(code) ? sourceZip : fallback)
+  assert(full.includes('aria-describedby="mac-signing"') && full.includes('не має підпису розробника (Developer ID)'))
+  assert(full.includes('<div id="for-macos">'), 'The published Mac ZIP is also available without JavaScript')
   assert.equal(full.split(universalMac).length,2)
   assert(!full.includes(publicMac) && !full.includes(mac.digest.slice(7)))
   assert(full.includes('Apple Silicon або Intel') && full.includes('18,0 МБ') && full.includes(universal.digest.slice(7)))
@@ -75,6 +105,10 @@ const changed = [
   { draft: true }, { published_at: null }, { tag_name: 'v3.0.0' }, { html_url: 'https://example.invalid' },
   { assets: [] }, { assets: [asset, asset] }, { assets: [asset, mac, mac] }, { assets: [mac] },
   { assets:[asset,universal,universal] },
+  { assets:[asset,code,code] },
+  ...[{state:'starter'}, {size:0}, {digest:undefined}, {digest:asset.digest}, {browser_download_url:publicZip},
+    {browser_download_url:`${old}/CarteLink-v3-7e51465-git.zip`}]
+    .map(p => ({assets:[asset,{...code,...p}]})),
   ...[{state:'starter'}, {size:0}, {digest:undefined}, {digest:mac.digest}, {browser_download_url:publicMac}]
     .map(p => ({assets:[asset,mac,{...universal,...p}]})),
   ...[{state:'starter'}, {size:0}, {digest:undefined}, {digest:asset.digest}, {browser_download_url:publicZip},

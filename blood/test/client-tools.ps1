@@ -92,7 +92,17 @@ $kimi = @{
     Digest = 'BBB02168AADB468D9021451514DE22F756431FC29DBC7DE024CE88B4679D4F16'
     Include = @('package/dist/main.mjs','package/package.json','package/LICENSE')
 }
+$claude = @{
+    Folder = 'claude-2.1.358'
+    Archive = 'claude-code-win32-x64-2.1.358.tgz'
+    Url = 'https://registry.npmjs.org/@anthropic-ai/claude-code-win32-x64/-/claude-code-win32-x64-2.1.358.tgz'
+    Integrity = 'b9yS5gEnQTGbNsu3FIhbqlgQ9g7Yplc9VCZWuOHR2Y4Wc996iZ/u8+3BE8W2IkPGn0+iqnaX/7gQ+NZbL3OHGA=='
+    Entry = 'package\claude.exe'
+    Digest = '3AA9DA6362BA934B2FD096415918AAB8281AA8C9D0FD03341477DE9FBFAF5454'
+    Include = @('package/claude.exe','package/LICENSE.md')
+}
 $verified = [ordered]@{}
+if ($Group -eq 'All') { $verified.Claude = Get-CartePinnedClient @claude }
 if ($Group -ne 'Additional') {
     $verified.Codex = Get-CartePinnedClient @codex
     $verified.OpenCode = Get-CartePinnedClient @opencode

@@ -331,11 +331,31 @@ async function evaluate(bundle, browser, base, mode, width, height){
   await context.close()
   return {width,...metrics}
 }
+async function checkArchives(page) {
+  const links = page.locator('#previous [data-previous]')
+  assert.equal(await links.count(), 6)
+  assert(await page.locator('.hero a[href="#previous"]').isVisible())
+  assert(await page.locator('#install a[href="#previous"]').isVisible())
+  assert(await page.locator('#install [data-v4-source]').isVisible())
+  assert.match(await page.locator('#install [data-v4-source]').getAttribute('href'),
+    /^https:\/\/github\.com\/gitkalenyuk\/CarteLink\/(?:releases\/download\/v4[^/]+\/CarteLink-Blood-source-v4|archive\/refs\/tags\/v4)[^/]+\.zip$/)
+  const visible = await links.evaluateAll(items => items.every(link => {
+    const box = link.getBoundingClientRect()
+    return box.x >= -1 && box.right <= innerWidth+1 && box.height >= 32 && !link.closest('[hidden],details') &&
+      !link.hasAttribute('download') && !link.hasAttribute('data-download') &&
+      link.href.startsWith('https://github.com/gitkalenyuk/CarteLink/')
+  }))
+  assert(visible, 'All six v3 files must remain visible for either platform and outside the v4 ZIP switch')
+}
 async function checkPlatforms(page, filename, width) {
   const apple = page.locator('[data-system="macos"]')
   const windows = page.locator('[data-system="windows"]')
   const selected = btn => btn.getAttribute('aria-pressed')
   const command = page.locator('details.build .command code')
+  await checkArchives(page)
+  if ([390,1440].includes(width)) {
+    await page.locator('#previous').screenshot({path:join(output,filename+'-previous.png')})
+  }
   await windows.click()
   assert.equal(await selected(windows),'true')
   assert.match(await command.textContent(), /^pwsh -File /)
@@ -353,6 +373,8 @@ async function checkPlatforms(page, filename, width) {
     await page.locator('#mac-build').click()
     assert(await page.locator('#build summary').evaluate(el => el === document.activeElement))
   } else {
+    assert(await page.locator('#mac-signing').isVisible())
+    assert(await page.locator('#mac-note').isVisible())
     assert.equal(await page.locator('.hero [data-download]').getAttribute('href'),
       await page.locator('[data-mac-download]').getAttribute('href'))
     await page.locator('#build summary').click()
@@ -367,6 +389,7 @@ async function checkPlatforms(page, filename, width) {
   }
   await windows.click()
   assert.equal(await selected(apple),'false')
+  assert(!await page.locator('#mac-note').isVisible())
   assert.match(await command.textContent(), /^pwsh -File /)
   assert.match(await page.locator('#first-step').textContent(),/CarteLink\.exe/)
   await page.locator('#build summary').click()
@@ -380,16 +403,17 @@ async function checkPlatforms(page, filename, width) {
 // In-memory HTML only. No fake distribution is written to the public site
 // and no request is ever sent to the simulated release URLs.
 async function checkReleased(browser, origin) {
-  const {distribution, verifiedAsset, filename, macFilename, universalFilename, releases, tag} = await import('../packaging/pages.mjs')
+  const {distribution, verifiedAsset, filename, macFilename, universalFilename, sourceFilename, releases, tag} = await import('../packaging/pages.mjs')
   const zip = (name, digit) => ({name, size:9*1048576, digest:'sha256:'+digit.repeat(64), state:'uploaded',
     browser_download_url:`${releases}/download/${tag}/${name}`})
   const win = zip(filename,'1')
+  const code = zip(sourceFilename,'4')
   const original = fs.readFileSync(join(root,'docs','index.html'),'utf8')
   for (const mac of [null, zip(macFilename,'2'), zip(universalFilename,'3')]) {
     const dual = !!mac
     const universal = mac?.name === universalFilename
     const html = distribution(original,verifiedAsset({tag_name:tag, draft:false, published_at:'2026-01-01',
-      html_url:`${releases}/tag/${tag}`, assets:dual?[win,mac]:[win]}))
+      html_url:`${releases}/tag/${tag}`, assets:dual?[win,mac,code]:[win]}))
     const page = await browser.newPage({viewport:{width:320,height:780},reducedMotion:'reduce'})
     const external = []
     page.on('pageerror',e=>errors.push(String(e)))
@@ -405,6 +429,12 @@ async function checkReleased(browser, origin) {
       return route.abort()
     })
     await page.goto(origin)
+    await checkArchives(page)
+    if (dual) {
+      assert.equal(await page.locator('[data-v4-source]').getAttribute('href'),code.browser_download_url)
+      assert.match(await page.locator('#mac-signing').innerText(),/Developer ID.*macOS/)
+      assert(await page.locator('#mac-note').isVisible())
+    }
     const hero = page.locator('.hero [data-download]')
     assert.equal(await hero.getAttribute('href'), (dual ? mac : win).browser_download_url)
     const visible = dual ? '#for-macos' : '#for-windows'
@@ -414,6 +444,8 @@ async function checkReleased(browser, origin) {
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     await page.locator('[data-system="windows"]').click()
     assert.equal(await hero.getAttribute('href'),win.browser_download_url)
+    assert(!await page.locator('#mac-note').isVisible())
+    assert.equal(await hero.getAttribute('aria-describedby'),null)
     await page.locator('[data-system="macos"]').click()
     assert.equal(await page.locator('#mac-build').isVisible(),!dual)
     assert.equal(await hero.getAttribute('href'),(dual?mac:win).browser_download_url)
@@ -421,6 +453,23 @@ async function checkReleased(browser, origin) {
     assert.equal(body.includes('Intel'),universal)
     assert.equal((await page.locator('.command code').textContent()).includes('--universal'),universal)
     if(dual && !universal) assert((await hero.textContent()).includes('Apple Silicon'))
+    if (dual) assert.equal(await hero.getAttribute('aria-describedby'),'mac-note')
+    if (universal) {
+      const noScript = await browser.newPage({javaScriptEnabled:false,viewport:{width:390,height:844}})
+      await noScript.route('**/*',route=>{
+        const url=route.request().url()
+        if (url===origin) return route.fulfill({status:200,contentType:'text/html; charset=utf-8',body:html})
+        if (url.startsWith(origin)||url.startsWith('data:')) return route.continue()
+        external.push(url)
+        return route.abort()
+      })
+      await noScript.goto(origin)
+      await checkArchives(noScript)
+      for (const selector of ['#for-windows [data-download]','#for-macos [data-mac-download]','#mac-signing']) {
+        assert(await noScript.locator(selector).isVisible(), selector+' unavailable without JavaScript')
+      }
+      await noScript.close()
+    }
     assert.equal(external.length,0)
     await page.close()
   }
@@ -439,6 +488,7 @@ async function checkPortable(browser){
     await page.goto(pathToFileURL(join(folder,'index.html')).href)
     await page.evaluate(()=>document.fonts.ready)
     assert.equal(await page.locator('html[data-bundle]').count(),1)
+    await checkArchives(page)
     const name='CarteLink-Windows-x64.zip'
     const downloads=page.locator('[data-download]')
     assert.equal(await downloads.count(),2)
@@ -474,7 +524,7 @@ async function run(){
     await checkReleased(browser,origin)
     const portable=process.argv.includes('--package')
     if(portable)await checkPortable(browser)
-    console.log(JSON.stringify({scenarios:results.length+4+Number(portable),portable,local,releaseFixtures:3,issues,errors:[...new Set(errors)].slice(0,5)}))
+    console.log(JSON.stringify({scenarios:results.length+5+Number(portable),portable,local,releaseFixtures:3,noScript:true,issues,errors:[...new Set(errors)].slice(0,5)}))
     assert.deepEqual(issues,[])
     assert.deepEqual(errors,[])
   } finally {await browser.close();server.close()}

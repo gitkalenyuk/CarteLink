@@ -15,8 +15,14 @@ if (![BitConverter]::IsLittleEndian) { throw 'A little-endian host is required' 
 # Recheck a changed table with -SdkArchive before updating this baseline.
 # WARP retry adds kernel32!SetEnvironmentVariableW and the startup
 # diagnostic adds user32!MessageBoxW. Project path resolution adds
-# kernel32!GetCurrentDirectoryW. Both images have the same 349 entries.
-$reviewed = '6a6afd655f3f9790e2324d8ecb8165a38ea52bcebc94a39e481b0a62b682b4f3'
+# kernel32!GetCurrentDirectoryW. Local x64 build tools produce 349 imports.
+# The Windows 2025 / Visual Studio 2026 image uses a different static CRT
+# with FlsFree and InitializeCriticalSectionEx. Its 341 imports were also
+# reviewed against Microsoft.Windows.SDK.CPP.x64 10.0.19041.5 for both EXEs.
+$reviewed = @(
+    '6a6afd655f3f9790e2324d8ecb8165a38ea52bcebc94a39e481b0a62b682b4f3'
+    '27411ee9cf4682426ec0aafe1b88882f9e0cb6406175e8041a4948f492e3bc15'
+)
 
 function Test-CarteActivation([byte[]]$Image, [int]$Start, [int]$Length) {
     if ($Length -lt 1 -or $Length -gt 65536) { throw 'Unexpected manifest size' }
@@ -237,6 +243,7 @@ function Get-CarteWindowsSdkSymbols([string]$Path) {
 $folder = Get-Item -LiteralPath $Directory
 if (!$folder.PSIsContainer -or $folder.PSProvider.Name -ne 'FileSystem') { throw 'Expected a release directory' }
 if ($SdkArchive) { $sdkSymbols = Get-CarteWindowsSdkSymbols $SdkArchive }
+$pairDigest = $null
 foreach ($file in 'CarteLink.exe', 'CarteLink-CLI.exe') {
     $subsystem = if ($file -eq 'CarteLink.exe') { 2 } else { 3 }
     $result = Get-CarteWindowsImage (Join-Path $folder.FullName $file) $subsystem
@@ -247,9 +254,13 @@ foreach ($file in 'CarteLink.exe', 'CarteLink-CLI.exe') {
         }
         Write-Host "Verified $file against Windows SDK 10.0.19041.5"
     }
-    if ($result.Digest -cne $reviewed) {
+    if ($result.Digest -cnotin $reviewed) {
         throw "Unreviewed imports for $file (SHA-256 $($result.Digest)). Check with -SdkArchive and review before changing the baseline."
     }
+    if ($pairDigest -and $pairDigest -cne $result.Digest) {
+        throw 'Both programs must be built with the same reviewed Windows import table.'
+    }
+    $pairDigest = $result.Digest
     Write-Host "OK $file | AMD64 PE32+ | $($result.Entries.Count) imports ($($result.Ordinals) ordinals), $($result.Dlls) DLLs | $($result.Languages) manifests"
 }
 Write-Host 'Windows 10 22H2 static preflight passed. Runtime and GPU support require an actual Windows 10 test.'

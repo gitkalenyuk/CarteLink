@@ -23,7 +23,7 @@ $checkClients = $AllClients -or $Clients -or $LocalModel -or $PinnedClients
 $extra = if ($Offline) { @('-Offline') } else { @() }
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $envBefore = @{}
-foreach ($key in 'PREVIEW_BROWSER','CARTELINK_TEST_CODEX','CARTELINK_TEST_OPENCODE','CARTELINK_CODEX_EXE') {
+foreach ($key in 'PREVIEW_BROWSER','CARTELINK_TEST_CODEX','CARTELINK_TEST_OPENCODE','CARTELINK_TEST_CLAUDE','CARTELINK_CODEX_EXE') {
     $envBefore[$key] = [Environment]::GetEnvironmentVariable($key,'Process')
 }
 
@@ -51,6 +51,7 @@ try {
         $env:CARTELINK_TEST_CODEX = $tools.Codex
         $env:CARTELINK_CODEX_EXE = $tools.Codex
         $env:CARTELINK_TEST_OPENCODE = $tools.OpenCode
+        $env:CARTELINK_TEST_CLAUDE = $tools.Claude
     }
     if (!$SkipBuild) {
         $build = @('blood/build.ps1','-Release','-Test','-TestIdentity','-Lint','-Package') + $extra

@@ -9,7 +9,8 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $oldBrowser = $env:PREVIEW_BROWSER
 Push-Location -LiteralPath $root
 try {
-    $options = if ($Release) { @('--release') } else { @() }
+    # Keep one argument as an array when splatting to the native Node process.
+    $options = @(if ($Release) { '--release' })
     $source = & node blood/packaging/pages.mjs @options
     if ($LASTEXITCODE -or $source -cnotmatch '^target/pages/build-[a-zA-Z0-9_-]+/site$') { throw 'Site preparation failed.' }
     $site = (Resolve-Path -LiteralPath $source).Path

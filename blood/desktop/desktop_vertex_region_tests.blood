@@ -54,7 +54,7 @@ test "desktop Vertex JSON uses the same location and model in review and approva
     desk_update(mut s, .VertexModel("google/qa"))
     desk_update(mut s, .VertexSubmit(s.vertex_region.clone()))
     desk_update(mut s, .Go(.VertexFile))
-    let path = "D:\\Synthetic\\demo.json"
+    let path = if std.path.host_flavor() is .Windows { "D:\\Synthetic\\demo.json" } else { "/Synthetic/demo.json" }
     desk_vertex_select(mut s, path)
     assert s.job.cmd == "vertex-preview" && s.job.args.len() == 3 && s.job.args[1] == "eu" && s.job.args[2] == "google/qa"
     let candidate = vertex_document(vertex_test_document())?
