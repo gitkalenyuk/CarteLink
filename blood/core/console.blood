@@ -79,6 +79,7 @@ priv fn console_usage() -> str {
     text.push("  theme <system|light|dark>\n")
     text.push("  prompt-read --show-content        Explicitly return the instruction editor JSON in detail.\n")
     text.push("  prompt-file --show-content        Read one local AGENTS.md (absolute path via stdin) without saving.\n")
+    text.push("  prompt-import --show-content      Load a disabled draft from v3 ZIP or config.json (path via stdin).\n")
     text.push("  prompt-preview | prompt-set <preview-revision>  Send the same JSON draft on stdin. Use state.prompt.revision.\n")
     text.push("  Draft fields: revision, enabled, scope (all/openai/anthropic/gemini), mode (prepend/append/replace), text,\n")
     text.push("  agents, agents_enabled, reasoning (empty/low/medium/high), override_reasoning. An empty disabled draft clears the rule.\n")
@@ -90,12 +91,12 @@ priv fn app_cli_args(argv: Vec<str>) -> UiReply
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, Platform, GatewayWin } {
     let cmd = argv[0]
     let args = argv.slice(1, argv.len())
-    if cmd == "prompt-read" || cmd == "prompt-file" {
+    if cmd == "prompt-read" || cmd == "prompt-file" || cmd == "prompt-import" {
         if args.len() != 1 || args[0] != "--show-content" {
             return app_error("Лише з --show-content. Результат міститиме приватний текст.")
         }
         args.clear()
-        if cmd == "prompt-file" {
+        if cmd == "prompt-file" || cmd == "prompt-import" {
             if std.sys.Stdio.is_tty(0) { return app_bad_args() }
             let bytes = std.sys.Stdio.read_all_bytes(4100) ?? return app_bad_args()
             defer bytes.zeroize()

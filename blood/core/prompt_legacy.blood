@@ -1,0 +1,81 @@
+namespace cartelink
+
+// An explicit, read-only path into the editor. Do not follow agentMdName,
+// expand other ZIP entries, resume logins, import keys or enable a rule.
+// Saving the returned draft must go through normal review and revision checks.
+priv fn prompt_legacy_error() -> UiReply {
+    UiReply { detail: "legacy", message: "Виберіть ZIP-копію або config.json CarteLink 3 із текстом інструкцій." }
+}
+
+priv fn prompt_legacy_embeds(draft: UiPromptDraft, candidate: str) -> bool {
+    let value = candidate.trim()
+    app_embeds_key(draft.text, value) || app_embeds_key(draft.agents, value)
+}
+
+// Check the explicitly selected document's keys too, even if the user
+// has not imported those accounts. A disabled or unsupported provider
+// must not accidentally turn a key pasted into v3 text into instructions.
+priv fn prompt_legacy_private(root: std.json.Cursor, draft: UiPromptDraft) -> bool
+    fails { std.json.Bad, std.Malformed } {
+    if prompt_legacy_embeds(draft, root.opt_str("apiKey")?.unwrap_or("")) { return true }
+    let scanned = 0u64
+    if root.opt_field("cliproxy")? is .Some(engine) {
+        if prompt_legacy_embeds(draft, engine.opt_str("managementSecret")?.unwrap_or("")) { return true }
+        for token in migration_json_strings(engine, "apiKeys")? {
+            scanned = scanned + 1
+            if scanned > 1024 || prompt_legacy_embeds(draft, token) { return true }
+        }
+    }
+    if root.opt_field("scopedKeys")? is .Some(scoped) {
+        let keys = scoped
+        while true {
+            let .Some(item) = keys.next_elem()? else { break }
+            scanned = scanned + 1
+            if scanned > 1024 || prompt_legacy_embeds(draft, item.opt_str("key")?.unwrap_or("")) { return true }
+        }
+    }
+    let providers = root.field("providers")?
+    while true {
+        let .Some(row) = providers.next_elem()? else { break }
+        for key in migration_json_strings(row, "keys")? {
+            scanned = scanned + 1
+            if scanned > 1024 || prompt_legacy_embeds(draft, key) { return true }
+        }
+    }
+    false
+}
+
+priv fn prompt_legacy_decode(p: Profile, source: str) -> UiReply fails { std.json.Bad, std.Malformed } {
+    // Share schema, duplicate-member and file-format checks with account import.
+    let _ = migration_json(source)?
+    let root = std.json.Cursor.new(source)
+    let rule = root.field("prompting")?
+    migration_json_unique(rule)?
+    let draft = UiPromptDraft {
+        revision: prompt_revision(p), mode: rule.opt_str("mode")?.unwrap_or("prepend"),
+        scope: rule.opt_str("scope")?.unwrap_or("all"),
+        text: rule.opt_str("text")?.unwrap_or(""), agents: rule.opt_str("agentMd")?.unwrap_or("")
+    }
+    if draft.text.trim().is_empty() && draft.agents.trim().is_empty() { return prompt_legacy_error() }
+    let issue = prompt_issue(draft)
+    if !issue.is_empty() { return prompt_error(issue) }
+    if app_field_private(p, draft.text) || app_field_private(p, draft.agents) ||
+       prompt_legacy_private(root, draft)? { return prompt_error("secret") }
+    UiReply { ok: true, detail: std.json.encode(draft),
+        message: "Чернетку з версії 3 завантажено. Перевірте текст і область дії. Інструкції та AGENTS.md вимкнені." }
+}
+
+priv fn prompt_legacy(p: Profile, path: str) -> UiReply needs { std.sys.Fs } {
+    let lower = path.ascii_lower_str()
+    if path.len() > 4096 || !(lower.ends_with(".zip") || lower.ends_with(".json")) { return prompt_legacy_error() }
+    let bytes = migration_file(path)
+    defer bytes.zeroize()
+    if bytes.len() == 0 { return prompt_legacy_error() }
+    let source = if lower.ends_with(".zip") {
+        let .Some(index) = migration_zip_index(bytes.view_of()) else { return prompt_legacy_error() }
+        let manifest = migration_zip_text(bytes.view_of(), index.manifest)
+        if !(migration_zip_manifest(manifest) ?? false) { return prompt_legacy_error() }
+        migration_zip_text(bytes.view_of(), index.config)
+    } else { bytes.to_str() ?? return prompt_legacy_error() }
+    prompt_legacy_decode(p, client_utf8(source)) ?? prompt_legacy_error()
+}

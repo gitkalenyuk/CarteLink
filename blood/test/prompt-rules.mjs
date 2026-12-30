@@ -168,6 +168,32 @@ try {
   assert.deepEqual(requests.at(-1).body, { ...original, model })
   const source = path.join(root, 'AGENTS.md')
   const unrelated = path.join(root, 'other.md')
+  // A v3 file opens as an inactive draft. Neither the old filename nor any
+  // credential may become a new instruction. The original state is untouched.
+  const legacy = path.join(root, 'old settings.json')
+  const oldDraft = { enabled: true, mode: 'append', scope: 'openai', text: note,
+    agentMd: agent, agentMdName: unrelated, agentMdEnabled: true, thinking: { enabled: true, level: 'high' } }
+  const old = { schema: 3, providers: [], cliproxy: {}, prompting: oldDraft }
+  const getLegacy = (filename, ok = true) => cli(['prompt-import', '--show-content'], filename, ok)
+  const prior = state().prompt
+  await writeFile(legacy, JSON.stringify(old))
+  cli(['prompt-import'], legacy, false)
+  cli(['prompt-import', legacy], '', false)
+  const imported = JSON.parse(getLegacy(legacy).detail)
+  assert.equal(imported.text, note)
+  assert.equal(imported.agents, agent)
+  assert.equal(imported.mode, 'append')
+  assert.equal(imported.scope, 'openai')
+  assert.equal(imported.revision, prior.revision)
+  assert(!imported.enabled && !imported.agents_enabled && !imported.reasoning && !imported.override_reasoning)
+  assert(!JSON.stringify(imported).includes('other.md'))
+  cli(['prompt-preview'], JSON.stringify(imported))
+  assert.deepEqual(state().prompt, prior)
+  await writeFile(legacy, JSON.stringify({ ...old, prompting: { text: keys[0] } }))
+  assert.equal(getLegacy(legacy, false).detail, 'secret')
+  await writeFile(legacy, JSON.stringify({ ...old, prompting: { text: 'a'.repeat(16385) } }))
+  assert.equal(getLegacy(legacy, false).detail, 'size')
+  assert.deepEqual(state().prompt, prior)
   const file = (name, ok = true) => cli(['prompt-file', '--show-content'], name, ok)
   cli(['prompt-read'], '', false)
   cli(['prompt-file'], source, false)

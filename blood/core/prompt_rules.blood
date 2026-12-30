@@ -135,6 +135,7 @@ priv fn prompt_command(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply need
         return UiReply { ok: true, detail: std.json.encode(editor) }
     }
     if cmd == "prompt-file" && args.len() == 1 { return prompt_file(p, args[0]) }
+    if cmd == "prompt-import" && args.len() == 1 { return prompt_legacy(p, args[0]) }
     let save = cmd == "prompt-set"
     if (!save && cmd != "prompt-preview") || args.len() != (if save { 2u64 } else { 1u64 }) { return prompt_error("settings") }
     let .Some(draft) = prompt_draft_json(args[0]) else { return prompt_error("settings") }

@@ -79,6 +79,67 @@ openai-compatibility:
 "#, true)
 }
 
+test "v3 instructions load only a disabled draft and embedded project text from a verified archive" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let home = client_test_home()
+        std.sys.Fs.make_dir_all(home)?
+        let path = client_join(home, "Інструкції.zip")
+        let p = Profile { key: "synthetic-only" }
+        let before = std.json.encode(p)
+        for compressed in [true, false] {
+            let zip = MigrationZipFixture {}
+            migration_zip_add(mut zip, "manifest.json", r#"{"app":"CarteLink","version":"3.0.0"}"#, compressed)
+            migration_zip_add(mut zip, "config.json",
+                r#"{"schema":3,"providers":[],"apiKey":"cl-protected-value-0001","prompting":{"enabled":true,"text":"Дай коротку відповідь","mode":"append","scope":"anthropic","agentMdEnabled":true,"agentMdName":"C:/private/AGENT.md","agentMd":"Only local copy","thinking":{"enabled":true,"override":true,"level":"high"}}}"#, compressed)
+            for name in ["data/cliproxy/auths/omitted.json", "data/cliproxy/config.yaml", "data/metrics.json"] {
+                let at = zip.data.len() + 30 + name.len()
+                migration_zip_add(mut zip, name, "synthetic-omitted", true)
+                zip.data[at] = 7
+            }
+            let bytes = migration_zip_finish(move zip)
+            std.sys.Fs.write_atomic(path, bytes.view_of())?
+            let args = Vec.new<str>()
+            args.push(path.clone())
+            let result = prompt_command(mut p, "prompt-import", args)
+            assert result.ok && std.json.encode(p) == before
+            let draft = std.json.decode<UiPromptDraft>(result.detail)?
+            assert draft.revision == prompt_revision(p) && draft.text == "Дай коротку відповідь" && draft.agents == "Only local copy"
+            assert !draft.agents_enabled && !draft.enabled && !draft.override_reasoning && draft.reasoning.is_empty()
+            assert draft.mode == "append" && draft.scope == "anthropic"
+            assert !result.detail.contains("synthetic") && !result.detail.contains("cl-protected") && !result.detail.contains("C:/private")
+            let review = prompt_command(mut p, "prompt-preview", prompt_fixture_args(draft))
+            assert review.ok && !std.json.encode(review).contains("Only local copy")
+            assert std.json.encode(p) == before
+        }
+    }
+}
+
+test "v3 instructions exclude unrecognized files and known secret values from old settings" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let home = client_test_home()
+        std.sys.Fs.make_dir_all(home)?
+        let path = client_join(home, "old.json")
+        let p = Profile { key: "current-private-value-0001" }
+        for body in [
+            r#"{"schema":3,"cliproxy":{},"providers":[],"prompting":{"text":"hello","text":"edited"}}"#,
+            r#"{"schema":3,"cliproxy":{},"providers":[],"prompting":{"text":"current-private-value-0001"}}"#,
+            r#"{"schema":3,"apiKey":"cl-testing-only-0001","providers":[],"prompting":{"text":"prefix cl-testing-only-0001"}}"#,
+            r#"{"schema":3,"cliproxy":{"managementSecret":"old-test-control-123"},"providers":[],"prompting":{"agentMd":"old-test-control-123"}}"#,
+            r#"{"schema":3,"cliproxy":{},"scopedKeys":[{"key":"old-scoped-test-1234"}],"providers":[],"prompting":{"text":"old-scoped-test-1234"}}"#,
+            r#"{"schema":3,"cliproxy":{},"providers":[{"keys":["old-provider-test-100"]}],"prompting":{"text":"prefix old-provider-test-100"}}"#,
+            r#"{"schema":3,"cliproxy":{},"providers":[],"prompting":{"agentMdName":"arbitrary-file"}}"#,
+            r#"{"schema":3,"cliproxy":{},"providers":[],"prompting":{"text":"hello","scope":"invalid"}}"#,
+            r#"{"schema":3,"cliproxy":{},"providers":[],"prompting":{"text":"hello","mode":"invalid"}}"#,
+            r#"{"schema":4,"cliproxy":{},"providers":[],"prompting":{"text":"unsupported"}}"#,
+            r#"{"prompting":{"text":"other"}} "#
+        ] {
+            std.sys.Fs.write_atomic(path, body)?
+            let result = prompt_legacy(p, path)
+            assert !result.ok && !result.detail.contains("old-") && !result.message.contains("private")
+        }
+    }
+}
+
 test "migration ZIP combines both allowlists before preview, deduplicates and requires fresh consent" {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
         let home = client_test_home()
