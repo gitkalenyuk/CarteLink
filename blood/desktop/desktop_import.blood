@@ -40,10 +40,18 @@ priv fn desk_drive_path(value: str, vertex: bool) -> str {
     move path
 }
 
-priv fn desk_clear_import(mut s: Desk) {
-    s.import_path = ""
+priv fn desk_reset_import_review(mut s: Desk) {
     s.import_revision = ""
     s.import_detail = ""
+    s.import_names_revision = ""
+    s.import_names = 0
+    s.import_names_total = 0
+    s.import_with_names = false
+}
+
+priv fn desk_clear_import(mut s: Desk) {
+    s.import_path = ""
+    desk_reset_import_review(mut s)
 }
 
 priv fn desk_select_import(mut s: Desk, value: str) {
@@ -75,11 +83,18 @@ priv fn desk_import_cmd(mut s: Desk, cmd: str) {
         s.job.args.push(s.import_path.clone())
         return
     }
+    if cmd == "import-toggle" {
+        if s.page == .ImportReview && !s.import_revision.is_empty() && s.import_names > 0 && !s.import_names_revision.is_empty() {
+            s.import_with_names = !s.import_with_names
+        }
+        return
+    }
     if cmd != "import" || s.page != .ImportReview || s.import_revision.is_empty() ||
        desk_import_path(s.import_path).is_empty() { return }
+    if s.import_with_names && (s.import_names_revision.is_empty() || s.import_names == 0) { return }
     desk_queue(mut s, cmd)
     s.job.args.push(s.import_path.clone())
-    s.job.args.push(s.import_revision.clone())
+    s.job.args.push(if s.import_with_names { s.import_names_revision.clone() } else { s.import_revision.clone() })
 }
 
 fn desk_import_form(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
@@ -94,7 +109,7 @@ fn desk_import_form(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
         v.field("path", "Повний шлях до файлу", s.import_path, field) { move value => .ImportPath(move value) }
     }
     desk_paragraph(mut v, "privacy",
-        "Перенесемо лише ключі API, адреси сервісів і моделі. Входи через браузер, історію й плагіни пропустимо. Нові акаунти будуть вимкнені.",
+        "Перенесемо ключі API, адреси й моделі. Власні назви можна додати окремо. Входи через браузер та історію пропустимо. Нові акаунти будуть вимкнені.",
         p.muted, 14.0, width)
     v.row("actions", ui.Box.row(10.0)) { mut v =>
         if s.import_path.trim().is_empty() {
@@ -116,13 +131,23 @@ fn desk_import_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSiz
         // Backend returns aggregate counts, never aliases, paths or key material.
         desk_paragraph(mut v, "summary", s.import_detail, p.ink, 14.5, m.column - 48.0)
     }
-    if available {
+    if available && s.import_names_total > 0 {
+        let summary = "Сумісні назви моделей · ${s.import_names} з ${s.import_names_total}"
+        if s.import_names == 0 || s.import_names_revision.is_empty() {
+            desk_paragraph(mut v, "unavailable", summary, p.muted, 14.0, m.column - 16.0)
+        } else {
+            let label = "Додати назви моделей · ${s.import_names} з ${s.import_names_total}"
+            let toggle = if s.import_with_names { "✓  $label" } else { label.clone() }
+            desk_button(mut v, p, "toggle-aliases", toggle, if s.import_with_names { .Normal } else { .Link }, .Run("import-toggle"))
+        }
+        desk_paragraph(mut v, "disabled", "Перед увімкненням перевірте адресу, модель та її назви.", p.muted, 14.0, m.column - 16.0)
+    } else if available {
         desk_paragraph(mut v, "disabled",
             "Після перенесення відкрийте кожен акаунт, перевірте адресу й модель. Увімкніть лише потрібні.",
             p.muted, 15.0, m.column - 16.0)
     }
     v.row("actions", ui.Box.row(9.0)) { mut v =>
-        if available { desk_button(mut v, p, "apply", "Перенести", .Primary, .Run("import")) }
+        if available { desk_button(mut v, p, "apply", if s.import_with_names { "Перенести з назвами" } else { "Перенести" }, .Primary, .Run("import")) }
         desk_back_button(mut v, p)
     }
 }

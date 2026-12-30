@@ -28,6 +28,24 @@ priv fn migration_json_strings(value: std.json.Cursor, name: str) -> Vec<str> fa
 priv fn migration_json_provider(mut src: MigrationSource, value: std.json.Cursor)
     fails { std.json.Bad, std.Malformed } {
     migration_json_unique(value)?
+    // The provider may be skipped later. Its secrets are still ineligible
+    // as public custom names on another provider's imported row.
+    if !src.aliases.is_empty() {
+        let keys = migration_json_strings(value, "keys") ?? Vec.new<str>()
+        for key in keys { migration_hide_names(mut src, key) }
+        if value.opt_field("extraHeaders")? is .Some(headers) {
+            let cursor = headers
+            if cursor.kind()? is .Object {
+                while true {
+                    let .Some(field) = cursor.next_field()? else { break }
+                    let data = field.value.as_str() ?? ""
+                    migration_hide_names(mut src, data)
+                    let bearer = data.strip_prefix("Bearer ") ?? continue
+                    migration_hide_names(mut src, bearer)
+                }
+            }
+        }
+    }
     let base = app_endpoint(value.opt_str("baseUrl")?.unwrap_or(""))
     if base.starts_with("embedded://") {
         src.embedded += 1
@@ -66,6 +84,7 @@ priv fn migration_json(source: str) -> MigrationSource fails { std.json.Bad, std
     migration_json_unique(root)?
     if root.field("schema")?.as_u64()? != 3 { fail std.Malformed { at: 0 } }
     let src = MigrationSource {}
+    migration_json_aliases(mut src, root)?
     // These are local/management credentials, never provider credentials.
     // Compare digests only so they cannot accidentally become upstream keys.
     let local = root.opt_str("apiKey")?.unwrap_or("")

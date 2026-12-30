@@ -115,6 +115,10 @@ priv fn migration_yaml_provider(mut src: MigrationSource, doc: yaml.Doc, node: y
 }
 
 priv fn migration_yaml(source: str) -> MigrationSource fails { std.Malformed, yaml.Error } {
+    migration_yaml_config(source, Vec.new<MigrationAlias>())?
+}
+
+priv fn migration_yaml_config(source: str, move aliases: Vec<MigrationAlias>) -> MigrationSource fails { std.Malformed, yaml.Error } {
     let options = yaml.Options { max_depth: 48, max_nodes: 100000, max_alias_expansions: 0,
         max_decoded_bytes: 8388608, max_input_bytes: 8388608, allow_duplicate_keys: false, validate_aliases: true }
     let doc = yaml.parse_all_with(source, options)?
@@ -127,7 +131,7 @@ priv fn migration_yaml(source: str) -> MigrationSource fails { std.Malformed, ya
     }
     let .Some(root) = doc.root_id() else { fail std.Malformed { at: 0 } }
     if !(doc.kind(root) is .Map) { fail std.Malformed { at: 0 } }
-    let src = MigrationSource { yaml_file: true }
+    let src = MigrationSource { yaml_file: true, aliases: move aliases }
     let host = migration_yaml_scalar(doc, root, "host")
     src.engine_port = std.text.parse_u64(migration_yaml_scalar(doc, root, "port")) ?? 0
     if host != "127.0.0.1" || src.engine_port == 0 || src.engine_port > 65535 {

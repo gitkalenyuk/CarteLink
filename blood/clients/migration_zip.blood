@@ -146,11 +146,12 @@ priv fn migration_zip_plan(p: Profile, bytes: [u8]) -> MigrationPlan {
         return MigrationPlan { error: "Пошкоджено або не підтримується config.json у ZIP-копії." }
     src.archive = true
     if index.yaml.offset != 0 {
-        let engine = migration_yaml(client_utf8(migration_zip_text(bytes, index.yaml))) ??
+        let engine = migration_yaml_config(client_utf8(migration_zip_text(bytes, index.yaml)), src.aliases.clone()) ??
             return MigrationPlan { error: "Не вдалося перевірити config.yaml у ZIP-копії. Виберіть окремий config.json або іншу копію." }
         // Both configs can refer to the same API credential. Merge their
         // exclusions before deduplication so local keys stay local across files.
         src.archive_port = engine.engine_port
+        src.aliases = engine.aliases.clone()
         for key in engine.forbidden.keys_view() { src.forbidden.insert(key.clone(), true) }
         src.skipped += engine.skipped
         for row in move engine.entries { src.entries.push(move row) }

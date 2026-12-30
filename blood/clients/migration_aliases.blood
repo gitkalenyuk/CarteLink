@@ -1,0 +1,120 @@
+namespace cartelink
+
+// v3's modelMap was global. In this generation every custom name is owned
+// by an account. Carry over only direct, unambiguous targets from the same
+// reviewed file, without changing, enabling or renaming an existing account.
+priv struct MigrationAlias {
+    name: str = ""
+    target: str = ""
+    prefix: str = ""
+}
+
+priv struct MigrationAliasGroup {
+    names: str = ""
+    count: u64 = 0
+}
+
+priv struct MigrationAliasPlan {
+    groups: Map<str, MigrationAliasGroup> = Map.new<str, MigrationAliasGroup>()
+    used: Map<str, bool> = Map.new<str, bool>()
+    available: u64 = 0
+}
+
+priv fn migration_json_aliases(mut src: MigrationSource, root: std.json.Cursor) fails { std.json.Bad, std.Malformed } {
+    let .Some(route) = root.opt_field("routing")? else { return }
+    if !(route.kind()? is .Object) { return }
+    migration_json_unique(route)?
+    let .Some(value) = route.opt_field("modelMap")? else { return }
+    if !(value.kind()? is .Object) { return }
+    let entries = value
+    while true {
+        let .Some(field) = entries.next_field()? else { break }
+        src.alias_total += 1
+        if src.alias_total > 256 { continue }
+        let name = field.key_str()?.trim()
+        let target = field.value.as_str() ?? ""
+        if name.is_empty() || name.len() > 320 || target.len() > 320 { continue }
+        let key = name.ascii_lower_str()
+        let prefix = key.strip_suffix("*") ?? key.clone()
+        src.aliases.push(MigrationAlias { name: move name, target: target.trim(), prefix: move prefix })
+    }
+    // Never truncate an ambiguous table. It is still safe to migrate the
+    // static keys with the original no-alias decision.
+    if src.alias_total > 256 { src.aliases.clear() }
+}
+
+// Never retain extra copies of old secrets just to validate public fields.
+// Bound the optional work independently of the size of the original file.
+priv fn migration_hide_names(mut src: MigrationSource, raw: str) {
+    if src.aliases.is_empty() { return }
+    src.alias_checks += 1
+    if src.alias_checks > 4096 { src.aliases.clear(); return }
+    let token = raw.trim()
+    if token.is_empty() || token.len() > 320 { return }
+    for i in 0..src.aliases.len() {
+        let name = src.aliases[i].name
+        if gate_contains_secret(name, token) || (token.len() < 4 && name == "${token}*") {
+            src.aliases[i].target = ""
+        }
+    }
+}
+
+priv fn migration_alias_matches(rule: MigrationAlias, value: str) -> bool {
+    if rule.name.ends_with("*") { value.starts_with(rule.prefix) } else { value == rule.prefix }
+}
+
+priv fn migration_alias_safe(rule: MigrationAlias, src: MigrationSource, p: Profile, sensitive: Map<str, bool>) -> bool {
+    let prefix = rule.name.strip_suffix("*") ?? rule.name.clone()
+    if rule.target.is_empty() || rule.name.contains(",") ||
+       !alias_fields_issue(UiModelAliases { main: rule.name.clone() }, rule.target, "", "").is_empty() ||
+       !migration_public_metadata(prefix, sensitive) || app_field_private(p, prefix) { return false }
+    for blocked in src.blacklist.keys_view() {
+        if migration_alias_matches(rule, blocked) { return false }
+    }
+    for other in src.aliases {
+        if other.name == rule.name && other.target == rule.target { continue }
+        if other.name.eq_ignore_ascii_case(rule.name) { return false }
+        if other.target == rule.target || other.prefix.is_empty() || other.prefix.contains("*") { continue }
+        if migration_alias_matches(rule, other.prefix) || migration_alias_matches(other, rule.prefix) { return false }
+    }
+    true
+}
+
+priv fn migration_alias_plan(src: MigrationSource, p: Profile, sensitive: Map<str, bool>) -> MigrationAliasPlan {
+    let result = MigrationAliasPlan {}
+    if src.aliases.is_empty() { return result }
+    let seen = Map.new<str, bool>()
+    let duplicates = Map.new<str, bool>()
+    for rule in src.aliases {
+        let lower = rule.name.ascii_lower_str()
+        if seen.contains(lower) { duplicates.insert(lower.clone(), true) }
+        seen.insert(move lower, true)
+    }
+    for rule in src.aliases {
+        if duplicates.contains(rule.name.ascii_lower_str()) || !migration_alias_safe(rule, src, p, sensitive) { continue }
+        let group = MigrationAliasGroup {}
+        if result.groups.lookup(rule.target) is .Some(previous) { group = previous.clone() }
+        if group.count >= 16 { continue }
+        let candidate = if group.names.is_empty() { rule.name.clone() } else { "${group.names},${rule.name}" }
+        if candidate.len() > 320 { continue }
+        group.names = move candidate
+        group.count += 1
+        result.groups.insert(rule.target.clone(), move group)
+    }
+    result
+}
+
+priv fn migration_alias_row(mut plan: MigrationAliasPlan, mut row: Identity) {
+    if plan.groups.is_empty() || !gate_provider_kind(row.kind) { return }
+    let .Some(group) = plan.groups.lookup(row.model) else { return }
+    row.aliases.main = group.names.clone()
+    if !plan.used.contains(row.model) {
+        plan.available += group.count
+        plan.used.insert(row.model.clone(), true)
+    }
+}
+
+priv fn migration_alias_stamp(plan: MigrationPlan) -> str {
+    if plan.available == 0 || plan.revision.is_empty() { return "" }
+    client_hash("migration-with-names-v1\n${plan.revision}")
+}

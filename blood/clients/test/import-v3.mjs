@@ -39,6 +39,8 @@ const scoped = key()
 const profile = {
   schema: 3, apiKey: key('cl-'), scopedKeys: [{ key: scoped }],
   cliproxy: { port: 39012, managementSecret: management, apiKeys: [key()] },
+  routing: { modelMap: { quick: 'fixture-a', 'client-*': 'fixture-b', 'bad*key': 'fixture-b',
+    [scoped]: 'fixture-a', [first]: 'fixture-a', ['synthetic-' + second]: 'fixture-b', excluded: 'fixture-a' } },
   modelBlacklist: ['excluded'], providers: [
     { id: 'api', label: key('hidden-label-'), format: 'openai', baseUrl: 'https://api.openai.com/v1/',
       keys: [first, second, first, management, scoped], models: ['fixture-a', 'fixture-b', 'excluded'], enabled: true, extraHeaders: {} },
@@ -113,7 +115,15 @@ async function roundTrip(file, text, count, newCount) {
   await chmod(file, 0o444)
   try {
     const next = command(['import-preview', file])
-    const result = command(['import', file, next.revision])
+    const mapped = file.endsWith('.json')
+    if (mapped) {
+      assert(next.import_names === 2 && next.import_names_total === 7)
+      assert.match(next.import_names_revision, /^[a-f0-9]{64}$/)
+      assert.notEqual(next.import_names_revision, next.revision)
+      command(['import', file, preview.import_names_revision], { reject: true })
+      assert(!next.detail.includes('quick') && !next.detail.includes('client-*'))
+    }
+    const result = command(['import', file, mapped ? next.import_names_revision : next.revision])
     assert.equal(result.snapshot.accounts.length, count + newCount)
     const { accounts } = command(['state']).snapshot
     assert.equal(accounts.length, count + newCount)
@@ -123,6 +133,9 @@ async function roundTrip(file, text, count, newCount) {
     assert(accounts.slice(count).every(row => row.pools_only === (newScope === 'pools') &&
       row.private_only === (newScope === 'private')))
     assert.equal(new Set(accounts.map(item => item.id)).size, accounts.length)
+    for (const row of accounts.slice(count)) {
+      assert.equal(row.aliases?.main || '', mapped ? (row.model === 'fixture-a' ? 'quick' : 'client-*') : '')
+    }
     assert(!accounts.some(row => ['excluded', 'wrong-service', 'unsupported', 'not-local', 'old-alias'].includes(row.model)))
     assert.equal(await readFile(file, 'utf8'), text)
     command(['import-preview', file], { reject: true })
@@ -161,7 +174,7 @@ try {
   assert.equal(await readFile(yamlPath, 'utf8'), yaml)
   assert.equal((await readdir(legacy)).length, invalid.length + 4)
   console.log(JSON.stringify({ ok: true, json: 4, yaml: 5, existing: 1, disabled: 9, invalid: invalid.length,
-    staleRejected: true, noSecretsInOutput: true, sourceUntouched: true }))
+    approvedNames: 2, staleRejected: true, noSecretsInOutput: true, sourceUntouched: true }))
   success = true
 } finally {
   if (success) {

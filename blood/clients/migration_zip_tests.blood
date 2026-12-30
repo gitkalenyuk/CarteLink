@@ -127,6 +127,50 @@ test "migration ZIP combines both allowlists before preview, deduplicates and re
     }
 }
 
+test "migration ZIP model names require separate approval and target only disabled new rows" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let home = client_test_home()
+        std.sys.Fs.make_dir_all(home)?
+        let path = client_join(home, "Назви.zip")
+        let fixture = MigrationZipFixture {}
+        migration_zip_add(mut fixture, "manifest.json", r#"{"app":"CarteLink","version":"3.0.0"}"#, true)
+        migration_zip_add(mut fixture, "config.json",
+            r#"{"schema":3,"apiKey":"cl-fake-local","cliproxy":{"managementSecret":"sample-admin"},"modelBlacklist":["hidden-model"],"routing":{"modelMap":{"quick":"m1","slower-*":"m2","mix-*":"m1","MiX-XL":"m2","custom":"m1","Custom":"m2","cartelink-max":"m2","*":"m2","inner*star":"m1","unlisted":"missing","synthetic-one":"m1","prefix-synthetic-two-post":"m1","sample-admin":"m2","prefix-sample-admin-after":"m1","m1":"m1","one,two":"m1","hidden-*":"m2","empty":""}},"providers":[{"baseUrl":"https://sample.example/v1","keys":["synthetic-one","synthetic-two"],"models":["m1","m2"]}]}"#, true)
+        let bytes = migration_zip_finish(move fixture)
+        std.sys.Fs.write_atomic(path, bytes.view_of())?
+        let p = Profile { key: "local-application-key" }
+        let preview = migration_preview(p, path)
+        assert preview.ok && preview.import_names_total == 18 && preview.import_names == 2
+        assert preview.import_names_revision.len() == 64 && preview.import_names_revision != preview.revision
+        assert !preview.detail.contains("synthetic") && !preview.detail.contains("quick") && p.accounts.is_empty()
+        let plain = p.clone()
+        assert migration_apply(mut plain, path, preview.revision).ok && plain.accounts.len() == 4 && plain.schema < 15
+        for row in plain.accounts { assert !row.enabled && alias_empty(row.aliases) }
+        let edit = p.clone()
+        edit.new_scope = "private"
+        assert !migration_apply(mut edit, path, preview.import_names_revision).ok && edit.accounts.is_empty()
+        assert migration_apply(mut p, path, preview.import_names_revision).ok && p.accounts.len() == 4 && p.schema == 15
+        for row in p.accounts {
+            assert !row.enabled && tier_valid(row, p.schema)
+            if row.model == "m1" { assert row.aliases.main == "quick" && tier_model(row, "QUICK") == "m1" }
+            else { assert row.model == "m2" && row.aliases.main == "slower-*" && tier_model(row, "slower-xl") == "m2" }
+        }
+        assert !migration_apply(mut p, path, preview.import_names_revision).ok
+    }
+}
+
+test "migration JSON keeps only bounded unambiguous supported aliases and zero on oversized tables" {
+    let source = r#"{"schema":3,"apiKey":"cl-local","providers":[{"keys":["draft-test"],"models":["m"],"baseUrl":"https://api.example/v1"}],"routing":{"modelMap":{"one":"m","one":"m","two":"m","TWO":"m","new*":"m","ok":1}}}"#
+    let plan = migration_build(Profile {}, migration_json(source)?)
+    assert plan.rows.len() == 1 && plan.alias_total == 6 && plan.available == 1 && plan.rows[0].aliases.main == "new*"
+    let many = r#"{"schema":3,"apiKey":"cl-local","providers":[{"keys":["draft-test"],"models":["m"],"baseUrl":"https://api.example/v1"}],"routing":{"modelMap":{"ok":"m""#
+    for i in 0..256 { many.push(",\"model-$i\":\"m\"") }
+    many.push("}}}")
+    let limited = migration_build(Profile {}, migration_json(many)?)
+    assert limited.available == 0 && limited.alias_total == 257 && limited.rows.len() == 1
+    assert alias_empty(limited.rows[0].aliases)
+}
+
 test "migration ZIP accepts stored config alone and rejects invalid or unrelated configuration" {
     let source = migration_zip_finish(migration_zip_fixture(false))
     let plan = migration_zip_plan(Profile {}, source.view_of())

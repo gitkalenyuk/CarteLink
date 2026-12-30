@@ -47,7 +47,7 @@ priv fn console_usage() -> str {
     text.push("  add-key <name> <base> <model> [preset]       (API key via stdin)\n")
     text.push("  edit-key <id> <name> <base> <model> [preset] (new key via stdin)\n")
     text.push("  gitlab <name> <model> <responses|messages> [account-id] (fine-grained PAT via stdin)\n")
-    text.push("  import-preview <absolute-path>  |  import <absolute-path> <revision>\n")
+    text.push("  import-preview <absolute-path>  |  import <absolute-path> <revision-or-import_names_revision>\n")
     text.push("  vertex-preview <absolute-json> [id | location model] | vertex-add <absolute-json> <revision> [id | location model]\n")
     text.push("  vertex-region-preview <id> <location> <model> [vertex_revision] | vertex-region-set <id> <location> <model> <revision>\n")
     text.push("  choose <id> | toggle <id> | move <id> <up|down> | delete <id>\n")

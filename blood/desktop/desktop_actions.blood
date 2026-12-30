@@ -241,7 +241,7 @@ fn desk_run(mut s: Desk, cmd: str) {
         desk_grant_command(mut s, cmd)
         return
     }
-    if cmd == "pick-config" || cmd == "import-preview" || cmd == "import" {
+    if cmd == "pick-config" || cmd == "import-preview" || cmd == "import-toggle" || cmd == "import" {
         desk_import_cmd(mut s, cmd)
         return
     }
@@ -823,8 +823,8 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         if cmd == "stats" && s.page == .StatsConfirm { desk_back(mut s) }
         desk_alert(mut s, reply.message, true)
         if cmd == "import-preview" && !reply.detail.is_empty() {
+            desk_reset_import_review(mut s)
             s.import_detail = move reply.detail
-            s.import_revision = ""
             desk_go(mut s, .ImportReview)
         }
         if cmd == "connect" { s.revision = "" }
@@ -860,6 +860,10 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     } else if cmd == "import-preview" {
         s.import_detail = if reply.detail.is_empty() { reply.message.clone() } else { move reply.detail }
         s.import_revision = move reply.revision
+        s.import_names_revision = move reply.import_names_revision
+        s.import_names = reply.import_names
+        s.import_names_total = reply.import_names_total
+        s.import_with_names = false
         desk_go(mut s, .ImportReview)
     } else if cmd == "import" {
         s.account_query = ""

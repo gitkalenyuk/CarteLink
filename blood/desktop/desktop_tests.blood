@@ -807,11 +807,19 @@ test "desktop migration accepts only local configuration paths and requires a fr
     assert s.job.cmd == "import-preview" && s.job.args.len() == 1 && s.job.args[0] == copy
     s.job = DeskJob {}
     desk_reply(mut s, "import-preview", UiReply {
-        ok: true, detail: "CarteLink 3 · ZIP", revision: "zip-approval", snapshot: desk_test_connected()
+        ok: true, detail: "CarteLink 3 · ZIP", revision: "zip-approval", snapshot: desk_test_connected(),
+        import_names: 2, import_names_total: 4, import_names_revision: "zip-with-names"
     })
     assert s.page == .ImportReview && s.import_revision == "zip-approval" && s.job.cmd == ""
+    assert !s.import_with_names && s.import_names == 2 && s.import_names_total == 4
+    desk_update(mut s, .Run("import-toggle"))
+    assert s.import_with_names && s.job.cmd == ""
+    desk_update(mut s, .Run("import"))
+    assert s.job.cmd == "import" && s.job.args[0] == copy && s.job.args[1] == "zip-with-names"
+    s.job = DeskJob {}
     desk_update(mut s, .Back)
     assert s.page == .Import && s.import_revision.is_empty() && s.import_path == copy
+    assert !s.import_with_names && s.import_names_revision.is_empty() && s.import_names == 0
     desk_update(mut s, .Run("import"))
     assert s.job.cmd == ""
     desk_update(mut s, .Back)

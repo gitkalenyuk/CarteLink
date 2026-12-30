@@ -70,6 +70,10 @@ struct Desk {
     changes: str = ""
     import_path: str = ""
     import_revision: str = ""
+    import_names_revision: str = ""
+    import_names: u64 = 0
+    import_names_total: u64 = 0
+    import_with_names: bool = false
     import_detail: str = ""
     vertex: DeskVertex = DeskVertex {}
     vertex_region: DeskVertexRegion = DeskVertexRegion {}
@@ -593,7 +597,7 @@ fn desk_back(mut s: Desk) {
     if s.page == .Change { s.model_client = ""; s.model_for = ""; s.model_pool_revision = "" }
     if s.page == .PickAccount && (s.back.is_empty() || s.back[s.back.len() - 1] != .Routes) { s.setup = false }
     if s.page == .Import { desk_clear_import(mut s) }
-    if s.page == .ImportReview { s.import_revision = ""; s.import_detail = "" }
+    if s.page == .ImportReview { desk_reset_import_review(mut s) }
     if s.page == .VertexReview { desk_vertex_clear_file(mut s) }
     if s.page == .VertexFile { s.vertex = DeskVertex {}; s.renew = false }
     if s.back.is_empty() { desk_home(mut s) } else { s.page = s.back.pop() ?? .Programs }

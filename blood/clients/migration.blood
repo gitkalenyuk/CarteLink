@@ -7,6 +7,9 @@ priv const MIGRATION_ZIP_MAX: u64 = 67108864 // legacy 64 MiB archive limit
 // CarteLink 3 configuration or backup. No directory walk, environment substitution,
 // network lookup, auth-cache access or source-file write is part of migration.
 priv struct MigrationSource {
+    aliases: Vec<MigrationAlias> = Vec.new<MigrationAlias>()
+    alias_total: u64 = 0
+    alias_checks: u64 = 0
     yaml_file: bool = false
     archive: bool = false
     entries: Vec<MigrationProvider> = Vec.new<MigrationProvider>()
@@ -27,6 +30,8 @@ priv struct MigrationProvider {
 }
 
 priv struct MigrationPlan {
+    available: u64 = 0
+    alias_total: u64 = 0
     rows: Vec<Identity> = Vec.new<Identity>()
     revision: str = ""
     detail: str = ""
@@ -86,6 +91,7 @@ priv fn migration_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } {
 
 priv fn migration_forbid(mut src: MigrationSource, value: str) {
     let token = value.trim()
+    migration_hide_names(mut src, token)
     if !token.is_empty() { src.forbidden.insert(client_hash(token), true) }
 }
 
@@ -206,9 +212,13 @@ priv fn migration_build(p: Profile, move src: MigrationSource) -> MigrationPlan 
         if gitlab_secret(entry.base) || gitlab_host(entry.base) { gitlab = true }
         for token in entry.keys {
             if gitlab_secret(token) { gitlab = true }
-            if !token.is_empty() { sensitive.insert(client_hash(token.trim()), true) }
+            if !token.is_empty() {
+                migration_hide_names(mut src, token)
+                sensitive.insert(client_hash(token.trim()), true)
+            }
         }
     }
+    let aliases = migration_alias_plan(src, p, sensitive)
     for entry in src.entries {
         let base = app_endpoint(entry.base)
         if entry.keys.is_empty() || entry.models.is_empty() || !migration_endpoint(base, p.port, src.engine_port, src.archive_port)
@@ -264,6 +274,7 @@ priv fn migration_build(p: Profile, move src: MigrationSource) -> MigrationPlan 
                 let name = "$title · v3 $group.$key_order"
                 let row = Identity { name: move name, kind: entry.wire.clone(), preset: preset.id.clone(),
                     base: base.clone(), model: move model, token: token.clone(), enabled: false }
+                migration_alias_row(mut aliases, mut row)
                 size += std.json.encode(row).len() + 36
                 if size > 8300000 { return MigrationPlan { error: "Профіль завеликий. Імпорт скасовано." } }
                 if entry.suggested { suggested += 1 }
@@ -278,7 +289,7 @@ priv fn migration_build(p: Profile, move src: MigrationSource) -> MigrationPlan 
     let note = if gitlab { "Додайте PAT окремо через «GitLab Duo»." } else { "Моделей з каталогу $suggested" }
     let detail = "CarteLink 3 · $format · нових записів $count\nПовторів $duplicates · несумісних $skipped\n$logins\n$note\nУсі нові записи будуть вимкнені.\nПочатковий файл не зміниться."
     if gitlab && rows.is_empty() { return MigrationPlan { error: gitlab_pat_issue(), detail: move detail } }
-    MigrationPlan { rows: move rows, detail: move detail }
+    MigrationPlan { rows: move rows, detail: move detail, available: aliases.available, alias_total: src.alias_total }
 }
 
 priv fn migration_plan(p: Profile, file: str) -> MigrationPlan needs { std.sys.Fs } {
@@ -308,18 +319,22 @@ priv fn migration_nothing(plan: MigrationPlan) -> UiReply {
 priv fn migration_preview(p: Profile, file: str) -> UiReply needs { std.sys.Fs } {
     let plan = migration_plan(p, file)
     if plan.rows.is_empty() { return migration_nothing(plan) }
-    UiReply { ok: true, message: "Перевірте дані перед імпортом.", detail: plan.detail.clone(), revision: plan.revision.clone() }
+    UiReply {
+        ok: true, message: "Перевірте дані перед імпортом.", detail: plan.detail.clone(), revision: plan.revision.clone(),
+        import_names_revision: migration_alias_stamp(plan), import_names: plan.available, import_names_total: plan.alias_total
+    }
 }
 
 priv fn migration_apply(mut p: Profile, file: str, revision: str) -> UiReply needs { std.sys.Fs, std.sys.Random } {
     if revision.is_empty() { return app_error("Спершу перегляньте й підтвердьте імпорт.") }
     let plan = migration_plan(p, file)
     if plan.rows.is_empty() { return migration_nothing(plan) }
-    if plan.revision != revision { return app_error("Файл або профіль змінився. Перегляньте ще раз.") }
+    let with_names = migration_alias_stamp(plan) == revision
+    if !with_names && plan.revision != revision { return app_error("Файл або профіль змінився. Перегляньте ще раз.") }
     let nonce = app_nonce(32)
     if nonce.is_empty() { return app_error("Не вдалося створити записи. Змін немає.") }
     let latest = migration_file(file)
-    if latest.len() == 0 || migration_revision(p, file, latest.view_of(), plan.rows) != revision {
+    if latest.len() == 0 || migration_revision(p, file, latest.view_of(), plan.rows) != plan.revision {
         return app_error("Вміст файлу змінився. Перегляньте ще раз.")
     }
     let count = plan.rows.len()
@@ -332,10 +347,13 @@ priv fn migration_apply(mut p: Profile, file: str, revision: str) -> UiReply nee
         }
         ids.insert(id.clone(), true)
         plan.rows[i].id = move id
+        if !with_names { plan.rows[i].aliases = UiModelAliases {} }
+        if !alias_valid(plan.rows[i], 15) { return app_error("Не вдалося перевірити власні назви. Повторіть імпорт без них.") }
     }
     // The host saves the profile once, under its normal exclusive lock. This
     // path never activates a route or modifies existing credentials.
     let detail = plan.detail.clone()
+    if with_names && p.schema < 15 { p.schema = 15 }
     for row in move plan.rows { account_insert(mut p, move row) }
     UiReply { ok: true, message: "Додано записів $count. Перевірте їх та увімкніть.", detail: move detail }
 }

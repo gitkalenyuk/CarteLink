@@ -387,6 +387,9 @@ pub struct UiPlanQuota {
 
 @derive(std.Json)
 pub struct UiReply {
+    pub import_names_revision: str = ""
+    pub import_names: u64 = 0
+    pub import_names_total: u64 = 0
     pub quotas: Vec<UiPlanQuota> = Vec.new<UiPlanQuota>()
     pub check: UiCheck = UiCheck {}
     pub balance: UiBalance = UiBalance {}
