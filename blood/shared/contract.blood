@@ -296,8 +296,38 @@ pub struct UiAgySession {
     pub name: str = ""
 }
 
+// The ordinary state contains only settings and byte counts. Content is
+// returned solely in the explicit editor command and kept out of event ids.
+@derive(std.Json, Eq)
+pub struct UiPromptStatus {
+    pub saved: bool = false
+    pub enabled: bool = false
+    pub scope: str = "all"
+    pub mode: str = "prepend"
+    pub text_size: u64 = 0
+    pub agents_size: u64 = 0
+    pub agents_enabled: bool = false
+    pub reasoning: str = ""
+    pub override_reasoning: bool = false
+    pub revision: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct UiPromptDraft {
+    pub revision: str = ""
+    pub enabled: bool = false
+    pub scope: str = "all"
+    pub mode: str = "prepend"
+    pub text: str = ""
+    pub agents: str = ""
+    pub agents_enabled: bool = false
+    pub reasoning: str = ""
+    pub override_reasoning: bool = false
+}
+
 @derive(std.Json)
 pub struct UiState {
+    pub prompt: UiPromptStatus = UiPromptStatus {}
     pub agy_sessions: Vec<UiAgySession> = Vec.new<UiAgySession>()
     pub pools: Vec<UiPool> = Vec.new<UiPool>()
     pub port: u16 = 8317
