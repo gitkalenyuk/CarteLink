@@ -74,6 +74,7 @@ try {
     Invoke-CarteNode 'local diagnostic report and data minimization' @('blood/test/doctor.mjs')
     Invoke-CarteNode 'account-specific model roles and v3 aliases' @('blood/test/tiers.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     Invoke-CarteNode 'limits for specific accounts and queue keys' @('blood/test/key-limits.mjs')
+    Invoke-CarteNode 'automatic priority groups with separate positions' @('blood/test/priority.mjs')
     $queues = @('blood/clients/test/queues.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     if ($PinnedClients) { $queues += @('--clients','codex,opencode') }
     Invoke-CarteNode 'separate account queues for each client and shared quotas' $queues
