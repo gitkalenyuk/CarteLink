@@ -6,9 +6,10 @@ priv fn app_queue_snapshot(p: Profile, mut view: UiState, now: u64) {
     view.recording = !p.activity_id.is_empty()
     if view.recording { view.recent = p.recent.clone() }
     let trial = Profile { schema: p.schema, blocked_models: p.blocked_models.clone(), policy: p.policy.clone(), cursor: p.cursor.clone(),
-        cursor_turn: p.cursor_turn, selected: p.selected.clone(), positions: p.positions.clone() }
+        cursor_turn: p.cursor_turn, selected: p.selected.clone(), positions: p.positions.clone(), quick: p.quick.clone() }
     for a in p.accounts {
         trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: a.enabled, model: a.model.clone(),
+            fast_model: a.fast_model.clone(), max_model: a.max_model.clone(), revision: a.revision,
             private_only: a.private_only, pools_only: a.pools_only, cooldown_until: a.cooldown_until,
             weight: a.weight, priority: a.priority, usage: a.usage, billing: a.billing, status: a.status })
     }
@@ -26,6 +27,7 @@ priv fn app_queue_snapshot(p: Profile, mut view: UiState, now: u64) {
         if !pick.error.is_empty() || pick.id.is_empty() { break }
         api_budget_step(mut trial, mut allowances, i, now)
         view.upcoming.push(pick.id.clone())
+        if n == 0 && trial.quick.armed { quick_advance(mut trial, now) }
         if n == 0 && p.policy != "manual" {
             let omit = Vec.new<str>()
             omit.push(pick.id.clone())

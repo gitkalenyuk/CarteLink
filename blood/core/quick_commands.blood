@@ -1,0 +1,114 @@
+namespace cartelink
+
+priv fn quick_error(code: str) -> UiReply {
+    let message = match code {
+        "stale" => "Закладки або налаштування змінилися. Перегляньте вибір ще раз."
+        "pair" => "Виберіть дві різні моделі або два різні акаунти спільної черги."
+        "changed" => "Акаунт або модель змінилися. Збережіть пару ще раз."
+        "unavailable" => "Закладка зараз недоступна. Перевірте доступ, модель і ліміти."
+        _ => "Спершу збережіть дві закладки спільної черги."
+    }
+    UiReply { detail: code.clone(), message }
+}
+
+priv fn quick_bookmark(p: Profile, id: str, role: str) -> QuickBookmark {
+    let i = account_index(p, id)
+    if i == p.accounts.len() || !queue_account(p.accounts[i]) || !account_shared(p.accounts[i]) { return QuickBookmark {} }
+    let a = p.accounts[i]
+    let model = quick_role_model(a, role)
+    if !app_model_valid(model) || blocked_real(p.blocked_models, a.kind, model) { return QuickBookmark {} }
+    QuickBookmark { account: id.clone(), role: role.clone(), model, revision: a.revision }
+}
+
+priv fn quick_label(p: Profile, b: QuickBookmark) -> str {
+    let i = account_index(p, b.account)
+    if i == p.accounts.len() { return "" }
+    "${p.accounts[i].name} · ${b.model}"
+}
+
+priv fn quick_approval(stamp: str, args: Vec<str>) -> str {
+    let source = "quick-approval-v1\n$stamp"
+    for i in 0..(args.len() - 1) {
+        let value = args[i]
+        source.push("\n${value.len()}:$value")
+    }
+    client_hash(source)
+}
+
+priv fn quick_command(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply needs { std.sys.Random } {
+    if args.len() < 2 { return app_bad_args() }
+    let action = args[0]
+    let save = action == "save"
+    if (save && args.len() != 6) || (!save && args.len() != 2) { return app_bad_args() }
+    let preview = cmd == "quick-preview"
+    if !preview && cmd != "quick-set" { return app_bad_args() }
+    let stamp = quick_revision(p)
+    let review = quick_approval(stamp, args)
+    let expected = if preview { stamp } else { review.clone() }
+    if args[args.len() - 1] != expected { return quick_error("stale") }
+    let next = QuickPlan {}
+    let detail = ""
+    let message = ""
+    if save {
+        next.first = quick_bookmark(p, args[1], args[2])
+        next.second = quick_bookmark(p, args[3], args[4])
+        if next.first.account.is_empty() || next.second.account.is_empty() { return quick_error("unavailable") }
+        if next.first.account == next.second.account && next.first.model == next.second.model { return quick_error("pair") }
+        let one = quick_label(p, next.first)
+        let two = quick_label(p, next.second)
+        detail = "1. $one\n2. $two"
+        if p.quick.active != 0 { detail.push("\nЗалишиться поточний акаунт у ручному режимі зі звичайними ролями.") }
+        else { detail.push("\nВибрані моделі не вмикатимуться автоматично.") }
+        message = "Дві закладки збережено."
+    } else {
+        if p.quick.first.account.is_empty() { return quick_error("settings") }
+        if action == "clear" || action == "off" {
+            if action == "off" {
+                if p.quick.active == 0 { return quick_error("settings") }
+                next.first = p.quick.first.clone()
+                next.second = p.quick.second.clone()
+                message = "Повернуто звичайні ролі акаунта."
+                detail = "Обидві закладки залишаться."
+            } else {
+                message = "Закладки видалено."
+                detail = "Обидві закладки буде видалено."
+            }
+            if p.quick.active != 0 { detail.push("\nЗалишиться поточний акаунт у ручному режимі зі звичайними ролями.") }
+            else { detail.push("\nПравила спільної черги залишаться без змін.") }
+        } else {
+            if action != "first" && action != "second" && action != "swap" && action != "once" { return app_bad_args() }
+            let second = action == "second" || (action == "swap" && p.quick.active == 1)
+            next.first = p.quick.first.clone()
+            next.second = p.quick.second.clone()
+            next.active = if second { 2 } else { 1 }
+            next.armed = action == "once"
+            let selected = if second { next.second.clone() } else { next.first.clone() }
+            if !quick_slot(p, selected, now).ready || (next.armed && !quick_slot(p, next.second, now).ready) {
+                return quick_error("unavailable")
+            }
+            let label = quick_label(p, selected)
+            detail = "Спільна черга перейде в ручний режим.\nУсі три стандартні ролі → $label"
+            if next.armed {
+                let target = quick_label(p, next.second)
+                detail.push("\nПісля першої завершеної текстової відповіді → $target")
+                message = "Після відповіді першої моделі ввімкнеться друга."
+            } else {
+                if p.quick.armed { detail.push("\nАвтоматичний перехід буде скасовано.") }
+                message = if second { "Вибрано другу закладку." } else { "Вибрано першу закладку." }
+            }
+        }
+    }
+    detail.push("\nОкремі ключі та іменовані черги залишаться без змін.")
+    if preview { return UiReply { ok: true, revision: review, detail, message: "Перевірте зміни спільної черги." } }
+    let epoch = app_nonce(16)
+    if epoch.is_empty() { return app_error("Не вдалося зберегти зміни. Повторіть спробу.") }
+    next.version = client_hash("quick-version-v1\n$epoch\n$review")
+    if next.active != 0 {
+        p.policy = "manual"
+        if next.active == 1 { app_activate(mut p, next.first.account) }
+        else { app_activate(mut p, next.second.account) }
+    }
+    p.quick = next
+    if p.schema < 20 { p.schema = 20 }
+    app_ok(message)
+}

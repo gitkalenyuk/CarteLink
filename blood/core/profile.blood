@@ -83,6 +83,7 @@ priv struct Profile {
     port: u16 = 8317
     theme: str = "system"
     prompt: UiPromptDraft = UiPromptDraft {}
+    quick: QuickPlan = QuickPlan {}
     blocked_models: Vec<str> = Vec.new<str>()
     blocked_version: str = ""
     start_on_open: bool = false
@@ -200,6 +201,7 @@ priv fn read_profile_at(root: str, create: bool) -> ProfileRead needs { Platform
         return ProfileRead { error: "Ця версія CarteLink не підтримує ваш профіль." }
     }
     codex_upgrade(mut p)
+    quick_reconcile(mut p)
     ProfileRead { config: p }
 }
 

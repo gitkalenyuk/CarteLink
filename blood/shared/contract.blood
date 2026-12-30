@@ -20,6 +20,7 @@ pub struct EngineAgySession {
 }
 
 pub struct EngineSettings {
+    pub quick_guard: str = ""
     pub agy_sessions: Vec<EngineAgySession> = Vec.new<EngineAgySession>()
     pub port: u16 = 8317
     pub key: str = ""
@@ -58,6 +59,9 @@ pub struct EngineUsage {
 // Validate the selected provider before reserving a request or refreshing
 // credentials. "chat" accepts both native OpenAI and compatible Chat APIs.
 pub struct RouteRules {
+    pub quick_guard: str = ""
+    pub probe: str = ""
+    pub auxiliary: bool = false
     pub extra_model_route: bool = false
     pub prompt_revision: str = ""
     pub agy_session: str = ""
@@ -70,6 +74,10 @@ pub struct RouteRules {
 }
 
 pub struct EngineRoute {
+    pub quick_version: str = ""
+    pub quick_generation: str = ""
+    pub quick_candidate: bool = false
+    pub quick_answer: bool = false
     pub pool_id: str = ""
     pub pool_grant: str = ""
     pub reservation: u64 = 0

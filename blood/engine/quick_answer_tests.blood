@@ -1,0 +1,69 @@
+namespace cartelink
+
+priv fn quick_test_packet(mut relay: GateRelay, source: str, sse: bool) -> bool {
+    let doc = gate_document(source) ?? return false
+    let node = doc.root()
+    if sse { gate_quick_event(mut relay, node, gate_text(node, "type")) }
+    else { gate_quick_packet(mut relay.quick, relay.wire, node, "", false) }
+    gate_quick_ok(relay, 200)
+}
+
+priv fn quick_test_json(wire: str, source: str) -> bool {
+    let relay = GateRelay { wire: wire.clone(), quick: GateQuickAnswer { watch: true } }
+    quick_test_packet(mut relay, source, false)
+}
+
+test "quick observer requires actual text and a provider completion, not a 200 envelope" {
+    assert quick_test_json("responses", r#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}"#)
+    assert quick_test_json("responses", r#"{"output_text":"OK"}"#)
+    assert quick_test_json("chat", r#"{"choices":[{"message":{"role":"assistant","content":"Hi","refusal":null,"tool_calls":[]},"finish_reason":"stop"}]}"#)
+    assert quick_test_json("anthropic", r#"{"content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn"}"#)
+    assert quick_test_json("gemini", r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP"}]}"#)
+    for source in [r#"{"status":"completed","output":[],"output_text":"fake"}"#, r#"{"status":"failed","output_text":"partial"}"#,
+        r#"{"output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"No"}]}]}"#,
+        r#"{"output":[{"type":"message","role":"user","content":[{"type":"output_text","text":"echo"}]}]}"#,
+        r#"{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"call"}]},{"type":"function_call"}]}"#,
+        r#"{"status":"incomplete","output_text":"partial"}"#, r#"{"output_text":" \n  "}"#, r#"{"error":{"code":429},"output_text":"no"}"#] {
+        assert !quick_test_json("responses", source)
+    }
+    assert !quick_test_json("chat", r#"{"choices":[{"message":{"content":"unfinished"},"finish_reason":"length"}]}"#)
+    assert !quick_test_json("chat", r#"{"choices":[{"message":{"content":"visible","refusal":"No"},"finish_reason":"stop"}]}"#)
+    assert !quick_test_json("chat", r#"{"choices":[{"message":{"content":"thinking","tool_calls":[{}]},"finish_reason":"stop"}]}"#)
+    assert !quick_test_json("anthropic", r#"{"content":[{"type":"thinking","thinking":"private"}],"stop_reason":"end_turn"}"#)
+    assert !quick_test_json("anthropic", r#"{"content":[{"type":"text","text":"no"}],"stop_reason":"refusal"}"#)
+    assert !quick_test_json("gemini", r#"{"candidates":[{"content":{"parts":[{"text":"thought","thought":true}]},"finishReason":"STOP"}]}"#)
+    assert !quick_test_json("gemini", r#"{"candidates":[{"content":{"parts":[{"text":"part"}]},"finishReason":"SAFETY"}]}"#)
+}
+
+test "quick stream observer rejects interruption and preserves mixed refusal or tool status across packets" {
+    let r = GateRelay { wire: "responses", stream: true, upstream_sse: true, started: true, quick: GateQuickAnswer { watch: true } }
+    let final = r#"{"type":"response.completed","response":{"status":"completed","output":[]}}"#
+    assert !quick_test_packet(mut r, r#"{"type":"response.output_text.delta","delta":"Hi"}"#, true)
+    assert !quick_test_packet(mut r, final, true)
+    r.completed = true
+    assert gate_quick_ok(r, 200) && !gate_quick_ok(r, 429)
+    let buffered = GateRelay { wire: "responses", want: "responses", upstream_sse: true, completed: true, quick: GateQuickAnswer { watch: true } }
+    assert !quick_test_packet(mut buffered, r#"{"type":"response.output_text.delta","delta":"draft"}"#, true)
+    assert !quick_test_packet(mut buffered, final, true)
+    assert quick_test_packet(mut buffered, r#"{"type":"response.completed","response":{"status":"completed","output_text":"OK"}}"#, true)
+    assert !quick_test_packet(mut r, r#"{"type":"response.refusal.delta","delta":"No"}"#, true)
+    assert !quick_test_packet(mut r, final, true)
+    r.quick = GateQuickAnswer { watch: true }
+    assert !quick_test_packet(mut r, r#"{"type":"response.output_text.delta","delta":"using a local tool"}"#, true)
+    assert !quick_test_packet(mut r, r#"{"type":"response.output_item.added","item":{"type":"function_call"}}"#, true)
+    assert !quick_test_packet(mut r, final, true)
+    r.wire = "anthropic"
+    r.quick = GateQuickAnswer { watch: true }
+    assert !quick_test_packet(mut r, r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}"#, true)
+    assert quick_test_packet(mut r, r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#, true)
+    r.wire = "chat"
+    r.quick = GateQuickAnswer { watch: true }
+    assert !quick_test_packet(mut r, r#"{"choices":[{"delta":{"content":"hello"},"finish_reason":null}]}"#, true)
+    assert quick_test_packet(mut r, r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#, true)
+    r.wire = "gemini"
+    r.quick = GateQuickAnswer { watch: true }
+    assert !quick_test_packet(mut r, r#"{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}"#, true)
+    assert quick_test_packet(mut r, r#"{"candidates":[{"finishReason":"STOP"}]}"#, true)
+    r.quick = GateQuickAnswer {}
+    assert !quick_test_packet(mut r, r#"{"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}]}"#, true)
+}

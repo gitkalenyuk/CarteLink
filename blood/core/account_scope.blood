@@ -10,7 +10,7 @@ priv fn account_scope_valid(scope: str) -> bool {
     scope == "private" || scope == "pools" || scope == "shared"
 }
 
-priv fn profile_latest_schema() -> u32 { 19 }
+priv fn profile_latest_schema() -> u32 { 20 }
 
 // Schema 3 is sticky. A reader unaware of pools_only would mistake a hidden
 // account for a shared one. Never downgrade after deleting a pool or changing
@@ -20,7 +20,7 @@ priv fn account_scopes_valid(p: Profile) -> bool {
     if !agy_sessions_valid(p) || !key_rules_valid(p) || !api_budgets_valid(p) { return false }
     if !vertex_login_valid(p.login, p.schema) { return false }
     if !prompt_record_valid(p.prompt, p.schema) { return false }
-    if !blocked_profile_valid(p) { return false }
+    if !blocked_profile_valid(p) || !quick_valid(p) { return false }
     if p.schema < 3 && p.new_scope != "shared" { return false }
     if !weight_cursor_valid(p, p.cursor, p.cursor_turn, p.policy) { return false }
     if !priority_positions_valid(p, p.positions, p.policy, p.pools.len()) { return false }

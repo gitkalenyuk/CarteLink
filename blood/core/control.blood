@@ -6,6 +6,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     let live = engine_live(p.generation)
     let running = p.active && live
     let view = UiState {
+        quick: quick_status(p, now),
         blocked_models: p.blocked_models.clone(),
         blocked_revision: blocked_revision(p),
         prompt: prompt_status(p),
@@ -92,7 +93,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
         card.discovery_note = a.discovery_note.clone()
         card.discovery_ok = a.discovery_ok
         if active {
-            view.model = a.model.clone()
+            view.model = quick_display_model(p, a)
             view.models = card.models.clone()
             view.discovering = card.discovering
             view.discovery_note = card.discovery_note.clone()
@@ -213,7 +214,7 @@ priv fn app_test_begin(mut p: Profile, args: Vec<str>, now: u64, ctx: ClientCont
     if !access.error.is_empty() { return app_error(access.error) }
     if !p.active || !engine_live(p.generation) { return app_error("Запустіть локальний сервер.") }
     if account_for_grant(p, "", Vec.new<str>(), now, access.grant) >= p.accounts.len() {
-        if blocked_denied(p, access.grant, "") { return blocked_change_issue() }
+        if blocked_denied(p, access.grant, quick_want(p, !access.grant.is_empty(), "")) { return blocked_change_issue() }
         return app_error("Немає доступного акаунта.")
     }
     let ticket = app_nonce(16)
@@ -245,7 +246,7 @@ priv fn app_test_worker(ticket: str) -> u8 needs { Platform, std.sys.Fs, std.sys
     if engine_verify_key(p, key).ok {
         let url = app_base(p.port)
         let question = r#"{"model":"cartelink-main","input":"Reply only with OK.","store":false,"stream":false}"#
-        let headers = "Authorization: Bearer $key\r\nContent-Type: application/json\r\nSession-Id: test-$ticket\r\n"
+        let headers = "Authorization: Bearer $key\r\nContent-Type: application/json\r\nSession-Id: test-$ticket\r\nX-CarteLink-Check: $ticket\r\n"
         let response = http_json("POST", "$url/v1/responses", headers, question)
         if response.status >= 200 && response.status < 300 {
             ok = app_probe_reply(response.body)

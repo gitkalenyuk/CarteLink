@@ -319,6 +319,7 @@ priv fn gate_inspect_reply(mut relay: GateRelay, target: GateTarget, reply: Http
         if !gate_reply_shape(node, relay.wire) { return 502 }
     }
     if !target.count { gate_meter_packet(mut relay.bridge.meter, relay.wire, node, gate_text(node, "type")) }
+    if relay.quick.watch { gate_quick_packet(mut relay.quick, relay.wire, node, "", false) }
     if !relay.stream && !relay.original_instructions.is_empty() && node.get("instructions") is .Some(_) {
         relay.response = gate_instruction_field(node, "instructions", relay.original_instructions)
         if relay.response.is_empty() { relay.generated = true; return 502 }
@@ -380,11 +381,14 @@ priv fn gate_send_request(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest
     // Validate provider-bound context before reserving a request or refreshing
     // credentials. A local rejection never counts against an account's limit.
     let rules = gate_request_rules(root, target)
+    if req.grant_id.is_empty() { rules.quick_guard = settings.quick_guard.clone() }
+    rules.probe = req.probe.clone()
+    rules.auxiliary = target.count || target.compact || target.wire == "embeddings"
     rules.extra_model_route = gate_alternate_model(root, target)
     if gate_instruction_target(instructions, target) { rules.prompt_revision = instructions.revision.clone() }
     rules.agy_session = req.agy_session.clone()
     rules.command_issue = gate_command_rules(req, target)
-    rules.gitlab_unsupported = target.count || target.compact || target.wire == "embeddings"
+    rules.gitlab_unsupported = rules.auxiliary
     let excluded = Vec.new<str>()
     let last = 503u64
     let retry_after = 0u64
@@ -452,6 +456,7 @@ priv fn gate_send_request(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest
             return
         }
         let relay = GateRelay { want: target.wire.clone(), wire, stream: target.stream, model: route.model.clone() }
+        relay.quick.watch = route.quick_candidate
         if relay.wire == "responses" && !target.original_instructions.is_empty() {
             relay.original_instructions = target.original_instructions.clone()
         }
@@ -480,9 +485,18 @@ priv fn gate_send_request(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest
         let pinned = !req.grant_id.is_empty() && route.pool_id.is_empty()
         let declined = status == 402 && reply.status == 402 && route.billing_version != 0 &&
             !pinned && !rules.stateful && gate_replay_safe(relay) && gate_payment_refused(reply)
+        // A qualifying JSON reply must be accepted by the local socket before
+        // consuming the transition. EOF, after the profile update, frames it.
+        // A completed stream has already passed through gate_emit.
+        let answer = gate_quick_ok(relay, status)
+        if answer {
+            if relay.started { route.quick_answer = true }
+            else if !relay.response.is_empty() { route.quick_answer = gate_answer_json(fd, halt, relay.response) }
+            else { route.quick_answer = gate_answer_json(fd, halt, reply.body) }
+        }
         let retry = engine_measured_result(route, status, relay.retry_after, pinned, usage, relay.rate, declined)
         if status >= 200 && status < 300 {
-            if !relay.started {
+            if !answer && !relay.started {
                 if !relay.response.is_empty() {
                     let _sent = gate_json(fd, halt, 200, relay.response, 0)
                 } else {

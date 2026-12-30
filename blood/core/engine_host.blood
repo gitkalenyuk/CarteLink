@@ -169,12 +169,14 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
     let now = now_ms / 1000
     let denial = key_authorize(read.config, grant, want, now_ms, attempted.is_empty())
     if denial.authorization_status != 0 { return AppReservation { route: denial } }
+    let switch_issue = quick_issue_before_reservation(read.config, grant, allow, !attempted.is_empty())
+    if !switch_issue.is_empty() { return AppReservation { route: EngineRoute { rejected: true, error: switch_issue } } }
     if allow.extra_model_route && !read.config.blocked_models.is_empty() {
         return AppReservation { route: EngineRoute { rejected: true,
             error: "Specify one model. Provider-side model selection cannot be checked against disabled models." } }
     }
     let i = app_route_candidate(read.config, want, excluded, now, grant, allow)
-    if i == read.config.accounts.len() && attempted.is_empty() && blocked_denied(read.config, grant, want) {
+    if i == read.config.accounts.len() && attempted.is_empty() && blocked_denied(read.config, grant, quick_want(read.config, !grant.is_empty(), want)) {
         return AppReservation { route: EngineRoute { authorization_status: 403, error: "This model is disabled in CarteLink." } }
     }
     let issue = app_route_issue(read.config, i, grant, allow)
@@ -188,6 +190,7 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
     }
     let route = reserve_grant_model(mut read.config, i, now, grant, want)
     if route.id.is_empty() { return AppReservation { route } }
+    quick_observe(read.config, grant, allow, mut route)
     if !route.id.is_empty() && attempted.is_empty() { key_charge(mut read.config, grant, i, now_ms) }
     stats_begin(mut read.config, i, mut route, now)
     if !read.config.activity_id.is_empty() {
@@ -254,6 +257,7 @@ priv fn app_refresh_status(id: str, gateway: bool, grant: str) -> u64 needs { Pl
         let _ = save_profile(read.config)
         return code
     }
+    quick_renew(mut read.config.quick, id, read.config.accounts[i].revision)
     read.config.accounts[i].revision += 1
     read.config.accounts[i].token = renewed.token.clone()
     read.config.accounts[i].gitlab_headers = renewed.gitlab_headers.clone()
@@ -338,8 +342,9 @@ pub fn engine_measured_result(route: EngineRoute, status: u64, retry_after: u64,
     } else if pooled {
         record_queue_attempt(mut read.config, route, status, delay, now, denied)
     } else {
-        record_attempt(mut read.config, id, status, delay, now, pinned || denied || !authorized)
+        record_attempt(mut read.config, id, status, delay, now, pinned || denied || !authorized || !route.quick_version.is_empty())
     }
+    if !pinned && !pooled { quick_result(mut read.config, route, status, now) }
     if !save_profile(read.config) { return false }
     read.config.active && should_retry
 }

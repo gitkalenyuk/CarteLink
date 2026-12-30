@@ -15,6 +15,7 @@ struct GateRequest {
     beta: str = ""
     session_rank: u8 = 0
     session_digest: str = ""
+    probe: str = ""
 }
 
 // Use the same hard deadline across partial reads. A connection is allowed
@@ -83,11 +84,20 @@ priv fn gate_status_text(code: u64) -> str {
 }
 
 priv fn gate_json(fd: u64, halt: std.sync.Atomic<bool>, status: u64, body: str, retry_after: u64) -> bool needs { GatewayWin } {
+    gate_json_reply(fd, halt, status, body, retry_after, true)
+}
+
+priv fn gate_answer_json(fd: u64, halt: std.sync.Atomic<bool>, body: str) -> bool needs { GatewayWin } {
+    !gate_cancelled(fd, halt) && gate_json_reply(fd, halt, 200, body, 0, false)
+}
+
+priv fn gate_json_reply(fd: u64, halt: std.sync.Atomic<bool>, status: u64, body: str, retry_after: u64, length: bool) -> bool needs { GatewayWin } {
     let start = "HTTP/1.1 $status ${gate_status_text(status)}\r\n"
     start.push("Content-Type: application/json; charset=utf-8\r\n")
     start.push("Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n")
     if retry_after > 0 { start.push("Retry-After: $retry_after\r\n") }
-    start.push("Content-Length: ${body.len()}\r\n\r\n")
+    if length { start.push("Content-Length: ${body.len()}\r\n") }
+    start.push("\r\n")
     gate_send(fd, halt, start) && gate_send(fd, halt, body)
 }
 
@@ -152,6 +162,10 @@ priv fn gate_parse_head(head: str, settings: EngineSettings) -> GateRequest {
         let name = pair.before.ascii_lower_str()
         let value = pair.after.trim()
         gate_session_header(mut request, name, value, settings)
+        if name == "x-cartelink-check" {
+            if !request.probe.is_empty() || !api_budget_hex(value, 32) { return GateRequest {} }
+            request.probe = value.clone()
+        }
         // Node's fetch sends Sec-Fetch-Mode even for a native CLI. A browser
         // also adds Origin or Sec-Fetch-Site on a cross-site request.
         if name == "origin" || name == "sec-fetch-site" || name == "upgrade" || name == "proxy-authorization" {

@@ -1,0 +1,143 @@
+namespace cartelink
+
+// Both destinations are references to already configured models. A replacement
+// credential, even at the same endpoint, requires a new review. A verified OAuth
+// renewal advances the revision below without changing the account's identity.
+@derive(std.Json, Eq)
+priv struct QuickBookmark {
+    account: str = ""
+    role: str = ""
+    model: str = ""
+    revision: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct QuickPlan {
+    first: QuickBookmark = QuickBookmark {}
+    second: QuickBookmark = QuickBookmark {}
+    active: u64 = 0
+    armed: bool = false
+    version: str = ""
+    note: str = ""
+}
+
+priv fn quick_bookmark_valid(b: QuickBookmark) -> bool {
+    !b.account.is_empty() && b.account.len() <= 128 && app_plain(b.account, false, false) &&
+        (b.role == "main" || b.role == "fast" || b.role == "max") && app_model_valid(b.model)
+}
+
+priv fn quick_valid(p: Profile) -> bool {
+    let q = p.quick
+    if q.version.is_empty() { return q == QuickPlan {} }
+    if p.schema < 20 || !api_budget_hex(q.version, 64) { return false }
+    if q.first.account.is_empty() { return q == QuickPlan { version: q.version.clone() } }
+    if q.active > 2 || (q.armed && q.active != 1) || !quick_bookmark_valid(q.first) || !quick_bookmark_valid(q.second) ||
+       (q.first.account == q.second.account && (q.first.model == q.second.model || q.first.revision != q.second.revision)) { return false }
+    match q.note {
+        "" => true
+        "changed" => q.active == 0
+        "blocked" => q.active > 0 && !q.armed
+        "unavailable" => q.active == 1 && !q.armed
+        "switched" => q.active == 2
+        _ => false
+    }
+}
+
+priv fn quick_role_model(a: Identity, role: str) -> str {
+    match role {
+        "main" => a.model.clone()
+        "fast" => a.fast_model.clone()
+        "max" => a.max_model.clone()
+        _ => ""
+    }
+}
+
+priv fn quick_current(a: Identity, b: QuickBookmark) -> bool {
+    account_shared(a) && a.enabled && a.id == b.account && a.revision == b.revision &&
+        !b.model.is_empty() && quick_role_model(a, b.role) == b.model
+}
+
+priv fn quick_issue(p: Profile, b: QuickBookmark) -> str {
+    let i = account_index(p, b.account)
+    if i == p.accounts.len() || !account_shared(p.accounts[i]) { return "Акаунта немає у спільній черзі." }
+    let a = p.accounts[i]
+    if !a.enabled { return "Акаунт вимкнено." }
+    if !quick_current(a, b) { return "Акаунт або модель змінилися. Збережіть пару ще раз." }
+    if blocked_real(p.blocked_models, a.kind, b.model) { return "Модель вимкнено для всіх черг." }
+    ""
+}
+
+priv fn quick_slot(p: Profile, b: QuickBookmark, now: u64) -> UiQuickSlot {
+    if b.account.is_empty() { return UiQuickSlot {} }
+    let slot = UiQuickSlot { account: b.account.clone(), role: b.role.clone(), issue: quick_issue(p, b) }
+    let i = account_index(p, b.account)
+    if i < p.accounts.len() && quick_current(p.accounts[i], b) { slot.model = b.model.clone() }
+    if !slot.issue.is_empty() { return slot }
+    if !queue_account(p.accounts[i]) { slot.issue = "Перевірте доступ до акаунта." }
+    else if account_delay(p, p.accounts[i], now) != 0 { slot.issue = "Акаунт на паузі або вичерпав ліміт." }
+    slot.ready = slot.issue.is_empty()
+    slot
+}
+
+// Bind both the chooser and the confirmation to the visible configuration.
+// Counters and cooldowns change on every request and are checked at apply
+// time. A new random version also closes the A -> B -> A confirmation race.
+priv fn quick_revision(p: Profile) -> str {
+    let source = "quick-v1\n${p.key}\n${p.quick.version}\n${p.blocked_version}\n${p.policy}"
+    if p.policy == "manual" { source.push("\n${p.selected}") }
+    for a in p.accounts {
+        if !account_shared(a) { continue }
+        source.push("\n${a.id}\n${a.name}\n${a.kind}\n${a.revision}\n${a.model}\n${a.fast_model}\n${a.max_model}")
+        if a.enabled { source.push("\non") } else { source.push("\noff") }
+    }
+    client_hash(source)
+}
+
+priv fn quick_status(p: Profile, now: u64) -> UiQuickSwitch {
+    let note = match p.quick.note {
+        "changed" => "Закладку вимкнено через зміну акаунта або моделі. Перевірте пару."
+        "blocked" => "Активну модель вимкнено. Виберіть іншу закладку або поверніть звичайні ролі."
+        "unavailable" => "Друга закладка недоступна. Залишилася перша, автоматичний перехід скасовано."
+        "switched" => "Отримано відповідь. Тепер працює друга закладка."
+        _ => ""
+    }
+    UiQuickSwitch { first: quick_slot(p, p.quick.first, now), second: quick_slot(p, p.quick.second, now),
+        active: p.quick.active, armed: p.quick.armed, note, revision: quick_revision(p) }
+}
+
+priv fn quick_stop(mut q: QuickPlan, active: u64, note: str) {
+    q.active = active
+    q.armed = false
+    q.note = note.clone()
+    q.version = client_hash("quick-stop-v1\n${q.version}\n$active\n$note")
+}
+
+priv fn quick_cancel(mut p: Profile) {
+    if p.quick.active != 0 { quick_stop(mut p.quick, 0, "") }
+}
+
+priv fn quick_reconcile(mut p: Profile) {
+    let active = p.quick.active
+    if active == 0 { return }
+    let b = if active == 1 { p.quick.first.clone() } else { p.quick.second.clone() }
+    let i = account_index(p, b.account)
+    if p.policy != "manual" || p.selected != b.account || i == p.accounts.len() || !quick_current(p.accounts[i], b) ||
+        !queue_account(p.accounts[i]) {
+        quick_stop(mut p.quick, 0, "changed")
+        return
+    }
+    // A global model block must never substitute a different (possibly more
+    // expensive) default for the chosen role. Retain the binding and deny.
+    if blocked_real(p.blocked_models, p.accounts[i].kind, b.model) {
+        if p.quick.note != "blocked" { quick_stop(mut p.quick, active, "blocked") }
+    } else if p.quick.note == "blocked" {
+        quick_stop(mut p.quick, active, "")
+    } else if p.quick.armed && !quick_issue(p, p.quick.second).is_empty() {
+        quick_stop(mut p.quick, 1, "unavailable")
+    }
+}
+
+priv fn quick_renew(mut q: QuickPlan, id: str, previous: u64) {
+    if q.first.account == id && q.first.revision == previous { q.first.revision += 1 }
+    if q.second.account == id && q.second.revision == previous { q.second.revision += 1 }
+}

@@ -1,0 +1,154 @@
+namespace cartelink
+
+// Only an armed shared request needs this observer. It consumes already parsed
+// provider events, before any conversion synthesizes a completion or apology.
+// Never keep message content, prompt data or provider identifiers in this state.
+@derive(Copy)
+struct GateQuickAnswer {
+    watch: bool = false
+    text: bool = false
+    terminal: bool = false
+    denied: bool = false
+}
+
+priv fn gate_quick_text(mut answer: GateQuickAnswer, text: str) {
+    if !answer.text && !text.trim().is_empty() { answer.text = true }
+}
+
+priv fn gate_quick_stop(mut answer: GateQuickAnswer, reason: str, ok: bool) {
+    if reason.is_empty() { return }
+    if ok { answer.terminal = true } else { answer.denied = true }
+}
+
+priv fn gate_quick_block(mut answer: GateQuickAnswer, block: std.json.DocNode) {
+    let kind = gate_text(block, "type")
+    if kind == "text" || kind == "output_text" || kind == "text_delta" {
+        gate_quick_text(mut answer, gate_text(block, "text"))
+    } else if kind == "refusal" || kind.ends_with("tool_use") || kind == "input_json_delta" {
+        answer.denied = true
+    }
+}
+
+priv fn gate_quick_content(mut answer: GateQuickAnswer, message: std.json.DocNode) {
+    if gate_supplied(message, "refusal") || gate_supplied(message, "function_call") {
+        answer.denied = true
+        return
+    }
+    if message.get("tool_calls") is .Some(calls) && calls.is_array() && calls.len() != 0 { answer.denied = true }
+    let role = gate_text(message, "role")
+    if !role.is_empty() && role != "assistant" { answer.denied = true; return }
+    let .Some(content) = message.get("content") else { return }
+    if content.is_str() { gate_quick_text(mut answer, content.as_str() ?? ""); return }
+    if !content.is_array() { return }
+    let parts = content.elems()
+    while parts.next(content) is .Some(block) { gate_quick_block(mut answer, block) }
+}
+
+priv fn gate_quick_item(mut answer: GateQuickAnswer, item: std.json.DocNode, terminal: bool) {
+    let kind = gate_text(item, "type")
+    if kind == "message" {
+        if gate_text(item, "role") != "assistant" || (terminal && !probe_completed(item)) { answer.denied = true }
+        gate_quick_content(mut answer, item)
+    } else if kind == "function_call" || kind == "custom_tool_call" || kind == "local_shell_call" ||
+        kind == "computer_call" || kind == "mcp_approval_request" || kind == "refusal" {
+        // Do not move an in-progress client-side tool exchange to another service.
+        answer.denied = true
+    }
+}
+
+priv fn gate_quick_responses(mut answer: GateQuickAnswer, node: std.json.DocNode, event: str, sse: bool) {
+    if sse {
+        if event == "response.output_text.delta" { gate_quick_text(mut answer, gate_text(node, "delta")); return }
+        if event.starts_with("response.refusal") || event == "response.incomplete" { answer.denied = true; return }
+        if event == "response.output_item.added" || event == "response.output_item.done" {
+            if node.get("item") is .Some(item) { gate_quick_item(mut answer, item, event == "response.output_item.done") }
+            return
+        }
+        if event == "response.content_part.added" || event == "response.content_part.done" {
+            if node.get("part") is .Some(part) { gate_quick_block(mut answer, part) }
+            return
+        }
+        if event != "response.completed" && event != "response.done" { return }
+        let .Some(response) = node.get("response") else { answer.denied = true; return }
+        gate_quick_response_end(mut answer, response)
+    } else {
+        gate_quick_response_end(mut answer, node)
+    }
+}
+
+priv fn gate_quick_response_end(mut answer: GateQuickAnswer, node: std.json.DocNode) {
+    if !probe_completed(node) || gate_supplied(node, "refusal") { answer.denied = true; return }
+    answer.terminal = true
+    if node.get("output") is .Some(output) {
+        if !output.is_array() { answer.denied = true; return }
+        let items = output.elems()
+        while items.next(output) is .Some(item) { gate_quick_item(mut answer, item, true) }
+    } else {
+        gate_quick_text(mut answer, gate_text(node, "output_text"))
+    }
+}
+
+priv fn gate_quick_chat(mut answer: GateQuickAnswer, node: std.json.DocNode) {
+    let .Some(choices) = node.get("choices") else { return }
+    if !choices.is_array() { return }
+    let items = choices.elems()
+    while items.next(choices) is .Some(choice) {
+        if choice.get("message") is .Some(message) { gate_quick_content(mut answer, message) }
+        if choice.get("delta") is .Some(delta) { gate_quick_content(mut answer, delta) }
+        let reason = gate_text(choice, "finish_reason")
+        gate_quick_stop(mut answer, reason, reason == "stop")
+    }
+}
+
+priv fn gate_quick_messages(mut answer: GateQuickAnswer, node: std.json.DocNode, event: str, sse: bool) {
+    let reason = gate_text(node, "stop_reason")
+    if !sse { gate_quick_content(mut answer, node) }
+    if event == "content_block_start" && node.get("content_block") is .Some(block) { gate_quick_block(mut answer, block) }
+    if event == "content_block_delta" && node.get("delta") is .Some(delta) { gate_quick_block(mut answer, delta) }
+    if event == "message_delta" && node.get("delta") is .Some(done) { reason = gate_text(done, "stop_reason") }
+    gate_quick_stop(mut answer, reason, reason == "end_turn" || reason == "stop_sequence")
+}
+
+priv fn gate_quick_gemini(mut answer: GateQuickAnswer, node: std.json.DocNode) {
+    if node.get("promptFeedback") is .Some(feedback) && !gate_text(feedback, "blockReason").is_empty() { answer.denied = true }
+    let .Some(candidates) = node.get("candidates") else { return }
+    if !candidates.is_array() { return }
+    let rows = candidates.elems()
+    while rows.next(candidates) is .Some(candidate) {
+        let reason = gate_text(candidate, "finishReason")
+        gate_quick_stop(mut answer, reason, reason == "STOP")
+        let .Some(content) = candidate.get("content") else { continue }
+        let role = gate_text(content, "role")
+        if !role.is_empty() && role != "model" { answer.denied = true }
+        let .Some(parts) = content.get("parts") else { continue }
+        if !parts.is_array() { continue }
+        let blocks = parts.elems()
+        while blocks.next(parts) is .Some(part) {
+            if gate_supplied(part, "functionCall") { answer.denied = true }
+            if !gate_bool(part, "thought") { gate_quick_text(mut answer, gate_text(part, "text")) }
+        }
+    }
+}
+
+priv fn gate_quick_packet(mut answer: GateQuickAnswer, wire: str, node: std.json.DocNode, event: str, sse: bool) {
+    if !answer.watch || answer.denied { return }
+    if wire == "responses" { gate_quick_responses(mut answer, node, event, sse) }
+    else if wire == "chat" { gate_quick_chat(mut answer, node) }
+    else if wire == "anthropic" { gate_quick_messages(mut answer, node, event, sse) }
+    else if wire == "gemini" { gate_quick_gemini(mut answer, node) }
+}
+
+priv fn gate_quick_event(mut relay: GateRelay, node: std.json.DocNode, event: str) {
+    // A provider can send SSE even though this client requested JSON.
+    // Native Responses passthrough sends just the final envelope in that
+    // case. Earlier draft text did not reach the caller.
+    if !relay.stream && relay.wire == "responses" && relay.want == "responses" &&
+        (event == "response.completed" || event == "response.done") { relay.quick.text = false }
+    gate_quick_packet(mut relay.quick, relay.wire, node, event, true)
+}
+
+priv fn gate_quick_ok(relay: GateRelay, status: u64) -> bool {
+    status >= 200 && status < 300 && relay.quick.watch && relay.quick.text && relay.quick.terminal &&
+        !relay.quick.denied && !relay.blocked && !relay.bridge.refused && relay.bridge.calls.is_empty() &&
+        (!relay.upstream_sse || relay.completed) && (!relay.stream || (relay.started && relay.completed))
+}

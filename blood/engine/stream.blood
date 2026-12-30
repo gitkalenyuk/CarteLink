@@ -1,6 +1,7 @@
 namespace cartelink
 
 struct GateRelay {
+    quick: GateQuickAnswer = GateQuickAnswer {}
     want: str = ""
     wire: str = ""
     model: str = ""
@@ -95,6 +96,7 @@ priv fn gate_stream_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateR
         kind = name.clone()
     }
     if gate_detect_error(mut relay, node, kind) { return false }
+    if relay.quick.watch { gate_quick_event(mut relay, node, kind) }
     relay.upstream_sse = true
     if relay.wire == "chat" && !relay.chat_choice && node.get("choices") is .Some(choices) {
         relay.chat_choice = choices.is_array() && choices.len() > 0

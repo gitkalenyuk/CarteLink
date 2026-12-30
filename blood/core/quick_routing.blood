@@ -1,0 +1,102 @@
+namespace cartelink
+
+// Only the common API key's built-in roles are overridden. A concrete model,
+// a provider alias and a key pinned to an account or pool retain their meaning.
+priv fn quick_want(p: Profile, scoped: bool, want: str) -> str {
+    if scoped || p.quick.active == 0 || !route_alias(want) { return want.clone() }
+    if p.quick.active == 1 { p.quick.first.model.clone() } else { p.quick.second.model.clone() }
+}
+
+priv fn quick_display_model(p: Profile, a: Identity) -> str {
+    if p.quick.active == 0 { return a.model.clone() }
+    quick_want(p, false, "")
+}
+
+priv fn quick_matches(p: Profile, a: Identity) -> bool {
+    if p.quick.active == 0 { return true }
+    if p.policy != "manual" || p.selected != a.id { return false }
+    if p.quick.active == 1 { quick_current(a, p.quick.first) } else { quick_current(a, p.quick.second) }
+}
+
+priv fn quick_catalog(p: Profile) -> Vec<str> {
+    let names = Vec.new<str>()
+    let i = account_index(p, p.selected)
+    if i == p.accounts.len() || !quick_matches(p, p.accounts[i]) { return names }
+    let a = p.accounts[i]
+    if blocked_supports(p, a, quick_want(p, false, "")) {
+        names = "cartelink-main|cartelink-fast|cartelink-max".split("|")
+    }
+    let explicit = Vec.new<str>()
+    blocked_catalog_member(p, a, Vec.new<str>(), mut explicit)
+    for name in explicit {
+        if !route_alias(name) { names.push(name.clone()) }
+    }
+    names
+}
+
+// An authenticated worker takes this stamp before converting the request.
+// Check it again after every credential renewal, before reserving any budget.
+// Saving an inactive pair has no effect on ordinary automatic routing.
+priv fn quick_guard(p: Profile) -> str {
+    if p.quick.active == 0 { "-" } else { p.quick.version.clone() }
+}
+
+priv fn quick_issue_before_reservation(p: Profile, grant: str, allow: RouteRules, retry: bool) -> str {
+    if !allow.probe.is_empty() && (p.test_id != allow.probe || p.test_grant != grant) {
+        return "The model check expired. Start a new check in CarteLink."
+    }
+    if !grant.is_empty() { return "" }
+    if !allow.quick_guard.is_empty() && allow.quick_guard != quick_guard(p) {
+        return "The shared selection changed. Review the active account and try again."
+    }
+    if p.quick.active == 0 { return "" }
+    if retry { return "The shared selection changed. Review the active account and try again." }
+    if allow.extra_model_route { return "Specify a single model when using a shared bookmark." }
+    if allow.stateful && (p.quick.armed || p.quick.note == "switched") {
+        return "This request refers to a provider conversation. Choose a fixed account instead of an automatic transition."
+    }
+    ""
+}
+
+priv fn quick_observe(p: Profile, grant: str, allow: RouteRules, mut route: EngineRoute) {
+    if !grant.is_empty() || p.quick.active == 0 { return }
+    // Even non-qualifying requests started in manual mode must not be replayed
+    // if automatic routing is restored while a provider is processing one.
+    route.quick_version = p.quick.version.clone()
+    if !p.quick.armed || allow.auxiliary || !allow.probe.is_empty() || allow.stateful ||
+        p.quick.first.account != route.id || p.quick.first.model != route.model || p.quick.first.revision != route.revision { return }
+    route.quick_candidate = true
+    route.quick_generation = p.generation.clone()
+}
+
+priv fn quick_advance(mut p: Profile, now: u64) {
+    if p.quick.active != 1 || !p.quick.armed { return }
+    let id = p.quick.second.account.clone()
+    let i = account_index(p, id)
+    // Includes the first reservation, also when both slots use one account
+    // or the two accounts share a provider's daily budget.
+    if i == p.accounts.len() || !quick_issue(p, p.quick.second).is_empty() || account_delay(p, p.accounts[i], now) != 0 {
+        quick_stop(mut p.quick, 1, "unavailable")
+        return
+    }
+    app_activate(mut p, id)
+    quick_stop(mut p.quick, 2, "switched")
+}
+
+// Called under the same profile lock as the usage and cooldown update.
+// At most one qualifying response can consume a given confirmation.
+priv fn quick_result(mut p: Profile, route: EngineRoute, status: u64, now: u64) {
+    if !route.quick_candidate || !route.quick_answer || status < 200 || status >= 300 ||
+       !p.active || p.generation != route.quick_generation || p.quick.active != 1 || !p.quick.armed ||
+       p.quick.version.is_empty() || p.quick.version != route.quick_version || p.policy != "manual" ||
+       p.selected != route.id || p.quick.first.account != route.id || p.quick.first.model != route.model ||
+       p.quick.first.revision != route.revision || !route.pool_id.is_empty() || !route.pool_grant.is_empty() { return }
+    quick_reconcile(mut p)
+    if !p.quick.armed { return }
+    let i = account_index(p, p.quick.second.account)
+    if i >= p.accounts.len() || !queue_account(p.accounts[i]) {
+        quick_stop(mut p.quick, 1, "unavailable")
+        return
+    }
+    quick_advance(mut p, now)
+}

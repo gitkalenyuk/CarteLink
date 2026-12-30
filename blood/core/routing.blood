@@ -8,6 +8,7 @@ priv fn account_index(p: Profile, id: str) -> u64 {
 }
 
 priv fn app_model_names(p: Profile) -> Vec<str> {
+    if p.quick.active != 0 { return quick_catalog(p) }
     if !p.blocked_models.is_empty() {
         let visible = Vec.new<str>()
         let unrestricted = Vec.new<str>()
@@ -44,6 +45,7 @@ priv fn app_settings(p: Profile) -> EngineSettings {
     }
     queue_grants(p, mut grants)
     EngineSettings {
+        quick_guard: quick_guard(p),
         grants,
         port: p.port,
         key: p.key.clone(),
@@ -59,12 +61,13 @@ priv fn next_route(p: Profile, want: str, exclude: Vec<str>, now: u64) -> u64 {
     let count = p.accounts.len()
     if count == 0 { return count }
     let selected = account_index(p, p.selected)
+    let effective = quick_want(p, false, want)
     let candidates = Vec.new<WeightSlot>()
     for index in 0..count {
         if p.policy == "manual" && index != selected { continue }
         let a = p.accounts[index]
         if !a.enabled || !account_shared(a) || account_delay(p, a, now) != 0 || exclude.contains(a.id) { continue }
-        if !blocked_supports(p, a, want) { continue }
+        if !quick_matches(p, a) || !blocked_supports(p, a, effective) { continue }
         candidates.push(WeightSlot { index, position: index })
     }
     priority_pick(p, p.pools.len(), candidates)
@@ -82,15 +85,16 @@ priv fn unavailable_route_for(p: Profile, want: str, now: u64, grant: str, allow
     let delay = 0u64
     let limited = false
     let sole = attempted.len() == 1
+    let effective = quick_want(p, !grant.is_empty(), want)
     let slot = pool_for_grant(p, grant)
     if !grant.is_empty() && !route_grant_unique(p, grant) {
         return EngineRoute { error: "No available account for this model." }
     }
     for i in 0..p.accounts.len() {
         let a = p.accounts[i]
-        if !a.enabled || !blocked_supports(p, a, want) { continue }
+        if !a.enabled || !blocked_supports(p, a, effective) { continue }
         if grant.is_empty() {
-            if !account_shared(a) || (p.policy == "manual" && a.id != p.selected) { continue }
+            if !account_shared(a) || !quick_matches(p, a) || (p.policy == "manual" && a.id != p.selected) { continue }
         } else if slot < p.pools.len() {
             if !queue_member(p, slot, i) { continue }
             if !key_model_allowed(p.pools[slot].key_rules, a, want) { continue }
@@ -138,10 +142,11 @@ priv fn reserve_for_model(mut p: Profile, index: u64, now: u64, scoped: bool, wa
        !vertex_bound(p.accounts[index]) {
         return EngineRoute { error: "No available account for this model." }
     }
-    if !blocked_supports(p, p.accounts[index], want) {
+    let effective = quick_want(p, scoped, want)
+    if (!scoped && !quick_matches(p, p.accounts[index])) || !blocked_supports(p, p.accounts[index], effective) {
         return EngineRoute { authorization_status: 403, error: "This account cannot use the requested model." }
     }
-    let selected_model = tier_model(p.accounts[index], want)
+    let selected_model = tier_model(p.accounts[index], effective)
     if gitlab_marked(p.accounts[index]) && !gitlab_delegated(p.accounts[index], now) {
         return EngineRoute { error: "GitLab Duo access is unavailable." }
     }

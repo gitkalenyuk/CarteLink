@@ -1,0 +1,221 @@
+namespace cartelink
+
+priv fn quick_fixture() -> Profile {
+    let p = route_fixture("drain")
+    p.active = true
+    p.schema = 19
+    p.generation = "current"
+    p.key = "global-key"
+    p.accounts[0].name = "First"
+    p.accounts[0].model = "alpha"
+    p.accounts[0].fast_model = "swift"
+    p.accounts[0].max_model = "power"
+    p.accounts[0].grant_id = "only-a"
+    p.accounts[0].grant_key = "private-key"
+    p.accounts[1].name = "Second"
+    p.accounts[1].model = "beta"
+    p.accounts[2].pools_only = true
+    p
+}
+
+priv fn quick_test_preview(mut p: Profile, action: str) -> UiReply needs { std.sys.Random } {
+    let args = action.split("|")
+    args.push(quick_revision(p))
+    quick_command(mut p, "quick-preview", args, 100)
+}
+
+priv fn quick_test_apply(mut p: Profile, action: str) -> bool needs { std.sys.Random } {
+    let plan = quick_test_preview(mut p, action)
+    if !plan.ok { return false }
+    let args = action.split("|")
+    args.push(plan.revision.clone())
+    quick_command(mut p, "quick-set", args, 100).ok
+}
+
+priv fn quick_test_attempt(mut p: Profile, want: str) -> EngineRoute {
+    let i = next_route(p, want, Vec.new<str>(), 100)
+    let route = reserve_grant_model(mut p, i, 100, "", want)
+    quick_observe(p, "", RouteRules {}, mut route)
+    route.quick_answer = true
+    route
+}
+
+test "quick pair confirmation binds both account identities, roles, action and previous review" {
+    provide { std.sys.Host } {
+        let p = quick_fixture()
+        let old = std.json.encode(p)
+        assert quick_valid(p)
+        for action in ["save|a|main|a|main", "save|missing|main|a|main", "save|b|fast|a|main",
+                       "save|a|main|c|main", "save|a|other|a|main", "first", "off", "once"] {
+            assert !quick_test_preview(mut p, action).ok
+        }
+        let plan = quick_test_preview(mut p, "save|a|fast|b|main")
+        assert plan.ok && plan.detail.contains("swift") && plan.detail.contains("beta")
+        assert !plan.detail.contains(p.key) && !plan.detail.contains(p.accounts[0].grant_key)
+        assert std.json.encode(p) == old
+        let args = "save|a|fast|b|main".split("|")
+        args.push(plan.revision.clone())
+        let replaced = args.clone()
+        replaced[2] = "main"
+        assert quick_command(mut p, "quick-set", replaced, 100).detail == "stale"
+        p.accounts[1].revision += 1
+        assert quick_command(mut p, "quick-set", args, 100).detail == "stale"
+        assert quick_test_apply(mut p, "save|a|fast|b|main")
+        assert p.schema == 20 && quick_valid(p) && p.policy == "drain" && p.quick.active == 0
+        assert quick_command(mut p, "quick-set", args, 100).detail == "stale"
+        p.schema = 19
+        assert !quick_valid(p)
+        p.schema = 20
+        let first = quick_test_preview(mut p, "first")
+        let wrong = "second".split("|")
+        wrong.push(first.revision.clone())
+        assert quick_command(mut p, "quick-set", wrong, 100).detail == "stale"
+        p.accounts[1].cooldown_until = 101
+        assert !quick_test_apply(mut p, "once") && !quick_test_apply(mut p, "second")
+        assert quick_test_apply(mut p, "first")
+        assert quick_command(mut p, "quick-set", wrong, 100).detail == "stale"
+        assert p.policy == "manual" && p.selected == "a" && p.quick.active == 1
+        assert quick_test_apply(mut p, "off") && p.policy == "manual" && p.selected == "a"
+        assert quick_test_apply(mut p, "clear") && quick_valid(p)
+        assert p.schema == 20 && p.quick.first.account.is_empty() && p.policy == "manual"
+    }
+}
+
+test "quick role overrides affect built-ins only, never pinned or pool keys or model exclusions" {
+    provide { std.sys.Host } {
+        let p = quick_fixture()
+        p.accounts[0].aliases = UiModelAliases { main: "personal" }
+        p.pools.push(Pool { id: "team", policy: "drain", members: "a|b".split("|"), grant_id: "one", grant_key: "test" })
+        assert quick_test_apply(mut p, "save|a|fast|a|max")
+        assert quick_test_apply(mut p, "once")
+        assert quick_valid(p) && p.quick.armed && p.accounts[0].model == "alpha"
+        let view = UiState {}
+        app_queue_snapshot(p, mut view, 100)
+        assert view.upcoming == "a|a|a|a".split("|") && p.quick.armed && p.accounts[0].requests == 0
+        for want in ["", "cartelink-main", "codex-reason", "windsurf-base", "cascade-fast"] {
+            let route = quick_test_attempt(mut p, want)
+            assert route.model == "swift" && route.quick_candidate
+        }
+        for want in ["personal", "alpha"] {
+            let route = quick_test_attempt(mut p, want)
+            assert route.model == "alpha" && !route.quick_candidate
+        }
+        for grant in ["one", "only-a"] {
+            let route = reserve_grant_model(mut p, 0, 100, grant, "cartelink-main")
+            quick_observe(p, grant, RouteRules {}, mut route)
+            assert route.model == "alpha" && !route.quick_candidate && route.quick_version.is_empty()
+        }
+        let last = quick_test_attempt(mut p, "")
+        quick_result(mut p, last, 200, 100)
+        assert p.quick.active == 2 && p.selected == "a" && !p.quick.armed
+        assert quick_display_model(p, p.accounts[0]) == "power" && p.accounts[0].model == "alpha"
+        p.blocked_models = "power".split("|")
+        quick_reconcile(mut p)
+        assert p.quick.active == 2 && next_route(p, "", Vec.new<str>(), 100) == p.accounts.len()
+        assert !app_model_names(p).contains("cartelink-main") && app_model_names(p).contains("swift")
+        assert reserve_grant_model(mut p, 0, 100, "", "cartelink-main").authorization_status == 403
+        assert reserve_grant_model(mut p, 0, 100, "only-a", "cartelink-main").model == "alpha"
+        assert quick_test_apply(mut p, "swap") && p.quick.active == 1
+        assert app_model_names(p).contains("cartelink-max") && !app_model_names(p).contains("power")
+    }
+}
+
+test "quick transition is linearized on a verified reply for the current unmodified plan" {
+    provide { std.sys.Host } {
+        let p = quick_fixture()
+        assert quick_test_apply(mut p, "save|a|fast|b|main")
+        assert quick_test_apply(mut p, "once")
+        let view = UiState {}
+        app_queue_snapshot(p, mut view, 100)
+        assert view.upcoming == "a|b|b|b".split("|") && view.fallback.is_empty()
+        let old = quick_test_attempt(mut p, "cartelink-main")
+        for code in [0u64, 400u64, 429u64, 500u64] { quick_result(mut p, old, code, 100) }
+        assert p.quick.armed && p.selected == "a"
+        let incomplete = old.clone()
+        incomplete.quick_answer = false
+        quick_result(mut p, incomplete, 200, 100)
+        assert p.quick.armed
+        assert quick_test_apply(mut p, "once")
+        quick_result(mut p, old, 200, 100)
+        assert p.quick.armed
+        let one = quick_test_attempt(mut p, "codex-smart")
+        let two = quick_test_attempt(mut p, "cartelink-fast")
+        p.generation = "different"
+        quick_result(mut p, one, 200, 100)
+        assert p.quick.armed
+        p.generation = "current"
+        quick_result(mut p, two, 200, 100)
+        assert p.quick.active == 2 && !p.quick.armed && p.selected == "b" && p.policy == "manual"
+        let changed = p.quick.version.clone()
+        quick_result(mut p, one, 200, 100)
+        assert p.quick.version == changed && p.quick.active == 2
+        assert quick_test_apply(mut p, "once")
+        let late = quick_test_attempt(mut p, "")
+        p.accounts[1].cooldown_until = 102
+        quick_result(mut p, late, 200, 100)
+        assert !p.quick.armed && p.selected == "a" && p.quick.note == "unavailable"
+        quick_result(mut p, late, 200, 103)
+        assert p.quick.active == 1
+    }
+}
+
+test "quick activation cancels on explicit standard selection, structural changes and global policy edits" {
+    provide { std.sys.Host } {
+        let p = quick_fixture()
+        assert quick_test_apply(mut p, "save|a|fast|b|main")
+        for action in ["choose", "policy", "model", "revision", "toggle", "private"] {
+            let trial = std.json.decode<Profile>(std.json.encode(p))?
+            assert quick_test_apply(mut trial, "once")
+            let old = quick_test_attempt(mut trial, "")
+            if action == "choose" { assert app_account_action(mut trial, "choose", "a".split("|"), 100).ok }
+            if action == "policy" { assert app_preference(mut trial, "policy", "manual").ok }
+            if action == "model" { assert app_set_model(mut trial, "a", "alpha").ok }
+            if action == "revision" { trial.accounts[0].revision += 1 }
+            if action == "toggle" { trial.accounts[0].enabled = false }
+            if action == "private" { trial.accounts[0].private_only = true }
+            quick_reconcile(mut trial)
+            quick_result(mut trial, old, 200, 100)
+            assert trial.quick.active == 0 && !trial.quick.armed && quick_valid(trial)
+        }
+        assert quick_test_apply(mut p, "once")
+        quick_renew(mut p.quick, "a", 0)
+        p.accounts[0].revision += 1
+        quick_reconcile(mut p)
+        assert p.quick.armed && p.quick.first.revision == 1
+        p.accounts[1].revision += 1
+        quick_reconcile(mut p)
+        assert !p.quick.armed && p.quick.active == 1
+    }
+}
+
+test "quick transition excludes service requests, stale checks and stateful conversation handles" {
+    provide { std.sys.Host } {
+        let p = quick_fixture()
+        let earlier = RouteRules { quick_guard: app_settings(p).quick_guard }
+        assert quick_test_apply(mut p, "save|a|main|b|main")
+        assert quick_issue_before_reservation(p, "", earlier, false).is_empty()
+        assert quick_test_apply(mut p, "once")
+        assert !quick_issue_before_reservation(p, "", earlier, false).is_empty()
+        let pending = RouteRules { quick_guard: app_settings(p).quick_guard }
+        quick_renew(mut p.quick, "a", p.accounts[0].revision)
+        p.accounts[0].revision += 1
+        assert quick_issue_before_reservation(p, "", pending, false).is_empty()
+        assert quick_test_apply(mut p, "once")
+        assert !quick_issue_before_reservation(p, "", pending, false).is_empty()
+        assert quick_issue_before_reservation(p, "only-a", pending, false).is_empty()
+        let stateful = RouteRules { stateful: true }
+        assert !quick_issue_before_reservation(p, "", stateful, false).is_empty()
+        assert quick_issue_before_reservation(p, "only-a", stateful, false).is_empty()
+        assert !quick_issue_before_reservation(p, "", RouteRules {}, true).is_empty()
+        assert !quick_issue_before_reservation(p, "", RouteRules { extra_model_route: true }, false).is_empty()
+        let probe = RouteRules { probe: "test" }
+        assert !quick_issue_before_reservation(p, "", probe, false).is_empty()
+        p.test_id = "test"
+        assert quick_issue_before_reservation(p, "", probe, false).is_empty()
+        let service = reserve_route(mut p, 0, 100)
+        quick_observe(p, "", probe, mut service)
+        assert !service.quick_candidate
+        quick_observe(p, "", RouteRules { auxiliary: true }, mut service)
+        assert !service.quick_candidate
+    }
+}
