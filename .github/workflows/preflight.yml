@@ -1,0 +1,16 @@
+name: Verify the CarteLink 4 candidate
+on:
+  push:
+    branches: [ci/blood-alpha10-validate]
+permissions:
+  contents: read
+jobs:
+  mac:
+    uses: ./.github/workflows/universal.yml
+    with:
+      system: macos-15
+  windows:
+    uses: ./.github/workflows/windows.yml
+    with:
+      runner: windows-2025
+      local_model: false
