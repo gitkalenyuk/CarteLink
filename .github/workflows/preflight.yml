@@ -1,0 +1,11 @@
+name: Build the universal Mac release with Xcode
+on:
+  push:
+    branches: [ci/blood-intel-release]
+permissions:
+  contents: read
+jobs:
+  mac:
+    uses: ./.github/workflows/macos-cross.yml
+    with:
+      system: macos-15-intel
