@@ -1,0 +1,169 @@
+namespace cartelink
+
+priv fn desk_agy_folder(mut s: Desk, move path: str) {
+    if s.page != .Agy || s.agy.pending != .Idle { return }
+    s.agy.plan = DeskAgyPlan {}
+    if desk_bad_paste(mut s, path) { s.agy.folder = ""; return }
+    s.agy.folder = move path
+}
+
+priv fn desk_agy_browse(mut s: Desk) {
+    if s.page != .Agy || !desk_agy_available(s) || s.agy.pending != .Idle { return }
+    s.agy.pending = .Browse
+    desk_queue(mut s, "agy-browse")
+}
+
+priv fn desk_agy_draft(s: Desk) -> DeskAgyPlan {
+    DeskAgyPlan {
+        program: desk_agy_program(s.state), owner: s.agy.owner.clone(),
+        folder: desk_tool_unquote(s.agy.folder)
+    }
+}
+
+// This local comparison invalidates changed visible recipients on refresh.
+// The backend's opaque approval still guards the actual launch. A moving
+// queue cursor or changes to counters alone do not change the audience.
+priv fn desk_agy_member(a: UiAccount) -> str {
+    "\n${a.id}\n${a.name}\n${a.model}\n${a.scope_revision}\n${a.enabled} ${a.weight} ${a.billing_enabled} ${a.grant}"
+}
+
+priv fn desk_agy_audience(state: UiState, owner: str) -> str {
+    if owner.starts_with("pool-") {
+        let .Some(i) = desk_pool_id(state, owner) else { return "" }
+        let pool = state.pools[i]
+        let stamp = "${pool.id}\n${pool.name}\n${pool.revision}\n${pool.policy}"
+        for id in pool.members {
+            let .Some(j) = desk_account_id(state, id) else { return "" }
+            stamp.push(desk_agy_member(state.accounts[j]))
+        }
+        return move stamp
+    }
+    if !owner.is_empty() {
+        let .Some(i) = desk_account_id(state, owner) else { return "" }
+        return desk_agy_member(state.accounts[i])
+    }
+    let stamp = state.policy.clone()
+    for a in state.accounts {
+        if !a.enabled || !desk_shared_account(a) || (state.policy == "manual" && !a.active) { continue }
+        stamp.push(desk_agy_member(a))
+    }
+    move stamp
+}
+
+priv fn desk_agy_plan_current(s: Desk) -> bool {
+    if !desk_agy_available(s) || !s.agy.selected || s.agy.owner != s.agy.plan.owner ||
+       s.agy.plan.program != desk_agy_program(s.state) ||
+       s.agy.plan.folder != desk_tool_unquote(s.agy.folder) ||
+       !desk_agy_issue(s.state, s.agy.owner).is_empty() { return false }
+    !s.agy.plan.audience.is_empty() && s.agy.plan.audience == desk_agy_audience(s.state, s.agy.owner)
+}
+
+priv fn desk_agy_approved(s: Desk) -> bool {
+    !s.agy.plan.revision.is_empty() && !s.agy.plan.detail.is_empty() && desk_agy_plan_current(s)
+}
+
+priv fn desk_agy_preview(mut s: Desk, draft: DeskAgyPlan) {
+    if s.page != .Agy || s.agy.pending != .Idle || !desk_agy_available(s) || draft != desk_agy_draft(s) { return }
+    if !s.agy.selected || !desk_agy_issue(s.state, draft.owner).is_empty() {
+        desk_alert(mut s, "Виберіть доступний акаунт або чергу.", true)
+        return
+    }
+    if draft.folder.len() > 8000 || !desk_sub_folder(draft.folder) {
+        desk_alert(mut s, "Виберіть теку проєкту або введіть повний шлях.", true)
+        return
+    }
+    s.agy.plan = draft.clone()
+    s.agy.plan.audience = desk_agy_audience(s.state, draft.owner)
+    s.agy.pending = .Preview
+    desk_queue(mut s, "agy-preview")
+    s.job.args.push(draft.folder.clone())
+    s.job.args.push(draft.owner.clone())
+    s.job.args.push(draft.program.clone())
+}
+
+priv fn desk_agy_open(mut s: Desk, plan: DeskAgyPlan) {
+    if s.page != .AgyReview || s.agy.pending != .Idle || plan != s.agy.plan { return }
+    if !desk_agy_approved(s) {
+        desk_back(mut s)
+        desk_alert(mut s, "Доступ змінився. Перегляньте запуск ще раз.", true)
+        return
+    }
+    s.agy.pending = .Open
+    desk_queue(mut s, "agy-open")
+    s.job.args.push(plan.folder.clone())
+    s.job.args.push(plan.owner.clone())
+    s.job.args.push(plan.program.clone())
+    s.job.args.push(plan.revision.clone())
+}
+
+priv fn desk_agy_expected(s: Desk, cmd: str) -> bool {
+    match s.agy.pending {
+        .Browse => s.page == .Agy && cmd == "agy-browse"
+        .Grant => s.page == .AgyGrant && cmd == "grant-create"
+        .Preview => s.page == .Agy && cmd == "agy-preview"
+        .Open => s.page == .AgyReview && cmd == "agy-open"
+        .Revoke => s.page == .AgyRevoke && cmd == "agy-revoke"
+        .Idle => false
+    }
+}
+
+priv fn desk_agy_granted(mut s: Desk) {
+    let target = s.agy.action.clone()
+    desk_back(mut s)
+    if desk_account_id(s.state, target.id) is .Some(i) {
+        let a = s.state.accounts[i]
+        if a.name == target.name && a.model == target.note && desk_agy_issue(s.state, target.id).is_empty() {
+            desk_agy_select(mut s, target.id)
+            desk_alert(mut s, "Окремий ключ створено. Перевірте вибір перед запуском.", false)
+            return
+        }
+    }
+    desk_alert(mut s, "Дані акаунта змінилися. Перевірте його доступ ще раз.", true)
+}
+
+priv fn desk_agy_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if !desk_agy_expected(s, cmd) { return }
+    s.agy.pending = .Idle
+    if cmd == "agy-browse" {
+        if !reply.ok { desk_alert(mut s, "Не вдалося вибрати теку. Введіть шлях вручну.", true) }
+        else if !reply.detail.is_empty() { desk_agy_folder(mut s, move reply.detail) }
+        return
+    }
+    let message = if app_credential_like(reply.message) || gitlab_secret(reply.message) { "" }
+                  else { reply.message.clone() }
+    let missing = reply.snapshot.subscription_apps.is_empty() && reply.snapshot.clients.is_empty() &&
+        reply.snapshot.presets.is_empty() && reply.snapshot.agy_sessions.is_empty()
+    s.sync_failed = missing
+    if !missing { s.state = move reply.snapshot }
+    if missing || !reply.ok {
+        if desk_agy_confirmation(s.page) { desk_back(mut s) }
+        s.agy.plan = DeskAgyPlan {}
+        let note = if message.is_empty() { "Оновіть дані та перевірте доступ ще раз." } else { message.clone() }
+        desk_alert(mut s, note, true)
+        return
+    }
+    if cmd == "grant-create" { desk_agy_granted(mut s); return }
+    if cmd == "agy-preview" {
+        if !desk_agy_plan_current(s) || reply.revision.is_empty() || reply.detail.trim().is_empty() ||
+           app_credential_like(reply.detail) || gitlab_secret(reply.detail) {
+            s.agy.plan = DeskAgyPlan {}
+            desk_alert(mut s, "Не вдалося підтвердити доступ. Перегляньте запуск ще раз.", true)
+            return
+        }
+        s.agy.plan.revision = move reply.revision
+        s.agy.plan.detail = move reply.detail
+        desk_go(mut s, .AgyReview)
+        return
+    }
+    desk_back(mut s)
+    if cmd == "agy-open" {
+        s.agy.folder = ""
+        for session in s.state.agy_sessions {
+            if session.id == reply.detail { s.agy.opened = session.id.clone(); break }
+        }
+        desk_go(mut s, .AgySessions)
+        desk_alert(mut s, if message.is_empty() { "Термінал Antigravity CLI відкрито." } else { message.clone() }, false)
+    } else {
+        desk_alert(mut s, if message.is_empty() { "Доступ відкликано. Термінал залишився відкритим." } else { message.clone() }, false)
+    }
+}

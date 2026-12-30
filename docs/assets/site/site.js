@@ -49,7 +49,7 @@ function installNavigation() {
       link.setAttribute('download','CarteLink-Windows-x64.zip')
       link.querySelector('span').textContent = 'Завантажити для Windows'
     })
-    get('#distribution').textContent = 'Локальна збірка 4.0.0-alpha.3 · ZIP · x64'
+    get('#distribution').textContent = 'Локальна збірка 4.0.0-alpha.4 · ZIP · x64'
   }
 }
 

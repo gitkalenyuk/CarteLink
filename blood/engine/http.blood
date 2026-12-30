@@ -5,6 +5,7 @@ struct GateRequest {
     path: str = ""
     query: str = ""
     grant_id: str = ""
+    agy_session: str = ""
     method: str = ""
     length: u64 = 0
     chunked: bool = false
@@ -115,6 +116,9 @@ priv fn gate_grant_id(key: str, settings: EngineSettings) -> Option<str> {
 priv fn gate_contains_key(value: str, settings: EngineSettings) -> bool {
     if value.is_empty() { return false }
     if !settings.key.is_empty() && value.contains(settings.key) { return true }
+    for session in settings.agy_sessions {
+        if !session.key.is_empty() && value.contains(session.key) { return true }
+    }
     for grant in settings.grants {
         if !grant.key.is_empty() && value.contains(grant.key) { return true }
     }
@@ -131,6 +135,12 @@ priv fn gate_parse_head(head: str, settings: EngineSettings) -> GateRequest {
     if request.method != "GET" && request.method != "POST" { return GateRequest { status: 405 } }
     let target = start[1].splitn("?", 2)
     request.path = target[0].clone()
+    let agy = request.path.starts_with("/antigravity/")
+    if agy {
+        if request.method != "POST" { return GateRequest { status: 405 } }
+        request.path = gate_agy_path(request.path)
+        if request.path.is_empty() { return GateRequest { status: 404 } }
+    }
     if target.len() == 2 { request.query = target[1].clone() }
     let host = false
     let authenticated = false
@@ -153,6 +163,13 @@ priv fn gate_parse_head(head: str, settings: EngineSettings) -> GateRequest {
             }
             host = true
         } else if name == "authorization" || name == "x-api-key" || name == "x-goog-api-key" {
+            if agy {
+                if authenticated || name != "x-goog-api-key" || !gate_agy_admit(mut request, value, settings) {
+                    return GateRequest { status: 401 }
+                }
+                authenticated = true
+                continue
+            }
             let key = value.clone()
             if name == "authorization" {
                 let auth = value.split_once(" ") ?? return GateRequest { status: 401 }
@@ -191,7 +208,8 @@ priv fn gate_parse_head(head: str, settings: EngineSettings) -> GateRequest {
         }
     }
     if !host { return GateRequest { status: 403 } }
-    if request.path.starts_with("/v1beta/") {
+    if agy && !(std.url.query_param(request.query, "key") ?? "").is_empty() { return GateRequest { status: 401 } }
+    if !agy && request.path.starts_with("/v1beta/") {
         let key = std.url.query_param(request.query, "key") ?? ""
         if !key.is_empty() {
             let id = gate_grant_id(key, settings) ?? return GateRequest { status: 401 }

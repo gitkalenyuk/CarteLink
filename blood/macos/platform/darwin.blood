@@ -31,6 +31,8 @@ pub shareable extern service Platform {
     fn open(path: std.ffi.CStr, flags: i32, ...mode: i32) -> i32 = "open"
     fn close(fd: i32) -> i32 = "close"
     fn lock(fd: i32, flags: i32) -> i32 = "flock"
+    fn probe_lock(fd: i32, flags: i32) -> i32 fails { std.os.Errno } = "flock"
+    fn file_path(fd: i32, command: i32, ...@ptr mut buf: [u8]) -> i32 = "fcntl"
     fn mask(mask: u16) -> u16 = "umask"
     fn process() -> i32 = "getpid"
     fn usleep(delay: u32) -> i32 = "usleep"

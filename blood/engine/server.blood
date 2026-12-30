@@ -79,7 +79,7 @@ priv fn gate_front(mut peer: GatePeer, halt: std.sync.Atomic<bool>, mut access: 
     // A queue edit can preserve its key while replacing its grant nonce.
     // Bind the current nonce once at header admission, never after enqueue.
     // The worker still rejects it if access changes while the body arrives.
-    let recheck = req.status == 200 && (!req.grant_id.is_empty() ||
+    let recheck = req.status == 200 && (!req.grant_id.is_empty() || !req.agy_session.is_empty() ||
         (req.method == "GET" && req.path != "/healthz" && end + 4 == peer.bytes.len()))
     // Unknown keys share one rate limit. A completed access change (e.g.
     // re-enabling the last member) invalidates the previous negative lookup.

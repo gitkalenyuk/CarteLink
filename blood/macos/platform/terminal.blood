@@ -40,7 +40,7 @@ priv fn apple_quote(value: str) -> str {
 }
 
 @derive(Copy)
-priv enum AppleTerminalKind { Codex, Subscription }
+priv enum AppleTerminalKind { Codex, Subscription, Agy }
 
 // The system Terminal opens a .command document. It contains only the
 // application path, the profile root and a random one-use reference. Neither
@@ -57,6 +57,12 @@ priv fn apple_terminal_document(exe: str, root: str, ticket: str, kind: AppleTer
     let user = r#"HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" SHELL="$SHELL" PATH="$PATH" TMPDIR="$TMPDIR""#
     let locale = r#"LANG="$LANG" LC_ALL="$LC_ALL" LC_CTYPE="$LC_CTYPE""#
     let terminal = r#"TERM="$TERM" COLORTERM="$COLORTERM" TERM_PROGRAM="$TERM_PROGRAM" SSH_AUTH_SOCK="$SSH_AUTH_SOCK""#
+    if kind is .Agy {
+        // The API session has a separate ticket and a fixed executable.
+        // The helper constructs the session environment only after claiming it.
+        let session = r#"HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" SHELL="$SHELL" TMPDIR="$TMPDIR""#
+        return "#!/bin/sh\nexec /usr/bin/env -i $session $locale $terminal $home $app --agy-terminal $ticket\n"
+    }
     "#!/bin/sh\nexec /usr/bin/env -i $user $locale $terminal $home $app --subscription-terminal $ticket\n"
 }
 

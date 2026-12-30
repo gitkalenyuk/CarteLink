@@ -1,0 +1,73 @@
+namespace cartelink
+
+// Antigravity chooses a model from its own built-in list. The separate
+// endpoint explicitly means "use the model I approved in CarteLink".
+// Keep the usual /v1beta/models/<model> exact-match behavior untouched.
+priv fn gate_agy_path(path: str) -> str {
+    let tail = path.strip_prefix("/antigravity/v1beta/models/") ?? return ""
+    let action = tail.split_once(":") ?? return ""
+    if action.before.is_empty() || action.before.len() > 256 { return "" }
+    if action.before.find_byte_from(0, { b =>
+        !std.text.is_ascii_alnum(b) && b != '.' && b != '_' && b != '-'
+    }) is .Some(_) { return "" }
+    if action.after != "generateContent" && action.after != "streamGenerateContent" &&
+       action.after != "countTokens" { return "" }
+    "/v1beta/models/cartelink-main:${action.after}"
+}
+
+// Only the process-bound local key is accepted here. Never use a master,
+// queue or provider key as a second way into this endpoint.
+priv fn gate_agy_admit(mut request: GateRequest, key: str, settings: EngineSettings) -> bool {
+    if key.is_empty() || settings.key.is_empty() { return false }
+    let used = false
+    for session in settings.agy_sessions {
+        if std.crypto.ct_eq(key, session.key) {
+            if used || session.id.is_empty() { return false }
+            used = true
+            request.agy_session = session.id.clone()
+            request.grant_id = session.grant.clone()
+        }
+    }
+    used && gate_active_grant(settings, request.grant_id)
+}
+
+priv fn gate_agy_current(request: GateRequest, settings: EngineSettings) -> bool {
+    if request.agy_session.is_empty() { return true }
+    for session in settings.agy_sessions {
+        if session.id == request.agy_session && session.grant == request.grant_id && !session.key.is_empty() { return true }
+    }
+    false
+}
+
+test "Antigravity session keys are bound to an exact grant and never authorize standard routes" {
+    let cfg = EngineSettings { key: "shared" }
+    cfg.grants.push(EngineGrant { key: "scoped", id: "pinned" })
+    cfg.agy_sessions.push(EngineAgySession { key: "temporary", id: "one", grant: "pinned" })
+    cfg.agy_sessions.push(EngineAgySession { key: "another", id: "two" })
+    let head = "POST /antigravity/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse HTTP/1.1\r\nHost: 127.0.0.1:8317\r\nContent-Length: 2\r\nX-Goog-Api-Key: "
+    let request = gate_parse_head("${head}temporary", cfg)
+    assert request.status == 200 && request.agy_session == "one" && request.grant_id == "pinned"
+    assert request.path == "/v1beta/models/cartelink-main:streamGenerateContent"
+    assert gate_contains_key("tag:temporary", cfg) && gate_agy_current(request, cfg)
+    let other = gate_parse_head("${head}another", cfg)
+    assert other.status == 200 && other.grant_id.is_empty() && other.agy_session == "two"
+    for key in ["shared", "scoped", "invalid", "temporary\r\nAuthorization: Bearer scoped", "temporary\r\nX-Goog-Api-Key: temporary"] {
+        assert gate_parse_head("$head$key", cfg).status == 401
+    }
+    assert gate_parse_head("${head}temporary".replace("/antigravity/", "/"), cfg).status == 401
+    assert gate_parse_head("${head}temporary".replace("alt=sse", "key=shared"), cfg).status == 401
+    cfg.agy_sessions.clear()
+    assert !gate_agy_current(request, cfg) && !gate_agy_current(other, cfg)
+    assert gate_parse_head("${head}temporary", cfg).status == 401
+}
+
+test "Antigravity dedicated endpoint accepts only Gemini-compatible generation and token counting" {
+    let base = "/antigravity/v1beta/models/"
+    for action in ["generateContent", "streamGenerateContent", "countTokens"] {
+        assert gate_agy_path("${base}gemini-4.0_new:$action") == "/v1beta/models/cartelink-main:$action"
+    }
+    for tail in ["a/b:generateContent", "a%2fb:generateContent", ":countTokens", "model:delete", "a:countTokens:generateContent"] {
+        assert gate_agy_path("$base$tail").is_empty()
+    }
+    assert gate_agy_path("/v1beta/models/model:generateContent").is_empty()
+}

@@ -1,0 +1,122 @@
+namespace cartelink
+
+priv fn desk_agy_grant_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_agy_confirmation_ok(s) { desk_sub_missing(mut v, p); return }
+    let a = s.agy.action
+    desk_title(mut v, p, "Створити окремий ключ?", 26.0)
+    desk_field_title(mut v, p, "label", "Лише для цього акаунта")
+    desk_codex_exact(mut v, p, "name", a.name, width - 18.0)
+    desk_codex_exact(mut v, p, "model", a.note, width - 18.0)
+    desk_paragraph(mut v, "explain",
+        "Ключ залишиться у профілі CarteLink. Його можна відкликати в картці акаунта. У буфер обміну нічого не копіюється.",
+        p.ink, 15.0, width - 18.0)
+    desk_paragraph(mut v, "session",
+        "Antigravity CLI отримає власний тимчасовий ключ лише після підтвердження запуску.",
+        p.muted, 14.5, width - 18.0)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "cancel", "Назад", .Normal, .Back)
+        desk_button(mut v, p, "grant", "Створити ключ і вибрати", .Primary, .AgyGrant(a.clone()))
+    }
+}
+
+priv fn desk_agy_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_agy_approved(s) { desk_sub_missing(mut v, p); return }
+    let plan = s.agy.plan
+    desk_title(mut v, p, "Запуск Antigravity CLI", 27.0)
+    desk_field_title(mut v, p, "label", "Тека проєкту")
+    desk_codex_exact(mut v, p, "folder", plan.folder, width - 18.0)
+    let style = desk_card(mut v, p, false, false)
+    let padding = if v.height() < 588.0 { 8.0 } else { 13.0 }
+    v.col("access", ui.Box { style, gap: 6.0, pad: ui.Insets.all(padding) }) { mut v =>
+        desk_label(mut v, "title", "Куди надходитимуть запити", p.ink, 16.0, ui.FACE_SEMIBOLD)
+        desk_paragraph(mut v, "detail", plan.detail, p.ink, 14.5, width - 45.0)
+        if desk_account_id(s.state, plan.owner) is .Some(i) {
+            desk_codex_exact(mut v, p, "model", s.state.accounts[i].model, width - 45.0)
+        }
+    }
+    desk_paragraph(mut v, "result",
+        "Відкриється термінал. За потреби CarteLink запустить локальний сервер. Запити можуть бути платними.",
+        p.muted, 14.5, width - 18.0)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "cancel", "Назад", .Normal, .Back)
+        desk_button(mut v, p, "start", "Відкрити термінал  →", .Primary, .AgyOpen(plan.clone()))
+    }
+}
+
+// Most rows need only a project and route name. Distinguish parallel
+// sessions for identically named folders without rendering a private path.
+priv fn desk_agy_project(state: UiState, action: DeskAgyAction) -> str {
+    let name = if action.note.is_empty() { "Проєкт" } else { action.note.clone() }
+    let duplicate = action.note.is_empty()
+    for other in state.agy_sessions {
+        if action.id != other.id && other.project == action.note { duplicate = true; break }
+    }
+    if !duplicate { return move name }
+    let end = 0u64
+    for _i in 0..6 {
+        if end == action.id.len() { break }
+        end = std.text.next_grapheme(action.id, end)
+    }
+    let short = action.id[0..end].clone()
+    "$short · $name"
+}
+
+priv fn desk_agy_sessions(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    desk_title(mut v, p, "Сеанси Antigravity CLI", 27.0)
+    if s.sync_failed {
+        desk_button(mut v, p, "reload", "Оновити список", .Normal, .Run("state"))
+        return
+    }
+    if s.state.agy_sessions.is_empty() {
+        desk_paragraph(mut v, "none", "Немає сеансів із доступом до API CarteLink.", p.muted, 15.0, width - 18.0)
+    } else {
+        desk_paragraph(mut v, "intro",
+            "Тимчасовий ключ діє до завершення сеансу. Можна відкликати доступ раніше, залишивши термінал відкритим.",
+            p.muted, 14.5, width - 18.0)
+    }
+    if desk_agy_available(s) {
+        desk_button(mut v, p, "another", "Новий сеанс  →", .Normal, .Back)
+    }
+    // Keep a newly launched session visible even if there are many older
+    // terminals. Every action still binds its own immutable ID and revision.
+    for recent in [true, false] {
+        for session in s.state.agy_sessions {
+            if (session.id == s.agy.opened) == recent {
+                desk_agy_row(mut v, p, width, s.state, session, recent)
+            }
+        }
+    }
+}
+
+priv fn desk_agy_row(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, state: UiState,
+                     session: UiAgySession, recent: bool) {
+    let target = desk_agy_session(session)
+    let project = desk_agy_project(state, target)
+    let style = desk_card(mut v, p, false, recent)
+    v.row(session.id, ui.Box {
+        style, pad: ui.Insets.xy(12.0, 9.0), align: .Center, gap: 8.0
+    }) { mut v =>
+        v.col("info", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            desk_line(mut v, "project", project, p.ink, 15.5, ui.FACE_SEMIBOLD, width - 183.0)
+            desk_line(mut v, "name", session.name, p.muted, 13.5, ui.FACE_REGULAR, width - 183.0)
+        }
+        desk_button(mut v, p, "end", "Відкликати", .Danger, .AgyEnd(target.clone()))
+        v.describe_label("Відкликати доступ. $project. ${session.name}.")
+    }
+}
+
+priv fn desk_agy_revoke_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_agy_confirmation_ok(s) { desk_sub_missing(mut v, p); return }
+    let target = s.agy.action
+    desk_title(mut v, p, "Відкликати доступ?", 27.0)
+    desk_field_title(mut v, p, "label", "Сеанс Antigravity CLI")
+    desk_codex_exact(mut v, p, "project", desk_agy_project(s.state, target), width - 18.0)
+    desk_codex_exact(mut v, p, "name", target.name, width - 18.0)
+    desk_paragraph(mut v, "effect",
+        "Нові запити цього сеансу більше не проходитимуть через CarteLink. Термінал залишиться відкритим. Інші сеанси продовжать працювати.",
+        p.ink, 15.0, width - 18.0)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "cancel", "Назад", .Normal, .Back)
+        desk_button(mut v, p, "revoke", "Відкликати доступ", .Danger, .AgyRevoke(target.clone()))
+    }
+}

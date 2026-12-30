@@ -320,7 +320,7 @@ priv fn gate_inspect_reply(mut relay: GateRelay, target: GateTarget, reply: Http
 priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, settings: EngineSettings, memo: std.sync.Mutex<GateSignatures>, mut sessions: GateSessions) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
     // The listener's header snapshot may predate a disable or revocation.
     // Revalidate the exact grant with the worker's fresh profile before parsing.
-    if !gate_active_grant(settings, req.grant_id) {
+    if !gate_active_grant(settings, req.grant_id) || !gate_agy_current(req, settings) {
         gate_failure(fd, halt, 401, gate_status_text(401), 0)
         return
     }
@@ -350,6 +350,7 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
     // Validate provider-bound context before reserving a request or refreshing
     // credentials. A local rejection never counts against an account's limit.
     let rules = gate_request_rules(root, target)
+    rules.agy_session = req.agy_session.clone()
     rules.command_issue = gate_command_rules(req, target)
     rules.gitlab_unsupported = target.count || target.compact || target.wire == "embeddings"
     let excluded = Vec.new<str>()

@@ -10,13 +10,14 @@ priv fn account_scope_valid(scope: str) -> bool {
     scope == "private" || scope == "pools" || scope == "shared"
 }
 
-priv fn profile_latest_schema() -> u32 { 9 }
+priv fn profile_latest_schema() -> u32 { 10 }
 
 // Schema 3 is sticky. A reader unaware of pools_only would mistake a hidden
 // account for a shared one. Never downgrade after deleting a pool or changing
 // the default back. Old readers must stop before considering credentials.
 priv fn account_scopes_valid(p: Profile) -> bool {
     if p.schema < 1 || p.schema > profile_latest_schema() || !account_scope_valid(p.new_scope) || !stats_valid(p) || !subscriptions_valid(p) { return false }
+    if !agy_sessions_valid(p) { return false }
     if p.schema < 3 && p.new_scope != "shared" { return false }
     if !weight_cursor_valid(p, p.cursor, p.cursor_turn, p.policy) { return false }
     for a in p.accounts {

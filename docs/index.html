@@ -162,12 +162,12 @@
           <button type="button" aria-controls="for-macos" aria-pressed="false" data-system="macos"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4.5" width="16" height="12" rx="1.8"/><path stroke-linecap="round" d="M1.5 19.5h21M11 7h2"/></svg>macOS</button>
         </div>
         <div id="for-windows">
-          <p class="body">Для Windows 10 і 11 на процесорах x64. Перевірено на Windows 11. Для входу через ChatGPT знадобиться Codex CLI.</p>
+          <p class="body">Для Windows 10 і 11 на процесорах x64. Перевірено на Windows 11. Для входу через ChatGPT потрібен Codex CLI або OpenCode.</p>
           <a class="action primary" data-download href="https://github.com/gitkalenyuk/CarteLink/releases"><svg class="icon"><use href="#download"/></svg><span>Публічні випуски</span></a>
           <p class="fine" id="distribution">Версія 4 ще в розробці. На GitHub доступні попередні випуски.</p>
         </div>
         <div id="for-macos" hidden>
-          <p class="body">Для Mac з чипом Apple Silicon і macOS 15 або новішою. Для входу через ChatGPT знадобиться Codex CLI.</p>
+          <p class="body">Для Mac з чипом Apple Silicon і macOS 15 або новішою. Для входу через ChatGPT потрібен Codex CLI або OpenCode.</p>
           <button type="button" class="action primary" id="mac-build" aria-controls="build"><svg class="icon"><use href="#arrow"/></svg><span>Як зібрати на Mac</span></button>
           <p class="fine" id="mac-distribution">Версія для Mac проходить підготовку. Публічної збірки 4.0 ще немає.</p>
         </div>
@@ -189,7 +189,7 @@
       <div><p class="kicker">Перед запуском</p><h2 id="questions-title">Часті питання</h2></div>
       <div class="answers">
         <details id="subscription-login"><summary>Як увійти з підпискою Claude або ChatGPT?</summary><p>На старті натисніть «Увійти за підпискою» або відкрийте «Ще → Підписки». Для Claude виберіть Claude Code, для ChatGPT — Codex CLI або OpenCode. Дайте профілю назву й завершіть вхід в офіційній програмі. Повторіть для другого профілю. Перед запуском проєкту виберіть потрібний профіль. Підписки не входять до автоматичної черги API.</p></details>
-        <details id="google-cli"><summary>Де Gemini CLI та Antigravity?</summary><p>У «Підписках» є обидві програми. Для особистого плану Google AI виберіть Antigravity CLI (agy). Для робочого акаунта Gemini CLI вкажіть ID проєкту Google Cloud своєї організації. Якщо програми немає на комп’ютері, натисніть «Як установити». <a href="https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/">Про зміни у Google</a>.</p></details>
+        <details id="google-cli"><summary>Де Gemini CLI та Antigravity?</summary><p>У «Підписках» є обидві програми. Для особистого плану Google AI виберіть Antigravity CLI (agy). Для робочого акаунта Gemini CLI вкажіть ID проєкту Google Cloud своєї організації. Якщо програма встановлена в іншій теці, натисніть «Вказати файл…». Для окремого запуску Antigravity через акаунт або чергу API виберіть «Окремий сеанс через API». Він діє до закриття термінала або відкликання доступу. <a href="https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/">Про зміни у Google</a>.</p></details>
         <details id="second-account"><summary>Як додати другий чи третій акаунт API?</summary><p>Після першого підключення до спільної черги натисніть «Додати ще один акаунт». Введіть новий ключ або виберіть інший спосіб входу. Потім виберіть режим перемикання. Щоб додати ще акаунти пізніше, відкрийте «Ще → Акаунти → Додати акаунт».</p></details>
         <details><summary>Чи потрібно платити?</summary><p>CarteLink має відкритий код і ліцензію MIT. Ваші підписки, тарифи API та ліміти провайдерів діють як завжди. Перевірка моделі в програмі надсилає справжній запит і може коштувати грошей.</p></details>
         <details><summary>Куди потрапляють запити та ключі?</summary><p>Сервер слухає лише <code>127.0.0.1</code> на вашому комп’ютері. Текст запиту надсилається вибраному провайдеру. У Windows профіль із ключами захищає DPAPI. На Mac для цього використовується в’язка ключів Keychain. У налаштуваннях клієнта зберігається окремий локальний ключ CarteLink.</p></details>

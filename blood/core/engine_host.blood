@@ -14,7 +14,9 @@ pub fn engine_settings() -> EngineSettings needs { std.sys.Fs, std.sys.Random, P
     defer platform_unlock(lock)
     let read = read_profile(false)
     if !read.error.is_empty() { return EngineSettings {} }
-    app_settings(read.config)
+    let result = app_settings(read.config)
+    agy_engine_sessions(read.config, mut result)
+    result
 }
 
 // Profile writes are atomic replacements. A change to this metadata only
@@ -113,6 +115,9 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
     let read = read_profile(false)
     if !read.error.is_empty() || !read.config.active {
         return AppReservation { route: EngineRoute { error: "Gateway inactive." } }
+    }
+    if !allow.agy_session.is_empty() && !agy_engine_allowed(read.config, allow.agy_session, grant) {
+        return AppReservation { route: EngineRoute { authorization_status: 401, error: "This CLI session is no longer active." } }
     }
     if !grant.is_empty() {
         let slot = pool_for_grant(read.config, grant)

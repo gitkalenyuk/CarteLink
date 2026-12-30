@@ -59,6 +59,11 @@ priv fn subscription_tool_gate_busy(name: str) -> bool needs { Platform } {
 }
 
 priv fn subscription_tool_busy(p: Profile, kind: str) -> bool needs { Platform } {
+    if kind == "antigravity" {
+        for session in p.agy_sessions {
+            if agy_session_running(session) { return true }
+        }
+    }
     if kind == "codex" {
         if p.login.kind == "codex" && !p.login.id.is_empty() { return true }
         for space in p.codex_profiles {

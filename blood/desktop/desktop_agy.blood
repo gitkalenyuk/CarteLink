@@ -1,0 +1,239 @@
+namespace cartelink
+
+// An Antigravity API terminal is a temporary capability. It never uses the
+// Google sign-in, persistent ClientInfo, API wizard binding or Undo stack.
+@derive(Copy, Eq)
+enum DeskAgyPending { Idle, Browse, Grant, Preview, Open, Revoke }
+
+@derive(Eq)
+struct DeskAgyAction {
+    id: str = ""
+    revision: str = ""
+    name: str = ""
+    note: str = ""
+}
+
+@derive(Eq)
+struct DeskAgyPlan {
+    program: str = ""
+    owner: str = ""
+    folder: str = ""
+    audience: str = ""
+    revision: str = ""
+    detail: str = ""
+}
+
+struct DeskAgy {
+    folder: str = ""
+    owner: str = ""
+    query: str = ""
+    opened: str = ""
+    selected: bool = false
+    adding: bool = false
+    action: DeskAgyAction = DeskAgyAction {}
+    plan: DeskAgyPlan = DeskAgyPlan {}
+    pending: DeskAgyPending = .Idle
+}
+
+priv fn desk_agy_confirmation(page: DeskPage) -> bool {
+    page == .AgyReview || page == .AgyGrant || page == .AgyRevoke
+}
+
+priv fn desk_agy_page(page: DeskPage) -> bool {
+    page == .Agy || page == .AgyRoutes || page == .AgySessions || desk_agy_confirmation(page)
+}
+
+priv fn desk_agy_found(state: UiState) -> bool {
+    let .Some(i) = desk_sub_app(state, "antigravity") else { return false }
+    state.subscription_apps[i].found
+}
+
+priv fn desk_agy_program(state: UiState) -> str {
+    let .Some(i) = desk_sub_app(state, "antigravity") else { return "" }
+    let app = state.subscription_apps[i]
+    if app.found { app.revision.clone() } else { "" }
+}
+
+priv fn desk_agy_listed(state: UiState, query: str, all: bool) -> bool {
+    if !desk_agy_found(state) && !(all && !state.agy_sessions.is_empty()) { return false }
+    query.is_empty() || "antigravity cli agy api".contains(query) || "сеанс".contains(query)
+}
+
+priv fn desk_agy_session(session: UiAgySession) -> DeskAgyAction {
+    DeskAgyAction {
+        id: session.id.clone(), revision: session.revision.clone(),
+        name: session.name.clone(), note: session.project.clone()
+    }
+}
+
+priv fn desk_agy_present(state: UiState, target: DeskAgyAction) -> bool {
+    if target.id.is_empty() || target.revision.is_empty() { return false }
+    for session in state.agy_sessions {
+        if session.id == target.id { return desk_agy_session(session) == target }
+    }
+    false
+}
+
+priv fn desk_agy_person(a: UiAccount) -> DeskAgyAction {
+    DeskAgyAction {
+        id: a.id.clone(), revision: a.scope_revision.clone(),
+        name: a.name.clone(), note: a.model.clone()
+    }
+}
+
+priv fn desk_agy_account_issue(a: UiAccount) -> str {
+    if !a.enabled { return "Акаунт вимкнено" }
+    if a.daily_blocked { return "Денний ліміт вичерпано" }
+    if a.cooldown != 0 { return "Акаунт на паузі" }
+    if a.model.is_empty() { return "Виберіть модель в акаунті" }
+    if a.kind == "codex" { return "Потрібен акаунт API" }
+    ""
+}
+
+priv fn desk_agy_issue(state: UiState, owner: str) -> str {
+    if owner.is_empty() {
+        if state.policy == "manual" && desk_active(state) is .None { return "Не вибрано спільний акаунт" }
+        if desk_test_candidate(state) is .None { return "У спільній черзі немає доступних акаунтів" }
+        return ""
+    }
+    if owner.starts_with("pool-") {
+        let .Some(i) = desk_pool_id(state, owner) else { return "Чергу видалено" }
+        if desk_pool_ready(state, owner) { return "" }
+        let issue = desk_pool_issue(state, state.pools[i])
+        if issue.is_empty() { return "Оновіть список черг" }
+        return move issue
+    }
+    let .Some(i) = desk_account_id(state, owner) else { return "Акаунт недоступний" }
+    let a = state.accounts[i]
+    let issue = desk_agy_account_issue(a)
+    if !issue.is_empty() { return move issue }
+    if !a.grant { return "Потрібен окремий ключ" }
+    ""
+}
+
+priv fn desk_agy_can_grant(state: UiState, target: DeskAgyAction) -> bool {
+    let .Some(i) = desk_account_id(state, target.id) else { return false }
+    let a = state.accounts[i]
+    !a.grant && desk_agy_account_issue(a).is_empty() && target == desk_agy_person(a)
+}
+
+priv fn desk_agy_available(s: Desk) -> bool {
+    !s.sync_failed && !desk_agy_program(s.state).is_empty() && s.state.agy_sessions.len() < 16
+}
+
+priv fn desk_agy_enter(mut s: Desk, to: DeskPage) -> bool {
+    if to == .Agy {
+        if s.page != .Clients && s.page != .Programs &&
+           !(s.page == .SubscriptionApp && s.sub.kind == "antigravity") { return false }
+        if !desk_agy_found(s.state) && s.state.agy_sessions.is_empty() { return false }
+        s.agy = DeskAgy { selected: desk_agy_issue(s.state, "").is_empty() }
+        desk_alert(mut s, "", false)
+        return true
+    }
+    if to == .AgySessions { return s.page == .Agy }
+    if s.sync_failed || s.agy.pending != .Idle { return false }
+    if to == .AgyRoutes { return s.page == .Agy }
+    if to == .AgyRevoke { return s.page == .AgySessions && desk_agy_present(s.state, s.agy.action) }
+    if to == .AgyGrant { return s.page == .AgyRoutes && desk_agy_can_grant(s.state, s.agy.action) }
+    to == .AgyReview && s.page == .Agy && desk_agy_approved(s)
+}
+
+priv fn desk_agy_back(mut s: Desk) {
+    if s.page == .Agy { s.agy = DeskAgy {} }
+    if s.page == .AgyRoutes { s.agy.query = "" }
+    if s.page == .AgySessions { s.agy.opened = "" }
+    if s.page == .AgyReview { s.agy.plan = DeskAgyPlan {} }
+    if s.page == .AgyRevoke || s.page == .AgyGrant { s.agy.action = DeskAgyAction {} }
+    s.agy.pending = .Idle
+}
+
+priv fn desk_agy_confirmation_ok(s: Desk) -> bool {
+    if s.sync_failed { return false }
+    if s.page == .AgyRevoke { return desk_agy_present(s.state, s.agy.action) }
+    if s.page == .AgyGrant { return desk_agy_can_grant(s.state, s.agy.action) }
+    s.page == .AgyReview && desk_agy_approved(s)
+}
+
+priv fn desk_agy_add(mut s: Desk) {
+    if (s.page != .Agy && s.page != .AgyRoutes) || s.sync_failed { return }
+    if s.state.signing_in {
+        desk_alert(mut s, "Спочатку завершіть поточний вхід.", true)
+        return
+    }
+    desk_add(mut s, false)
+    // Show API services immediately. Subscription login is a different task.
+    if s.page == .Login {
+        s.page = .Providers
+        s.via_browser = false
+        s.agy.adding = true
+    }
+}
+
+priv fn desk_agy_after_add(mut s: Desk) -> bool {
+    if !s.agy.adding || !s.back.contains(.Agy) || s.renew { return false }
+    let restricted = s.added.restricted || s.state.new_scope != "shared"
+    s.added = DeskAdded {}
+    s.agy.adding = false
+    s.agy.query = ""
+    s.setup = false
+    s.key_models.clear()
+    s.typing_key = false
+    s.oauth_client = ""
+    s.oauth_project = ""
+    s.oauth_tenant = ""
+    while !s.back.is_empty() && s.page != .Agy { s.page = s.back.pop() ?? .Agy }
+    // Never switch a newly restricted or previously pinned choice into the
+    // shared queue. A launch still needs a fresh review after returning.
+    if restricted || !desk_agy_issue(s.state, s.agy.owner).is_empty() {
+        s.agy.selected = false
+        desk_go(mut s, .AgyRoutes)
+        desk_alert(mut s, "Акаунт додано. Виберіть доступ для сеансу.", false)
+    } else {
+        s.agy.selected = true
+        desk_alert(mut s, "Акаунт додано. Перевірте доступ і теку проєкту.", false)
+    }
+    true
+}
+
+priv fn desk_agy_select(mut s: Desk, id: str) {
+    s.agy.owner = id.clone()
+    s.agy.selected = true
+    s.agy.plan = DeskAgyPlan {}
+    if s.page == .AgyRoutes { desk_back(mut s) }
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_agy_target(mut s: Desk, id: str) {
+    if s.page != .AgyRoutes || s.sync_failed { return }
+    if desk_agy_issue(s.state, id).is_empty() { desk_agy_select(mut s, id); return }
+    if desk_account_id(s.state, id) is .Some(i) {
+        let target = desk_agy_person(s.state.accounts[i])
+        if desk_agy_can_grant(s.state, target) {
+            s.agy.action = move target
+            desk_go(mut s, .AgyGrant)
+            return
+        }
+    }
+    desk_alert(mut s, desk_agy_issue(s.state, id), true)
+}
+
+priv fn desk_agy_grant(mut s: Desk, target: DeskAgyAction) {
+    if s.page != .AgyGrant || target != s.agy.action || !desk_agy_confirmation_ok(s) { return }
+    s.agy.pending = .Grant
+    desk_queue(mut s, "grant-create")
+    s.job.args.push(target.id.clone())
+}
+
+priv fn desk_agy_end(mut s: Desk, target: DeskAgyAction) {
+    if s.page != .AgySessions || s.sync_failed || !desk_agy_present(s.state, target) { return }
+    s.agy.action = target.clone()
+    desk_go(mut s, .AgyRevoke)
+}
+
+priv fn desk_agy_revoke(mut s: Desk, target: DeskAgyAction) {
+    if s.page != .AgyRevoke || target != s.agy.action || !desk_agy_confirmation_ok(s) { return }
+    s.agy.pending = .Revoke
+    desk_queue(mut s, "agy-revoke")
+    s.job.args.push(target.id.clone())
+    s.job.args.push(target.revision.clone())
+}

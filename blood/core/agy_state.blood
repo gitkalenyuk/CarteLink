@@ -1,0 +1,108 @@
+namespace cartelink
+
+priv fn agy_sessions_valid(p: Profile) -> bool {
+    if p.agy_sessions.is_empty() && p.agy_epoch.is_empty() { return true }
+    if p.schema < 10 || !pool_id_valid(p.agy_epoch, "", 32) || p.agy_sessions.len() > 16 { return false }
+    let ids = std.Set.new<str>()
+    let secrets = std.Set.new<str>()
+    let _ = secrets.insert(p.key.clone())
+    for a in p.accounts { let _ = secrets.insert(a.grant_key.clone()) }
+    for pool in p.pools { let _ = secrets.insert(pool.grant_key.clone()) }
+    for space in p.agy_sessions {
+        if !pool_id_valid(space.id, "", 32) || !pool_id_valid(space.key, "cl-api-", 64) ||
+           !pool_id_valid(space.binary, "", 64) || !pool_id_valid(space.generation, "", 32) ||
+           space.target.is_empty() != space.grant.is_empty() || !app_name_valid(space.project) ||
+           space.name.is_empty() || space.name.len() > 320 || !app_plain(space.name, true, false) ||
+           app_credential_like(space.name) || ids.contains(space.id) || secrets.contains(space.key) { return false }
+        let _ = ids.insert(space.id.clone())
+        let _ = secrets.insert(space.key.clone())
+    }
+    true
+}
+
+priv fn agy_session_revision(space: AgySession) -> str {
+    client_hash("agy-revoke-v1\n${space.id}\n${space.generation}\n${space.grant}\n${space.target}\n${space.binary}")
+}
+
+// A pin never silently reverts to shared access, even if a queue is deleted
+// or a key is replaced. A gateway restart ends the delegation.
+priv fn agy_session_bound(p: Profile, i: u64) -> bool {
+    if i >= p.agy_sessions.len() || !p.active || p.generation.is_empty() { return false }
+    let space = p.agy_sessions[i]
+    if space.generation != p.generation || !pool_id_valid(space.key, "cl-api-", 64) { return false }
+    if space.target.is_empty() { return space.grant.is_empty() }
+    if space.grant.is_empty() || !route_grant_unique(p, space.grant) { return false }
+    if space.target.starts_with("pool-") {
+        let slot = pool_index(p, space.target)
+        return slot < p.pools.len() && p.pools[slot].grant_id == space.grant && !p.pools[slot].grant_key.is_empty()
+    }
+    let index = account_index(p, space.target)
+    index < p.accounts.len() && p.accounts[index].grant_id == space.grant && !p.accounts[index].grant_key.is_empty()
+}
+
+priv fn agy_session_authorized(p: Profile, i: u64) -> bool {
+    if !agy_session_bound(p, i) { return false }
+    let id = p.agy_sessions[i].target
+    if id.is_empty() { return true }
+    if id.starts_with("pool-") { return pool_enabled(p, pool_index(p, id)) }
+    p.accounts[account_index(p, id)].enabled
+}
+
+priv fn agy_session_live(p: Profile, i: u64) -> bool needs { Platform } {
+    agy_session_bound(p, i) && agy_session_running(p.agy_sessions[i])
+}
+
+priv fn agy_prune(mut p: Profile) -> bool needs { Platform } {
+    let count = p.agy_sessions.len()
+    let i = count
+    while i > 0 {
+        i -= 1
+        if !agy_session_live(p, i) {
+            let _ = p.agy_sessions.remove(i) ?? return false
+        }
+    }
+    count != p.agy_sessions.len()
+}
+
+priv fn agy_snapshot(p: Profile, mut view: UiState) needs { Platform } {
+    for i in 0..p.agy_sessions.len() {
+        if !agy_session_live(p, i) { continue }
+        let space = p.agy_sessions[i]
+        view.agy_sessions.push(UiAgySession {
+            id: space.id.clone(), name: space.name.clone(), project: space.project.clone(),
+            revision: agy_session_revision(space)
+        })
+    }
+}
+
+priv fn agy_engine_sessions(p: Profile, mut settings: EngineSettings) needs { Platform } {
+    for i in 0..p.agy_sessions.len() {
+        let space = p.agy_sessions[i]
+        if agy_session_authorized(p, i) && agy_session_serving(space) {
+            settings.agy_sessions.push(EngineAgySession {
+                id: space.id.clone(), grant: space.grant.clone(), key: space.key.clone()
+            })
+        }
+    }
+}
+
+priv fn agy_engine_allowed(p: Profile, id: str, grant: str) -> bool needs { Platform } {
+    for i in 0..p.agy_sessions.len() {
+        let space = p.agy_sessions[i]
+        if id == space.id && grant == space.grant {
+            return agy_session_authorized(p, i) && agy_session_serving(space)
+        }
+    }
+    false
+}
+
+priv fn agy_revoke(mut p: Profile, args: Vec<str>) -> UiReply {
+    if args.len() != 2 || !pool_id_valid(args[0], "", 32) { return app_bad_args() }
+    for i in 0..p.agy_sessions.len() {
+        if p.agy_sessions[i].id == args[0] && agy_session_revision(p.agy_sessions[i]) == args[1] {
+            let _ = p.agy_sessions.remove(i) ?? return app_bad_id()
+            return app_ok("Нові запити цього сеансу заблоковано. Термінал можна закрити вручну.")
+        }
+    }
+    app_error("Сеанс уже закінчився або змінився. Оновіть список.")
+}

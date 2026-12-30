@@ -24,6 +24,7 @@ priv fn desk_tool_page(page: DeskPage) -> bool {
 }
 
 priv fn desk_tool_source(s: Desk, kind: str) -> bool {
+    if kind == "antigravity" && s.page == .Agy { return true }
     if kind == "codex" { return s.page == .CodexProfiles || s.page == .CodexProfile }
     if s.page == .SubscriptionProfile && kind == s.sub.kind && !desk_sub_changed(s) {
         let .Some(i) = desk_sub_index(s.state, kind, s.sub.id) else { return false }

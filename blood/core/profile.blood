@@ -86,6 +86,8 @@ priv struct Profile {
     codex_profiles: Vec<CodexSpace> = Vec.new<CodexSpace>()
     subscriptions: Vec<SubscriptionSpace> = Vec.new<SubscriptionSpace>()
     subscription_tools: Vec<SubscriptionTool> = Vec.new<SubscriptionTool>()
+    agy_epoch: str = ""
+    agy_sessions: Vec<AgySession> = Vec.new<AgySession>()
     active: bool = false
     generation: str = ""
     starting: u64 = 0

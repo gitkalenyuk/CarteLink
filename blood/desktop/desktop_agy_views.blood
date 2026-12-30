@@ -1,0 +1,164 @@
+namespace cartelink
+
+priv fn desk_agy_tile(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState, width: f32, manage: bool) {
+    let count = state.agy_sessions.len()
+    let title = "Antigravity CLI · API"
+    let note = if count > 0 { "Активних сеансів · $count" } else { "Один сеанс у теці проєкту" }
+    let style = desk_card(mut v, p, true, false)
+    v.row("agy-api", ui.Box {
+        h: .Fixed(if v.height() >= 588.0 { 66.0 } else if manage { 53.0 } else { 59.0 }),
+        align: .Center, gap: 13.0, style, pad: ui.Insets.xy(16.0, 0.0)
+    }) { mut v =>
+        desk_icon_tile(mut v, "icon", .Terminal, p.ink, p.soft, 38.0)
+        v.col("labels", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            desk_line(mut v, "client", title, p.ink, 17.0, ui.FACE_SEMIBOLD, width - 135.0)
+            desk_line(mut v, "note", note, p.muted, 13.0, ui.FACE_REGULAR, width - 135.0)
+        }
+        desk_icon_tile(mut v, "next", .Arrow, p.muted, p.soft, 29.0)
+    }
+    v.on_click(.Go(.Agy))
+    v.describe_label("$title. $note. Вибрати акаунт або чергу для запуску.")
+}
+
+priv fn desk_agy_route_note(state: UiState, owner: str) -> str {
+    let issue = desk_agy_issue(state, owner)
+    if !issue.is_empty() { return move issue }
+    if owner.is_empty() {
+        let .Some(i) = desk_test_candidate(state) else { return "Виберіть акаунт" }
+        let a = state.accounts[i]
+        return "${desk_policy_name(state.policy)} · ${a.name} · ${a.model}"
+    }
+    if desk_pool_id(state, owner) is .Some(i) {
+        let policy = desk_policy_name(state.pools[i].policy)
+        return "$policy · ${desk_route_model(state, owner)}"
+    }
+    desk_route_model(state, owner)
+}
+
+priv fn desk_agy_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let count = s.state.agy_sessions.len()
+    v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Antigravity CLI · API", if width < 500.0 { 25.0 } else { 29.0 })
+        if count > 0 { desk_button(mut v, p, "sessions", "Сеанси · $count", .Normal, .Go(.AgySessions)) }
+    }
+    if s.sync_failed { desk_sub_missing(mut v, p); return }
+    let .Some(i) = desk_sub_app(s.state, "antigravity") else { desk_sub_missing(mut v, p); return }
+    let app = s.state.subscription_apps[i]
+    if !app.found {
+        if !app.binding.is_empty() { desk_tool_link(mut v, p, app) }
+        desk_sub_install(mut v, p, app, width)
+        return
+    }
+    if count >= 16 {
+        desk_paragraph(mut v, "full", "Уже є 16 сеансів. Завершіть один у терміналі або відкличте його доступ перед новим запуском.",
+            p.muted, 15.0, width - 14.0)
+        return
+    }
+    if app.revision.is_empty() {
+        desk_paragraph(mut v, "stale", "Оновіть список програм перед запуском.", p.muted, 15.0, width - 14.0)
+        desk_button(mut v, p, "refresh", "Оновити список", .Normal, .Run("state"))
+        return
+    }
+    desk_paragraph(mut v, "intro",
+        "Один сеанс через CarteLink. Налаштування Antigravity та вхід у Google не зміняться.",
+        p.muted, 15.0, width - 16.0)
+    if s.state.accounts.is_empty() {
+        let style = desk_card(mut v, p, false, false)
+        v.col("first", ui.Box { style, gap: 11.0, pad: ui.Insets.all(15.0) }) { mut v =>
+            desk_label(mut v, "title", "Спочатку додайте акаунт API", p.ink, 18.0, ui.FACE_SEMIBOLD)
+            desk_paragraph(mut v, "note",
+                "Виберіть сервіс і додайте ключ API або увійдіть у браузері. Потім оберіть теку проєкту.",
+                p.muted, 15.0, width - 50.0)
+            desk_button(mut v, p, "add", "Додати акаунт API  →", .Primary, .AgyAdd)
+        }
+        desk_paragraph(mut v, "billing", "Сервіс може стягувати плату за запити. Вхід у Google для такого запуску не потрібен.",
+            p.muted, 14.5, width - 16.0)
+        return
+    }
+    let ready = s.agy.selected && desk_agy_issue(s.state, s.agy.owner).is_empty()
+    let route = if s.agy.selected { desk_route_name(s.state, s.agy.owner) } else { "Виберіть акаунт або чергу" }
+    let note = if s.agy.selected { desk_agy_route_note(s.state, s.agy.owner) } else { "Хто отримуватиме запити цього сеансу" }
+    desk_sub_card(mut v, p, "route", route, note, width, "", !ready, .Go(.AgyRoutes))
+    let entered = !s.agy.folder.trim().is_empty()
+    v.row("choose", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_field_title(mut v, p, "label", "Тека проєкту")
+        desk_button(mut v, p, "browse", "Вибрати теку…", if ready && !entered { .Primary } else { .Normal }, .AgyBrowse)
+    }
+    let field = desk_field_style(mut v, p)
+    v.field("folder", "Або введіть повний шлях вручну", s.agy.folder, field) { move value => .AgyFolder(move value) }
+    v.describe_label("Повний шлях до теки проєкту Antigravity CLI")
+    desk_paragraph(mut v, "access",
+        "CarteLink надасть тимчасовий ключ до завершення сеансу. Доступ можна відкликати раніше.",
+        p.muted, 14.5, width - 16.0)
+    v.row("actions", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        if !ready {
+            desk_button(mut v, p, "select", "Вибрати доступ  →", .Primary, .Go(.AgyRoutes))
+        } else if entered {
+            desk_button(mut v, p, "preview", "Переглянути запуск  →", .Primary, .AgyPreview(desk_agy_draft(s)))
+        }
+        desk_button(mut v, p, "add", "+  Додати акаунт API", .Link, .AgyAdd)
+    }
+}
+
+priv fn desk_agy_choice(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, owner: str,
+                        title: str, note: str, selected: bool, enabled: bool) {
+    let style = desk_card(mut v, p, enabled, selected)
+    let id = if owner.is_empty() { "shared" } else { owner.clone() }
+    v.row(id, ui.Box {
+        style, h: .Fixed(if v.height() < 588.0 { 52.0 } else { 62.0 }),
+        align: .Center, gap: 12.0, pad: ui.Insets.xy(13.0, 0.0)
+    }) { mut v =>
+        desk_icon(mut v, "status", if selected { .Check } else if enabled { .Circle } else { .Warning },
+            if selected { p.link } else { p.muted })
+        v.col("text", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            desk_line(mut v, "title", title, if enabled { p.ink } else { p.muted }, 15.5, ui.FACE_SEMIBOLD, width - 107.0)
+            desk_line(mut v, "note", note, p.muted, 13.5, ui.FACE_REGULAR, width - 107.0)
+        }
+        if enabled { desk_icon(mut v, "next", .Arrow, p.link) }
+    }
+    if enabled { v.on_click(.AgyTarget(owner.clone())) }
+    v.describe_label("$title. $note")
+    if enabled { v.describe_radio(selected) }
+}
+
+priv fn desk_agy_routes(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    desk_title(mut v, p, "Доступ для сеансу", 27.0)
+    if s.sync_failed { desk_sub_missing(mut v, p); return }
+    desk_paragraph(mut v, "explain", "Виберіть чергу для перемикання або один акаунт з окремим ключем.",
+        p.muted, 14.5, width - 16.0)
+    let query = std.text.lower(s.agy.query.trim())
+    if !s.agy.query.is_empty() || s.state.accounts.len() + s.state.pools.len() >= 5 {
+        let field = desk_field_style(mut v, p)
+        v.field("query", "Черга, акаунт або модель", s.agy.query, field) { move value => .Search(move value) }
+        v.describe_label("Пошук доступу для Antigravity CLI")
+    }
+    let count = 0u64
+    if "спільна черга".contains(query) || query.is_empty() {
+        let ready = desk_agy_issue(s.state, "").is_empty()
+        desk_agy_choice(mut v, p, width, "", "Спільна черга", desk_agy_route_note(s.state, ""),
+            s.agy.selected && s.agy.owner.is_empty() && ready, ready)
+        count += 1
+    }
+    for pool in s.state.pools {
+        if !query.is_empty() && !std.text.lower("черга ${pool.name}").contains(query) { continue }
+        let ready = desk_pool_ready(s.state, pool.id)
+        desk_agy_choice(mut v, p, width, pool.id, desk_route_name(s.state, pool.id), desk_agy_route_note(s.state, pool.id),
+            s.agy.selected && s.agy.owner == pool.id && ready, ready)
+        count += 1
+    }
+    for a in s.state.accounts {
+        if a.kind == "codex" || !desk_find_match(s.state, a, query) { continue }
+        let issue = desk_agy_account_issue(a)
+        let note = if !issue.is_empty() { issue.clone() }
+                   else if !a.grant { "Створити окремий ключ · ${a.model}" }
+                   else { a.model.clone() }
+        desk_agy_choice(mut v, p, width, a.id, "Лише ${a.name}", note,
+            s.agy.selected && s.agy.owner == a.id && a.grant && issue.is_empty(), issue.is_empty())
+        count += 1
+    }
+    if count == 0 { desk_paragraph(mut v, "empty", "Не знайдено. Спробуйте іншу назву.", p.muted, 14.5, width - 15.0) }
+    v.row("actions", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_button(mut v, p, "add", "+  Додати акаунт API", .Normal, .AgyAdd)
+        desk_button(mut v, p, "accounts", "Керувати акаунтами  →", .Link, .Tab(.Accounts))
+    }
+}

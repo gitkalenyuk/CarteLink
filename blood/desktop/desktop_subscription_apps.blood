@@ -102,6 +102,10 @@ priv fn desk_program_list(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
                 count = count + 1
             }
         }
+        if installed && desk_agy_listed(state, query, all) {
+            desk_agy_tile(mut v, p, state, width, manage)
+            count += 1
+        }
         if all {
             for app in state.subscription_apps {
                 if app.found == installed && desk_client_id(state, app.kind) is .None && desk_sub_search(app, query) {
@@ -186,6 +190,7 @@ priv fn desk_sub_catalog(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
 
 priv fn desk_sub_install(mut v: ui.View<DeskMsg>, p: DeskPaint, app: UiSubscriptionApp, width: f32) {
     let message = if app.custom { desk_tool_unavailable() }
+                  else if app.kind == "antigravity" { "Antigravity CLI не знайдено. Установіть програму за офіційною інструкцією й оновіть список." }
                   else { "Не вдалося знайти ${app.title} для входу. Перевірте встановлення за офіційною інструкцією й оновіть список." }
     desk_paragraph(mut v, "missing", message, p.muted, 15.0, width - 15.0)
     v.row("install", ui.Box.row(8.0)) { mut v =>
@@ -227,6 +232,10 @@ priv fn desk_sub_program(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
     }
     if app.kind == "opencode" && desk_sub_app(s.state, "claude") is .Some(_) {
         desk_button(mut v, p, "claude", "Відкрити профілі Claude Code  →", .Link, .Subscription("claude"))
+    }
+    if app.kind == "antigravity" && (app.found || !s.state.agy_sessions.is_empty()) {
+        let label = if app.found { "Окремий сеанс через API  →" } else { "Сеанси через API  →" }
+        desk_button(mut v, p, "agy", label, .Normal, .Go(.Agy))
     }
     if !app.found { desk_sub_install(mut v, p, app, width) }
     if create && count == 0 {

@@ -874,3 +874,346 @@ test "desktop subscription tool a changed custom file can be reselected from an 
     desk_update(mut c, .Back)
     assert c.page == .CodexProfile && c.codex.id == "codex-id" && c.job.cmd.is_empty()
 }
+
+// Antigravity's temporary API sessions never use a Google profile, the
+// permanent client wizard, a real picker, a local engine or a terminal.
+priv fn desk_agy_fixture() -> Desk {
+    let s = desk_sub_fixture()
+    s.state.accounts.push(UiAccount {
+        id:"one", kind:"api", name:"Робота", enabled:true, active:true, model:"example", grant:true
+    })
+    s.state.accounts.push(UiAccount {
+        id:"two", kind:"compat", name:"Окремий", enabled:true, model:"other", private_only:true, scope_revision:"v2"
+    })
+    s.state.pools.push(UiPool {
+        id:"pool-one", name:"Редактор", policy:"drain", enabled:true, ready:true, revision:"group-1",
+        members:"one".split("|"), upcoming:"one".split("|")
+    })
+    desk_update(mut s, .Go(.Agy))
+    desk_update(mut s, .AgyFolder(desk_sub_test_path()))
+    move s
+}
+
+priv fn desk_agy_fixture_preview(mut s: Desk, text: str) {
+    desk_update(mut s, .AgyPreview(desk_agy_draft(s)))
+    let preview = s.state.clone()
+    let _ = desk_accept(mut s, "agy-preview", UiReply {
+        ok:true, revision:"review-only", detail:text.clone(), snapshot:move preview
+    })
+}
+
+test "desktop subscription agy detected entry is separate from Google and missing clients never enter the initial list" {
+    let win = ui.Window.headless(.Light)
+    let v = desk_key_scene()
+    let s = desk_sub_fixture()
+    for i in 0..s.state.clients.len() { s.state.clients[i].found = false }
+    for i in 0..s.state.subscription_apps.len() {
+        s.state.subscription_apps[i].found = s.state.subscription_apps[i].kind == "antigravity"
+    }
+    let body = desk_test_body(.Programs)
+    let list = body.child("programs")
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(body.child("subscriptions")) is .Some(_)
+    assert v.rect_of(list.child("codex")) is .None
+    assert v.rect_of(list.child("subscription-antigravity")) is .None
+    assert desk_key_enter(mut v, mut s, mut win, list.child("agy-api"))
+    assert s.page == .Agy && !s.agy.selected && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .Programs
+    let .Some(i) = desk_sub_app(s.state, "antigravity") else { assert false; return }
+    s.state.subscription_apps[i].found = false
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(list.child("agy-api")) is .None
+    desk_update(mut s, .Go(.Agy))
+    assert s.page == .Programs && s.job.cmd.is_empty()
+    s.state.subscription_apps[i].found = true
+    desk_update(mut s, .Go(.Clients))
+    desk_update(mut s, .Search("AGY"))
+    let clients = desk_scroller(s).child("clients")
+    assert desk_key_enter(mut v, mut s, mut win, clients.child("agy-api"))
+    assert s.page == .Agy && s.state.subscriptions.is_empty()
+    desk_update(mut s, .Back)
+    assert desk_key_enter(mut v, mut s, mut win, clients.child("subscription-antigravity"))
+    assert s.page == .SubscriptionApp && s.sub.kind == "antigravity"
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("agy"))
+    assert s.page == .Agy && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .SubscriptionApp && s.sub.kind == "antigravity" && s.job.cmd.is_empty()
+}
+
+test "desktop subscription agy first API account returns to the launch draft without connecting or silently sharing" {
+    let win = ui.Window.headless(.Dark)
+    let v = desk_key_scene()
+    for scope in ["shared", "private"] {
+        let s = desk_sub_fixture()
+        s.state.new_scope = scope.clone()
+        desk_update(mut s, .Go(.Agy))
+        assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("first").child("add"))
+        assert s.page == .Providers && !s.via_browser && s.agy.adding
+        desk_update(mut s, .Back)
+        assert s.page == .Agy && !s.agy.adding
+        desk_update(mut s, .AgyAdd)
+        desk_update(mut s, .SelectPreset("openai"))
+        assert s.page == .Key
+        desk_key_from_clipboard(mut s, "demo-key")
+        desk_update(mut s, .SaveKey)
+        assert s.job.cmd == "add-key" && s.key.is_empty()
+        let added = s.state.clone()
+        added.accounts.push(UiAccount {
+            id:"one", kind:"api", name:"Перший", enabled:true, model:"example",
+            active:scope == "shared", private_only:scope == "private"
+        })
+        assert desk_accept(mut s, "add-key", UiReply { ok:true, snapshot:move added })
+        assert s.job.cmd.is_empty() && !s.agy.adding && s.agy.folder.is_empty()
+        if scope == "private" {
+            assert s.page == .AgyRoutes && !s.agy.selected
+            desk_update(mut s, .AgyTarget("one"))
+            assert s.page == .AgyGrant && s.job.cmd.is_empty()
+        } else {
+            assert s.page == .Agy && s.agy.selected && s.agy.owner.is_empty()
+            desk_update(mut s, .Back)
+            assert s.page == .Programs && s.job.cmd.is_empty()
+        }
+    }
+}
+
+test "desktop subscription agy keyboard picker path and shared route are reviewed before opening a single terminal" {
+    let s = desk_agy_fixture()
+    let win = ui.Window.headless(.Dark)
+    let v = desk_key_scene()
+    assert s.agy.selected && s.agy.owner.is_empty()
+    let body = desk_scroller(s)
+    assert desk_on_window("agy-browse") && !desk_on_window("agy-open")
+    assert desk_key_enter(mut v, mut s, mut win, body.child("choose").child("browse"))
+    assert s.job.cmd == "agy-browse" && s.job.args.is_empty()
+    assert desk_accept(mut s, "agy-browse", UiReply { ok:true })
+    assert s.agy.folder == desk_sub_test_path() && s.state.accounts.len() == 2
+    desk_update(mut s, .AgyFolder("relative/path"))
+    desk_update(mut s, .AgyPreview(desk_agy_draft(s)))
+    assert s.job.cmd.is_empty() && s.problem
+    desk_update(mut s, .AgyBrowse)
+    assert desk_accept(mut s, "agy-browse", UiReply { ok:true, detail:desk_sub_test_path() })
+    assert s.agy.folder == desk_sub_test_path() && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, body.child("actions").child("preview"))
+    assert s.job.cmd == "agy-preview" && s.job.args.len() == 3 && s.job.args[0] == desk_sub_test_path()
+    assert s.job.args[1] == "" && s.job.args[2] == "app-test"
+    let preview = s.state.clone()
+    assert desk_accept(mut s, "agy-preview", UiReply {
+        ok:true, detail:"Спільна черга\nРобота", revision:"review-only", snapshot:move preview
+    })
+    assert s.page == .AgyReview && s.job.cmd.is_empty()
+    let stale = s.agy.plan.clone()
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("cancel"))
+    assert s.page == .Agy && s.agy.plan.revision.is_empty() && s.agy.folder == desk_sub_test_path()
+    desk_update(mut s, .AgyOpen(move stale))
+    desk_update(mut s, .Run("agy-open"))
+    assert s.job.cmd.is_empty()
+    let recipients = ""
+    for i in 0..30 { recipients.push("Акаунт $i · Сервіс API\n") }
+    desk_agy_fixture_preview(mut s, recipients)
+    assert s.page == .AgyReview && s.agy.plan.detail == recipients
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.can_scroll_down
+    for _i in 0..10 {
+        if !s.can_scroll_down { break }
+        v.input_with(mut s, .Key { key:.PageDown }, desk_draw, desk_on)
+        desk_key_frame(mut v, mut s, mut win)
+    }
+    assert s.can_scroll_up && !s.can_scroll_down
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("start"))
+    assert s.job.cmd == "agy-open" && s.job.args.len() == 4 && s.job.args[0] == desk_sub_test_path()
+    assert s.job.args[1].is_empty() && s.job.args[2] == "app-test" && s.job.args[3] == "review-only"
+    let opened = s.state.clone()
+    opened.agy_sessions.push(UiAgySession { id:"1234567", revision:"v1", project:"Демо", name:"Спільна черга" })
+    assert desk_accept(mut s, "agy-open", UiReply { ok:true, detail:"1234567", snapshot:move opened })
+    assert s.agy.opened == "1234567"
+    assert s.page == .AgySessions && s.agy.folder.is_empty() && s.agy.plan.revision.is_empty()
+    assert s.state.subscriptions.is_empty() && !s.state.clients[0].connected && !s.state.clients[0].backup
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("another"))
+    assert s.page == .Agy && s.agy.opened.is_empty() && s.job.cmd.is_empty()
+}
+
+test "desktop subscription agy keyboard pool and separate account never advance or fall back into the shared queue" {
+    let win = ui.Window.headless(.Light)
+    let v = desk_key_scene()
+    let s = desk_agy_fixture()
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("route"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("pool-one"))
+    assert s.page == .Agy && s.agy.owner == "pool-one" && s.agy.folder == desk_sub_test_path()
+    desk_update(mut s, .AgyPreview(desk_agy_draft(s)))
+    assert s.job.cmd == "agy-preview" && s.job.args[1] == "pool-one"
+    let preview = s.state.clone()
+    assert desk_accept(mut s, "agy-preview", UiReply {
+        ok:true, revision:"group-review", detail:"Черга · Редактор", snapshot:move preview
+    })
+    desk_update(mut s, .AgyOpen(s.agy.plan.clone()))
+    assert s.job.cmd == "agy-open" && s.job.args[1] == "pool-one" && s.job.args[3] == "group-review"
+    let changed = s.state.clone()
+    changed.pools[0].paused = true
+    changed.pools[0].enabled = false
+    changed.pools[0].ready = false
+    assert desk_accept(mut s, "agy-open", UiReply { ok:false, message:"Перевірте доступ.", snapshot:move changed })
+    assert s.page == .Agy && s.agy.plan.revision.is_empty() && s.agy.folder == desk_sub_test_path()
+    desk_update(mut s, .AgyPreview(desk_agy_draft(s)))
+    assert s.job.cmd.is_empty() && s.problem && s.agy.owner == "pool-one"
+    desk_update(mut s, .Go(.AgyRoutes))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("two"))
+    assert s.page == .AgyGrant && s.job.cmd.is_empty() && s.agy.owner == "pool-one"
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("grant"))
+    assert s.job.cmd == "grant-create" && s.job.args.len() == 1 && s.job.args[0] == "two"
+    let granted = s.state.clone()
+    granted.accounts[1].grant = true
+    granted.accounts[1].scope_revision = "v3"
+    assert desk_accept(mut s, "grant-create", UiReply { ok:true, snapshot:move granted })
+    assert s.page == .Agy && s.agy.owner == "two" && s.agy.selected && s.job.cmd.is_empty()
+    assert s.state.accounts[0].active && !s.state.accounts[1].active && s.state.accounts[1].private_only
+    desk_update(mut s, .AgyPreview(desk_agy_draft(s)))
+    assert s.job.cmd == "agy-preview" && s.job.args[1] == "two"
+    let lost = s.state.clone()
+    lost.accounts[1].grant = false
+    assert desk_accept(mut s, "agy-preview", UiReply { ok:true, detail:"Лише Окремий", revision:"old", snapshot:move lost })
+    assert s.page == .Agy && s.agy.owner == "two" && s.job.cmd.is_empty() && s.problem
+    desk_update(mut s, .Go(.AgyRoutes))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("shared"))
+    assert s.page == .Agy && s.agy.owner.is_empty() && s.agy.selected
+}
+
+test "desktop subscription agy previews expire after a recipient route folder or binary changes and are single use" {
+    for edit in ["member", "policy", "model", "app", "folder", "pool", "manual", "failed"] {
+        let s = desk_agy_fixture()
+        if edit == "pool" {
+            desk_update(mut s, .Go(.AgyRoutes))
+            desk_update(mut s, .AgyTarget("pool-one"))
+        }
+        desk_agy_fixture_preview(mut s, "Перелік одержувачів")
+        assert s.page == .AgyReview && desk_agy_approved(s)
+        let stale = s.agy.plan.clone()
+        let current = s.state.clone()
+        current.accounts[0].daily_used = 42
+        assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move current })
+        assert s.page == .AgyReview && desk_agy_approved(s)
+        let changed = s.state.clone()
+        if edit == "member" { changed.accounts[1].private_only = false }
+        if edit == "policy" { changed.policy = "round-robin" }
+        if edit == "model" { changed.accounts[0].model = "new-model" }
+        if edit == "pool" { changed.pools[0].revision = "group-2" }
+        if edit == "folder" { s.agy.folder.push("2") }
+        if edit == "manual" { changed.policy = "manual"; changed.accounts[0].active = false }
+        if edit == "app" {
+            let .Some(i) = desk_sub_app(changed, "antigravity") else { assert false; return }
+            changed.subscription_apps[i].revision = "new-binary"
+        }
+        assert desk_accept(mut s, "state", UiReply { ok:edit != "failed", snapshot:move changed })
+        assert s.page == .Agy && s.agy.plan.revision.is_empty() && s.problem
+        desk_update(mut s, .AgyOpen(move stale))
+        assert s.job.cmd.is_empty()
+    }
+    let s = desk_agy_fixture()
+    desk_update(mut s, .AgyPreview(desk_agy_draft(s)))
+    let incomplete = s.state.clone()
+    assert desk_accept(mut s, "agy-preview", UiReply { ok:true, detail:"No revision", snapshot:move incomplete })
+    assert s.page == .Agy && s.agy.plan.revision.is_empty() && s.problem
+    desk_update(mut s, .AgyPreview(desk_agy_draft(s)))
+    assert desk_accept(mut s, "agy-preview", UiReply { ok:true, revision:"snapshot missing", detail:"No data" })
+    assert s.page == .Agy && s.sync_failed && s.agy.plan.revision.is_empty()
+}
+
+test "desktop subscription agy unavailable routes do not permit grants or launches and searching preserves ids" {
+    let win = ui.Window.headless(.Light)
+    let v = desk_key_scene()
+    let s = desk_agy_fixture()
+    s.state.accounts.push(UiAccount { id:"off", kind:"api", name:"Вимкнено", model:"example", enabled:false })
+    s.state.accounts.push(UiAccount { id:"limit", kind:"api", name:"Межа", model:"example", enabled:true, daily_blocked:true })
+    s.state.accounts.push(UiAccount { id:"wait", kind:"api", name:"Пауза", model:"example", enabled:true, cooldown:60 })
+    desk_update(mut s, .Go(.AgyRoutes))
+    for id in ["off", "limit", "wait", "missing"] {
+        desk_update(mut s, .AgyTarget(id.clone()))
+        assert s.page == .AgyRoutes && s.job.cmd.is_empty() && s.problem
+    }
+    desk_update(mut s, .Search("ОКРЕМИЙ"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("two"))
+    assert s.page == .AgyGrant && s.agy.action.id == "two"
+    let old = s.agy.action.clone()
+    let newer = s.state.clone()
+    newer.accounts[1].scope_revision = "v3"
+    assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move newer })
+    desk_update(mut s, .AgyGrant(move old))
+    assert s.page == .AgyRoutes && s.agy.query == "ОКРЕМИЙ" && s.job.cmd.is_empty()
+    desk_update(mut s, .Search("РЕДАКТОР"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("pool-one"))
+    assert s.page == .Agy && s.agy.owner == "pool-one" && s.agy.query.is_empty()
+}
+
+test "desktop subscription agy sixteen parallel sessions revoke only a confirmed current entry even without the CLI" {
+    let win = ui.Window.headless(.Dark)
+    let v = desk_key_scene()
+    let s = desk_agy_fixture()
+    for i in 0..16 {
+        s.state.agy_sessions.push(UiAgySession {
+            id:"$i-1234567", revision:"rev-$i", project:if i == 0 { "Єдиний" } else { "Демо" }, name:"Спільна черга"
+        })
+    }
+    assert !desk_agy_available(s)
+    desk_update(mut s, .AgyPreview(desk_agy_draft(s)))
+    assert s.job.cmd.is_empty()
+    let .Some(i) = desk_sub_app(s.state, "antigravity") else { assert false; return }
+    s.state.subscription_apps[i].found = false
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Go(.Clients))
+    desk_update(mut s, .Search("AGY"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("clients").child("agy-api"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("top").child("sessions"))
+    assert s.page == .AgySessions && s.job.cmd.is_empty()
+    let target = desk_agy_session(s.state.agy_sessions[15])
+    assert desk_agy_project(s.state, desk_agy_session(s.state.agy_sessions[0])) == "Єдиний"
+    assert desk_agy_project(s.state, target).contains("15-123") && !desk_agy_project(s.state, target).contains(target.id)
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child(target.id).child("end"))
+    assert s.page == .AgyRevoke && s.agy.action == target && s.job.cmd.is_empty()
+    let fresh = s.state.clone()
+    fresh.agy_sessions[15].revision = "replacement"
+    assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move fresh })
+    desk_update(mut s, .AgyRevoke(move target))
+    assert s.page == .AgySessions && s.job.cmd.is_empty()
+    desk_update(mut s, .AgyEnd(desk_agy_session(s.state.agy_sessions[0])))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("cancel"))
+    assert s.page == .AgySessions && s.job.cmd.is_empty()
+    desk_update(mut s, .AgyEnd(desk_agy_session(s.state.agy_sessions[15])))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("revoke"))
+    assert s.job.cmd == "agy-revoke" && s.job.args.len() == 2
+    assert s.job.args[0] == "15-1234567" && s.job.args[1] == "replacement"
+    let ended = s.state.clone()
+    let _ = ended.agy_sessions.pop() ?? UiAgySession {}
+    assert desk_accept(mut s, "agy-revoke", UiReply { ok:true, snapshot:move ended })
+    assert s.page == .AgySessions && s.state.agy_sessions.len() == 15 && s.job.cmd.is_empty()
+}
+
+test "desktop subscription agy isolated key works with no shared accounts and old draft events never substitute another target" {
+    let s = desk_agy_fixture()
+    s.state.accounts[0].enabled = false
+    s.state.accounts[0].active = false
+    s.state.accounts[1].grant = true
+    s.state.policy = "manual"
+    let shared = desk_agy_draft(s)
+    desk_update(mut s, .Go(.AgyRoutes))
+    desk_update(mut s, .AgyTarget("two"))
+    assert s.page == .Agy && s.agy.selected && s.agy.owner == "two"
+    desk_update(mut s, .AgyPreview(move shared))
+    assert s.job.cmd.is_empty()
+    let path = desk_sub_test_path()
+    desk_update(mut s, .AgyFolder("\"$path\""))
+    desk_agy_fixture_preview(mut s, "Лише акаунт «Окремий». Без перемикання.")
+    assert s.page == .AgyReview && s.agy.plan.folder == desk_sub_test_path()
+    let old = s.agy.plan.clone()
+    desk_update(mut s, .Back)
+    desk_update(mut s, .AgyFolder("${path}2"))
+    desk_agy_fixture_preview(mut s, "Лише акаунт «Окремий». Без перемикання.")
+    desk_update(mut s, .AgyOpen(move old))
+    assert s.page == .AgyReview && s.job.cmd.is_empty()
+    desk_update(mut s, .AgyOpen(s.agy.plan.clone()))
+    assert s.job.cmd == "agy-open" && s.job.args[0] == "${path}2" && s.job.args[1] == "two"
+    let failed = s.state.clone()
+    assert desk_accept(mut s, "agy-open", UiReply { ok:false, snapshot:move failed })
+    assert s.page == .Agy && s.agy.plan.revision.is_empty() && s.agy.owner == "two"
+    desk_update(mut s, .Home)
+    assert s.agy.owner.is_empty() && s.agy.folder.is_empty() && s.agy.plan.detail.is_empty()
+}

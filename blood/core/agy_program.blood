@@ -1,0 +1,130 @@
+namespace cartelink
+
+// Both options are native to Antigravity CLI. Keep this interactive process
+// separate from any existing account session and override no settings file.
+priv fn agy_program_args() -> Vec<str> {
+    "--no-server|--settings|{\"modelProvider\":\"gemini\"}".split("|")
+}
+
+priv fn agy_program_environment(p: Profile, i: u64) -> Vec<str> needs { Platform } {
+    let values = Vec.new<str>()
+    if !agy_session_authorized(p, i) || p.port == 0 { return values }
+    let base = app_base(p.port)
+    let key = p.agy_sessions[i].key
+    for value in subscription_environment("antigravity", app_home()) {
+        if value.starts_with("ALL_PROXY=") || value.starts_with("HTTP_PROXY=") ||
+           value.starts_with("HTTPS_PROXY=") || value.starts_with("NO_PROXY=") { continue }
+        values.push(value.clone())
+    }
+    values.push("NO_PROXY=127.0.0.1,localhost")
+    values.push("GEMINI_API_KEY=$key")
+    values.push("GOOGLE_GEMINI_BASE_URL=$base/antigravity")
+    values
+}
+
+priv fn agy_stale() -> UiReply {
+    app_error("Тека, програма чи доступ змінилися. Перевірте вибір і підтвердьте запуск ще раз.")
+}
+
+priv fn agy_project_name(path: str) -> str {
+    let name = std.path.file_name_in(std.path.host_flavor(), path) ?? return "Проєкт"
+    if app_name_valid(name) { name } else { "Проєкт" }
+}
+
+priv fn agy_target_name(p: Profile, access: AppAccess) -> str {
+    for pool in p.pools {
+        if !access.pool_id.is_empty() && pool.id == access.pool_id { return "Черга · ${pool.name}" }
+    }
+    for a in p.accounts {
+        if !access.account.is_empty() && a.id == access.account { return "Акаунт · ${a.name}" }
+    }
+    "Спільна черга"
+}
+
+priv fn agy_plan(p: Profile, args: Vec<str>, binary: str, now: u64) -> UiReply needs { std.sys.Fs } {
+    if args.len() < 3 || args.len() > 4 { return app_bad_args() }
+    if binary.is_empty() { return app_error("Установіть Antigravity CLI або виберіть його файл у «Підписках».") }
+    if binary != args[2] { return agy_stale() }
+    if p.agy_sessions.len() >= 16 { return app_error("Закрийте термінал одного із сеансів Antigravity або відкличте його доступ.") }
+    let cwd = args[0]
+    if cwd.len() > 8000 || app_field_private(p, cwd) { return app_bad_args() }
+    let path = subscription_project(cwd)
+    if !path.ok { return path }
+    let dir = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(cwd)) ?? return agy_stale()
+    if dir.kind != .Dir || (dir.inode == 0 && dir.inode_hi == 0) { return agy_stale() }
+    let access = app_access(p, args[1], now)
+    if !access.error.is_empty() { return app_error(access.error) }
+    if access.key.is_empty() || account_for_grant(p, "cartelink-main", Vec.new<str>(), now, access.grant) >= p.accounts.len() {
+        return app_error("Виберіть доступний акаунт або чергу з увімкненим акаунтом.")
+    }
+    let proof = client_hash("agy-v1\n$binary\n$cwd\n${dir.dev}/${dir.inode_hi}/${dir.inode}\n${p.port}\n${p.agy_epoch}\n${access.grant}\n${access.key}")
+    let detail = "Antigravity CLI працюватиме через CarteLink на порту ${p.port}. Модель визначає вибраний доступ."
+    app_access_preview(p, access, ClientResult { ok: true, revision: proof, detail })
+}
+
+priv fn agy_confirm(args: Vec<str>, generation: str) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return profile_busy() }
+    defer platform_unlock(lock)
+    let read = read_profile(false)
+    if !read.error.is_empty() { return app_error(read.error) }
+    let p = move read.config
+    if !p.active || generation != p.generation || !engine_live(generation) { return agy_stale() }
+    let _ = agy_prune(mut p)
+    let program = subscription_program(p, "antigravity")
+    let binary = subscription_program_revision("antigravity", program)
+    let now = app_now()
+    let approved = agy_plan(p, args, binary, now)
+    if !approved.ok { return approved }
+    if args.len() != 4 || args[3] != approved.revision { return agy_stale() }
+    let access = app_access(p, args[1], now)
+    if !access.error.is_empty() { return app_error(access.error) }
+    let id = app_nonce(16)
+    let key = app_nonce(32)
+    let version = app_nonce(16)
+    if id.is_empty() || key.is_empty() || version.is_empty() { return app_serialize_error() }
+    let name = agy_target_name(p, access)
+    let index = p.agy_sessions.len()
+    if p.schema < 10 { p.schema = 10 }
+    p.agy_epoch = version
+    p.agy_sessions.push(AgySession {
+        id: id.clone(), name, project: agy_project_name(args[0]), key: "cl-api-$key",
+        generation: generation.clone(), binary, grant: access.grant.clone(), target: args[1].clone()
+    })
+    let result = agy_program_launch(mut p, index, program, args[0])
+    if result.ok { result.detail = id }
+    result
+}
+
+// Start only after valid consent. Never hold the profile lock while waiting
+// for the local server. Validate the entire plan a second time before launch.
+priv fn agy_command(cmd: str, args: Vec<str>, ctx: ClientContext) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, GatewayWin } {
+    let preview = cmd == "agy-preview"
+    if (preview && args.len() != 3) || (!preview && args.len() != 4) { return app_bad_args() }
+    let read = profile_readonly()
+    if read.busy { return profile_busy() }
+    if !read.error.is_empty() { return app_error(read.error) }
+    let _ = agy_prune(mut read.config)
+    let program = subscription_program(read.config, "antigravity")
+    let binary = subscription_program_revision("antigravity", program)
+    let plan = agy_plan(read.config, args, binary, app_now())
+    if !plan.ok || preview { return plan }
+    if plan.revision != args[3] { return agy_stale() }
+    let started = app_locked_with("start", Vec.new<str>(), "", ctx)
+    if !started.ok { return started }
+    let current = app_read_current()
+    if current.active && !engine_live(current.generation) {
+        let until = platform_ticks() + 3200
+        while platform_ticks() < until {
+            std.sys.Clock.sleep(std.time.millis(40))
+            if engine_live(current.generation) { break }
+        }
+    }
+    let access = app_access(current, args[1], app_now())
+    if !access.error.is_empty() { return app_error(access.error) }
+    let verified = engine_verify_key(current, access.key)
+    if !verified.ok { return verified }
+    agy_confirm(args, current.generation)
+}

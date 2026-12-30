@@ -187,7 +187,8 @@ fn desk_save_key(mut s: Desk) {
 
 fn desk_run(mut s: Desk, cmd: str) {
     // Only explicit, revision-bound controls can submit these operations.
-    if cmd.starts_with("subscription-") || (desk_sub_page(s.page) && cmd != "state") { return }
+    if cmd.starts_with("subscription-") || cmd.starts_with("agy-") ||
+       ((desk_sub_page(s.page) || desk_agy_page(s.page)) && cmd != "state") { return }
     if cmd == "review-edits" || cmd == "accept-edits" { return }
     if cmd == "stats" || cmd == "weight" || cmd == "balance" || cmd == "scope" || cmd == "default-scope" ||
        cmd == "billing-fallback" || cmd == "billing-resume" { return }
@@ -395,6 +396,15 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .ToolBrowse(target) => desk_tool_browse(mut s, target)
         .ToolPreview(target, automatic) => desk_tool_preview(mut s, target, automatic)
         .ToolSave(target) => desk_tool_save(mut s, target)
+        .AgyAdd => desk_agy_add(mut s)
+        .AgyFolder(folder) => desk_agy_folder(mut s, move folder)
+        .AgyBrowse => desk_agy_browse(mut s)
+        .AgyTarget(id) => desk_agy_target(mut s, id)
+        .AgyGrant(target) => desk_agy_grant(mut s, target)
+        .AgyPreview(plan) => desk_agy_preview(mut s, plan)
+        .AgyOpen(plan) => desk_agy_open(mut s, plan)
+        .AgyEnd(target) => desk_agy_end(mut s, target)
+        .AgyRevoke(target) => desk_agy_revoke(mut s, target)
         .CodexAccess => {
             if s.page != .Login || !s.setup || s.client != "codex" { return }
             if s.state.codex_profiles.is_empty() && desk_sub_detected(s.state, "codex") {
@@ -499,6 +509,11 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             }
         }
         .Search(value) => {
+            if s.page == .AgyRoutes {
+                if desk_bad_paste(mut s, value) { s.agy.query = ""; return }
+                s.agy.query = move value
+                return
+            }
             if s.page == .Programs || s.page == .Clients {
                 if desk_bad_paste(mut s, value) { s.program_query = ""; return }
                 s.program_query = move value
@@ -549,7 +564,7 @@ fn desk_after_add(mut s: Desk) {
     s.account_query = ""
     s.key = ""
     s.more_key = DeskMoreKey {}
-    if desk_added_access(mut s) { return }
+    if desk_agy_after_add(mut s) || desk_added_access(mut s) { return }
     let choose = desk_entered_from_ready(s) && desk_connected_queue(s) > 1
     s.back.clear()
     if choose {
@@ -586,6 +601,10 @@ fn desk_finished_login(mut s: Desk) {
 }
 
 fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd.starts_with("agy-") || (cmd == "grant-create" && s.page == .AgyGrant) {
+        desk_agy_reply(mut s, cmd, move reply)
+        return
+    }
     if cmd == "subscription-tool-preview" || cmd == "subscription-tool-set" {
         desk_tool_reply(mut s, cmd, move reply)
         return
@@ -635,6 +654,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     // Busy and unreadable profiles do not contain a complete snapshot.
     // Keep progress while suppressing any previously healthy status.
     if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() {
+        if desk_agy_confirmation(s.page) { desk_back(mut s) }
         if s.page == .VertexReview || s.page == .StatsConfirm || s.page == .EditReview ||
            s.page == .SubscriptionReview || s.page == .SubscriptionCreate || s.page == .ToolReview { desk_back(mut s) }
         s.sync_failed = true
@@ -651,6 +671,11 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if s.page == .Stats || s.page == .StatsConfirm { desk_stats_normalize(mut s) }
     if !s.state.recording { s.logging_choice = "" }
     if cmd == "state" {
+        if desk_agy_confirmation(s.page) && (!reply.ok || !desk_agy_confirmation_ok(s)) {
+            desk_back(mut s)
+            desk_alert(mut s, "Дані сеансу змінилися. Перевірте вибір ще раз.", true)
+            return
+        }
         if !reply.ok && s.page == .EditReview { desk_edits_abort(mut s) }
         if !reply.ok && (s.page == .SubscriptionReview || s.page == .ToolReview) { desk_back(mut s) }
         if reply.ok && desk_sub_sync(mut s) { return }

@@ -1,7 +1,7 @@
 namespace cartelink
 
 fn desk_settings_page(page: DeskPage) -> bool {
-    if desk_sub_page(page) { return true }
+    if desk_sub_page(page) || desk_agy_page(page) { return true }
     match page {
         .CodexProfiles | .CodexProfile | .CodexModels | .Pools | .Pool | .PoolEdit | .PoolApps => true
         .Accounts | .Account | .Usage | .Billing | .Weight | .Stats | .StatsConfirm | .Grant | .Access | .DefaultAccess | .Clients | .Client | .EditReview | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
@@ -65,7 +65,10 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "discover" || cmd == "discover-for" || cmd == "draft-models" { "Запитую список моделей…" }
     else if cmd == "limits" { "Запитую ліміти ChatGPT…" }
     else if cmd == "codex-models" { "Запитую моделі в Codex CLI…" }
-    else if cmd == "codex-browse" || cmd == "subscription-browse" { "Виберіть теку проєкту…" }
+    else if cmd == "codex-browse" || cmd == "subscription-browse" || cmd == "agy-browse" { "Виберіть теку проєкту…" }
+    else if cmd == "agy-preview" { "Перевіряю доступ для сеансу Antigravity CLI…" }
+    else if cmd == "agy-open" { "Запускаю сеанс Antigravity CLI через API…" }
+    else if cmd == "agy-revoke" { "Відкликаю тимчасовий доступ сеансу…" }
     else if cmd == "subscription-create" || cmd == "subscription-login" { "Відкриваю вхід в офіційній програмі…" }
     else if cmd == "subscription-opencode-login" { "Відкриваю підключення Claude Agent в OpenCode…" }
     else if cmd == "subscription-opencode-open" { "Відкриваю проєкт в OpenCode з Claude Agent…" }
@@ -138,7 +141,8 @@ fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let interactive = s.page != .Waiting && !report && (problem || s.notice.len() > 100)
     let tools = s.page == .Programs || (desk_settings_page(s.page) && !report) || s.page == .Home
     let scrolling = s.can_scroll_up || s.can_scroll_down
-    let reserved = 40.0 + if tools { 94.0 } else { 0.0 } + if scrolling { 86.0 } else { 0.0 } +
+    let read_more = s.page == .AgyReview && s.can_scroll_down
+    let reserved = 40.0 + if tools { 94.0 } else { 0.0 } + if read_more { 175.0 } else if scrolling { 86.0 } else { 0.0 } +
         if interactive && s.page != .Notice { 96.0 } else { 0.0 }
     let icon: DeskIcon = if problem { .Warning } else if busy { .Loop } else if s.notice != "" { .Check } else { .Lock }
     v.col("foot", ui.Box { h: .Fixed(36.0), gap: 3.0 }) { mut v =>
@@ -164,7 +168,7 @@ fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
                         v.describe_label("Прокрутити вгору, Page Up")
                     }
                     if s.can_scroll_down {
-                        desk_button(mut v, p, "down", "↓", .Quiet, .Scroll(true))
+                        desk_button(mut v, p, "down", if read_more { "Далі · PgDn ↓" } else { "↓" }, .Quiet, .Scroll(true))
                         v.describe_label("Прокрутити вниз, Page Down")
                     }
                     if s.page == .Programs {
@@ -228,6 +232,7 @@ fn desk_sidebar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, w: f32) {
             v.spacer("gap", .Fixed(1.0), .Fixed(4.0))
         }
         let current = if desk_tool_page(s.page) && s.tool.kind == "codex" { DeskPage.CodexProfiles }
+        else if desk_agy_page(s.page) { DeskPage.Clients }
         else if s.page == .Stats || s.page == .StatsConfirm {
             if s.stats.owner.is_empty() { DeskPage.Activity } else { DeskPage.Usage }
         } else { s.page }
@@ -237,7 +242,7 @@ fn desk_sidebar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, w: f32) {
         if subscriptions { desk_nav_item(mut v, p, h, current, "subscriptions", .Account, "Підписки", .Subscriptions) }
         desk_nav_item(mut v, p, h, current, "strategy", .Loop, "Перемикання", .Policy)
         desk_nav_item(mut v, p, h, current, "profiles", .Account, "Профілі Codex", .CodexProfiles)
-        desk_nav_item(mut v, p, h, s.page, "programs", .Terminal, "Програми", .Clients)
+        desk_nav_item(mut v, p, h, current, "programs", .Terminal, "Програми", .Clients)
         desk_nav_item(mut v, p, h, s.page, "server", .Server, "Сервер", .Server)
         desk_nav_item(mut v, p, h, s.page, "theme", .Screen, "Вигляд", .Theme)
         desk_nav_item(mut v, p, h, s.page, "help", .Help, "Допомога", .Help)

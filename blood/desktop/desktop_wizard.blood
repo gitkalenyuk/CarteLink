@@ -54,7 +54,9 @@ fn desk_app_card(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState, c: Clien
                    else if c.connected { "Підключено" } else { desk_client_maker(c.id) }
     let icon: DeskIcon = if c.id == "opencode" { .Open } else { .Terminal }
     v.row(c.id, ui.Box {
-        h: .Fixed(if manage && v.height() < 588.0 { 53.0 } else { 66.0 }),
+        h: .Fixed(if v.height() < 588.0 && manage { 53.0 }
+                  else if v.height() < 588.0 && desk_agy_found(state) { 59.0 }
+                  else { 66.0 }),
         align: .Center, gap: 13.0, style, pad: ui.Insets.xy(16.0, 0.0)
     }) { mut v =>
         desk_icon_tile(mut v, "icon", icon, p.ink, p.soft, 38.0)
@@ -74,6 +76,7 @@ fn desk_app_card(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState, c: Clien
 fn desk_programs(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let found = 0u64
     for c in s.state.clients { if c.found { found = found + 1 } }
+    if desk_agy_found(s.state) { found += 1 }
     let subscriptions = !s.state.subscription_apps.is_empty()
     let short = m.compact || found > 2 || s.all_apps
     if !subscriptions || s.all_apps { desk_steps(mut v, p, 1) }
@@ -100,7 +103,7 @@ fn desk_programs(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
             else { "Програм ще не знайдено. Установіть Codex CLI, OpenCode чи іншу програму зі списку. Уже встановили? Оновіть список." },
             p.muted, 16.0, m.column - 20.0)
         v.row("detect", ui.Box.row(9.0)) { mut v =>
-            if !s.state.clients.is_empty() {
+            if !s.state.clients.is_empty() || subscriptions {
                 desk_button(mut v, p, "install", if subscriptions { "Усі програми" } else { "Як установити" }, .Primary, .Apps)
             }
             desk_button(mut v, p, "refresh", "Оновити список", .Normal, .Run("state"))
@@ -250,7 +253,7 @@ fn desk_providers(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         v.describe_radio(!s.via_browser)
         desk_button(mut v, p, "login", "Вхід у браузері", if s.via_browser { .Selected } else { .Normal }, .Browser(true))
         v.describe_radio(s.via_browser)
-        if !s.state.subscription_apps.is_empty() {
+        if !s.agy.adding && !s.state.subscription_apps.is_empty() {
             desk_button(mut v, p, "subscriptions", "Підписки", .Link, .Go(.Subscriptions))
         }
     }
@@ -264,7 +267,7 @@ fn desk_providers(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let matched = 0u64
     let rows = desk_max(132.0, m.height - if m.compact { 166.0 } else { 183.0 })
     v.scroll("providers", ui.Box { gap: 7.0, h: .Fixed(rows), pad: ui.Insets.xy(1.0, 1.0) }) { mut v =>
-        matched = matched + desk_sub_results(mut v, p, s.state, m.column, query)
+        if !s.agy.adding { matched = matched + desk_sub_results(mut v, p, s.state, m.column, query) }
         // A service JSON is not an API key. Route searches to the Google
         // consent screen instead of offering a generic secret field.
         if query == "vertex" || query == "vertex ai" || query == "vertex json" || query == "vertex ai json" ||

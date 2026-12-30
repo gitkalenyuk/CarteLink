@@ -1,0 +1,18 @@
+namespace cartelink
+
+// Kept inside the local encrypted vault. The UI gets only id, name and
+// a revision for revocation. No account or master secret leaves the app.
+@derive(std.Json)
+priv struct AgySession {
+    id: str = ""
+    name: str = ""
+    project: str = ""
+    key: str = ""
+    grant: str = ""
+    target: str = ""
+    generation: str = ""
+    binary: str = ""
+    pid: u32 = 0
+    created: u64 = 0
+    terminal: TerminalGrant = TerminalGrant {}
+}

@@ -13,6 +13,30 @@ fn sub_fixture(args: Vec<str>, exe: str) -> u8
     if name != "gemini.exe" && !project.is_empty() { return 79 }
     if std.sys.Env.var("GOOGLE_CLOUD_PROJECT_ID").is_some() { return 80 }
     if exe != join(join(root, "Tools"), name) { return 56 }
+    if name == "agy.exe" && args.len() == 3 && args[0] == "--no-server" {
+        if args[1] != "--settings" || args[2] != "{\"modelProvider\":\"gemini\"}" { return 81 }
+        for key in ["OPENAI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
+                    "AGY_ADC_AUTH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "CARTELINK_HOME", "CARTELINK_AGY_TEST"] {
+            if std.sys.Env.var(key).is_some() { return 82 }
+        }
+        let cwd = std.sys.Fs.resolve(".") ?? return 83
+        let actual = if cwd.starts_with("\\\\?\\") { cwd[4..cwd.len()].clone() } else { cwd.clone() }
+        if !actual.starts_with("$root\\Proj") || read_case(join(actual, "scope.txt")) != "agy-test" { return 84 }
+        if (std.os.env("NO_PROXY") ?? "") != "127.0.0.1,localhost" { return 85 }
+        let base = std.os.env("GOOGLE_GEMINI_BASE_URL") ?? return 86
+        if base != read_case(join(actual, "url.txt")) { return 87 }
+        let secret = std.os.env("GEMINI_API_KEY") ?? return 88
+        let digest = ""
+        std.enc.push_hex(mut digest, std.crypto.sha256(secret), 32)
+        if !secret.starts_with("cl-api-") || secret.len() != 71 ||
+           digest != read_case(join(actual, "expected.txt")) { return 89 }
+        std.sys.Fs.write_atomic(join(actual, "ready"), "ok") ?? return 90
+        for _tick in 0..800 {
+            if read_case(join(actual, "finish")) == "quit" { return 0 }
+            std.sys.Clock.sleep(std.time.millis(40))
+        }
+        return 91
+    }
     for key in "OPENAI_API_KEY|CARTELINK_HOME|CARTELINK_CODEX_EXE|CARTELINK_CLAUDE_EXE|CODEX_HOME|ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_BASE_URL|CLAUDE_CODE_OAUTH_TOKEN|GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_APPLICATION_CREDENTIALS|GH_TOKEN|GITHUB_TOKEN|AGY_ADC_AUTH|NODE_OPTIONS|WINDSURF_API_KEY|KIMI_API_KEY".split("|") {
         if std.sys.Env.var(key).is_some() { return 57 }
     }

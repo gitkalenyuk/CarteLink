@@ -1,0 +1,75 @@
+namespace cartelink
+
+// Only compiled by agy-launch.mjs in its disposable, console-less copy.
+// Click the real controls and use the real worker. No simulated UiReply.
+priv fn agy_journey(mut win: ui.Window, move ctx: ClientContext, folder: str, app_path: str,
+    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>) -> u8
+    needs { ui.WindowHost, Platform, std.sys.Clock, std.sys.Fs } {
+    let v = ui.Scene.new<DeskMsg>(1120.0, 700.0)
+    v.prefer(.Instant)
+    let s = Desk {}
+    s.job.cmd = "open-profile"
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 12 }
+    if !s.state.agy_sessions.is_empty() || s.state.accounts.len() != 3 || !s.state.subscriptions.is_empty() { return 13 }
+    desk_update(mut s, .Tab(.Subscriptions))
+    if s.page != .Subscriptions { return 14 }
+    let at = desk_sub_app(s.state, "antigravity") ?? return 15
+    if !s.state.subscription_apps[at].found { return 16 }
+    let pair = (at / 2) * 2
+    if !journey_click(mut v, mut s, mut win, "pair-$pair/subscription-antigravity") || s.page != .SubscriptionApp { return 17 }
+    if !journey_click(mut v, mut s, mut win, "source/tool") || s.page != .ToolFile { return 18 }
+    if !journey_type(mut v, mut s, mut win, "path", app_path) || s.tool.path != app_path { return 19 }
+    if !journey_click(mut v, mut s, mut win, "actions/preview") || s.job.cmd != "subscription-tool-preview" { return 20 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .ToolReview { return 21 }
+    if !journey_click(mut v, mut s, mut win, "actions/save") || s.job.cmd != "subscription-tool-set" { return 22 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .SubscriptionApp ||
+        !s.state.subscription_apps[at].custom { return 23 }
+    if !journey_click(mut v, mut s, mut win, "source/tool") ||
+       !journey_click(mut v, mut s, mut win, "actions/auto") { return 24 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .ToolReview { return 25 }
+    if !journey_click(mut v, mut s, mut win, "actions/save") ||
+       !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.state.subscription_apps[at].custom { return 26 }
+    if !journey_click(mut v, mut s, mut win, "agy") || s.page != .Agy { return 27 }
+    if !journey_click(mut v, mut s, mut win, "route") || s.page != .AgyRoutes { return 28 }
+    if !journey_click(mut v, mut s, mut win, "shared") || s.page != .Agy { return 29 }
+    if !journey_type(mut v, mut s, mut win, "folder", folder) || s.agy.folder != folder { return 30 }
+    if !journey_click(mut v, mut s, mut win, "actions/preview") || s.job.cmd != "agy-preview" { return 31 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .AgyReview { return 32 }
+    if !s.agy.plan.detail.contains("Account 0") || !s.agy.plan.detail.contains("model-2") { return 33 }
+    if !journey_click(mut v, mut s, mut win, "actions/start") || s.job.cmd != "agy-open" { return 34 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .AgySessions ||
+       s.state.agy_sessions.len() != 1 { return 35 }
+    let id = s.state.agy_sessions[0].id.clone()
+    let ready = app_join(folder, "ready")
+    for _i in 0..250 {
+        if app_exists(ready) { break }
+        std.sys.Clock.sleep(std.time.millis(15))
+    }
+    if !app_exists(ready) { return 36 }
+    if !journey_click(mut v, mut s, mut win, "$id/end") || s.page != .AgyRevoke { return 37 }
+    if !journey_click(mut v, mut s, mut win, "actions/revoke") || s.job.cmd != "agy-revoke" { return 38 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || !s.state.agy_sessions.is_empty() { return 39 }
+    0
+}
+
+priv fn agy_test_window(folder: str) -> u8
+    needs { Platform, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, GatewayWin, std.sys.Process, std.sys.Random, std.sys.Env } {
+    let home = app_client_home()
+    let exe = app_join(app_join(home, "Tools"), "agy.exe")
+    if home != platform_env("USERPROFILE") || app_home() != app_join(home, "Vault") ||
+       platform_env("CARTELINK_ANTIGRAVITY_EXE") != exe || !folder.starts_with("$home\\Proj ") ||
+       (std.sys.Fs.read_text(app_join(home, "fixture.txt")) ?? "") != "disposable" { return 5 }
+    let win = ui.Window.headless_with(.Light, .Headless { scale: .Scale1x }, ui.Capabilities.none())
+    let ctx = client_scan_plan(home)
+    let queue = std.sync.Channel.new<DeskRequest>(1)
+    let done = std.sync.Channel.new<DeskDelivery>(1)
+    defer std.sync.Channel.release(move queue)
+    defer std.sync.Channel.release(move done)
+    scope {
+        let service = fork { desk_worker(queue, done) }
+        let status = agy_journey(mut win, move ctx, folder, exe, queue, done)
+        std.sync.Channel.close(queue)
+        std.tasks.Task.join_ok(move service)
+        status
+    }
+}

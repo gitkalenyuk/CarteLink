@@ -1,0 +1,34 @@
+namespace cartelink
+
+// An uninspectable PID must never authorize a local API key, even if the
+// caller happens to run another process with the same numeric PID.
+priv fn agy_session_running(space: AgySession) -> bool needs { Platform } {
+    if space.pid == 0 || space.created == 0 { return false }
+    let handle = Platform.process_open(0x00101000, 0, space.pid)
+    if handle == 0 { return false }
+    defer app_close(handle)
+    Platform.wait(handle, 0) == 258 && codex_start_time(handle) == space.created
+}
+
+priv fn agy_session_serving(space: AgySession) -> bool needs { Platform } {
+    agy_session_running(space)
+}
+
+priv fn agy_program_launch(mut p: Profile, i: u64, program: SubscriptionProgram, cwd: str) -> UiReply
+    needs { Platform, std.sys.Fs } {
+    if !agy_session_authorized(p, i) || !client_windows_path(program.exe) ||
+       !program.exe.ascii_lower_str().ends_with(".exe") || !program.script.is_empty() ||
+       !program.companion.is_empty() || !client_windows_path(cwd) { return app_bad_args() }
+    let pairs = agy_program_environment(p, i)
+    if pairs.is_empty() || p.agy_sessions[i].binary != subscription_program_revision("antigravity", program) {
+        return agy_stale()
+    }
+    let env = subscription_windows_block(move pairs)
+    let child = app_prepare_terminal(program.exe, agy_program_args(), cwd, env, true)
+    let created = if child.process == 0 { 0u64 } else { codex_start_time(child.process) }
+    p.agy_sessions[i].pid = child.pid
+    p.agy_sessions[i].created = created
+    let started = app_start_terminal(child, created, p, true)
+    if !started.ok { return started }
+    app_ok("Antigravity CLI відкрито. Тимчасовий доступ діє до закриття сеансу.")
+}

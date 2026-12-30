@@ -14,8 +14,11 @@ priv fn subscription_key_before(left: str, right: str) -> bool {
 }
 
 priv fn subscription_windows_env(kind: str, home: str, action: str, companion: str, project: str) -> Vec<u16> needs { Platform } {
+    subscription_windows_block(subscription_launch_environment(kind, home, action, companion, project))
+}
+
+priv fn subscription_windows_block(move pairs: Vec<str>) -> Vec<u16> {
     let block = Vec.new<u16>()
-    let pairs = subscription_launch_environment(kind, home, action, companion, project)
     for i in 0..pairs.len() {
         let j = i
         while j > 0 && subscription_key_before(pairs[j], pairs[j - 1]) {

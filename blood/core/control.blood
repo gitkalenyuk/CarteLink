@@ -37,6 +37,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
         for member in group.members { membership.insert(member.clone(), true) }
     }
     subscription_snapshot(p, mut view, ctx)
+    agy_snapshot(p, mut view)
     for a in p.codex_profiles { view.codex_profiles.push(codex_record(p, a, now)) }
     for a in p.accounts {
         let active = a.id == p.selected && account_shared(a)
@@ -111,6 +112,7 @@ priv fn app_state_expired(mut p: Profile, now: u64) -> bool needs { Platform } {
         p.engine_error = "Сервер зупинено. Запустіть його знову."
         changed = true
     }
+    if agy_prune(mut p) { changed = true }
     changed
 }
 

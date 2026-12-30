@@ -4,7 +4,8 @@ namespace cartelink
 // the window thread. Only owned, bounded messages cross this boundary.
 priv fn desk_on_window(cmd: str) -> bool {
     match cmd {
-        "pick-config" | "pick-vertex" | "subscription-tool-browse" | "codex-browse" | "subscription-browse" | "paste" | "copy-url" | "copy-report" | "portal" => true,
+        "pick-config" | "pick-vertex" | "subscription-tool-browse" | "codex-browse" | "subscription-browse" |
+        "agy-browse" | "paste" | "copy-url" | "copy-report" | "portal" => true,
         _ => false
     }
 }
@@ -23,6 +24,7 @@ priv fn desk_scan_command(cmd: str) -> bool {
     // the same fresh descriptor in its reply so retries cannot loop on a
     // cached revision after an update or uninstall.
     cmd == "open-profile" || cmd == "doctor" || cmd == "state" ||
+        cmd == "agy-preview" || cmd == "agy-open" || cmd == "agy-revoke" ||
         cmd == "login" || cmd == "codex-open" || cmd == "limits" || cmd == "codex-models" ||
         (cmd.starts_with("subscription-") && !desk_on_window(cmd))
 }
@@ -91,7 +93,7 @@ test "desktop worker rejects window operations and joins on shutdown" {
         defer std.sync.Channel.release(move done)
         scope {
             let service = fork { desk_worker(queue, done) }
-            for cmd in ["pick-config", "pick-vertex", "codex-browse", "subscription-browse", "subscription-tool-browse", "copy-report", "paste", "copy-url", "portal"] {
+            for cmd in ["pick-config", "pick-vertex", "codex-browse", "subscription-browse", "subscription-tool-browse", "agy-browse", "copy-report", "paste", "copy-url", "portal"] {
                 assert desk_on_window(cmd)
                 assert queue.try_send(DeskRequest { job: DeskJob { cmd: cmd.clone() }, clients: ClientContext {} }) is .Ok(_)
                 let delivery = done.recv() ?? DeskDelivery { reply: UiReply { ok: true } }

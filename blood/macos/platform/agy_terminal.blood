@@ -1,0 +1,262 @@
+namespace cartelink
+
+// Neither a missing file nor an arbitrary flock error establishes liveness.
+priv fn apple_agy_locked(name: str) -> bool needs { Platform } {
+    let fd = apple_lock_open(apple_lock_path(name), false)
+    if fd < 0 { return false }
+    defer { let _ = Platform.close(fd) }
+    // LOCK_SH | LOCK_NB permits parallel probes. EWOULDBLOCK == EAGAIN
+    // on Darwin. Both the gateway and the helper own exclusive locks.
+    let _ = Platform.probe_lock(fd, 5) catch {
+        std.os.Errno { code } => return code == std.os.EAGAIN
+    }
+    false
+}
+
+// Pending requests are visible to the person who approved them, but grant
+// no access. Only the helper with a live child owns this session's lock.
+priv fn agy_session_serving(space: AgySession) -> bool needs { Platform } {
+    space.terminal.ticket.is_empty() && pool_id_valid(space.id, "", 32) &&
+        apple_agy_locked("alive.agy.${space.id}")
+}
+
+priv fn agy_session_running(space: AgySession) -> bool needs { Platform } {
+    if space.terminal.ticket.is_empty() { return agy_session_serving(space) }
+    let now = Platform.unix_time(0)
+    now > 0 && apple_grant_live(space.terminal, now.to_u64())
+}
+
+// Resolve both names through actual descriptors before approving the pair.
+// Homebrew symlinks are valid, but even a symlink outside the project must
+// not point back into the project to supply the executable.
+priv fn apple_agy_resolve(path: str) -> str needs { Platform } {
+    if !codex_path_ok(path) { return "" }
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? return ""
+        let fd = Platform.open(name, 0x01000004, 0)  // O_CLOEXEC | O_NONBLOCK
+        if fd < 0 { return "" }
+        defer { let _ = Platform.close(fd) }
+        let bytes = Vec.zeroed_u8(1024)
+        if Platform.file_path(fd, 50, mut bytes.view_of_mut()) != 0 { return "" }  // F_GETPATH
+        let text = bytes.to_str() ?? return ""
+        let parts = text.split_once("\0") ?? return ""
+        if codex_path_ok(parts.before) { parts.before } else { "" }
+    }
+}
+
+priv fn apple_agy_outside(exe: str, project: str) -> bool {
+    if !codex_path_ok(exe) || !codex_path_ok(project) || exe == project { return false }
+    let prefix = if project.ends_with("/") { project.clone() } else { "$project/" }
+    !exe.starts_with(prefix)
+}
+
+priv fn apple_agy_seal(space: AgySession, grant: TerminalGrant, choice: SubscriptionTool, port: u16, files: str) -> str {
+    if !pool_id_valid(space.id, "", 32) || !pool_id_valid(space.key, "cl-api-", 64) ||
+       !pool_id_valid(space.binary, "", 64) || !pool_id_valid(space.generation, "", 32) ||
+       !pool_id_valid(grant.ticket, "", 32) || grant.created == 0 || grant.model != "api" ||
+       !grant.companion.is_empty() || grant.name != space.name || port == 0 || files.is_empty() ||
+       !apple_agy_outside(grant.program, grant.project) ||
+       subscription_tool_path("antigravity", grant.program, true) != grant.program ||
+       choice.kind != "antigravity" || (!choice.path.is_empty() &&
+       (choice.path != grant.program || choice.target != space.binary)) { return "" }
+    let session = agy_session_revision(space)
+    let selected = subscription_binding(choice, space.binary)
+    let key = client_hash(space.key)
+    let identity = "$session\n$key\n$port\n${space.name}\n${space.project}\n$selected"
+    let request = "${grant.ticket}\n${grant.created}\n${grant.program}\n${grant.project}"
+    client_hash("agy-terminal-v1\n$identity\n$request\n$files")
+}
+
+priv fn apple_agy_binding(p: Profile, i: u64, grant: TerminalGrant) -> str needs { Platform, std.sys.Fs } {
+    // A previous gateway can have exited unexpectedly during the handoff.
+    if !agy_session_authorized(p, i) || !apple_agy_locked("alive.${p.generation}") ||
+       !apple_subscription_binary(grant.program) { return "" }
+    let program = apple_subscription_granted(grant)
+    if subscription_program_revision("antigravity", program) != p.agy_sessions[i].binary { return "" }
+    let paths = apple_binding(grant.program, grant.project)
+    if paths.is_empty() { return "" }
+    let exe = apple_agy_resolve(grant.program)
+    let project = apple_agy_resolve(grant.project)
+    if !apple_agy_outside(exe, project) || !apple_subscription_binary(exe) { return "" }
+    let choice = subscription_choice(p, "antigravity")
+    apple_agy_seal(p.agy_sessions[i], grant, choice, p.port, "$paths\n$exe\n$project")
+}
+
+// The caller owns the profile lock and has only appended this session in
+// memory. Terminal must claim the saved ticket under that same lock.
+priv fn apple_agy_request(mut p: Profile, i: u64, program: SubscriptionProgram, cwd: str) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
+    if !agy_session_authorized(p, i) || !apple_subscription_selected("antigravity", "open", program) ||
+       !p.agy_sessions[i].terminal.ticket.is_empty() { return app_bad_args() }
+    let root = std.sys.Fs.lstat(app_home()) ?? return app_bad_args()
+    if apple_subscription_directory(root).is_empty() { return app_error("Перевірте дозволи теки CarteLink.") }
+    let grant = TerminalGrant {
+        ticket: app_nonce(16), created: app_now(), project: cwd.clone(), program: program.exe.clone(),
+        name: p.agy_sessions[i].name.clone(), model: "api"
+    }
+    grant.binding = apple_agy_binding(p, i, grant)
+    if grant.binding.is_empty() { return app_error("Перевірте шлях до agy. Програма має бути встановлена поза текою проєкту.") }
+    let opened = apple_terminal_request(grant.ticket, .Agy)
+    if !opened.ok { return opened }
+    p.agy_sessions[i].terminal = move grant
+    if !save_profile(p) {
+        apple_remove_command(p.agy_sessions[i].terminal.ticket)
+        return app_serialize_error()
+    }
+    opened
+}
+
+priv fn agy_program_launch(mut p: Profile, i: u64, program: SubscriptionProgram, cwd: str) -> UiReply
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
+    if i >= p.agy_sessions.len() { return app_bad_args() }
+    let opened = apple_agy_request(mut p, i, program, cwd)
+    if !opened.ok { let _ = p.agy_sessions.remove(i) ?? return app_bad_id() }
+    opened
+}
+
+// The shared builder supplies the exact local endpoint and temporary key.
+// Require each exactly once. Never consult a login shell's PATH, proxy,
+// provider credentials or project environment when resolving the CLI.
+priv fn apple_agy_env(values: Vec<str>, key: str, port: u16) -> Vec<str> {
+    let env = Vec.new<str>()
+    if !pool_id_valid(key, "cl-api-", 64) || port == 0 { return env }
+    let names = std.Set.new<str>()
+    for pair in values {
+        let field = pair.split_once("=") ?? return Vec.new<str>()
+        let name = field.before
+        if names.contains(name) || pair.contains("\0") { return Vec.new<str>() }
+        names.insert(name.clone())
+        if name == "PATH" { continue }
+        if name == "GEMINI_API_KEY" {
+            if field.after != key { return Vec.new<str>() }
+        } else if name == "GOOGLE_GEMINI_BASE_URL" {
+            if field.after != "http://127.0.0.1:$port/antigravity" { return Vec.new<str>() }
+        } else if name == "NO_PROXY" {
+            if field.after != "127.0.0.1,localhost" { return Vec.new<str>() }
+        } else if name != "HOME" && name != "USER" && name != "LOGNAME" && name != "TMPDIR" &&
+                  name != "LANG" && name != "LC_ALL" && name != "LC_CTYPE" && name != "TERM" &&
+                  name != "COLORTERM" && name != "TERM_PROGRAM" && name != "SHELL" &&
+                  name != "SSH_AUTH_SOCK" { return Vec.new<str>() }
+        env.push(pair.clone())
+    }
+    if !names.contains("GEMINI_API_KEY") || !names.contains("GOOGLE_GEMINI_BASE_URL") ||
+       !names.contains("NO_PROXY") { return Vec.new<str>() }
+    env.push("PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin")
+    env
+}
+
+priv struct AppleAgyOwner {
+    id: str = ""
+    generation: str = ""
+    key: str = ""
+    lock: u64 = 0
+}
+
+priv fn apple_agy_start(mut p: Profile, i: u64, mut owner: AppleAgyOwner) -> Option<std.sys.IoChild>
+    needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let grant = p.agy_sessions[i].terminal.clone()
+    if grant.binding.is_empty() || !apple_grant_live(grant, app_now()) ||
+       grant.binding != apple_agy_binding(p, i, grant) { return .None }
+    let env = apple_agy_env(agy_program_environment(p, i), p.agy_sessions[i].key, p.port)
+    let args = agy_program_args()
+    if env.is_empty() || !args.contains("--no-server") { return .None }
+    let cmd = std.sys.command(grant.program)
+    cmd.args = move args
+    cmd.env = .Some(move env)
+    std.sys.in_dir(mut cmd, grant.project)
+
+    // Persist the consumed ticket before spawn. The changed profile stamp
+    // invalidates any cached 401. The first request blocks on the profile
+    // lock until the helper has both a child and the serving lock.
+    p.agy_sessions[i].terminal = TerminalGrant {}
+    if !save_profile(p) { return .None }
+    let id = p.agy_sessions[i].id.clone()
+    let fd = apple_lock_open(apple_lock_path("alive.agy.$id"), true)
+    if fd < 0 { return .None }
+    if !apple_grant_live(grant, app_now()) || grant.binding != apple_agy_binding(p, i, grant) {
+        let _ = Platform.close(fd)
+        return .None
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true
+    }) ?? {
+        let _ = Platform.close(fd)
+        return .None
+    }
+    if Platform.lock(fd, 6) != 0 {
+        let _ = Platform.close(fd)
+        std.sys.IoChild.abort(move child)
+        return .None
+    }
+    owner.id = move id
+    owner.key = p.agy_sessions[i].key.clone()
+    owner.generation = p.agy_sessions[i].generation.clone()
+    owner.lock = fd.to_u64() + 1
+    .Some(move child)
+}
+
+priv fn apple_agy_ticket(p: Profile, ticket: str) -> u64 {
+    let count = p.agy_sessions.len()
+    if !pool_id_valid(ticket, "", 32) { return count }
+    let index = count
+    for i in 0..count {
+        if p.agy_sessions[i].terminal.ticket != ticket { continue }
+        if index != count { return count }
+        index = i
+    }
+    index
+}
+
+priv fn apple_agy_claim(ticket: str, mut owner: AppleAgyOwner) -> Option<std.sys.IoChild>
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
+    if !pool_id_valid(ticket, "", 32) { return .None }
+    let guard = platform_lock("profile", 8000)
+    if guard == 0 { return .None }
+    defer platform_unlock(guard)
+    let read = read_profile(false)
+    if !read.error.is_empty() { return .None }
+    let index = apple_agy_ticket(read.config, ticket)
+    if index == read.config.agy_sessions.len() { return .None }
+    apple_remove_command(ticket)
+    let child = apple_agy_start(mut read.config, index, mut owner) ?? {
+        let _ = read.config.agy_sessions.remove(index) ?? return .None
+        let _ = save_profile(read.config)
+        return .None
+    }
+    .Some(move child)
+}
+
+priv fn apple_agy_forget(mut p: Profile, owner: AppleAgyOwner) -> bool {
+    for i in 0..p.agy_sessions.len() {
+        let space = p.agy_sessions[i]
+        if space.id != owner.id || space.generation != owner.generation || space.key != owner.key { continue }
+        let _ = p.agy_sessions.remove(i) ?? return false
+        return true
+    }
+    false
+}
+
+priv fn apple_agy_finish(owner: AppleAgyOwner) needs { Platform, std.sys.Fs, std.sys.Random } {
+    platform_unlock(owner.lock)
+    let guard = platform_lock("profile", 8000)
+    if guard == 0 { return }
+    defer platform_unlock(guard)
+    let read = read_profile(false)
+    if read.error.is_empty() && apple_agy_forget(mut read.config, owner) {
+        let _ = save_profile(read.config)
+    }
+}
+
+priv fn apple_agy_terminal(ticket: str) -> u8
+    needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return 1 }
+    let owner = AppleAgyOwner {}
+    let child = apple_agy_claim(ticket, mut owner) ?? {
+        std.sys.Stdio.write_out("Не вдалося відкрити сеанс Antigravity. Перевірте вибір у CarteLink і спробуйте ще раз.\n") ?? return 1
+        return 1
+    }
+    defer apple_agy_finish(owner)
+    let result = child.wait() ?? return 1
+    if result is .Code { code } { return code }
+    1
+}

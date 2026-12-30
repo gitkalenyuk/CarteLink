@@ -203,3 +203,118 @@ test "macOS subscription capture enforces a single deadline, byte limit and priv
     assert !apple_capture_reply(.Code { code: 0 }, move overflow, .Stdout).ok
     assert !apple_capture_reply(.Unknown, std.bytes.Bytes.new(), .Stdout).ok
 }
+
+priv fn apple_agy_fixture() -> AgySession {
+    let digits = "1234567890abcdef1234567890abcdef"
+    AgySession {
+        id: digits.clone(), generation: "0123456789abcdef0123456789abcdef",
+        key: "cl-api-$digits$digits", binary: client_hash("fixture agy"), name: "Черга · Приклад", project: "Мій проєкт",
+        terminal: TerminalGrant {
+            ticket: "abcdef0123456789abcdef0123456789", created: 100, model: "api",
+            program: "/opt/homebrew/bin/agy", project: "/Users/Test/Мій проєкт", name: "Черга · Приклад"
+        }
+    }
+}
+
+test "macOS Antigravity API document carries a single-use ticket without credentials or settings" {
+    let space = apple_agy_fixture()
+    let grant = space.terminal
+    let doc = apple_terminal_document("/Applications/Carte Link", "/Users/O'Neil/Data", grant.ticket, .Agy)
+    assert doc.ends_with("--agy-terminal ${grant.ticket}\n") && doc.contains("exec /usr/bin/env -i ")
+    assert !doc.contains(space.key) && !doc.contains(space.name) && !doc.contains(grant.project)
+    assert !doc.contains(grant.program) && !doc.contains("--settings") && !doc.contains("PATH=")
+    assert !doc.contains("--subscription-terminal") && !doc.contains("--codex-terminal")
+    assert apple_terminal_document("/Applications/CarteLink", "/tmp/dir", "a;exit", .Agy).is_empty()
+    assert apple_grant_live(grant, 189) && !apple_grant_live(grant, 190)
+    let p = Profile {}
+    p.agy_sessions.push(space.clone())
+    assert apple_agy_ticket(p, grant.ticket) == 0
+    p.agy_sessions.push(space.clone())
+    assert apple_agy_ticket(p, grant.ticket) == 2
+    p.agy_sessions[0].terminal = TerminalGrant {}
+    assert apple_agy_ticket(p, grant.ticket) == 1
+    p.agy_sessions[1].terminal = TerminalGrant {}
+    assert apple_agy_ticket(p, grant.ticket) == 2 && apple_agy_ticket(p, "") == 2
+}
+
+test "macOS Antigravity ticket binds the route, selected installation and project outside the executable" {
+    let space = apple_agy_fixture()
+    let grant = space.terminal
+    let choice = SubscriptionTool { kind: "antigravity" }
+    let seal = apple_agy_seal(space, grant, choice, 37948, "files")
+    assert !seal.is_empty()
+    assert apple_agy_seal(space, grant, choice, 37949, "files") != seal
+    assert apple_agy_seal(space, grant, choice, 37948, "moved") != seal
+    let other = space.clone()
+    other.generation = space.id.clone()
+    assert apple_agy_seal(other, grant, choice, 37948, "files") != seal
+    other = space.clone()
+    other.grant = "another-grant"
+    other.target = "another-queue"
+    assert apple_agy_seal(other, grant, choice, 37948, "files") != seal
+    other = space.clone()
+    other.key = "cl-api-${space.generation}${space.id}"
+    assert apple_agy_seal(other, grant, choice, 37948, "files") != seal
+    let request = grant.clone()
+    request.model = "login"
+    assert apple_agy_seal(space, request, choice, 37948, "files").is_empty()
+    request = grant.clone()
+    request.program = "${grant.project}/.bin/agy"
+    assert apple_agy_seal(space, request, choice, 37948, "files").is_empty()
+    request.program = "/usr/local/bin/another"
+    assert apple_agy_seal(space, request, choice, 37948, "files").is_empty()
+    request.program = "/usr/local/bin/agy"
+    assert apple_agy_seal(space, request, choice, 37948, "files") != seal
+    assert apple_agy_outside("/workshop/agy", "/work") && !apple_agy_outside("/work/bin/agy", "/work/")
+    assert !apple_agy_outside("agy", "/work") && !apple_agy_outside("/work/../bin/agy", "/work")
+    choice.path = grant.program.clone()
+    choice.target = space.binary.clone()
+    assert apple_agy_seal(space, grant, choice, 37948, "files") != seal
+    assert apple_agy_seal(space, request, choice, 37948, "files").is_empty()
+}
+
+test "macOS Antigravity isolates a temporary key and exact loopback endpoint from PATH and proxy settings" {
+    let key = apple_agy_fixture().key
+    let values = Vec.new<str>()
+    values.push("HOME=/Users/Test")
+    values.push("PATH=.:/Users/Test/project/.bin")
+    values.push("NO_PROXY=127.0.0.1,localhost")
+    values.push("GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:37948/antigravity")
+    assert apple_agy_env(values, key, 37948).is_empty()
+    values.push("GEMINI_API_KEY=$key")
+    let clean = apple_agy_env(values, key, 37948)
+    assert clean.len() == 5 && clean.contains("GEMINI_API_KEY=$key")
+    assert !clean.contains(values[1]) && clean.contains(values[3])
+    assert apple_agy_env(values, key, 37949).is_empty()
+    values.push("GEMINI_API_KEY=$key")
+    assert apple_agy_env(values, key, 37948).is_empty()
+    values[5] = "HTTPS_PROXY=http://127.0.0.1:8080"
+    assert apple_agy_env(values, key, 37948).is_empty()
+    values[5] = "GEMINI_TOKEN=synthetic"
+    assert apple_agy_env(values, key, 37948).is_empty()
+    values[5] = "TERM=xterm"
+    values[3] = "GOOGLE_GEMINI_BASE_URL=https://example.invalid/antigravity"
+    assert apple_agy_env(values, key, 37948).is_empty()
+    values[3] = clean[2].clone()
+    values[4] = "GEMINI_API_KEY=unrelated"
+    assert apple_agy_env(values, key, 37948).is_empty()
+}
+
+test "macOS Antigravity exit removes only its own unchanged session" {
+    let p = Profile {}
+    let space = apple_agy_fixture()
+    let owner = AppleAgyOwner { id: space.id.clone(), key: space.key.clone(), generation: space.generation.clone() }
+    let second = space.clone()
+    second.id = space.generation.clone()
+    p.agy_sessions.push(second.clone())
+    p.agy_sessions.push(space.clone())
+    p.agy_sessions[1].generation = space.id.clone()
+    assert !apple_agy_forget(mut p, owner)
+    p.agy_sessions[1].generation = space.generation.clone()
+    p.agy_sessions[1].key = "different"
+    assert !apple_agy_forget(mut p, owner)
+    p.agy_sessions[1].key = space.key.clone()
+    assert apple_agy_forget(mut p, owner)
+    assert p.agy_sessions.len() == 1 && p.agy_sessions[0].id == second.id
+    assert !apple_agy_forget(mut p, owner)
+}

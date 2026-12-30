@@ -8,6 +8,7 @@ enum DeskPage {
     CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
     Subscriptions, SubscriptionApp, SubscriptionCreate, SubscriptionProfile, SubscriptionAgent, SubscriptionProject, SubscriptionReview,
     ToolFile, ToolReview,
+    Agy, AgyRoutes, AgyGrant, AgyReview, AgySessions, AgyRevoke,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
@@ -72,6 +73,7 @@ struct Desk {
     codex: DeskCodex = DeskCodex {}
     sub: DeskSubscription = DeskSubscription {}
     tool: DeskTool = DeskTool {}
+    agy: DeskAgy = DeskAgy {}
     subscription_query: str = ""
     program_query: str = ""
     usage: DeskUsage = DeskUsage {}
@@ -162,6 +164,15 @@ enum DeskMsg {
     ToolBrowse(DeskTool)
     ToolPreview(DeskTool, bool)
     ToolSave(DeskTool)
+    AgyAdd
+    AgyFolder(str)
+    AgyBrowse
+    AgyTarget(str)
+    AgyGrant(DeskAgyAction)
+    AgyPreview(DeskAgyPlan)
+    AgyOpen(DeskAgyPlan)
+    AgyEnd(DeskAgyAction)
+    AgyRevoke(DeskAgyAction)
     CodexAccess
     CodexNew
     CodexProfile(str)
@@ -398,6 +409,7 @@ fn desk_home(mut s: Desk) {
     s.codex = DeskCodex {}
     s.sub = DeskSubscription {}
     s.tool = DeskTool {}
+    s.agy = DeskAgy {}
     s.subscription_query = ""
     s.program_query = ""
     s.vertex = DeskVertex {}
@@ -430,6 +442,7 @@ fn desk_home(mut s: Desk) {
 
 fn desk_go(mut s: Desk, to: DeskPage) {
     if s.page == to || !desk_access_open(s, to) { return }
+    if desk_agy_page(to) && !desk_agy_enter(mut s, to) { return }
     if to == .Doctor && !desk_doctor_entry(s) { return }
     if to == .DoctorApps && (s.page != .Doctor || !desk_doctor_safe(s.check) || s.check.profile != "ok") { return }
     if desk_doctor_page(s.page) && to != .Notice { desk_alert(mut s, "", false) }
@@ -489,6 +502,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 
 fn desk_back(mut s: Desk) {
     if desk_sub_back(mut s) { return }
+    if desk_agy_page(s.page) { desk_agy_back(mut s) }
     if s.page == .Subscriptions { s.subscription_query = "" }
     if s.page == .EditReview || s.page == .Client { s.edits = DeskEdits {} }
     if s.page == .Accounts { s.account_query = "" }
@@ -529,6 +543,7 @@ fn desk_back(mut s: Desk) {
     if s.page == .VertexReview { desk_vertex_clear_file(mut s) }
     if s.page == .VertexFile { s.vertex = DeskVertex {}; s.renew = false }
     if s.back.is_empty() { desk_home(mut s) } else { s.page = s.back.pop() ?? .Programs }
+    if s.page == .Agy || s.page == .AgyRoutes { s.agy.adding = false }
     if s.page == .Pool || s.page == .PoolApps {
         s.client = s.pool.origin.clone()
         s.setup = s.pool.origin_setup
