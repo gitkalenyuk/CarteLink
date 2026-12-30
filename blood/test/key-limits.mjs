@@ -278,10 +278,9 @@ try {
   assert.equal(fresh.used_minute, 0)
   const replacement = await bearer(c)
   await check(replacement, 200, [2])
-  let tiers = false
   const current = owner(state(), c)
-  if (current.tier_revision) {
-    tiers = true
+  assert(current.tier_revision)
+  {
     const plan = [c, current.tier_revision, 'red-fast', 'red-max']
     const approval = cli(['tier-preview', ...plan])
     cli(['tier-set', ...plan, approval.revision])
@@ -312,7 +311,7 @@ try {
   assert(!sealed.includes('work renamed'))
   for (const token of [...keys, ...tokens]) assert(!sealed.includes(token))
   console.log('PASS key limits: approval, expiry, model filters, admission, 6-way contention, fallback, rotation, restart, revoke' +
-    (tiers ? ', fast/max tiers' : '') + (values.minute ? ', real 60s window' : ''))
+    ', fast/max tiers' + (values.minute ? ', real 60s window' : ''))
 } finally {
   if (initialized) await stop()
   await close(upstream)
