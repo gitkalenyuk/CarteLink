@@ -22,12 +22,36 @@ priv fn desk_sub_terms(kind: str) -> str {
     }
 }
 
+// Count edits in visible characters. One Ukrainian letter occupies two UTF-8 bytes.
+priv fn desk_sub_near(a: str, b: str) -> bool {
+    if std.text.grapheme_count(a) < 4 || std.text.grapheme_count(b) < 4 { return false }
+    let i = 0u64
+    while i < a.len() && i < b.len() {
+        let ai = std.text.next_grapheme(a, i)
+        let bi = std.text.next_grapheme(b, i)
+        if a[i..ai] == b[i..bi] {
+            i = ai
+            continue
+        }
+        // Deleting, adding, or substituting a single character.
+        if a[ai..a.len()] == b[i..b.len()] || a[i..a.len()] == b[bi..b.len()] ||
+           a[ai..a.len()] == b[bi..b.len()] { return true }
+        if ai == a.len() || bi == b.len() { return false }
+        let aj = std.text.next_grapheme(a, ai)
+        let bj = std.text.next_grapheme(b, bi)
+        return a[i..ai] == b[bi..bj] && a[ai..aj] == b[i..bi] && a[aj..a.len()] == b[bj..b.len()]
+    }
+    if i < a.len() { return std.text.next_grapheme(a, i) == a.len() }
+    if i < b.len() { return std.text.next_grapheme(b, i) == b.len() }
+    true
+}
+
 priv fn desk_sub_word(token: str, words: str) -> bool {
     if words.contains(token) { return true }
     if token.len() < 5 || token.len() > 40 { return false }
     for term in std.text.split_whitespace(words) {
         if term.len() < 5 || term.len() > 40 { continue }
-        if std.text.damerau_levenshtein(token, term, 1) is .Some(n) && n <= 1 { return true }
+        if desk_sub_near(token, term) { return true }
     }
     false
 }
@@ -40,6 +64,7 @@ priv fn desk_sub_search(app: UiSubscriptionApp, query: str) -> bool {
     if names.contains(query) { return true }
     for word in std.text.split_whitespace(query) {
         if word == "підписка" || word == "підписки" || word == "підпискою" || word == "вхід" ||
+           word == "login" || word == "акк" || word == "акаунта" || word == "аккаунт" || word == "аккаунта" ||
            word == "акаунт" || word == "увійти" || word == "cli" || word == "клі" { continue }
         if !desk_sub_word(word, names) { return false }
     }
@@ -164,10 +189,14 @@ priv fn desk_sub_cell(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
     let status = if !app.found && app.custom { "Вибрати файл" }
                  else if !app.found { "Установити" } else if count > 0 { "Профілі · $count" } else { "Знайдено" }
     let service = if app.kind == "antigravity" { "Google AI" }
+                  else if app.kind == "opencode" && width >= 294.0 { "ChatGPT та інші" }
                   else if app.kind == "gemini" && width < 285.0 { "Workspace" }
                   else { app.service.clone() }
     let full = "$service · $status"
-    let note = if v.measure_text(full, ui.Font { size_pt: 13.0 }) > room { status.clone() } else { full.clone() }
+    let fallback = "${app.service} · $status"
+    let note = if v.measure_text(full, ui.Font { size_pt: 13.0 }) <= room { full.clone() }
+               else if v.measure_text(fallback, ui.Font { size_pt: 13.0 }) <= room { fallback.clone() }
+               else { status.clone() }
     // Keep the search and all seven rows accessible at the minimum desktop size.
     let compact = v.height() < 588.0
     let reserve = if v.height() < 520.0 { 194.0 } else if compact { 232.0 } else { 308.0 }
@@ -188,6 +217,24 @@ priv fn desk_sub_cell(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
     }
     v.on_click(.Subscription(app.kind.clone()))
     v.describe_label("${app.title}. $note")
+}
+
+// Keep the direct Gemini CLI match first. The consumer Google sign-in also
+// belongs in these results, but only on the subscription page.
+priv fn desk_sub_catalog_ids(state: UiState, query: str) -> Vec<u64> {
+    let ids = Vec.new<u64>()
+    let extra = state.subscription_apps.len()
+    for i in 0..state.subscription_apps.len() {
+        let app = state.subscription_apps[i]
+        if desk_sub_search(app, query) { ids.push(i) }
+        else if app.kind == "antigravity" {
+            let alternative = app.clone()
+            alternative.service = "Google AI Gemini геміні джеміні джемінай"
+            if desk_sub_search(alternative, query) { extra = i }
+        }
+    }
+    if extra < state.subscription_apps.len() { ids.push(extra) }
+    ids
 }
 
 priv fn desk_sub_catalog(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
@@ -211,10 +258,7 @@ priv fn desk_sub_catalog(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
         return
     }
     let query = std.text.lower(s.subscription_query.trim())
-    let ids = Vec.new<u64>()
-    for i in 0..s.state.subscription_apps.len() {
-        if desk_sub_search(s.state.subscription_apps[i], query) { ids.push(i) }
-    }
+    let ids = desk_sub_catalog_ids(s.state, query)
     if ids.is_empty() { desk_label(mut v, "none", "Немає збігів. Спробуйте іншу назву.", p.muted, 14.5, ui.FACE_REGULAR) }
     let column = (width - 20.0) * 0.5
     let at = 0u64

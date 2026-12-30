@@ -20,6 +20,8 @@ pwsh -NoProfile -File blood/desktop/test/render.ps1 -Offline
 pwsh -NoProfile -File blood/desktop/test/render.ps1 -Offline -Compact
 pwsh -NoProfile -File blood/desktop/test/render.ps1 -Offline -Motion
 pwsh -NoProfile -File blood/desktop/test/render.ps1 -Offline -Journey
+pwsh -NoProfile -File blood/desktop/test/render.ps1 -Offline -Quick
+pwsh -NoProfile -File blood/desktop/test/render.ps1 -Offline -Panel
 ```
 
 | Режим | Спільні стани у світлій і темній темах | Результат |
@@ -29,6 +31,8 @@ pwsh -NoProfile -File blood/desktop/test/render.ps1 -Offline -Journey
 | `-Profiles` | Мої профілі, пошук, вибір програми й швидкий перехід з обох головних екранів | 18 PNG, 738 × 488, `target/desktop-dev/screens-profiles/` |
 | `-Motion` | Підключення, успіх та помилка з перевіркою спокою і зменшеного руху | 162 PNG, 1120 × 700, та `index.html` у `target/desktop-dev/screens-motion/` |
 | `-Journey` | Три способи підключення кожної з двох програм через кнопки майстра й фоновий виконавець Blood | Перевірка файлів, запитів до локального сервера, паузи, відновлення, діагностики й скасування змін |
+| `-Quick` | Редагування двох варіантів, підтвердження та разове перемикання у спільній черзі | 48 PNG, `target/desktop-dev/screens-quick/` |
+| `-Panel` | Мале вікно Windows, обидві теми, довгі назви, повідомлення, керування варіантами й позиція панелі в ізольованому профілі | 28 PNG, `target/desktop-dev/screens-panel/` |
 
 Кадри `*-compact-subscription*.png` показують каталог підписок, перехід із Gemini CLI до Antigravity CLI, створення профілю, стан входу в Claude Code та вибір і підтвердження теки проєкту. Назви програм беруться з каталогу, усі профілі, дати й стани входу вигадані. Тести не відкривають термінал, браузер або системне вікно вибору теки.
 

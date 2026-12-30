@@ -106,6 +106,7 @@
           <button type="button" data-mode="drain" aria-pressed="true"><svg class="icon"><use href="#battery"/></svg><span><strong>До ліміту</strong><small>Працює один акаунт, далі наступний.</small></span><i></i></button>
           <button type="button" data-mode="round" aria-pressed="false"><svg class="icon"><use href="#repeat"/></svg><span><strong>По колу</strong><small>Акаунти чергуються. Частки можна змінити.</small></span><i></i></button>
           <button type="button" data-mode="manual" aria-pressed="false"><svg class="icon"><use href="#pick"/></svg><span><strong>Вручну</strong><small>Використовується лише вибраний акаунт.</small></span><i></i></button>
+          <button type="button" data-mode="once" aria-pressed="false"><svg class="icon"><use href="#arrow"/></svg><span><strong>Разово 1 → 2</strong><small>Після першої успішної відповіді працює другий акаунт.</small></span><i></i></button>
         </div>
       </div>
       <div class="device">
@@ -124,6 +125,10 @@
         <div id="meters" class="meters"></div>
         <p class="result" aria-live="polite" aria-atomic="true" id="result">Першим відповість особистий акаунт.</p>
         <button class="action send" type="button"><span>Надіслати запит</span><svg class="icon"><use href="#arrow"/></svg></button>
+          <div class="once-actions" hidden>
+            <button type="button" id="interrupt">Імітувати обрив</button>
+            <a href="#steps" id="show-quick">Як налаштувати <span aria-hidden="true">→</span></a>
+          </div>
         <noscript>Для інтерактивного демо ввімкніть JavaScript.</noscript>
       </div>
     </section>
@@ -141,6 +146,7 @@
           <button type="button" data-screen="home" aria-pressed="false">Головна</button>
           <button type="button" data-screen="accounts" aria-pressed="false">Акаунти</button>
           <button type="button" data-screen="policy" aria-pressed="false">Перемикання</button>
+          <button type="button" data-screen="quick" aria-pressed="false">Пара моделей</button>
           <button type="button" data-screen="pool" aria-pressed="false">Окрема черга</button>
           <button type="button" data-screen="activity" aria-pressed="false">Журнал</button>
           <button type="button" data-screen="usage" aria-pressed="false">Використання</button>
@@ -155,7 +161,7 @@
           </span>
           <span class="zoom-hint" aria-hidden="true"><svg class="icon"><use href="#expand"/></svg></span>
         </button>
-        <div class="caption"><span id="step-index">01 / 14</span><p id="step-info" aria-live="polite">Маєте підписку? Виберіть «Увійти за підпискою». Якщо у вас є ключ API, виберіть програму в нижньому списку.</p></div>
+        <div class="caption"><span id="step-index">01 / 15</span><p id="step-info" aria-live="polite">Маєте підписку? Виберіть «Увійти за підпискою». Якщо у вас є ключ API, виберіть програму в нижньому списку.</p></div>
         <dialog id="viewer" aria-label="Екрани CarteLink">
           <div class="viewer-toolbar">
             <button type="button" class="icon-btn prev" aria-label="Попередній знімок"><svg class="icon"><use href="#arrow"/></svg></button>
@@ -222,6 +228,9 @@
         <details id="provider-balance"><summary>Де перевірити залишок коштів?</summary><p>У картці акаунта відкрийте «Використання». Для DeepSeek і Kimi API натисніть «Перевірити баланс». Для OpenRouter натисніть «Перевірити бюджет», щоб побачити залишок за чинним лімітом або витрати ключа за день. Ці дані можуть відрізнятися від загального балансу акаунта. Перевірка не запускає модель.</p></details>
         <details id="daily-totals"><summary>Як порівняти витрати токенів за різні дні?</summary><p>Відкрийте «Використання → Статистика» у картці акаунта. Після підтвердження CarteLink зберігатиме на цьому комп’ютері денні підсумки всіх API-акаунтів. Виберіть 7 або 30 днів і натисніть стовпчик графіка. Сервіс іноді не повідомляє кількість токенів. Тоді під графіком буде видно, для скількох відповідей є дані. Збір вимкнено за замовчуванням.</p></details>
         <details id="account-weights"><summary>Як частіше використовувати один із ключів?</summary><p>Виберіть «По колу». У картці акаунта відкрийте «Використання → Частка запитів». Якщо для двох акаунтів установити ×2 та ×1, перший отримає дві з трьох спроб, поки обидва доступні. Частка діє в усіх чергах цього акаунта з режимом «По колу». Сума витрат залежить від моделі й довжини запитів.</p></details>
+        <details id="quick-pair"><summary>Як швидко змінити модель під час роботи?</summary><p>Відкрийте «Ще → Перемикання → Перемикач 1 ↔ 2». Збережіть два варіанти зі спільної черги API. На головному екрані натисніть Ctrl+1 або Ctrl+2 і підтвердьте вибір. У Windows кнопку «Мале вікно» знайдете вгорі перемикача. Після активації можна вибирати моделі одним кліком. «Разово 1 → 2» переведе на другу після першої завершеної текстової відповіді. Пам’ятайте, що наступний сервіс може отримати й історію розмови від програми.</p>
+          <img id="quick-example" src="assets/site/light-panel.png" loading="lazy" width="360" height="294" alt="Мале вікно CarteLink для Windows з особистим і робочим акаунтами. Очікується одна відповідь перед зміною.">
+        </details>
         <details id="client-queues"><summary>Чи можуть Codex і OpenCode перемикатися по-різному?</summary><p>Так. У «Ще → Перемикання → Окремі черги» виберіть для Codex два акаунти й режим «До ліміту». Для OpenCode створіть іншу чергу з режимом «По колу». У кожній натисніть «Підключити програму» й підтвердьте зміни. Якщо один акаунт є в обох чергах, його денний ліміт спільний.</p></details>
         <details id="account-access"><summary>Як розділити робочі й особисті запити?</summary><p>Перед додаванням робочих акаунтів відкрийте «Ще → Перемикання → Доступ нових акаунтів» і виберіть «Окремі черги». Додайте їх до робочої черги. Програми зі спільним ключем не матимуть до них доступу. Якщо акаунт уже додано, виберіть «Доступ» у його картці. Для закріплення за одним акаунтом є режим «Лише окремий ключ».</p></details>
         <details id="opencode-login"><summary>Як користуватися ChatGPT або Claude в OpenCode?</summary><p>Відкрийте «Підписки → OpenCode → Вхід у ChatGPT». Профіль Codex для цього не потрібен. Для інших входів натисніть «Інший сервіс…» і виберіть провайдера у своїй версії OpenCode. Для Claude спершу підтвердьте вхід у профілі Claude Code, далі виберіть «Відкрити в OpenCode». Для цього потрібен OpenCode 2 з підтримкою Claude Agent. <a href="https://opencode.ai/docs/providers/">Інструкції OpenCode</a>.</p></details>

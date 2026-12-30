@@ -170,6 +170,13 @@ h2 { font-size: clamp(34px, 3.8vw, 56px); line-height: 1.12; margin-left: -.038e
 .send:hover:not(:disabled) .icon { transform: translateX(4px) }
 .send .icon { transition: transform .18s ease }
 .send:disabled { cursor: not-allowed; opacity: .65 }
+.meter[hidden] { display: none }
+.once-actions:not([hidden]) { margin-top: 15px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 2px 12px; font-size: 14px; font-weight: 680 }
+.once-actions a, .once-actions button { padding: 8px 0 }
+.once-actions a { color: var(--rust) }
+.once-actions :is(a,button):hover { text-decoration: underline; text-underline-offset: .24em }
+#quick-example { margin: 20px 0 24px; border-radius: 12px; box-shadow: var(--shadow) }
+#interrupt:disabled { cursor: not-allowed; opacity: .65 }
 
 .walk { background: #222320; color: #fbf8f2; --sub: #c1c1b9; --rust: #ff9a61; --hair: #464640; --field: #393932 }
 .walk .section { padding-bottom: clamp(72px, 7vw, 100px) }
@@ -392,6 +399,11 @@ footer nav { gap: 26px; margin-left: auto }
   .device-top .live-dot,.device-top>div>span:nth-child(2) { display: none }
   .readout,.device-top>div,.reset { font-size: 12px }
   .readout,.device-top { gap: 4px }
+}
+@media (max-width: 359px) {
+  .screen-options { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 4px }
+  .screen-options button { margin: 0; grid-column: span 3; padding-inline: 0 }
+  .screen-options button:nth-child(-n+3) { grid-column: span 2 }
 }
 @media (prefers-reduced-motion: reduce) {
   *,*::before,*::after { transition: none !important; scroll-behavior: auto !important; animation: none !important }

@@ -100,9 +100,16 @@ test "desktop subscription attach records only a present external system login w
 
 test "desktop subscription search accepts familiar names, plan spellings and transpositions in any order" {
     let a = subscription_card("claude")
-    for q in ["cli claude code", "підписка антропіка", "антропік", "клод", "claude.ai", "anthorpic", "claude agent", "вхід клод"] {
+    for q in ["cli claude code", "підписка антропіка", "антропік", "антртопіка", "акк антропіка", "клод", "claude.ai", "anthorpic", "claude agent", "вхід клод"] {
         assert desk_sub_search(a, q)
     }
+    assert desk_sub_near("антртопіка", "антропіка")
+    assert desk_sub_near("антрпіка", "антропіка")
+    assert desk_sub_near("антропк", "антропік")
+    assert desk_sub_near("клдо", "клод")
+    assert desk_sub_near("антрoпіка", "антропіка")
+    assert !desk_sub_near("антртопіко", "антропіка")
+    assert !desk_sub_near("гпт", "тпт")
     assert desk_sub_search(subscription_card("opencode"), "чат гпт")
     assert desk_sub_search(subscription_card("codex"), "cli codex")
     assert desk_sub_search(subscription_card("codex"), "chat gpt")
@@ -115,6 +122,22 @@ test "desktop subscription search accepts familiar names, plan spellings and tra
     assert !desk_sub_search(subscription_card("claude"), "chat gpt")
     assert !desk_sub_search(subscription_card("codex"), "геміні")
     assert !desk_sub_search(subscription_card("copilot"), "антропік")
+}
+
+test "desktop subscriptions offer the personal Google route below a direct Gemini match" {
+    let state = desk_sub_fixture().state
+    for word in ["cli gemini", "геміні", "джеміні"] {
+        let ids = desk_sub_catalog_ids(state, word)
+        assert ids.len() == 2
+        assert state.subscription_apps[ids[0]].kind == "gemini"
+        assert state.subscription_apps[ids[1]].kind == "antigravity"
+    }
+    let personal = desk_sub_catalog_ids(state, "gemini ultra")
+    assert personal.len() == 1 && state.subscription_apps[personal[0]].kind == "antigravity"
+    let work = desk_sub_catalog_ids(state, "gemini workspace")
+    assert work.len() == 1 && state.subscription_apps[work[0]].kind == "gemini"
+    assert desk_sub_catalog_ids(state, "google").len() == 2
+    assert !desk_sub_client_matches(state, "antigravity", "gemini")
 }
 
 test "desktop subscription compact catalogue works before installation with a distinct real Codex profile entry" {

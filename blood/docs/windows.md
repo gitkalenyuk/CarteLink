@@ -25,6 +25,12 @@ pwsh -NoProfile -File blood/test/windows-compat.ps1 -Directory 'D:\Test\CarteLin
 pwsh -NoProfile -File blood/test/windows-compat.ps1 -SdkArchive 'D:\Test\microsoft.windows.sdk.cpp.x64.10.0.19041.5.nupkg'
 ```
 
+## Мале вікно
+
+[Мале вікно перемикача](usage.md#мале-вікно-windows) використовує окрему поверхню Blood у тому ж пакунку. Для перевірки без відкриття вікон виконайте `pwsh -NoProfile -File blood/desktop/test/render.ps1 -Offline -Panel`. Сценарій запускається з тимчасовими налаштуваннями та вигаданими ключами.
+
+Під час ручної перевірки на Windows 10 і 11 відкрийте панель, залиште курсор у терміналі та перемкніть уже активну пару. Перевірте, чи лишається фокус для друку. Перетягніть панель між двома екранами з різним масштабуванням, потім від’єднайте другий екран і перевірте положення панелі після повторного запуску. Перевірка зображень і розрахунку координат не гарантує поведінки справжнього диспетчера вікон.
+
 ## Що залежить від комп’ютера
 
 [Blood UI 0.0.26](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/ui/win/d3d12_win.c#L519-L615) використовує [IDXGIFactory6](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_6/nn-dxgi1_6-idxgifactory6) від Windows 10 1803, Direct3D 12 з рівнем можливостей 11_0 та [шейдери Shader Model 6.0](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/ui/win/build-dxil.sh). Окремі візуальні ефекти Windows 11 [визначаються під час запуску](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/ui/win/shell_win.c#L327-L379). Версія 6.0 в заголовку PE сама по собі не визначає мінімальну ОС для програми.

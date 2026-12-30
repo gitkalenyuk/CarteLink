@@ -141,12 +141,17 @@ try {
         Invoke-CarteScript 'native connection, success and error motion' (@('blood/desktop/test/render.ps1','-Motion') + $extra)
         $screenFiles = Get-ChildItem -LiteralPath 'docs/assets/screens' -Filter '*.png' -File
         foreach ($tone in @('light','dark')) {
-            foreach ($screen in @('first','subscriptions','profiles','login','preview','home','accounts','policy','pool','activity','usage','stats','migration','doctor')) {
+            foreach ($screen in @('first','subscriptions','profiles','login','preview','home','accounts','policy','quick','pool','activity','usage','stats','migration','doctor')) {
                 if ($screenFiles.Name -notcontains "$tone-$screen.png") { throw "Missing $tone-$screen.png" }
+            }
+            $panel = Get-FileHash -LiteralPath "target/desktop-dev/screens-panel/$tone-panel-armed.png"
+            if ($panel.Hash -ne (Get-FileHash -LiteralPath "docs/assets/site/$tone-panel.png").Hash) {
+                Write-Warning "Review the $tone Windows panel screenshot"
             }
         }
         foreach ($file in $screenFiles) {
-            $fresh = Join-Path 'target/desktop-dev/screens' $file.Name
+            $folder = if ($file.Name -like '*-quick.png') { 'screens-quick' } else { 'screens' }
+            $fresh = Join-Path "target/desktop-dev/$folder" $file.Name
             if ((Get-FileHash -LiteralPath $fresh).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
                 Write-Warning "Review screen changes or system font differences in $fresh"
             }

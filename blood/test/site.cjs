@@ -177,6 +177,27 @@ async function evaluate(bundle, browser, base, mode, width, height){
   assert.equal(await page.locator('.send').isDisabled(),true)
   await page.locator('.meter').nth(0).click()
   assert.equal(await active(),'Особистий')
+  await page.locator('[data-mode=once]').click()
+  assert.equal(await page.locator('.meter:visible').count(),2)
+  assert.equal(await active(),'Особистий')
+  await page.locator('#interrupt').click()
+  assert.equal(await active(),'Особистий')
+  assert.match(await page.locator('#result').textContent(),/перервалась/)
+  await next()
+  assert.equal(await active(),'Робочий')
+  await next()
+  assert.equal(await active(),'Робочий')
+  assert.equal(await page.locator('#quick-example').getAttribute('src'),'assets/site/'+mode+'-panel.png')
+  if ([320,390,1440].includes(width)) {
+    await page.locator('.device').screenshot({path:join(output,filename+'-once.png')})
+    for (let i=0;i<4;i++) await next()
+    assert.equal(await page.locator('#interrupt').isDisabled(),true)
+    await next()
+    assert.equal(await active(),'Особистий')
+  }
+  await page.locator('#show-quick').click()
+  assert.equal(await page.locator('[data-screen=quick]').getAttribute('aria-pressed'),'true')
+  assert.match(await page.locator('#step-info').textContent(),/Перемикач 1 ↔ 2.+Разово 1 → 2/)
   await page.locator('[data-mode=drain]').click()
   for(let i=0;i<11;i++)await next()
   assert.equal((await page.locator('.send').textContent()).trim(),'Спробувати ще раз')
@@ -185,18 +206,18 @@ async function evaluate(bundle, browser, base, mode, width, height){
   await page.locator('#open-subscriptions').click()
   assert.equal(await page.locator('[data-screen=subscriptions]').getAttribute('aria-pressed'),'true')
   assert.match(await page.locator('#step-info').textContent(),/Claude Code.+Codex CLI.+OpenCode.+Antigravity CLI/)
-  for(const screen of ['first','subscriptions','profiles','login','preview','home','accounts','policy','pool','activity','usage','stats','migration','doctor','first']) {
+  for(const screen of ['first','subscriptions','profiles','login','preview','home','accounts','policy','quick','pool','activity','usage','stats','migration','doctor','first']) {
     await page.locator(`[data-screen=${screen}]`).click()
     await page.locator('#screen').evaluate(img=>img.decode())
     assert.ok((await page.locator('#screen').getAttribute('src')).endsWith(`${mode}-${screen}.png`))
   }
-  assert.equal(await page.locator('#step-index').textContent(),'01 / 14')
+  assert.equal(await page.locator('#step-index').textContent(),'01 / 15')
   const rows = await page.locator('.screen-options button').evaluateAll(buttons => {
     const groups = new Map()
     for (const button of buttons) groups.set(button.offsetTop,(groups.get(button.offsetTop)||0)+1)
     return [...groups.values()]
   })
-  assert.equal(rows.reduce((a,b)=>a+b,0),14)
+  assert.equal(rows.reduce((a,b)=>a+b,0),15)
   assert.ok(Math.min(...rows)>1,'Single screen option stranded on a line at width '+width)
   for (const [id, content] of [
     ['subscription-login', /Підписки.+головного екрана.+Claude Code.+Codex CLI.+OpenCode.+Моїх профілях.+другого акаунта/],
@@ -205,6 +226,7 @@ async function evaluate(bundle, browser, base, mode, width, height){
     ['opencode-login', /ChatGPT.+Інший сервіс.+OpenCode.+Claude Code.+Claude Agent/],
     ['client-queues', /До ліміту.+По колу/],
     ['account-weights', /Частка запитів.+×2.+×1.+дві з трьох/],
+    ['quick-pair', /Перемикач 1 ↔ 2.+Ctrl\+1.+Мале вікно.+Разово 1 → 2/],
     ['account-access', /Доступ нових акаунтів.+Окремі черги.+Лише окремий ключ/],
     ['daily-totals', /Статистика.+всіх API-акаунтів.+7 або 30 днів.+вимкнено/],
     ['migration-v3', /Імпорт із версії 3.+ZIP.+JSON.+YAML.+вимкненими/],

@@ -49,7 +49,7 @@ function installNavigation() {
       link.setAttribute('download','CarteLink-Windows-x64.zip')
       link.querySelector('span').textContent = 'Завантажити для Windows'
     })
-    get('#distribution').textContent = 'Локальна збірка 4.0.0-alpha.8 · ZIP · x64'
+    get('#distribution').textContent = 'Локальна збірка 4.0.0-alpha.9 · ZIP · x64'
   }
 }
 
@@ -237,6 +237,7 @@ function installShowcase() {
     home: 'Перевірте стан локального зв’язку. Кнопка «Змінити» відкриває вибір моделі.',
     accounts: 'Після першого підключення виберіть «Додати ще один акаунт». Згодом відкрийте «Ще → Акаунти».',
     policy: 'Виберіть, коли переходити на інший акаунт. Для окремої програми можна закріпити один акаунт.',
+    quick: 'У «Ще → Перемикання» виберіть «Перемикач 1 ↔ 2» і збережіть дві моделі спільної черги. Щоб друга працювала після першої відповіді, натисніть «Разово 1 → 2».',
     pool: 'Виберіть акаунти й порядок для однієї програми. Пауза цієї черги не зупинить інші черги.',
     activity: 'Дізнайтеся, який акаунт буде наступним. За бажанням увімкніть локальний журнал останніх 30 спроб.',
     usage: 'Задайте власний денний ліміт спроб і подивіться, скільки токенів нарахував провайдер.',
@@ -263,6 +264,7 @@ function installShowcase() {
     theme.querySelector('use').setAttribute('href',{system:'#theme',light:'#sun',dark:'#moon'}[preference])
     buttons.forEach(b => b.setAttribute('aria-pressed',String(b.dataset.screen === current)))
     screen.src = `assets/screens/${tone}-${current}.png`
+    get('#quick-example').src = `assets/site/${tone}-panel.png`
     screen.alt = `CarteLink. ${buttons.find(b => b.dataset.screen === current).textContent}. ${screens[current]}`
     const index = Object.keys(screens).indexOf(current)+1
     get('#step-index').textContent = String(index).padStart(2,'0') + ' / ' + String(buttons.length).padStart(2,'0')
@@ -273,6 +275,7 @@ function installShowcase() {
     current = 'subscriptions'
     draw()
   })
+  get('#show-quick').addEventListener('click', () => { current = 'quick'; draw() })
   buttons.forEach(b => b.addEventListener('click',() => {
     current = b.dataset.screen
     draw()
@@ -284,7 +287,7 @@ function installShowcase() {
   })
   function alignImage() {
     // At 100% start beside the sidebar on settings screens.
-    const inset = ['usage','stats','accounts','policy','activity','doctor'].includes(current) ? 294 : 32
+    const inset = ['usage','stats','accounts','policy','quick','activity','doctor'].includes(current) ? 294 : 32
     pan.scrollTo(viewer.dataset.zoom === 'true' ? inset : 0,0)
   }
   const showScreen = () => {
@@ -342,6 +345,9 @@ function installSwitchboard() {
   const send = get('.send')
   const weights = all('[data-weight]')
   let mode = 'drain', left, selected, sent, factor = 1, order, turn
+  const onceActions = get('.once-actions')
+  const interrupt = get('#interrupt')
+  const finished = () => mode === 'once' ? left[selected] === 0 : !left.some(Boolean)
   // The same midpoint ordering as the native queue, for three demo accounts.
   function roundOrder() {
     return [factor,1,1]
@@ -366,6 +372,7 @@ function installSwitchboard() {
   })
   function paint(message) {
     meters.forEach((meter, i) => {
+      meter.hidden = mode === 'once' && i === 2
       const active = selected === i && left[i] > 0
       meter.setAttribute('aria-pressed', String(active))
       meter.setAttribute('aria-description', `Залишилося ${left[i]} з 5 запитів.${active ? ' Вибрано.' : ''}`)
@@ -376,15 +383,17 @@ function installSwitchboard() {
     })
     get('#counter').textContent = `Надіслано ${sent}`
     get('#result').textContent = message
-    send.disabled = !left[selected] && left.some(Boolean)
-    send.querySelector('span').textContent = left.some(Boolean) ? 'Надіслати запит' : 'Спробувати ще раз'
+    onceActions.hidden = mode !== 'once'
+    interrupt.disabled = finished()
+    send.disabled = !left[selected] && !finished()
+    send.querySelector('span').textContent = finished() ? 'Спробувати ще раз' : 'Надіслати запит'
   }
   function reset() {
     get('#weights').hidden = mode !== 'round'
     weights.forEach(button => button.setAttribute('aria-pressed',String(Number(button.dataset.weight) === factor)))
     order = roundOrder()
     turn = 0
-    left = mode === 'round' ? [5,5,5] : [2,5,4]
+    left = mode === 'once' ? [5,5,0] : mode === 'round' ? [5,5,5] : [2,5,4]
     sent = 0
     selected = 0
     choices.forEach(button => {
@@ -394,15 +403,24 @@ function installSwitchboard() {
     })
     const start = factor === 1 ? 'Усі три акаунти отримують запити по черзі.' :
       `Поки доступні всі три, «Особистий» отримає ${factor} з ${factor+2} запитів.`
+    if (mode === 'once') return paint('Перший запит піде до «Особистого». Без відповіді акаунт не зміниться.')
     paint(mode === 'round' ? start : mode === 'manual' ? 'Натисніть на акаунт, щоб закріпити його.' : 'Першим відповість особистий акаунт.')
   }
+  interrupt.addEventListener('click',() => {
+    if (mode !== 'once' || finished()) return
+    sent++
+    left[selected]--
+    paint(finished() ? 'Ліміт вибраного акаунта вичерпано. Переходу не було.' :
+      'Відповідь перервалась. Залишається «' + names[selected] + '».')
+  })
   send.addEventListener('click', () => {
-    if (!left.some(Boolean)) return reset()
+    if (finished()) return reset()
     if (left[selected] === 0) return
     const used = selected
     left[used]--
     sent++
-    if (mode === 'round') {
+    if (mode === 'once') selected = 1
+    else if (mode === 'round') {
       for (let i=0; i<order.length; i++) {
         turn = (turn+1)%order.length
         if (left[order[turn]]) { selected = order[turn]; break }
@@ -417,6 +435,11 @@ function installSwitchboard() {
     meter.classList.remove('hit')
     void meter.offsetWidth
     meter.classList.add('hit')
+    if (mode === 'once') {
+      if (used === 0) return paint('«Особистий» відповів. Наступні запити підуть до «Робочого».')
+      return paint(finished() ? 'Ліміт «Робочого» вичерпано. Автоматичного повернення немає.' :
+        '«Робочий» відповів і залишається вибраним. Перехід уже відбувся.')
+    }
     const message = !left.some(Boolean) ? 'Запити закінчилися на всіх трьох акаунтах.' :
       !left[used] && mode === 'manual' ? 'Ліміт вичерпано. Виберіть інший акаунт вручну.' :
       !left[used] ? `«${names[used]}» досяг ліміту. Далі працює «${names[selected]}».` :
