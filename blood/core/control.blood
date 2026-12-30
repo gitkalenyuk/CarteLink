@@ -6,6 +6,8 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     let live = engine_live(p.generation)
     let running = p.active && live
     let view = UiState {
+        blocked_models: p.blocked_models.clone(),
+        blocked_revision: blocked_revision(p),
         prompt: prompt_status(p),
         stats_since: p.stats_since,
         stats_today: now / 86_400,
@@ -33,6 +35,13 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     }
     app_queue_snapshot(p, mut view, now)
     pool_snapshots(p, mut view, now)
+    if !p.blocked_models.is_empty() {
+        for i in 0..view.presets.len() {
+            if blocked_real(p.blocked_models, view.presets[i].kind, view.presets[i].model) {
+                view.presets[i].model = ""
+            }
+        }
+    }
     let stamp = key_limits_ms()
     for i in 0..p.pools.len() {
         let pool = p.pools[i]
@@ -77,6 +86,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
             }
             if !card.models.contains(a.model) { card.models.push(a.model.clone()) }
             tier_list(a, mut card.models)
+            blocked_suggestions(p.blocked_models, a.kind, mut card.models)
         }
         card.discovering = p.discover_account == a.id && !p.discover_id.is_empty()
         card.discovery_note = a.discovery_note.clone()
@@ -202,7 +212,10 @@ priv fn app_test_begin(mut p: Profile, args: Vec<str>, now: u64, ctx: ClientCont
     let access = app_access(p, target, now)
     if !access.error.is_empty() { return app_error(access.error) }
     if !p.active || !engine_live(p.generation) { return app_error("Запустіть локальний сервер.") }
-    if account_for_grant(p, "", Vec.new<str>(), now, access.grant) >= p.accounts.len() { return app_error("Немає доступного акаунта.") }
+    if account_for_grant(p, "", Vec.new<str>(), now, access.grant) >= p.accounts.len() {
+        if blocked_denied(p, access.grant, "") { return blocked_change_issue() }
+        return app_error("Немає доступного акаунта.")
+    }
     let ticket = app_nonce(16)
     if ticket.is_empty() || !app_worker("--test-model", ticket) { return app_error("Не вдалося почати перевірку.") }
     p.test_id = ticket

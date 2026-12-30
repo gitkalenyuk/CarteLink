@@ -25,8 +25,10 @@ priv fn gate_target(path: str, root: std.json.DocNode) -> GateTarget {
         return GateTarget { wire: "anthropic", model, stream, count: path.ends_with("/count_tokens") }
     }
     if path.starts_with("/v1beta/models/") || path.starts_with("/v1/models/") {
-        let rest = path.rsplit_once("/") ?? return GateTarget {}
-        let action = rest.after.split_once(":") ?? return GateTarget {}
+        // The entire ID belongs to the selector. Taking only the final
+        // segment could silently turn a denied "vendor/name" into "name".
+        let rest = path.split_once("/models/") ?? return GateTarget {}
+        let action = rest.after.rsplit_once(":") ?? return GateTarget {}
         let name = ""
         std.url.decode_segment(action.before, mut name) catch { std.Malformed { .. } => return GateTarget {} }
         if action.after == "generateContent" || action.after == "streamGenerateContent" || action.after == "countTokens" {
@@ -378,6 +380,7 @@ priv fn gate_send_request(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest
     // Validate provider-bound context before reserving a request or refreshing
     // credentials. A local rejection never counts against an account's limit.
     let rules = gate_request_rules(root, target)
+    rules.extra_model_route = gate_alternate_model(root, target)
     if gate_instruction_target(instructions, target) { rules.prompt_revision = instructions.revision.clone() }
     rules.agy_session = req.agy_session.clone()
     rules.command_issue = gate_command_rules(req, target)

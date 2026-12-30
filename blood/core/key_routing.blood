@@ -12,7 +12,7 @@ priv fn key_model_allowed(rules: KeyRules, account: Identity, want: str) -> bool
 priv fn key_client_available(p: Profile, grant: str, now: u64) -> bool {
     let none = Vec.new<str>()
     if account_for_grant(p, "", none, now, grant) < p.accounts.len() { return true }
-    if grant.is_empty() || p.schema < 12 { return false }
+    if (grant.is_empty() && p.blocked_models.is_empty()) || p.schema < 12 { return false }
     account_for_grant(p, "cartelink-fast", none, now, grant) < p.accounts.len() ||
         account_for_grant(p, "cartelink-max", none, now, grant) < p.accounts.len()
 }
@@ -60,6 +60,10 @@ priv fn key_visible_alias(p: Profile, slot: u64, index: u64, rules: KeyRules, na
 priv fn key_filter_grant(p: Profile, slot: u64, index: u64, rules: KeyRules, mut grant: EngineGrant, now_ms: u64) -> bool {
     if !rules.enabled || key_expired(rules, now_ms / 1000) { return false }
     grant.retry_after = key_retry_after(rules, now_ms)
+    // With global exclusions, app_settings already built the exact union
+    // per granted member and intersected each real target with these rules.
+    // Reconstructing the aliases here could silently restore a disabled one.
+    if !p.blocked_models.is_empty() && grant.restricted { return true }
     if rules.models.is_empty() { return true }
     let models = Vec.new<str>()
     for alias in "cartelink-main|cartelink-fast|cartelink-max".split("|") {

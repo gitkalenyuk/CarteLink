@@ -31,7 +31,7 @@ priv fn app_access(p: Profile, id: str, now: u64) -> AppAccess {
     if account_wait(a, now) > 0 {
         return AppAccess { error: "Цей акаунт на паузі. Зачекайте або виберіть інший." }
     }
-    if !a.key_rules.models.is_empty() && !key_client_available(p, a.grant_id, now) {
+    if (!a.key_rules.models.is_empty() || !p.blocked_models.is_empty()) && !key_client_available(p, a.grant_id, now) {
         return AppAccess { error: "Дозвольте для ключа хоча б одну з вибраних моделей акаунта." }
     }
     AppAccess { key: a.grant_key.clone(), grant: a.grant_id.clone(), account: a.id.clone() }
@@ -101,6 +101,17 @@ priv fn shared_review(p: Profile, draft: ClientResult) -> UiReply {
 }
 
 priv fn app_access_preview(p: Profile, access: AppAccess, draft: ClientResult) -> UiReply {
+    let reply = app_access_review(p, access, draft)
+    if reply.ok && !p.blocked_version.is_empty() {
+        reply.revision = client_hash("blocked-access-v1\n${reply.revision}\n${p.blocked_version}")
+        if !p.blocked_models.is_empty() {
+            reply.detail.push("\nВимкнені моделі не отримають запитів. Перевірте список у налаштуваннях API.")
+        }
+    }
+    reply
+}
+
+priv fn app_access_review(p: Profile, access: AppAccess, draft: ClientResult) -> UiReply {
     if draft.ok && !access.pool_id.is_empty() { return pool_review(p, access, draft) }
     if !draft.ok { return client_reply(draft) }
     if access.account.is_empty() { return shared_review(p, draft) }

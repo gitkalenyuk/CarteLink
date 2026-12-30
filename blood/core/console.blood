@@ -79,6 +79,9 @@ priv fn console_usage() -> str {
     text.push("  default-scope <shared|pools|private> Set access before adding a new API account.\n")
     text.push("  rotate-key confirm   Replaces the shared key after stop. Reconnect your clients.\n")
     text.push("  theme <system|light|dark>\n")
+    text.push("  blocked-preview <current-revision> | blocked-set <preview-revision>  JSON array of real model IDs on stdin.\n")
+    text.push("  Use snapshot.blocked_revision and snapshot.blocked_models. An empty array restores all models.\n")
+    text.push("  blocked-import                   Read IDs from a v3 JSON or ZIP path on stdin, without applying changes.\n")
     text.push("  prompt-read --show-content        Explicitly return the instruction editor JSON in detail.\n")
     text.push("  prompt-file --show-content        Read one local AGENTS.md (absolute path via stdin) without saving.\n")
     text.push("  prompt-import --show-content      Load a disabled draft from v3 ZIP or config.json (path via stdin).\n")
@@ -93,6 +96,16 @@ priv fn app_cli_args(argv: Vec<str>) -> UiReply
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, Platform, GatewayWin } {
     let cmd = argv[0]
     let args = argv.slice(1, argv.len())
+    if cmd == "blocked-import" || cmd == "blocked-preview" || cmd == "blocked-set" {
+        let file = cmd == "blocked-import"
+        if std.sys.Stdio.is_tty(0) || (file && !args.is_empty()) || (!file && (args.len() != 1 || !api_budget_hex(args[0], 64))) {
+            return blocked_error("settings")
+        }
+        let bytes = std.sys.Stdio.read_all_bytes(if file { 4100 } else { 524_288 }) ?? return blocked_error("size")
+        defer bytes.zeroize()
+        let value = bytes.to_str() ?? return blocked_error("settings")
+        args.insert(0, value.trim()) ?? return blocked_error("settings")
+    }
     if cmd == "prompt-read" || cmd == "prompt-file" || cmd == "prompt-import" {
         if args.len() != 1 || args[0] != "--show-content" {
             return app_error("Лише з --show-content. Результат міститиме приватний текст.")

@@ -58,6 +58,7 @@ pub struct EngineUsage {
 // Validate the selected provider before reserving a request or refreshing
 // credentials. "chat" accepts both native OpenAI and compatible Chat APIs.
 pub struct RouteRules {
+    pub extra_model_route: bool = false
     pub prompt_revision: str = ""
     pub agy_session: str = ""
     pub only_kind: str = ""

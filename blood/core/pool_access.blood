@@ -59,7 +59,7 @@ priv fn pool_forecast(p: Profile, slot: u64, now: u64) -> Vec<str> {
     let result = Vec.new<str>()
     if !pool_enabled(p, slot) { return result }
     let pool = p.pools[slot]
-    let trial = Profile { schema: p.schema }
+    let trial = Profile { schema: p.schema, blocked_models: p.blocked_models.clone() }
     trial.pools.push(Pool { id: pool.id.clone(), policy: pool.policy.clone(), selected: pool.selected.clone(),
         cursor: pool.cursor.clone(), cursor_turn: pool.cursor_turn, positions: pool.positions.clone(),
         members: pool.members.clone(), grant_id: "forecast", grant_key: "forecast" })
@@ -90,7 +90,8 @@ priv fn pool_snapshots(p: Profile, mut view: UiState, now: u64) {
     for slot in 0..p.pools.len() {
         let pool = p.pools[slot]
         let upcoming = pool_forecast(p, slot, now)
-        let ready = !upcoming.is_empty() || (!pool.key_rules.models.is_empty() && key_client_available(p, pool.grant_id, now))
+        let ready = !upcoming.is_empty() || ((!pool.key_rules.models.is_empty() || !p.blocked_models.is_empty()) &&
+            key_client_available(p, pool.grant_id, now))
         view.pools.push(UiPool { id: pool.id.clone(), revision: pool.revision.clone(), name: pool.name.clone(),
             policy: pool.policy.clone(), selected: pool.selected.clone(), members: pool.members.clone(),
             paused: pool.paused, enabled: pool_enabled(p, slot), ready, upcoming: move upcoming })

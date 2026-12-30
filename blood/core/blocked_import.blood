@@ -1,0 +1,87 @@
+namespace cartelink
+
+// A legacy backup is not trusted. Check credentials even for disabled or
+// unsupported providers, including custom authorization headers that the
+// account migration intentionally never copies to the new profile.
+priv fn blocked_legacy_contains(names: Vec<str>, raw: str) -> bool {
+    let value = raw.trim()
+    if value.is_empty() || value.len() > 320 { return false }
+    for model in names {
+        if gate_contains_secret(model, value) { return true }
+    }
+    false
+}
+
+priv fn blocked_legacy_private(root: std.json.Cursor, names: Vec<str>) -> bool fails { std.json.Bad, std.Malformed } {
+    let scanned = 0u64
+    if blocked_legacy_contains(names, root.opt_str("apiKey")?.unwrap_or("")) { return true }
+    if root.opt_field("cliproxy")? is .Some(engine) {
+        if blocked_legacy_contains(names, engine.opt_str("managementSecret")?.unwrap_or("")) { return true }
+        for token in migration_json_strings(engine, "apiKeys")? {
+            scanned += 1
+            if scanned > 4096 || blocked_legacy_contains(names, token) { return true }
+        }
+    }
+    if root.opt_field("scopedKeys")? is .Some(scoped) {
+        let keys = scoped
+        while true {
+            let .Some(item) = keys.next_elem()? else { break }
+            scanned += 1
+            if scanned > 4096 || blocked_legacy_contains(names, item.opt_str("key")?.unwrap_or("")) { return true }
+        }
+    }
+    let providers = root.field("providers")?
+    while true {
+        let .Some(row) = providers.next_elem()? else { break }
+        for key in migration_json_strings(row, "keys")? {
+            scanned += 1
+            if scanned > 4096 || blocked_legacy_contains(names, key) { return true }
+        }
+        if row.opt_field("extraHeaders")? is .Some(headers) {
+            let fields = headers
+            while true {
+                let .Some(field) = fields.next_field()? else { break }
+                let value = field.value.as_str()?
+                scanned += 1
+                if scanned > 4096 || blocked_legacy_contains(names, value) { return true }
+                let pair = value.rsplit_once(" ") ?? continue
+                if blocked_legacy_contains(names, pair.after) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn blocked_legacy_decode(p: Profile, source: str) -> UiReply fails { std.json.Bad, std.Malformed } {
+    // Reuse the same schema and duplicate-member checks as a v3 account import.
+    // The returned array preserves the original spelling, unlike its lookup map.
+    let _ = migration_json(source)?
+    let root = std.json.Cursor.new(source)
+    let legacy = root.opt_field("model_blacklist")? is .Some(_)
+    if legacy && root.opt_field("modelBlacklist")? is .Some(_) { return blocked_error("file") }
+    let items = migration_json_strings(root, if legacy { "model_blacklist" } else { "modelBlacklist" })?
+    if items.is_empty() { return blocked_error("file") }
+    let names = Vec.new<str>()
+    let issue = blocked_names_issue(p, items, mut names)
+    if !issue.is_empty() { return blocked_error(issue) }
+    if blocked_legacy_private(root, names)? { return blocked_error("secret") }
+    UiReply { ok: true, detail: std.json.encode(names),
+        message: "Список прочитано. Перегляньте чернетку й підтвердьте зміни." }
+}
+
+// Read only the explicitly selected config and the backup manifest. Do not
+// follow any path in it, extract a login, activate a rule, or write a file.
+priv fn blocked_import(p: Profile, path: str) -> UiReply needs { std.sys.Fs } {
+    let lower = path.ascii_lower_str()
+    if path.len() > 4096 || !(lower.ends_with(".zip") || lower.ends_with(".json")) { return blocked_error("file") }
+    let bytes = migration_file(path)
+    defer bytes.zeroize()
+    if bytes.len() == 0 { return blocked_error("file") }
+    let source = if lower.ends_with(".zip") {
+        let .Some(index) = migration_zip_index(bytes.view_of()) else { return blocked_error("file") }
+        let manifest = migration_zip_text(bytes.view_of(), index.manifest)
+        if !(migration_zip_manifest(manifest) ?? false) { return blocked_error("file") }
+        migration_zip_text(bytes.view_of(), index.config)
+    } else { bytes.to_str() ?? return blocked_error("file") }
+    blocked_legacy_decode(p, client_utf8(source)) ?? blocked_error("file")
+}

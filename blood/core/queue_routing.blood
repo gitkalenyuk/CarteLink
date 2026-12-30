@@ -73,7 +73,7 @@ priv fn pool_next(p: Profile, slot: u64, want: str, excluded: Vec<str>, now: u64
         if i >= none { continue }
         let a = p.accounts[i]
         if !key_model_allowed(group.key_rules, a, want) { continue }
-        if !queue_account(a) || account_delay(p, a, now) != 0 || !tier_supports(a, want) { continue }
+        if !queue_account(a) || account_delay(p, a, now) != 0 || !blocked_supports(p, a, want) { continue }
         candidates.push(WeightSlot { index: i, position: pos })
     }
     priority_pick(p, slot, candidates)
@@ -92,26 +92,38 @@ priv fn queue_grants(p: Profile, mut grants: Vec<EngineGrant>) {
             let i = account_index(p, id)
             if i >= p.accounts.len() || !queue_account(p.accounts[i]) { continue }
             active = true
+            if !p.blocked_models.is_empty() {
+                blocked_catalog_member(p, p.accounts[i], group.key_rules.models, mut models)
+                continue
+            }
             let model = p.accounts[i].model
             if !model.is_empty() && !models.contains(model) { models.push(model.clone()) }
             tier_list(p.accounts[i], mut models)
             alias_list(p.accounts[i], mut models)
         }
         if active {
-            grants.push(EngineGrant { id: group.grant_id.clone(), key: group.grant_key.clone(), models })
+            grants.push(EngineGrant { id: group.grant_id.clone(), key: group.grant_key.clone(),
+                restricted: !p.blocked_models.is_empty(), models })
         }
     }
 }
 
 priv fn reserve_grant(mut p: Profile, i: u64, now: u64, grant: str) -> EngineRoute {
-    if grant.is_empty() { return reserve_for(mut p, i, now, false) }
+    reserve_grant_model(mut p, i, now, grant, "")
+}
+
+priv fn reserve_grant_model(mut p: Profile, i: u64, now: u64, grant: str, want: str) -> EngineRoute {
+    if grant.is_empty() { return reserve_for_model(mut p, i, now, false, want) }
     if !route_grant_allows(p, i, grant) {
         return EngineRoute { authorization_status: 401, error: "This local key is no longer active." }
     }
     // Both kinds of scoped keys reserve shared account usage without
     // advancing the global cursor. Only a pool has a cursor of its own.
     let slot = pool_for_grant(p, grant)
-    let route = reserve_for(mut p, i, now, true)
+    let allowed = if slot < p.pools.len() { key_model_allowed(p.pools[slot].key_rules, p.accounts[i], want) }
+        else { key_model_allowed(p.accounts[i].key_rules, p.accounts[i], want) }
+    if !allowed { return EngineRoute { authorization_status: 403, error: "This local key cannot use the requested model." } }
+    let route = reserve_for_model(mut p, i, now, true, want)
     if slot < p.pools.len() && !route.id.is_empty() {
         priority_reserve(mut p, slot, i)
         route.pool_id = p.pools[slot].id.clone()

@@ -1,0 +1,104 @@
+namespace cartelink
+
+// Exact IDs only. CarteLink 3 used a trailing "(high)" etc. for reasoning
+// and "[1m]" for context length. Neither makes a model a distinct API target.
+priv fn blocked_base(value: str) -> str {
+    let name = value.trim()
+    if name.len() > 4 && name.ascii_lower_str().ends_with("[1m]") {
+        let marker = name.rsplit_once("[") ?? return name
+        name = marker.before.trim()
+    }
+    if name.ends_with(")") {
+        let suffix = name.rsplit_once("(") ?? return name
+        if !suffix.before.is_empty() { return suffix.before.trim() }
+    }
+    name
+}
+
+priv fn blocked_match(models: Vec<str>, model: str) -> bool {
+    if models.is_empty() || model.is_empty() { return false }
+    let base = blocked_base(model)
+    for name in models {
+        if name.eq_ignore_ascii_case(base) || name.eq_ignore_ascii_case(model) { return true }
+    }
+    false
+}
+
+priv fn blocked_model_name(model: str) -> bool {
+    if !key_model_name(model) || route_alias(model.ascii_lower_str()) ||
+       model.find_byte_from(0, { b => std.text.is_ascii_alnum(b) }) is .None { return false }
+    // @cf/... is a real Workers AI ID. Some vendor names also carry a
+    // version suffix such as @20250514. Keep all normal catalog safeguards.
+    if !model.contains("@") { return gate_model_safe(model, Identity {}) }
+    let split = model.split_once("@") ?? return false
+    if split.after.is_empty() || split.after.contains("@") { return false }
+    if split.before.is_empty() {
+        if !split.after.contains("/") || split.after.starts_with("/") { return false }
+    } else if split.after != "latest" && !std.text.is_ascii_digit(split.after.byte(0)) { return false }
+    gate_model_safe(std.text.replace(model, "@", "_"), Identity {})
+}
+
+priv fn blocked_real(models: Vec<str>, kind: str, model: str) -> bool {
+    if models.is_empty() || model.is_empty() { return false }
+    if blocked_match(models, model) { return true }
+    if kind != "gemini" { return false }
+    // The Gemini transport removes the REST resource prefix in gate_url.
+    let id = model.strip_prefix("models/") ?? model.clone()
+    blocked_match(models, id) || blocked_match(models, "models/$id")
+}
+
+priv fn blocked_supports(p: Profile, a: Identity, want: str) -> bool {
+    if p.blocked_models.is_empty() { return tier_supports(a, want) }
+    if !route_alias(want) && blocked_real(p.blocked_models, a.kind, want) { return false }
+    let model = tier_model(a, want)
+    !model.is_empty() && !blocked_real(p.blocked_models, a.kind, model)
+}
+
+// A specific denied request never falls through to a custom alias with the
+// same spelling on another provider. For a role, distinguish an actual deny
+// from exhaustion: a compatible unblocked account can still be on cooldown.
+priv fn blocked_denied(p: Profile, grant: str, want: str) -> bool {
+    if p.blocked_models.is_empty() { return false }
+    if blocked_match(p.blocked_models, want) { return true }
+    let found = false
+    let slot = pool_for_grant(p, grant)
+    for i in 0..p.accounts.len() {
+        let a = p.accounts[i]
+        if !a.enabled || !tier_supports(a, want) { continue }
+        if grant.is_empty() {
+            if !account_shared(a) || (p.policy == "manual" && a.id != p.selected) { continue }
+        } else if slot < p.pools.len() {
+            if !queue_member(p, slot, i) || !key_model_allowed(p.pools[slot].key_rules, a, want) { continue }
+        } else if a.grant_id != grant || a.grant_key.is_empty() || !key_model_allowed(a.key_rules, a, want) { continue }
+        if blocked_supports(p, a, want) { return false }
+        found = true
+    }
+    found
+}
+
+// Build the visible IDs per eligible account *before* taking the union. A
+// wildcard on an allowed account must not reveal names from a denied member.
+priv fn blocked_catalog_member(p: Profile, a: Identity, allowed: Vec<str>, mut out: Vec<str>) {
+    let names = "cartelink-main|cartelink-fast|cartelink-max".split("|")
+    if !a.model.is_empty() { names.push(a.model.clone()) }
+    tier_list(a, mut names)
+    alias_list(a, mut names)
+    for name in names {
+        if out.contains(name) || !blocked_supports(p, a, name) { continue }
+        if !allowed.is_empty() && !allowed.contains(tier_model(a, name)) { continue }
+        out.push(name.clone())
+    }
+}
+
+priv fn blocked_suggestions(models: Vec<str>, kind: str, mut list: Vec<str>) {
+    if models.is_empty() { return }
+    let available = Vec.new<str>()
+    for id in list {
+        if !blocked_real(models, kind, id) { available.push(id.clone()) }
+    }
+    list = move available
+}
+
+priv fn blocked_change_issue() -> UiReply {
+    app_error("Цю модель вимкнено для всіх API. Виберіть іншу або заберіть її зі списку вимкнених.")
+}

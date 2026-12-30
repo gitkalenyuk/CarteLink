@@ -8,6 +8,15 @@ priv fn account_index(p: Profile, id: str) -> u64 {
 }
 
 priv fn app_model_names(p: Profile) -> Vec<str> {
+    if !p.blocked_models.is_empty() {
+        let visible = Vec.new<str>()
+        let unrestricted = Vec.new<str>()
+        for a in p.accounts {
+            if !a.enabled || !account_shared(a) || (p.policy == "manual" && a.id != p.selected) { continue }
+            blocked_catalog_member(p, a, unrestricted, mut visible)
+        }
+        return visible
+    }
     let names = "cartelink-main|cartelink-fast|cartelink-max".split("|")
     for a in p.accounts {
         if !a.enabled || !account_shared(a) { continue }
@@ -23,6 +32,11 @@ priv fn app_settings(p: Profile) -> EngineSettings {
     for a in p.accounts {
         if a.enabled && !a.grant_key.is_empty() && route_grant_unique(p, a.grant_id) {
             let models = Vec.new<str>()
+            if !p.blocked_models.is_empty() {
+                blocked_catalog_member(p, a, a.key_rules.models, mut models)
+                grants.push(EngineGrant { id: a.grant_id.clone(), key: a.grant_key.clone(), restricted: true, models })
+                continue
+            }
             tier_list(a, mut models)
             alias_list(a, mut models)
             grants.push(EngineGrant { id: a.grant_id.clone(), key: a.grant_key.clone(), model: a.model.clone(), models })
@@ -50,7 +64,7 @@ priv fn next_route(p: Profile, want: str, exclude: Vec<str>, now: u64) -> u64 {
         if p.policy == "manual" && index != selected { continue }
         let a = p.accounts[index]
         if !a.enabled || !account_shared(a) || account_delay(p, a, now) != 0 || exclude.contains(a.id) { continue }
-        if !tier_supports(a, want) { continue }
+        if !blocked_supports(p, a, want) { continue }
         candidates.push(WeightSlot { index, position: index })
     }
     priority_pick(p, p.pools.len(), candidates)
@@ -74,7 +88,7 @@ priv fn unavailable_route_for(p: Profile, want: str, now: u64, grant: str, allow
     }
     for i in 0..p.accounts.len() {
         let a = p.accounts[i]
-        if !a.enabled || !tier_supports(a, want) { continue }
+        if !a.enabled || !blocked_supports(p, a, want) { continue }
         if grant.is_empty() {
             if !account_shared(a) || (p.policy == "manual" && a.id != p.selected) { continue }
         } else if slot < p.pools.len() {
@@ -115,11 +129,19 @@ priv fn reserve_route(mut p: Profile, index: u64, now: u64) -> EngineRoute {
 }
 
 priv fn reserve_for(mut p: Profile, index: u64, now: u64, scoped: bool) -> EngineRoute {
+    reserve_for_model(mut p, index, now, scoped, "")
+}
+
+priv fn reserve_for_model(mut p: Profile, index: u64, now: u64, scoped: bool, want: str) -> EngineRoute {
     if index >= p.accounts.len() || !p.accounts[index].enabled || (!scoped && !account_shared(p.accounts[index])) ||
        !gate_provider_kind(p.accounts[index].kind) || !p.accounts[index].managed_auth.is_empty() || !entra_bound(p.accounts[index]) ||
        !vertex_bound(p.accounts[index]) {
         return EngineRoute { error: "No available account for this model." }
     }
+    if !blocked_supports(p, p.accounts[index], want) {
+        return EngineRoute { authorization_status: 403, error: "This account cannot use the requested model." }
+    }
+    let selected_model = tier_model(p.accounts[index], want)
     if gitlab_marked(p.accounts[index]) && !gitlab_delegated(p.accounts[index], now) {
         return EngineRoute { error: "GitLab Duo access is unavailable." }
     }
@@ -144,7 +166,7 @@ priv fn reserve_for(mut p: Profile, index: u64, now: u64, scoped: bool) -> Engin
         kind: a.kind.clone(),
         preset: a.preset.clone(),
         base: a.base.clone(),
-        model: a.model.clone(),
+        model: selected_model,
         token: a.token.clone(),
         gitlab_headers: a.gitlab_headers.clone(),
         oauth_project: if a.oauth_kind == "gemini-native" { a.oauth_project.clone() } else { "" }

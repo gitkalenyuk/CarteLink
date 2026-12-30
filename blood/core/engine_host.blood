@@ -111,7 +111,7 @@ priv fn app_route_ranked(p: Profile, first: u64, grant: str, want: str) -> bool 
     let slot = pool_for_grant(p, grant)
     for i in 0..p.accounts.len() {
         let a = p.accounts[i]
-        if a.priority == 0 || !queue_account(a) || !tier_supports(a, want) { continue }
+        if a.priority == 0 || !queue_account(a) || !blocked_supports(p, a, want) { continue }
         if grant.is_empty() {
             if account_shared(a) { return true }
         } else if slot < p.pools.len() && p.pools[slot].members.contains(a.id) && key_model_allowed(p.pools[slot].key_rules, a, want) {
@@ -169,7 +169,14 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
     let now = now_ms / 1000
     let denial = key_authorize(read.config, grant, want, now_ms, attempted.is_empty())
     if denial.authorization_status != 0 { return AppReservation { route: denial } }
+    if allow.extra_model_route && !read.config.blocked_models.is_empty() {
+        return AppReservation { route: EngineRoute { rejected: true,
+            error: "Specify one model. Provider-side model selection cannot be checked against disabled models." } }
+    }
     let i = app_route_candidate(read.config, want, excluded, now, grant, allow)
+    if i == read.config.accounts.len() && attempted.is_empty() && blocked_denied(read.config, grant, want) {
+        return AppReservation { route: EngineRoute { authorization_status: 403, error: "This model is disabled in CarteLink." } }
+    }
     let issue = app_route_issue(read.config, i, grant, allow)
     if i == read.config.accounts.len() || (!attempted.is_empty() && !issue.is_empty()) {
         return AppReservation { route: unavailable_route_for(read.config, want, now, grant, allow, attempted) }
@@ -179,8 +186,8 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
     if refresh_due(account, now) {
         return AppReservation { refresh: account.id.clone(), gitlab: account.oauth_kind == GITLAB_AUTH }
     }
-    let route = reserve_grant(mut read.config, i, now, grant)
-    if !route.id.is_empty() { route.model = tier_model(read.config.accounts[i], want) }
+    let route = reserve_grant_model(mut read.config, i, now, grant, want)
+    if route.id.is_empty() { return AppReservation { route } }
     if !route.id.is_empty() && attempted.is_empty() { key_charge(mut read.config, grant, i, now_ms) }
     stats_begin(mut read.config, i, mut route, now)
     if !read.config.activity_id.is_empty() {
@@ -406,7 +413,14 @@ priv fn engine_verify_key(p: Profile, key: str) -> UiReply needs { Platform, Gat
     let report = std.json.Value.parse(health.body) ?? return app_error(failure)
     if app_field(report, "generation") != p.generation { return app_error(failure) }
     let models = http_json("GET", "$url/v1/models", "Authorization: Bearer $key\r\n", "")
-    let alternate = key != p.key && (models.body.contains("\"cartelink-fast\"") || models.body.contains("\"cartelink-max\""))
+    let restricted = !p.blocked_models.is_empty()
+    let alternate = (key != p.key || restricted) &&
+        (models.body.contains("\"cartelink-fast\"") || models.body.contains("\"cartelink-max\""))
+    // Excluding every model is a valid configuration. Do not advertise a
+    // fabricated alias just to make the local health check pass.
+    if restricted && models.status == 200 && models.body.contains("\"data\":[]") {
+        return app_ok("Локальний зв’язок працює. Для цього ключа немає доступних моделей.")
+    }
     if models.status != 200 || (!models.body.contains("\"cartelink-main\"") && !alternate) {
         return app_error("Локальний сервер не підтвердив ключ і список моделей.")
     }

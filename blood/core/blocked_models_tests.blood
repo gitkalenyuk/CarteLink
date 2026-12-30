@@ -1,0 +1,194 @@
+namespace cartelink
+
+priv fn blocked_fixture() -> Profile {
+    let p = queue_routing_fixture()
+    p.schema = 19
+    p.policy = "drain"
+    p.selected = "a"
+    p.cursor = ""
+    p.blocked_models = "alpha|huge".split("|")
+    p.blocked_version = "abcdef0123456789abcdef0123456789"
+    p.accounts[0].priority = 100
+    p.accounts[0].fast_model = "swift"
+    p.accounts[0].max_model = "huge"
+    p.accounts[0].aliases = UiModelAliases { main: "first,legacy-*", fast: "quick", maximum: "big" }
+    p.accounts[1].aliases = UiModelAliases { main: "second,alpha,first-*" }
+    p.accounts[2].private_only = true
+    p.accounts[2].grant_key = "private-c-secret"
+    p.accounts[2].grant_id = "only-c"
+    p
+}
+
+priv fn blocked_test_args(raw: str, revision: str) -> Vec<str> {
+    let args = Vec.new<str>()
+    args.push(raw.clone())
+    args.push(revision.clone())
+    args
+}
+
+test "model exclusions are exact IDs and retain the two v3 client decoration rules" {
+    let list = "Alpha|model/name:ver".split("|")
+    for value in ["alpha", "ALPHA", " Alpha[1M] ", "alpha(high)", "ALPHA(low)[1m]", "model/name:VER"] {
+        assert blocked_match(list, value)
+    }
+    for value in ["", "betalpha", "alphabet", "alpha-new", "provider/alpha", "model/name", "model/name:ver:free"] {
+        assert !blocked_match(list, value)
+    }
+    assert blocked_real(list, "gemini", "models/alpha")
+    assert blocked_real("models/alpha".split("|"), "gemini", "alpha")
+    assert !blocked_real(list, "api", "models/alpha")
+    for name in ["provider/alpha:1", "gpt-5.4", "@cf/meta/model", "test@20250514", "id_X-7+q"] {
+        assert blocked_model_name(name)
+    }
+    for name in ["", "*", "alpha-*", "alpha[1m]", "..", "/", "https://service.test", "abc@example.test",
+        "cartelink-main", "CODEX-MINI", "first name", "name,second", "ghp_synthetic-id", "sk-fake"] {
+        assert !blocked_model_name(name)
+    }
+}
+
+test "model exclusion review binds choices and account model mapping but not usage or queue progress" {
+    provide { std.sys.Host } {
+        let p = queue_routing_fixture()
+        let id = blocked_revision(p)
+        assert id.len() == 64 && blocked_profile_valid(p)
+        let empty = blocked_command(mut p, "blocked-preview", blocked_test_args("[]", id))
+        assert empty.ok && blocked_command(mut p, "blocked-set", blocked_test_args("[]", empty.revision)).ok
+        assert p.schema == 1 && p.blocked_models.is_empty() && p.blocked_version.is_empty()
+        let raw = r#"[" Alpha ","ALPHA","delta"]"#
+        let preview = blocked_command(mut p, "blocked-preview", blocked_test_args(raw, id))
+        assert preview.ok && preview.revision.len() == 64 && preview.detail.contains("· 1.")
+        assert !preview.detail.contains("Alpha") && !preview.detail.contains(p.key) && p.blocked_models.is_empty()
+        let mismatch = blocked_command(mut p, "blocked-set", blocked_test_args(r#"["beta"]"#, preview.revision))
+        assert !mismatch.ok && mismatch.detail == "stale"
+        p.accounts[1].model = "new"
+        let stale = blocked_command(mut p, "blocked-set", blocked_test_args(raw, preview.revision))
+        assert !stale.ok && stale.detail == "stale" && p.blocked_models.is_empty()
+        p.accounts[1].model = "beta"
+        p.accounts[1].requests = 84
+        p.pools[0].cursor = "a"
+        assert blocked_revision(p) == id
+        assert blocked_command(mut p, "blocked-set", blocked_test_args(raw, preview.revision)).ok
+        assert p.schema == 19 && blocked_profile_valid(p) && p.blocked_models == "Alpha|delta".split("|")
+        assert p.accounts[0].model == "alpha" && p.accounts[1].requests == 84
+        p.schema = 18
+        assert !blocked_profile_valid(p)
+        p.schema = 19
+        let remove = blocked_command(mut p, "blocked-preview", blocked_test_args("[]", blocked_revision(p)))
+        assert remove.ok && blocked_command(mut p, "blocked-set", blocked_test_args("[]", remove.revision)).ok
+        assert p.blocked_models.is_empty() && blocked_profile_valid(p) && p.schema == 19 && blocked_revision(p) != id
+        assert !blocked_command(mut p, "blocked-set", blocked_test_args(raw, preview.revision)).ok
+    }
+}
+
+test "model exclusions never treat local secrets, credentials or known custom aliases as real IDs" {
+    provide { std.sys.Host } {
+        let p = blocked_fixture()
+        let stamp = blocked_revision(p)
+        for raw in [r#"["fake"]"#, r#"["global-key"]"#, r#"["private-key"]"#, r#"["first-key"]"#, r#"["api/sk-test"]"#,
+            r#"["first"]"#, r#"["quick"]"#, r#"["cartelink-main"]"#, r#"["*"]"#, r#"[""]"#, r#"[41]"#, r#"{}"#] {
+            let result = blocked_command(mut p, "blocked-preview", blocked_test_args(raw, stamp))
+            assert !result.ok && !result.message.contains("private-key") && !result.detail.contains("global-key")
+        }
+        let fine = blocked_command(mut p, "blocked-preview", blocked_test_args(r#"["alpha","legacy-3"]"#, stamp))
+        assert fine.ok && p.blocked_models == "alpha|huge".split("|")
+        let conflict = p.clone()
+        conflict.accounts[0].token = "alpha"
+        assert !blocked_profile_valid(conflict)
+        assert !app_set_model(mut p, "b", "ALPHA").ok
+        let change = "b|stamp|alpha|".split("|")
+        change[1] = tier_revision(p.accounts[1])
+        assert !tier_command(mut p, "tier-preview", change).ok
+    }
+}
+
+test "model blocks cover all queue policies, pins, wildcard aliases, explicit IDs and independent allowed tiers" {
+    let p = blocked_fixture()
+    let none = Vec.new<str>()
+    for policy in ["drain", "round-robin", "manual"] {
+        p.policy = policy.clone()
+        let shared = if policy == "manual" { 3u64 } else { 1u64 }
+        for want in ["", "cartelink-main", "claude-cartelink-main", "codex-smart", "cartelink-max"] {
+            assert next_route(p, want, none, 100) == shared
+            assert account_for_grant(p, want, none, 100, "one") == 1
+            assert account_for_grant(p, want, none, 100, "two") == 1
+            assert account_for_grant(p, want, none, 100, "only-a") == 3
+        }
+        for name in ["alpha", "ALPHA", "alpha(high)", "huge", "first", "legacy-large", "big"] {
+            assert account_for_grant(p, name, none, 100, "two") == 3
+            assert next_route(p, name, none, 100) == 3
+            assert blocked_denied(p, "two", name)
+        }
+        assert next_route(p, "cartelink-fast", none, 100) == 0
+        assert account_for_grant(p, "swift", none, 100, "only-a") == 0
+        assert account_for_grant(p, "quick", none, 100, "only-a") == 0
+        assert account_for_grant(p, "", none, 100, "only-c") == 2
+    }
+    let before = std.json.encode(p)
+    assert reserve_grant_model(mut p, 0, 100, "two", "first").authorization_status == 403
+    assert reserve_grant_model(mut p, 1, 100, "two", "alpha").authorization_status == 403
+    assert reserve_route(mut p, 0, 100).authorization_status == 403
+    assert std.json.encode(p) == before
+    let allowed = reserve_grant_model(mut p, 0, 100, "two", "quick")
+    assert allowed.model == "swift" && allowed.id == "a" && p.accounts[0].requests == 1
+}
+
+test "model catalogs and account previews use the intersection of real models and individual local key limits" {
+    let p = blocked_fixture()
+    p.accounts[0].key_rules.models = "alpha|swift".split("|")
+    p.pools[1].key_rules.models = "alpha|swift".split("|")
+    let settings = app_settings(p)
+    key_settings(p, mut settings, 100_000)
+    let main = gate_visible_models(settings, "")
+    assert main.contains("beta") && main.contains("swift") && main.contains("quick") && main.contains("second")
+    assert main.contains("cartelink-main") && main.contains("cartelink-max")
+    assert !main.contains("gamma") && !main.contains("alpha") && !main.contains("first") && !main.contains("huge")
+    for scope in ["only-a", "two"] {
+        let local = gate_visible_models(settings, scope)
+        assert local.len() == 3 && local.contains("cartelink-fast") && local.contains("swift") && local.contains("quick")
+        assert !local.contains("cartelink-main") && !local.contains("alpha") && !local.contains("beta")
+        assert account_for_grant(p, "", Vec.new<str>(), 100, scope) == 3 && key_client_available(p, scope, 100)
+    }
+    assert reserve_grant_model(mut p, 1, 100, "two", "beta").authorization_status == 403
+    let snapshot = UiState {}
+    app_queue_snapshot(p, mut snapshot, 100)
+    pool_snapshots(p, mut snapshot, 100)
+    assert snapshot.upcoming == "b|b|b|b".split("|") && snapshot.fallback.is_empty()
+    assert snapshot.pools[0].upcoming == "b|b|b|b".split("|")
+    assert snapshot.pools[1].ready && snapshot.pools[1].upcoming.is_empty()
+    p.accounts[0].cooldown_until = 101
+    p.accounts[1].cooldown_until = 124
+    p.accounts[1].status = 429
+    assert unavailable_route(p, "", 100, "").retry_after == 24
+    assert unavailable_route(p, "", 100, "two").retry_after == 0
+    assert !blocked_denied(p, "", "") && blocked_denied(p, "two", "")
+}
+
+test "v3 model list reads are proposals only and inspect unsupported providers for hidden credentials" {
+    let p = route_fixture("manual")
+    let json = r#"{"schema":3,"cliproxy":{},"providers":[],"modelBlacklist":["Alpha","BETA","alpha"]}"#
+    let plan = blocked_legacy_decode(p, json)?
+    assert plan.ok && plan.detail == r#"["Alpha","BETA"]"# && p.blocked_models.is_empty()
+    let snake = blocked_legacy_decode(p, r#"{"schema":3,"cliproxy":{},"providers":[],"model_blacklist":["alpha"]}"#)?
+    assert snake.ok && snake.detail == r#"["alpha"]"#
+    for source in [r#"{"schema":3,"cliproxy":{},"providers":[{"format":"skipped","keys":["unknown-token"]}],"modelBlacklist":["unknown-token"]}"#,
+        r#"{"schema":3,"cliproxy":{},"providers":[{"extraHeaders":{"X-Auth":"Bearer unknown-token"}}],"modelBlacklist":["unknown-token"]}"#,
+        r#"{"schema":3,"cliproxy":{},"scopedKeys":[{"key":"unknown-token"}],"providers":[],"modelBlacklist":["unknown-token"]}"#] {
+        let reply = blocked_legacy_decode(p, source)?
+        assert !reply.ok && reply.detail == "secret" && !std.json.encode(reply).contains("unknown-token")
+    }
+    assert p.blocked_models.is_empty() && p.schema == 1
+}
+
+test "provider-directed fallback selectors never supersede the disabled model list" {
+    for source in [r#"{"models":["alpha"]}"#, r#"{"fallback_models":["alpha"]}"#, r#"{"Model":"alpha"}"#,
+        r#"{"generateContentRequest":{"model":"alpha"}}"#, r#"{"generationConfig":{"routingConfig":{}}}"#] {
+        let doc = gate_document(source)?
+        assert gate_alternate_model(doc.root(), GateTarget { wire: "gemini" })
+    }
+    let ordinary = gate_document(r#"{"model":"alpha","metadata":{"models":["not-a-selector"]},"tools":[{"name":"fallbacks"}]}"#)?
+    assert !gate_alternate_model(ordinary.root(), GateTarget { wire: "chat" })
+    let path = gate_target("/v1beta/models/provider/alpha:1:generateContent", ordinary.root())
+    assert path.model == "provider/alpha:1" && gate_alternate_model(ordinary.root(), path)
+    let alias = gate_target("/v1beta/models/alpha:generateContent", ordinary.root())
+    assert !gate_alternate_model(ordinary.root(), alias)
+}

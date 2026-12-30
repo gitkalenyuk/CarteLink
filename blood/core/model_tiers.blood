@@ -87,6 +87,8 @@ priv fn tier_command(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply {
     if !tier_valid_name(a, fast) || !tier_valid_name(a, power) {
         return app_error("Укажіть повну назву моделі сервісу або залиште поле порожнім для основної моделі.")
     }
+    if (fast != a.fast_model && blocked_real(p.blocked_models, a.kind, fast)) ||
+       (power != a.max_model && blocked_real(p.blocked_models, a.kind, power)) { return blocked_change_issue() }
     if !alias_fields_issue(a.aliases, a.model, fast, power).is_empty() {
         return app_error("Це ім’я вже є у власних назвах. Спершу приберіть його зі списку назв.")
     }

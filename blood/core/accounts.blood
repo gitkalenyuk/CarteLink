@@ -149,6 +149,12 @@ priv fn app_key_change(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply ne
     if !error.is_empty() { return app_error(error) }
     if !app_name_valid(draft.name) { return app_error("Вкажіть коротку назву акаунта.") }
     if !app_model_valid(draft.model) { return app_error("Вкажіть назву моделі з кабінету вашого сервісу.") }
+    if (!edit || draft.model != p.accounts[index].model) && blocked_real(p.blocked_models, draft.kind, draft.model) {
+        return blocked_change_issue()
+    }
+    for name in p.blocked_models {
+        if gate_contains_secret(name, draft.token) { return app_error(app_private_field_issue()) }
+    }
     for i in 0..p.accounts.len() {
         if i != index && p.accounts[i].token == draft.token && p.accounts[i].base == draft.base && p.accounts[i].model == draft.model {
             return app_error("Цей ключ і модель уже є у списку.")
@@ -268,6 +274,7 @@ priv fn app_set_model(mut p: Profile, id: str, value: str) -> UiReply {
     let model = value.trim()
     if app_field_private(p, model) { return app_error(app_private_field_issue()) }
     if !app_model_valid(model) { return app_error("Перевірте назву моделі.") }
+    if blocked_real(p.blocked_models, p.accounts[index].kind, model) { return blocked_change_issue() }
     if p.accounts[index].oauth_kind == "azure-entra" && !entra_deployment(model) {
         return app_error("Укажіть назву розгортання моделі в Azure.")
     }

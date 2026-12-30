@@ -4,6 +4,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
     needs { std.sys.Fs, std.sys.Process, std.sys.Random, Platform, GatewayWin } {
     match cmd {
         "state" => app_ok(""),
+        "blocked-preview" | "blocked-set" | "blocked-import" => blocked_command(mut p, cmd, args),
         "prompt-read" | "prompt-file" | "prompt-import" | "prompt-preview" | "prompt-set" => prompt_command(mut p, cmd, args),
         "agy-revoke" => agy_revoke(mut p, args),
         "tier-preview" | "tier-set" => tier_command(mut p, cmd, args),
@@ -166,7 +167,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
     }
     let active_before = read.config.active
     let result = app_apply(mut read.config, cmd, args, now, ctx)
-    if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" || cmd == "prompt-set" ||
+    if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" || cmd == "prompt-set" || cmd == "blocked-set" ||
         cmd == "tier-set" || cmd == "aliases-set" || cmd == "api-budget-set" || cmd == "key-limits-set" || cmd == "weight" || cmd == "priority" || cmd == "billing-fallback" || cmd == "billing-resume" ||
         cmd == "edit-key" || cmd == "gitlab" || cmd == "model" || cmd == "policy" || cmd == "identity" || cmd == "reauthorize" ||
        cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "vertex-region-set" ||
@@ -176,6 +177,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
     }
     let persist = cmd != "state" && cmd != "tier-preview" && cmd != "aliases-preview" && cmd != "preview" && cmd != "connect" && cmd != "undo" &&
         cmd != "prompt-read" && cmd != "prompt-file" && cmd != "prompt-import" && cmd != "prompt-preview" &&
+        cmd != "blocked-import" && cmd != "blocked-preview" &&
         cmd != "copy-key" && cmd != "grant-copy" && cmd != "pool-copy" && cmd != "manual" && cmd != "portal" &&
         cmd != "api-budget-preview" && cmd != "key-limits-preview" && cmd != "import-preview" && cmd != "vertex-preview" && cmd != "review-edits" && cmd != "accept-edits" &&
         cmd != "vertex-login-preview" && cmd != "vertex-region-preview" &&
@@ -235,6 +237,13 @@ priv fn ui_backend_for(cmd: str, args: Vec<str>, ctx: ClientContext) -> UiReply
         } else { codex_manage(cmd, args) }
         let current = app_locked_with("state", Vec.new<str>(), "", ctx)
         if !current.ok { return current }
+        if cmd == "draft-models" && reply.ok && !current.snapshot.blocked_models.is_empty() {
+            let kind = if args.len() > 1 { app_preset(args[1]).kind } else { "" }
+            blocked_suggestions(current.snapshot.blocked_models, kind, mut reply.model_options)
+            if reply.model_options.is_empty() {
+                reply = app_error("Усі моделі зі списку сервісу вимкнені. Виберіть інший сервіс або відновіть модель.")
+            }
+        }
         reply.snapshot = current.snapshot
         return reply
     }

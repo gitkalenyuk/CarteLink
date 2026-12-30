@@ -1,0 +1,123 @@
+namespace cartelink
+
+priv fn blocked_profile_valid(p: Profile) -> bool {
+    if p.blocked_version.is_empty() { return p.blocked_models.is_empty() }
+    if p.schema < 19 || !api_budget_hex(p.blocked_version, 32) || p.blocked_models.len() > 256 { return false }
+    let seen = std.Set.new<str>()
+    for name in p.blocked_models {
+        let lower = name.ascii_lower_str()
+        // A subsequent account import or credential change must not turn a
+        // name already present in public state into a stored credential.
+        if seen.contains(lower) || !blocked_model_name(name) || blocked_private(p, name) { return false }
+        seen.insert(move lower)
+    }
+    true
+}
+
+// Descriptions, prices and counters do not affect a review. A change to the
+// actual choices or aliases does. Keep a nonce after clearing to avoid ABA.
+priv fn blocked_revision(p: Profile) -> str {
+    let source = "blocked-list-v1\n${p.key}\n${p.blocked_version}"
+    for a in p.accounts {
+        source.push("\n${a.id}\n${a.kind}\n${a.model}\n${a.fast_model}\n${a.max_model}${alias_marker(a.aliases)}")
+    }
+    client_hash(source)
+}
+
+priv fn blocked_error(code: str) -> UiReply {
+    let message = match code {
+        "size" => "У списку може бути до 256 назв моделей. Кожна назва має вміщатися у 320 байтів."
+        "secret" => "У списку є значення, схоже на ключ або токен. Видаліть його."
+        "stale" => "Список або моделі акаунтів змінилися. Відкрийте й перегляньте список ще раз."
+        "model" => "Укажіть повний ID моделі сервісу без пробілів і шаблонів."
+        "alias" => "Вимикайте саму модель сервісу, а не назву, що спрямовує до неї."
+        "file" => "Виберіть локальний config.json або ZIP-копію CarteLink 3 зі списком вимкнених моделей."
+        _ => "Перевірте список моделей перед збереженням."
+    }
+    UiReply { detail: code.clone(), message }
+}
+
+priv fn blocked_private(p: Profile, name: str) -> bool {
+    if app_field_private(p, name) { return true }
+    for a in p.accounts {
+        if gate_sensitive_value(name, a) { return true }
+    }
+    false
+}
+
+priv fn blocked_names_issue(p: Profile, names: Vec<str>, mut unique: Vec<str>) -> str {
+    if names.len() > 256 { return "size" }
+    for raw in names {
+        let name = raw.trim()
+        if name.len() > 320 { return "size" }
+        if name.is_empty() { return "model" }
+        if blocked_private(p, name) { return "secret" }
+        if route_alias(name.ascii_lower_str()) { return "alias" }
+        if !blocked_model_name(name) { return "model" }
+        if blocked_match(unique, name) { continue }
+        // A custom name can also identify a real model on another account.
+        // Prefix aliases must not prevent pre-emptively disabling a new ID.
+        let alias = false
+        let actual = for a in p.accounts {
+            if name.eq_ignore_ascii_case(a.model) || name.eq_ignore_ascii_case(a.fast_model) ||
+               name.eq_ignore_ascii_case(a.max_model) || a.model_list.contains(name) {
+                break true
+            }
+            if !alias && !alias_empty(a.aliases) {
+                let items = Vec.new<str>()
+                alias_list(a, mut items)
+                for item in items {
+                    if name.eq_ignore_ascii_case(item) { alias = true; break }
+                }
+            }
+        } else { false }
+        // A later rename cannot lock the user out of editing an old list.
+        if alias && !actual && !blocked_match(p.blocked_models, name) { return "alias" }
+        unique.push(move name)
+    }
+    ""
+}
+
+priv fn blocked_impact(p: Profile, names: Vec<str>) -> str {
+    let added = 0u64
+    let removed = 0u64
+    let primary = 0u64
+    for name in names {
+        if !blocked_match(p.blocked_models, name) { added += 1 }
+    }
+    for name in p.blocked_models {
+        if !blocked_match(names, name) { removed += 1 }
+    }
+    for a in p.accounts {
+        if blocked_real(names, a.kind, a.model) { primary += 1 }
+    }
+    "Вимкнено моделей · ${names.len()}. Додано · $added. Знято · $removed.\nАкаунтів з вимкненою основною моделлю · $primary.\nВибрані моделі збережуться. Обмеження діятиме для всіх локальних ключів і черг."
+}
+
+priv fn blocked_command(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply needs { std.sys.Random, std.sys.Fs } {
+    if cmd == "blocked-import" && args.len() == 1 { return blocked_import(p, args[0]) }
+    let preview = cmd == "blocked-preview"
+    if (!preview && cmd != "blocked-set") || args.len() != 2 { return blocked_error("settings") }
+    if args[0].len() > 524_288 { return blocked_error("size") }
+    let doc = gate_document(args[0]) ?? return blocked_error("settings")
+    if !doc.root().is_array() { return blocked_error("settings") }
+    if doc.root().len() > 256 { return blocked_error("size") }
+    let names = std.json.decode<Vec<str>>(args[0]) ?? return blocked_error("settings")
+    let unique = Vec.new<str>()
+    let issue = blocked_names_issue(p, names, mut unique)
+    if !issue.is_empty() { return blocked_error(issue) }
+    let stamp = blocked_revision(p)
+    let review = client_hash("blocked-review-v1\n$stamp\n${std.json.encode(unique)}")
+    if (preview && args[1] != stamp) || (!preview && args[1] != review) { return blocked_error("stale") }
+    if preview {
+        return UiReply { ok: true, revision: review, detail: blocked_impact(p, unique),
+            message: "Перевірте, які моделі стануть недоступними для всіх API." }
+    }
+    if p.blocked_models == unique { return app_ok("Список моделей не змінився.") }
+    let nonce = app_nonce(16)
+    if nonce.len() != 32 { return blocked_error("settings") }
+    p.blocked_models = move unique
+    p.blocked_version = nonce
+    if p.schema < 19 { p.schema = 19 }
+    app_ok("Список збережено. Нові запити вже враховують зміни.")
+}

@@ -1,0 +1,29 @@
+namespace cartelink
+
+// A provider-side fallback list can supersede the account chosen under the
+// profile lock. When the user has disabled models, only CarteLink may select
+// fallbacks. Inspect only model selectors, never schemas, history or tool data.
+priv fn gate_alternate_model(root: std.json.DocNode, target: GateTarget) -> bool {
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        if field.value.is_null() { continue }
+        let name = field.key_str()
+        let key = name.ascii_lower_str()
+        if key == "model" && name != "model" { return true }
+        if key == "models" || key == "fallbacks" || key == "fallback_models" || key == "fallbackmodels" ||
+           key == "model_fallbacks" || key == "modelfallbacks" || key == "fallback_model" || key == "fallbackmodel" {
+            return true
+        }
+    }
+    if target.wire == "gemini" {
+        if gate_supplied(root, "model") {
+            let body = gate_text(root, "model")
+            if body != target.model && body != "models/${target.model}" { return true }
+        }
+        if gate_proto_field(root, "generateContentRequest", "generate_content_request") is .Some(request) &&
+           gate_supplied(request, "model") { return true }
+        if gate_proto_field(root, "generationConfig", "generation_config") is .Some(config) &&
+           gate_proto_field(config, "routingConfig", "routing_config") is .Some(_) { return true }
+    }
+    false
+}

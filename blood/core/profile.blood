@@ -83,6 +83,8 @@ priv struct Profile {
     port: u16 = 8317
     theme: str = "system"
     prompt: UiPromptDraft = UiPromptDraft {}
+    blocked_models: Vec<str> = Vec.new<str>()
+    blocked_version: str = ""
     start_on_open: bool = false
     new_scope: str = "shared"
     policy: str = "drain"

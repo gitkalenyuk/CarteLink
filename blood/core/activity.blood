@@ -5,10 +5,10 @@ namespace cartelink
 priv fn app_queue_snapshot(p: Profile, mut view: UiState, now: u64) {
     view.recording = !p.activity_id.is_empty()
     if view.recording { view.recent = p.recent.clone() }
-    let trial = Profile { schema: p.schema, policy: p.policy.clone(), cursor: p.cursor.clone(),
+    let trial = Profile { schema: p.schema, blocked_models: p.blocked_models.clone(), policy: p.policy.clone(), cursor: p.cursor.clone(),
         cursor_turn: p.cursor_turn, selected: p.selected.clone(), positions: p.positions.clone() }
     for a in p.accounts {
-        trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: a.enabled,
+        trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: a.enabled, model: a.model.clone(),
             private_only: a.private_only, pools_only: a.pools_only, cooldown_until: a.cooldown_until,
             weight: a.weight, priority: a.priority, usage: a.usage, billing: a.billing, status: a.status })
     }
