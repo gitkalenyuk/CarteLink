@@ -104,6 +104,7 @@ priv fn desk_pool_member_row(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount
     let marked = if editing { selected } else { next }
     let style = desk_card(mut v, p, true, marked)
     let number = if selected { "$position" } else { "＋" }
+    let model = desk_priority_model(a, a.model)
     let muted = !a.enabled || a.cooldown > 0 || a.daily_blocked
     let restricted = !muted && !desk_issued_allows(limits, a.model)
     let note = if restricted { "Поза списком" } else { desk_pool_member_note(a, next) }
@@ -113,7 +114,7 @@ priv fn desk_pool_member_row(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount
         desk_badge(mut v, "position", number, if marked { p.link } else { p.muted }, if marked { p.card } else { p.soft })
         v.col("text", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
             desk_weight_name(mut v, p, "name", a, 15.0, width - 222.0, marks)
-            desk_line(mut v, "model", a.model, p.muted, 13.0, ui.FACE_REGULAR, width - 222.0)
+            desk_line(mut v, "model", model, p.muted, 13.0, ui.FACE_REGULAR, width - 222.0)
         }
         if !editing || muted || a.pools_only || restricted {
             desk_line(mut v, "note", note, if next { p.link } else if restricted { p.danger } else { p.muted },
@@ -128,7 +129,7 @@ priv fn desk_pool_member_row(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount
     } else { v.on_click(.Account(a.id.clone())) }
     let order = if selected { "Номер $position." } else { "Додати до черги." }
     let share = if marks { " Частка запитів ×${a.weight}." } else { "" }
-    v.describe_label("${a.name}. ${a.model}. $note. $order$share")
+    v.describe_label("${a.name}. ${model}. $note. $order$share")
 }
 
 priv fn desk_pool_stale(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
@@ -159,8 +160,11 @@ priv fn desk_pool_edit(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
         desk_button(mut v, p, "round", "По колу", if rotate { .Selected } else { .Normal }, .PoolPolicy("round-robin"))
         v.describe_radio(rotate)
     }
-    let marks = rotate && desk_weight_varies(s.state, false)
-    let hint = if rotate && desk_weight_hint(s.state, false) { "Частки можна змінити у «Використанні» кожного акаунта." }
+    let levels = if rotate { desk_weight_levels(s.state,false) } else { DeskWeightLevels {} }
+    let hint = if desk_priority_mixed(s.state, false) {
+                   if rotate { "Частки діють у межах найвищого доступного рівня." }
+                   else { "Спочатку працює найвищий доступний рівень. Далі діє порядок у списку." }
+               } else if rotate && desk_weight_hint(s.state, false) { "Частки можна змінити у «Використанні» кожного акаунта." }
                else if rotate { "Кожен запит переходить до наступного доступного акаунта." }
                else { "Коли акаунт досягне ліміту, запит перейде до наступного." }
     desk_paragraph(mut v, "rule-hint", hint, p.muted, 14.0, width - 16.0)
@@ -179,6 +183,7 @@ priv fn desk_pool_edit(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
         }
         for index in rows.indices {
             let a = s.state.accounts[index]
+            let marks = levels.varied.contains(a.priority)
             let position = 0u64
             for i in 0..count {
                 if s.pool.members[i] == a.id { position = i + 1; break }

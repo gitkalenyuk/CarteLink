@@ -52,27 +52,45 @@ priv fn desk_weight_apply(mut s: Desk, review: DeskWeight) {
 
 // The account list describes the shared route. The editor compares all
 // eligible candidates, while a saved pool compares only its own members.
-priv fn desk_weight_varies(state: UiState, shared: bool) -> bool {
-    let first = 0u64
-    for a in state.accounts {
-        if !desk_pool_member(a) || (shared && !desk_shared_account(a)) { continue }
-        if first != 0 && first != a.weight { return true }
-        first = a.weight
-    }
-    false
+// Weights belonging to two different priority levels are never compared.
+struct DeskWeightLevels {
+    first: Map<i64, u64> = Map.new<i64, u64>()
+    varied: Map<i64, bool> = Map.new<i64, bool>()
 }
 
-priv fn desk_weight_pool(state: UiState, pool: UiPool) -> bool {
-    if pool.policy != "round-robin" { return false }
-    let first = 0u64
+priv fn desk_weight_record(mut levels: DeskWeightLevels, a: UiAccount) {
+    let weight = levels.first.get(a.priority) ?? 0
+    if weight == 0 { levels.first.insert(a.priority, a.weight) }
+    else if weight != a.weight { levels.varied.insert(a.priority,true) }
+}
+
+priv fn desk_weight_levels(state: UiState, shared: bool) -> DeskWeightLevels {
+    let levels = DeskWeightLevels {}
+    for a in state.accounts {
+        if !desk_pool_member(a) || (shared && !desk_shared_account(a)) { continue }
+        desk_weight_record(mut levels, a)
+    }
+    move levels
+}
+
+priv fn desk_weight_pool_levels(state: UiState, pool: UiPool) -> DeskWeightLevels {
+    let levels = DeskWeightLevels {}
+    if pool.policy != "round-robin" { return move levels }
     for id in pool.members {
         let .Some(i) = desk_account_id(state, id) else { continue }
         let a = state.accounts[i]
         if !desk_pool_member(a) { continue }
-        if first != 0 && first != a.weight { return true }
-        first = a.weight
+        desk_weight_record(mut levels, a)
     }
-    false
+    move levels
+}
+
+priv fn desk_weight_varies(state: UiState, shared: bool) -> bool {
+    !desk_weight_levels(state,shared).varied.is_empty()
+}
+
+priv fn desk_weight_pool(state: UiState, pool: UiPool) -> bool {
+    !desk_weight_pool_levels(state,pool).varied.is_empty()
 }
 
 priv fn desk_weight_hint(state: UiState, shared: bool) -> bool {
@@ -134,7 +152,7 @@ priv fn desk_weight_example(mut v: ui.View<DeskMsg>, p: DeskPaint, value: u64, w
     let style = desk_card(mut v, p, false, false)
     let total = value + 1
     v.col("example", ui.Box { style, gap: 8.0, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
-        desk_label(mut v, "title", "Приклад для двох доступних акаунтів", p.muted, 14.0, ui.FACE_REGULAR)
+        desk_label(mut v, "title", "Приклад для двох акаунтів одного рівня", p.muted, 14.0, ui.FACE_REGULAR)
         v.row("parts", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
             desk_label(mut v, "this", "Цей акаунт · $value із $total спроб", p.link, 15.0, ui.FACE_SEMIBOLD)
             desk_label(mut v, "other", "Другий · ×1", p.muted, 14.0, ui.FACE_SEMIBOLD)
@@ -162,7 +180,7 @@ priv fn desk_weight_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
         desk_badge(mut v, "current", "Зараз ×${d.original}", p.muted, p.soft)
     }
     desk_line(mut v, "name", d.alias, p.ink, 17.0, ui.FACE_SEMIBOLD, width - 18.0)
-    desk_paragraph(mut v, "rule", "Що більша частка, то більше спроб отримує цей акаунт. Вибір діє в усіх його чергах лише в режимі «По колу».",
+    desk_paragraph(mut v, "rule", "Що більша частка, то більше спроб отримує акаунт. Діє в усіх чергах «По колу» лише в межах одного пріоритету.",
         p.muted, 14.5, width - 16.0)
     desk_weight_choices(mut v, p, d)
     desk_weight_example(mut v, p, d.choice, width)

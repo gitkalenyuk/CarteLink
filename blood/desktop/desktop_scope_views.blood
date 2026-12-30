@@ -85,6 +85,9 @@ priv fn desk_access_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: De
     }
     if d.selected == "private" && !defaults && desk_account_id(s.state, d.owner) is .Some(i) {
         let a = s.state.accounts[i]
+        if a.priority != 0 {
+            desk_paragraph(mut v, "priority", "Пріоритет повернеться до звичайного рівня 0.", p.muted, 14.0, m.column - 16.0)
+        }
         if a.weight > 1 {
             desk_paragraph(mut v, "weight", "Частка запитів повернеться до ×1.", p.muted, 14.0, m.column - 16.0)
         }
@@ -117,16 +120,27 @@ priv fn desk_new_access(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
 }
 
 priv fn desk_account_access(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, a: UiAccount, index: u64) {
+    let priority = !s.sync_failed && desk_priority_allowed(a)
     if desk_shared_account(a) {
         v.row("queue", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             if s.state.accounts.len() > 1 {
-                desk_label(mut v, "position", "Місце в списку   ${index + 1} з ${s.state.accounts.len()}", p.muted, 14.0, ui.FACE_REGULAR)
-                if index > 0 { desk_button(mut v, p, "up", "↑  Вище", .Normal, .Move("up")) }
-                if index + 1 < s.state.accounts.len() { desk_button(mut v, p, "down", "↓  Нижче", .Normal, .Move("down")) }
+                let position = "${index + 1} з ${s.state.accounts.len()}"
+                let compact = priority && width < 565.0
+                desk_label(mut v, "position", if compact { "№ $position" } else { "Місце в списку   $position" },
+                    p.muted, 14.0, ui.FACE_REGULAR)
+                if index > 0 {
+                    desk_button(mut v, p, "up", if compact { "↑" } else { "↑  Вище" }, .Normal, .Move("up"))
+                    v.describe_label("Перемістити акаунт вище у списку")
+                }
+                if index + 1 < s.state.accounts.len() {
+                    desk_button(mut v, p, "down", if compact { "↓" } else { "↓  Нижче" }, .Normal, .Move("down"))
+                    v.describe_label("Перемістити акаунт нижче у списку")
+                }
             } else {
                 desk_label(mut v, "mode", "Спільна черга", p.muted, 14.0, ui.FACE_REGULAR)
             }
             v.space()
+            if priority { desk_priority_link(mut v,p,a) }
             desk_button(mut v, p, "access", "Доступ  →", .Link, .Go(.Access))
         }
         return
@@ -137,7 +151,12 @@ priv fn desk_account_access(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, widt
                    else if a.grant { "Є окремий ключ. Можна додати до черги." }
                    else { "Додайте до окремої черги або створіть ключ акаунта." }
         v.row("membership", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-            desk_paragraph(mut v, "note", note, p.muted, 14.0, width - 170.0)
+            if priority {
+                let short = if n > 0 { "Окремих черг · $n" } else { "Ще не в чергах" }
+                desk_label(mut v, "note", short, p.muted, 14.0, ui.FACE_REGULAR)
+                v.describe_label(note)
+                desk_priority_link(mut v,p,a)
+            } else { desk_paragraph(mut v, "note", note, p.muted, 14.0, width - 170.0) }
             desk_button(mut v, p, "pools", "Окремі черги  →", .Link, .Go(.Pools))
         }
     } else if !a.grant {

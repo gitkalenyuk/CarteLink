@@ -11,6 +11,7 @@ enum DeskPage {
     KeyLimits, KeyAllow, KeyLimitReview,
     Agy, AgyRoutes, AgyGrant, AgyReview, AgySessions, AgyRevoke,
     Tiers, TierModels, TierReview,
+    Priority,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
@@ -83,6 +84,7 @@ struct Desk {
     usage: DeskUsage = DeskUsage {}
     billing: DeskBillingTarget = DeskBillingTarget {}
     weight: DeskWeight = DeskWeight {}
+    priority: DeskPriority = DeskPriority {}
     tiers: DeskTiers = DeskTiers {}
     stats: DeskStats = DeskStats {}
     access: DeskAccess = DeskAccess {}
@@ -202,6 +204,8 @@ enum DeskMsg {
     BillingAction(DeskBillingTarget, DeskBillingAction)
     WeightChoice(str, u64)
     WeightSave(DeskWeight)
+    PriorityInput(str, str)
+    PrioritySave(DeskPriority)
     TierWrite(DeskTier, str)
     TierList(DeskTier)
     TierSearch(str)
@@ -417,6 +421,7 @@ fn desk_home(mut s: Desk) {
     s.edits = DeskEdits {}
     s.stats = DeskStats {}
     s.weight = DeskWeight {}
+    s.priority = DeskPriority {}
     s.tiers = DeskTiers {}
     s.account_query = ""
     s.billing = DeskBillingTarget {}
@@ -480,6 +485,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if to == .Billing && !desk_billing_open(mut s) { return }
     if desk_issued_page(to) && !desk_issued_enter(mut s, to) { return }
     if to == .Weight && !desk_weight_start(mut s) { return }
+    if to == .Priority && !desk_priority_start(mut s) { return }
     if to == .EditReview && (!desk_edits_source(s.page) || !desk_edits_current(s)) { return }
     if to == .Stats && !desk_stats_start(mut s) { return }
     if to == .StatsConfirm && (s.page != .Stats || !desk_stats_current(s, s.stats.pending)) { return }
@@ -535,6 +541,7 @@ fn desk_back(mut s: Desk) {
     if s.page == .Billing { s.billing = DeskBillingTarget {} }
     if desk_issued_page(s.page) { desk_issued_back(mut s) }
     if s.page == .Weight { s.weight = DeskWeight {} }
+    if s.page == .Priority { s.priority = DeskPriority {} }
     if s.page == .StatsConfirm { s.stats.pending = DeskStatsConsent {} }
     if s.page == .Stats { s.stats = DeskStats {} }
     if s.page == .AccessReview { s.access = DeskAccess {} }

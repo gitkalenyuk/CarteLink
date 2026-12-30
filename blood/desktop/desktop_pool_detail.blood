@@ -96,13 +96,15 @@ priv fn desk_pool_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
     }
     desk_pool_programs(s, mut v, p, width, pool)
     if !pool.members.is_empty() {
-        let marks = desk_weight_pool(s.state, pool)
-        desk_label(mut v, "order", if marks { "Порядок і частки акаунтів" } else { "Порядок акаунтів" }, p.ink, 17.0, ui.FACE_SEMIBOLD)
+        let levels = desk_weight_pool_levels(s.state, pool)
+        let title = if levels.varied.is_empty() { "Порядок акаунтів" } else { "Порядок і частки акаунтів" }
+        desk_label(mut v, "order", title, p.ink, 17.0, ui.FACE_SEMIBOLD)
         v.col("order-list", ui.Box { gap: 6.0 }) { mut v =>
             for pos in 0..pool.members.len() {
                 let .Some(i) = desk_account_id(s.state, pool.members[pos]) else { continue }
                 let a = s.state.accounts[i]
                 if !desk_pool_member(a) { continue }
+                let marks = levels.varied.contains(a.priority)
                 let upcoming = if next is .Some(n) { n == i } else { false }
                 v.row(a.id, ui.Box { align: .Center, gap: 7.0 }) { mut v =>
                     let available_width = if a.enabled { width - 95.0 } else { width }

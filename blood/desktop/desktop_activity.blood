@@ -55,6 +55,12 @@ priv fn desk_forecast_note(state: UiState) -> str {
         return "Немає доступних акаунтів у спільній черзі."
     }
     if state.policy == "manual" { return "За ліміту запити чекатимуть на ваш вибір." }
+    if desk_priority_mixed(state, true) {
+        if state.policy == "round-robin" {
+            return "Запити чергуються між акаунтами найвищого доступного рівня. Частки діють у межах рівня."
+        }
+        return "Спочатку працює найвищий доступний рівень. Після паузи черга автоматично повернеться до нього."
+    }
     if state.policy == "round-robin" {
         if state.fallback.is_empty() { return "Зараз доступний один акаунт. Для чергування знадобиться ще один." }
         if desk_weight_varies(state, true) {

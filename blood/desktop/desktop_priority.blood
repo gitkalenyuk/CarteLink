@@ -1,0 +1,197 @@
+namespace cartelink
+
+// Never infer a priority from the row index or the active account. The level
+// belongs to this account in every automatic queue, including named queues.
+@derive(Eq)
+struct DeskPriority {
+    id: str = ""
+    alias: str = ""
+    revision: str = ""
+    original: i64 = 0
+    input: str = ""
+}
+
+priv fn desk_priority_allowed(a: UiAccount) -> bool {
+    desk_pool_member(a) && !a.priority_revision.is_empty() && a.priority >= -1000 && a.priority <= 1000
+}
+
+priv fn desk_priority_start(mut s: Desk) -> bool {
+    if s.page != .Account || s.sync_failed { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    let a = s.state.accounts[i]
+    if !desk_priority_allowed(a) { return false }
+    s.priority = DeskPriority {
+        id:a.id.clone(), alias:a.name.clone(), revision:a.priority_revision.clone(),
+        original:a.priority, input:"${a.priority}"
+    }
+    true
+}
+
+priv fn desk_priority_current(s: Desk) -> bool {
+    if s.sync_failed || s.priority.id != s.account { return false }
+    let .Some(i) = desk_account_id(s.state, s.priority.id) else { return false }
+    let a = s.state.accounts[i]
+    desk_priority_allowed(a) && a.priority_revision == s.priority.revision &&
+        a.name == s.priority.alias && a.priority == s.priority.original
+}
+
+priv fn desk_priority_input(mut s: Desk, revision: str, move value: str) {
+    if s.page != .Priority || revision != s.priority.revision || !desk_priority_current(s) { return }
+    if desk_bad_paste(mut s,value) { return }
+    // A minus copied from a localized label is equivalent to an ASCII minus.
+    s.priority.input = value.replace("−","-")
+    desk_alert(mut s,"",false)
+}
+
+priv fn desk_priority_apply(mut s: Desk, d: DeskPriority) {
+    if s.page != .Priority || d != s.priority || !desk_priority_current(s) { return }
+    let .Some(level) = account_priority_value(d.input) else {
+        desk_alert(mut s,"Введіть ціле число від −1000 до 1000.",true)
+        return
+    }
+    if level == d.original { return }
+    desk_queue(mut s,"priority")
+    s.job.args.push(d.id.clone())
+    s.job.args.push("$level")
+    s.job.args.push(d.revision.clone())
+}
+
+priv fn desk_priority_confirmed(s: Desk) -> bool {
+    if s.priority.id != s.account { return false }
+    let .Some(i) = desk_account_id(s.state,s.account) else { return false }
+    let .Some(level) = account_priority_value(s.priority.input) else { return false }
+    let a = s.state.accounts[i]
+    desk_priority_allowed(a) && a.name == s.priority.alias && level != s.priority.original && level == a.priority
+}
+
+priv fn desk_priority_number(level: i64) -> str {
+    if level < 0 { "−${-level}" } else { "$level" }
+}
+
+priv fn desk_priority_model(a: UiAccount, label: str) -> str {
+    if a.priority == 0 || !desk_pool_member(a) { return label.clone() }
+    let level = desk_priority_number(a.priority)
+    if label.is_empty() { "Рівень $level" } else { "Рівень $level  ·  $label" }
+}
+
+priv fn desk_priority_offered(state: UiState) -> bool {
+    for a in state.accounts { if desk_priority_allowed(a) { return true } }
+    false
+}
+
+priv fn desk_priority_mixed(state: UiState, shared: bool) -> bool {
+    let first: Option<i64> = .None
+    for a in state.accounts {
+        if !desk_pool_member(a) || (shared && !desk_shared_account(a)) { continue }
+        if first is .Some(level) && level != a.priority { return true }
+        first = .Some(a.priority)
+    }
+    false
+}
+
+// A user's selected account remains the target of model edits. The backend
+// alone forecasts the next request, including rotation, failover and levels.
+priv fn desk_queue_other(state: UiState) -> Option<u64> {
+    if state.policy == "manual" || state.upcoming.is_empty() { return .None }
+    let .Some(active) = desk_active(state) else { return .None }
+    let .Some(next) = desk_test_candidate(state) else { return .None }
+    if active == next { .None } else { .Some(next) }
+}
+
+priv fn desk_queue_split(state: UiState) -> bool {
+    if desk_queue_other(state) is .None { return false }
+    for c in state.clients {
+        if c.found && c.connected && !c.stale_route && client_target(c).is_empty() { return true }
+    }
+    false
+}
+
+priv fn desk_queue_next_link(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState, width: f32, multiple: bool) {
+    let .Some(i) = desk_queue_other(state) else { return }
+    let a = state.accounts[i]
+    let label = if multiple { "Далі у спільній черзі" } else { "Наступний запит" }
+    let route = "${a.name} · ${a.model}"
+    let font = ui.Font { size_pt:14.0, face:ui.FACE_SEMIBOLD }
+    let room = width - v.measure_text(label,font) - v.measure_text(" · ",font) - 49.0
+    // Keep both pieces identifiable, even with a long account alias.
+    let alias = desk_fit(mut v,a.name,font,desk_max(room * 0.42,room - v.measure_text(a.model,font)))
+    let model = desk_fit(mut v,a.model,font,room - v.measure_text(alias,font))
+    let style = v.style(ui.Style {hover_bg:.Some(p.soft),radius:8.0})
+    v.row("next-in-queue",ui.Box {style,align:.Center,gap:9.0,h:.Fixed(34.0)}) { mut v =>
+        desk_label(mut v,"label",label,p.muted,14.0,ui.FACE_SEMIBOLD)
+        desk_label(mut v,"detail","$alias · $model",p.link,14.0,ui.FACE_SEMIBOLD)
+        desk_icon(mut v,"next",.Arrow,p.link)
+    }
+    v.on_click(.Go(.Activity))
+    v.describe_label("$label. $route. Переглянути чергу.")
+}
+
+priv fn desk_priority_link(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount) {
+    let level = desk_priority_number(a.priority)
+    desk_button(mut v,p,"priority","Пріоритет · $level",.Link,.Go(.Priority))
+    v.describe_label("Пріоритет акаунта ${a.name} у чергах. Рівень $level. Змінити.")
+}
+
+priv fn desk_priority_preset(mut v: ui.View<DeskMsg>, p: DeskPaint, d: DeskPriority,
+                             id: str, name: str, level: i64) {
+    let selected = d.input.trim() == "$level"
+    let style = v.style(ui.Style {
+        bg:.Some(if selected { p.tint } else { p.card }), hover_bg:.Some(p.tint),
+        border:.Some(if selected { p.action } else { p.rule }), hover_border:.Some(p.action),
+        border_w:if selected { 2.0 } else { 1.0 }, radius:11.0
+    })
+    let label = "$name · ${desk_priority_number(level)}"
+    v.row(id,ui.Box {w:.Fill,h:.Fixed(44.0),style,align:.Center,justify:.Center}) { mut v =>
+        desk_label(mut v,"label",label,if selected { p.link } else { p.ink },14.5,ui.FACE_SEMIBOLD)
+    }
+    v.on_click(.PriorityInput(d.revision.clone(),"$level"))
+    v.describe_radio(selected)
+    v.describe_label(label)
+}
+
+priv fn desk_priority_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_priority_current(s) {
+        desk_title(mut v,p,"Акаунт змінився",27.0)
+        desk_paragraph(mut v,"stale","Перейдіть до акаунта й відкрийте пріоритет знову.",p.muted,15.0,width - 16.0)
+        desk_back_button(mut v,p)
+        return
+    }
+    let d = s.priority
+    let current = desk_priority_number(d.original)
+    v.row("heading",ui.Box {align:.Center,justify:.SpaceBetween}) { mut v =>
+        desk_title(mut v,p,"Пріоритет акаунта",27.0)
+        desk_badge(mut v,"current","Зараз $current",p.muted,p.soft)
+    }
+    desk_line(mut v,"name",d.alias,p.ink,17.0,ui.FACE_SEMIBOLD,width - 16.0)
+    desk_paragraph(mut v,"rule",
+        "Що вище число, то раніше черги вибирають акаунт. Коли вищий рівень на паузі, до його відновлення працює нижчий.",
+        p.muted,14.5,width - 16.0)
+    v.row("choices",ui.Box.row(7.0)) { mut v =>
+        desk_priority_preset(mut v,p,d,"first","Вищий",1)
+        desk_priority_preset(mut v,p,d,"normal","Звичайний",0)
+        desk_priority_preset(mut v,p,d,"reserve","Резерв",-1)
+    }
+    let field = desk_field_style(mut v,p)
+    let revision = d.revision.clone()
+    v.row("custom",ui.Box {gap:12.0,align:.Center}) { mut v =>
+        desk_label(mut v,"label","Свій рівень",p.ink,15.0,ui.FACE_SEMIBOLD)
+        v.field("level","0",d.input,field) { move value => .PriorityInput(revision.clone(),move value) }
+        v.describe_label("Свій рівень пріоритету. Ціле число від мінус 1000 до 1000.")
+        desk_label(mut v,"range","Від −1000 до 1000",p.muted,14.0,ui.FACE_REGULAR)
+    }
+    let choice = account_priority_value(d.input)
+    let changed = if choice is .Some(level) { level != d.original } else { false }
+    let note = if choice is .Some(level) {
+        if level > 0 { "Рівень ${desk_priority_number(level)} працюватиме раніше за звичайний." }
+        else if level < 0 { "Рівень ${desk_priority_number(level)} працюватиме після звичайного." }
+        else { "Рівень 0 · звичайний для нових акаунтів." }
+    } else { "Ціле число від −1000 до 1000 без «+» і початкових нулів." }
+    desk_paragraph(mut v,"example",note,if choice is .None {p.danger} else {p.link},14.5,width - 16.0)
+    v.row("actions",ui.Box.row(9.0)) { mut v =>
+        if changed { desk_button(mut v,p,"save","Зберегти пріоритет",.Primary,.PrioritySave(d.clone())) }
+        desk_button(mut v,p,"cancel",if changed { "Скасувати" } else { "Назад" },.Normal,.Back)
+    }
+    desk_paragraph(mut v,"details",
+        "У всіх чергах частки «По колу» діють у межах рівня. У ручному режимі та з окремим ключем акаунта пріоритет не діє.",
+        p.muted,14.0,width - 16.0)
+}

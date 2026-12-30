@@ -183,3 +183,224 @@ test "desktop weight server conflict never changes the reviewed draft to a new r
     desk_update(mut s, .Go(.Weight))
     assert s.weight.revision == "updated" && s.weight.choice == 1 && s.job.cmd.is_empty()
 }
+
+priv fn desk_priority_fixture() -> Desk {
+    let s = Desk {page:.Accounts,state:desk_test_connected()}
+    s.state.policy = "round-robin"
+    s.state.accounts[0].priority_revision = "first-p"
+    s.state.accounts[1].priority_revision = "second-p"
+    s.state.accounts[1].scope_revision = "scope-2"
+    desk_update(mut s,.Account("two"))
+    move s
+}
+
+test "desktop priority compact keyboard goes from switching to a reviewed reserve and saves only on confirmation" {
+    let s = desk_priority_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_update(mut s,.Tab(.Policy))
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("more").child("order"))
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("two"))
+    let account = desk_scroller(s)
+    assert desk_key_enter(mut v,mut s,mut win,account.child("queue").child("priority"))
+    assert s.page == .Priority && s.priority.original == 0 && s.priority.id == "two"
+    let page = desk_scroller(s)
+    let choices = page.child("choices")
+    let save = page.child("actions").child("save")
+    assert v.rect_of(save) is .None
+    assert desk_key_enter(mut v,mut s,mut win,choices.child("first"))
+    assert s.priority.input == "1" && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v,mut s,mut win,choices.child("normal"))
+    assert s.priority.input == "0" && v.rect_of(save) is .None
+    assert desk_key_enter(mut v,mut s,mut win,choices.child("reserve"))
+    assert s.priority.input == "-1" && s.state.accounts[1].priority == 0
+    let .Some(box) = v.rect_of(save) else { assert false; return }
+    assert box.x >= 0.0 && box.x + box.w <= 738.0 && box.y + box.h <= 433.0
+    assert desk_key_enter(mut v,mut s,mut win,save)
+    assert s.job.cmd == "priority" && std.text.join(s.job.args,"|") == "two|-1|second-p"
+    let result = s.state.clone()
+    result.accounts[1].priority = -1
+    result.accounts[1].priority_revision = "saved-p"
+    assert desk_accept(mut s,"priority",UiReply {ok:true,snapshot:move result})
+    assert s.page == .Account && s.account == "two" && !s.problem && s.priority.id.is_empty()
+    assert s.state.accounts[1].priority == -1 && s.state.accounts[0].priority == 0
+}
+
+test "desktop priority accepts a custom signed number and Escape cancels a disabled group member draft" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let s = desk_priority_fixture()
+    s.state.accounts[1].pools_only = true
+    s.state.accounts[1].enabled = false
+    s.state.policy = "manual"
+    let entry = desk_scroller(s).child("membership").child("priority")
+    assert desk_key_enter(mut v,mut s,mut win,entry)
+    let page = desk_scroller(s)
+    assert desk_key_tab(mut v,mut s,mut win,page.child("custom").child("level"))
+    v.input_with(mut s,.Key {key:.Char {ch:97},mods:ui.Mods {cmd:true}},desk_draw,desk_on)
+    v.input_with(mut s,.Commit {text:"−987"},desk_draw,desk_on)
+    desk_key_frame(mut v,mut s,mut win)
+    assert s.priority.input == "-987" && s.job.cmd.is_empty() && s.state.policy == "manual"
+    v.input_with(mut s,.Key {key:.Escape},desk_draw,desk_on)
+    desk_key_frame(mut v,mut s,mut win)
+    assert s.page == .Account && s.priority.id.is_empty() && s.state.accounts[1].priority == 0
+    assert desk_key_enter(mut v,mut s,mut win,entry)
+    assert s.priority.input == "0" && s.job.cmd.is_empty()
+}
+
+test "desktop priority canonical signed bounds remove ambiguity and stale control updates" {
+    let s = desk_priority_fixture()
+    desk_update(mut s,.Go(.Priority))
+    for raw in ["","+1","-0","01","-1001","1001","1.5","3e2","-","високий","18446744073709551616"] {
+        desk_update(mut s,.PriorityInput("second-p",raw.clone()))
+        desk_update(mut s,.PrioritySave(s.priority.clone()))
+        assert s.job.cmd.is_empty() && s.problem
+    }
+    for raw in ["0","-1000","1000","-5","1"] {
+        let d = s.clone()
+        desk_update(mut d,.PriorityInput("second-p",raw.clone()))
+        desk_update(mut d,.PriorityInput("wrong","2"))
+        desk_update(mut d,.Run("priority"))
+        assert d.priority.input == raw && d.job.cmd.is_empty()
+        desk_update(mut d,.PrioritySave(d.priority.clone()))
+        if raw == "0" { assert d.job.cmd.is_empty() }
+        else { assert d.job.cmd == "priority" && d.job.args[1] == raw && d.job.args[2] == "second-p" }
+    }
+}
+
+test "desktop priority follows account identity across polling and refuses any stale approval" {
+    let s = desk_priority_fixture()
+    desk_update(mut s,.Go(.Priority))
+    desk_update(mut s,.PriorityInput("second-p","20"))
+    let previous = s.priority.clone()
+    let fresh = s.state.clone()
+    fresh.accounts[1].requests = 500
+    fresh.accounts[1].cooldown = 45
+    fresh.accounts.swap(0,1)
+    assert desk_accept(mut s,"state",UiReply {ok:true,snapshot:move fresh})
+    assert s.priority.input == "20" && desk_priority_current(s)
+    desk_update(mut s,.PriorityInput("second-p","30"))
+    desk_update(mut s,.PrioritySave(move previous))
+    assert s.job.cmd.is_empty()
+    for reason in 0..6 {
+        let d = s.clone()
+        if reason == 0 { d.state.accounts[0].priority_revision = "new" }
+        if reason == 1 { d.state.accounts[0].priority = -3 }
+        if reason == 2 { d.state.accounts[0].name = "Нова назва" }
+        if reason == 3 { d.state.accounts[0].private_only = true }
+        if reason == 4 { d.state.accounts.clear() }
+        if reason == 5 { d.account = "one" }
+        desk_update(mut d,.PrioritySave(d.priority.clone()))
+        assert d.job.cmd.is_empty()
+        let current = d.state.clone()
+        assert desk_accept(mut d,"state",UiReply {ok:true,snapshot:move current})
+        assert d.page == .Account && d.problem && d.priority.id.is_empty()
+    }
+    desk_update(mut s,.PrioritySave(s.priority.clone()))
+    assert std.text.join(s.job.args,"|") == "two|30|second-p"
+    let newer = s.state.clone()
+    newer.accounts[0].priority_revision = "replaced"
+    assert desk_accept(mut s,"priority",UiReply {ok:false,message:"Зміна не застосована.",snapshot:move newer})
+    assert s.problem && !desk_priority_current(s)
+    desk_update(mut s,.PrioritySave(s.priority.clone()))
+    assert s.job.cmd.is_empty()
+}
+
+test "desktop priority excludes private accounts and shows an explicit reminder before clearing priority" {
+    for reason in 0..5 {
+        let d = desk_priority_fixture()
+        if reason == 0 { d.state.accounts[1].private_only = true }
+        if reason == 1 { d.state.accounts[1].priority_revision = "" }
+        if reason == 2 { d.state.accounts[1].kind = "codex" }
+        if reason == 3 { d.sync_failed = true }
+        if reason == 4 { d.state.accounts.clear() }
+        desk_update(mut d,.Go(.Priority))
+        assert d.page == .Account && d.priority.id.is_empty()
+    }
+    let s = desk_priority_fixture()
+    s.state.accounts[1].priority = 2
+    s.state.accounts[1].weight = 5
+    desk_update(mut s,.Go(.Access))
+    desk_update(mut s,.Scope("private"))
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_key_frame(mut v,mut s,mut win)
+    let body = desk_test_body(.AccessReview)
+    assert s.page == .AccessReview && v.rect_of(body.child("priority")) is .Some(_)
+    assert v.rect_of(body.child("weight")) is .Some(_)
+    assert desk_key_enter(mut v,mut s,mut win,body.child("actions").child("cancel"))
+    assert s.job.cmd.is_empty() && s.state.accounts[1].priority == 2
+}
+
+test "desktop priority distinguishes weights within each level and scoped queue" {
+    let s = desk_priority_fixture()
+    s.state.accounts[1].priority = -1
+    s.state.accounts[1].weight = 7
+    s.state.accounts[0].weight = 2
+    s.state.accounts.push(UiAccount {id:"local",kind:"api",name:"Окремий",weight:4,priority:-1,pools_only:true})
+    let group = UiPool {id:"pool-team",policy:"round-robin",members:"one|two|local".split("|")}
+    assert desk_priority_mixed(s.state,true)
+    assert !desk_weight_varies(s.state,true) && desk_weight_varies(s.state,false)
+    assert desk_weight_pool(s.state,group)
+    s.state.accounts[2].priority = 3
+    assert !desk_weight_pool(s.state,group)
+    assert desk_priority_model(s.state.accounts[1],"demo") == "Рівень −1  ·  demo"
+    assert desk_priority_model(s.state.accounts[0],"basic") == "basic"
+    s.state.upcoming = "one|one|one".split("|")
+    assert desk_forecast_note(s.state).contains("рівня")
+    s.state.policy = "manual"
+    assert !desk_forecast_note(s.state).contains("рівня")
+}
+
+test "desktop priority separates upcoming and selected shared models for both rotation and failover" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let s = Desk {page:.Home,state:desk_test_connected()}
+    s.state.accounts[1].model = "office-model"
+    s.state.upcoming = "two|one|two|one".split("|")
+    s.state.policy = "round-robin"
+    assert desk_queue_other(s.state) is .Some(1) && desk_queue_split(s.state)
+    assert desk_route_model(s.state,"").contains("office-model")
+    let body = desk_test_body(.Home)
+    assert desk_key_enter(mut v,mut s,mut win,body.child("next-in-queue"))
+    assert s.page == .Activity && s.job.cmd.is_empty()
+    desk_update(mut s,.Back)
+    assert s.page == .Home && desk_active_id(s.state) == "one"
+    assert desk_key_enter(mut v,mut s,mut win,body.child("model").child("change"))
+    assert s.page == .Change && s.model_owner == "one" && s.model == "example" && s.job.cmd.is_empty()
+    desk_update(mut s,.Back)
+    s.state.policy = "drain"
+    s.state.accounts[1].priority = 2
+    assert desk_queue_split(s.state)
+    s.state.clients[0].account_id = "one"
+    s.state.accounts[0].grant = true
+    assert !desk_queue_split(s.state)
+    assert desk_route_model(s.state,"one") == "example"
+    s.state.clients[1].connected = true
+    assert desk_queue_split(s.state)
+    desk_key_frame(mut v,mut s,mut win)
+    assert v.rect_of(body.child("next-in-queue")) is .Some(_)
+    s.state.policy = "manual"
+    assert desk_queue_other(s.state) is .None && !desk_queue_split(s.state)
+    s.state.policy = "round-robin"
+    s.state.accounts[1].private_only = true
+    assert desk_queue_other(s.state) is .None
+    s.state.accounts[1].private_only = false
+    s.state.upcoming.clear()
+    assert desk_queue_other(s.state) is .None
+}
+
+test "desktop priority only displays weighted factors inside the affected level" {
+    let s = desk_priority_fixture()
+    s.state.accounts[0].weight = 2
+    s.state.accounts[1].priority = -1
+    s.state.accounts.push(UiAccount {id:"same",kind:"api",name:"Спільний",weight:1})
+    let shared = desk_weight_levels(s.state,true)
+    assert shared.varied.contains(0) && !shared.varied.contains(-1)
+    let pool = UiPool {policy:"round-robin",members:"one|two".split("|")}
+    assert desk_weight_pool_levels(s.state,pool).varied.is_empty()
+    pool.members.push("same")
+    assert desk_weight_pool_levels(s.state,pool).varied.contains(0)
+    pool.policy = "drain"
+    assert desk_weight_pool_levels(s.state,pool).varied.is_empty()
+}

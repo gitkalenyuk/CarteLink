@@ -143,6 +143,9 @@ fn desk_route_name(state: UiState, owner: str) -> str {
 fn desk_route_model(state: UiState, owner: str) -> str {
     if owner.is_empty() {
         if desk_active(state) is .None { return "Активний акаунт не вибрано" }
+        if desk_queue_other(state) is .Some(i) {
+            return "Далі · ${state.accounts[i].name}  ·  ${state.accounts[i].model}"
+        }
         return "${desk_active_name(state)}  ·  ${state.model}"
     }
     if owner.starts_with("pool-") {

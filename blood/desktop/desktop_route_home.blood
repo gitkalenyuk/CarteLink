@@ -14,6 +14,9 @@ priv fn desk_route_home_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: D
     let verified = desk_client_verified(s.state, c)
     let missing = owner is .None
     let route = if !issue.is_empty() { issue.clone() }
+                else if client_target(c).is_empty() && desk_queue_other(s.state) is .Some(_) {
+                    "Вибрано · ${desk_active_name(s.state)}"
+                }
                 else if client_target(c).is_empty() { "Черга · ${desk_active_name(s.state)}" }
                 else { desk_route_name(s.state, client_target(c)) }
     let label = if owner is .Some(i) { s.state.accounts[i].model.clone() }
@@ -50,7 +53,8 @@ priv fn desk_route_home_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: D
 }
 
 fn desk_route_home(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
-    let verified = desk_verified(s.state)
+    let split = desk_queue_split(s.state)
+    let verified = !split && desk_verified(s.state)
     let needs_attention = false
     let exhausted = false
     for c in s.state.clients {
@@ -76,6 +80,7 @@ fn desk_route_home(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) 
     } else {
         desk_status(mut v, p, true, if verified { "Готово до роботи" } else { "Підключено локально" })
     }
+    if split { desk_queue_next_link(mut v,p,s.state,m.column,true) }
     v.col("routes", ui.Box { gap: if m.compact { 7.0 } else { 10.0 } }) { mut v =>
         for c in s.state.clients {
             if desk_client_known(c) { desk_route_home_row(s, mut v, p, m, c) }

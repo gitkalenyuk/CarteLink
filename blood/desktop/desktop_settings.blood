@@ -19,6 +19,7 @@ fn desk_option(mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, title: str, note
 }
 
 fn desk_policy(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let mixed = desk_priority_mixed(s.state, true)
     v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         let heading = if v.height() < 588.0 { "Спільна черга" }
                       else if width < 545.0 { "Перемикання" } else { "Перемикання акаунтів" }
@@ -27,15 +28,18 @@ fn desk_policy(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     }
     if v.height() >= 588.0 {
         desk_paragraph(mut v, "intro",
-            "Правило діє для ввімкнених акаунтів і ключів API у спільній черзі.",
+            if mixed { "В автоматичних режимах першими працюють доступні акаунти найвищого рівня." }
+            else { "Правило діє для ввімкнених акаунтів і ключів API у спільній черзі." },
             p.muted, 15.0, width - 12.0)
     }
     desk_option(mut v, p, "drain", "До ліміту",
-        "Після вичерпання ліміту перейти на наступний акаунт.",
+        if mixed { "Використовувати акаунт найвищого рівня до ліміту." }
+        else { "Після вичерпання ліміту перейти на наступний акаунт." },
         width, s.state.policy == "drain", .Policy("drain"))
     let shares = desk_weight_hint(s.state, true)
     desk_option(mut v, p, "round-robin", "По колу",
-        if shares { "Чергувати акаунти за частками з розділу «Використання»." }
+        if mixed { "Чергувати акаунти в межах найвищого доступного рівня." }
+        else if shares { "Чергувати акаунти за частками з розділу «Використання»." }
         else if desk_weight_varies(s.state, true) { "Чергувати доступні акаунти з урахуванням їхніх часток." }
         else { "Кожен запит надсилати через наступний доступний акаунт." },
         width, s.state.policy == "round-robin", .Policy("round-robin"))
@@ -44,7 +48,10 @@ fn desk_policy(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         width, s.state.policy == "manual", .Policy("manual"))
     v.row("more", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_button(mut v, p, "history", "Черга та журнал  →", .Normal, .Go(.Activity))
-        desk_button(mut v, p, "order", if shares { "Порядок і частки  →" } else { "Порядок акаунтів  →" }, .Link, .Tab(.Accounts))
+        let label = if desk_priority_offered(s.state) {
+            if shares { "Пріоритети й частки  →" } else { "Порядок і пріоритети  →" }
+        } else if shares { "Порядок і частки  →" } else { "Порядок акаунтів  →" }
+        desk_button(mut v, p, "order", label, .Link, .Tab(.Accounts))
     }
     v.row("access", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_button(mut v, p, "new", "Доступ нових акаунтів  →", .Link, .Go(.DefaultAccess))
@@ -111,16 +118,21 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let rows = desk_find_rows(s)
     desk_find_bar(s, mut v, p, rows, width)
     if rows.indices.is_empty() { return }
-    let marks = s.state.policy == "round-robin" && desk_weight_varies(s.state, true)
+    let levels = if s.state.policy == "round-robin" { desk_weight_levels(s.state,true) } else { DeskWeightLevels {} }
+    let next = desk_queue_other(s.state)
     for i in rows.indices {
         let a = s.state.accounts[i]
         let shared = desk_shared_account(a)
+        let marks = levels.varied.contains(a.priority)
         let in_use = a.active && a.enabled && shared
         let card = desk_card(mut v, p, true, in_use)
         let issue = a.daily_blocked || (a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400))
         let color = if issue { p.danger } else if in_use { p.good } else { p.muted }
         let bg = if issue { p.danger_bg } else if in_use { p.good_bg } else { p.soft }
-        let note = desk_account_note(a, s.state.policy)
+        let upcoming = if next is .Some(n) { n == i } else { false }
+        let note = if !issue && upcoming { "Наступний" }
+                   else if !issue && in_use && next is .Some(_) { "Вибрано" }
+                   else { desk_account_note(a, s.state.policy) }
         let label_width = if a.daily_blocked && a.enabled && shared { width - 318.0 }
                           else { width - 276.0 }
         let subtitle = if a.daily_blocked && !shared && !a.enabled { "Вимкнено · Ліміт вичерпано" }
@@ -128,6 +140,8 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
                        else if !shared && !a.enabled { "Вимкнено  ·  ${a.model}" }
                        else if width < 582.0 { a.model.clone() }
                        else { "${desk_account_kind(a)}  ·  ${a.model}" }
+        let detail = if a.daily_blocked || !a.enabled { subtitle.clone() }
+                     else { desk_priority_model(a, subtitle) }
         v.row(a.id, ui.Box {
             h: .Fixed(72.0), style: card, gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0)
         }) { mut v =>
@@ -136,16 +150,18 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
                 if a.enabled { p.ink } else { p.muted }, if in_use { p.card } else { p.soft }, 37.0)
             v.col("name", ui.Box { gap: 3.0 }) { mut v =>
                 desk_weight_name(mut v, p, "label", a, 16.5, label_width, marks && shared)
-                desk_line(mut v, "model", subtitle, p.muted, 13.5, ui.FACE_REGULAR, label_width)
+                desk_line(mut v, "model", detail, p.muted, 13.5, ui.FACE_REGULAR, label_width)
             }
             desk_badge(mut v, "status", note, color, bg)
             desk_icon(mut v, "arrow", .Arrow, p.muted)
         }
         v.on_click(.Account(a.id.clone()))
         let share = if marks && shared { ". Частка запитів ×${a.weight}." } else { "" }
-        v.describe_label("${a.name}. ${note}. ${subtitle}${share}")
+        v.describe_label("${a.name}. ${note}. ${detail}${share}")
     }
-    let hint = if desk_weight_hint(s.state, true) { "Щоб змінити частку й ліміт, відкрийте акаунт → «Використання»." }
+    let hint = if desk_priority_offered(s.state) {
+                   "Пріоритет можна змінити в картці акаунта, частку й ліміт — у «Використанні»."
+               } else if desk_weight_hint(s.state, true) { "Щоб змінити частку й ліміт, відкрийте акаунт → «Використання»." }
                else { "Відкрийте акаунт, щоб змінити порядок або денний ліміт." }
     desk_paragraph(mut v, "hint", hint, p.muted, 13.5, width - 16.0)
 }
@@ -192,7 +208,9 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         desk_title(mut v, p, title, if needed > width - 38.0 { 25.0 } else { 29.0 })
         if a.daily_blocked || (a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400)) {
             desk_badge(mut v, "issue", note, p.danger, p.danger_bg)
-        } else if a.active && a.enabled && desk_shared_account(a) { desk_badge(mut v, "active", "Активний", p.good, p.good_bg) }
+        } else if a.active && a.enabled && desk_shared_account(a) {
+            desk_badge(mut v, "active", if desk_queue_other(s.state) is .Some(_) { "Вибрано" } else { "Активний" }, p.good, p.good_bg)
+        }
         else { desk_badge(mut v, "status", note, p.muted, p.soft) }
     }
     let field = desk_field_style(mut v, p)
@@ -554,6 +572,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let gap = if s.page == .Subscriptions { if v.height() < 588.0 { 6.0 } else { 10.0 } }
               else if s.page == .Accounts && v.height() < 588.0 && !s.state.subscription_apps.is_empty() { 6.0 }
               else if desk_sub_page(s.page) || desk_agy_page(s.page) || desk_tier_page(s.page) { if v.height() < 588.0 { 7.0 } else { 12.0 } }
+              else if s.page == .Priority { if v.height() >= 588.0 { 12.0 } else { 7.0 } }
               else if s.page == .Stats { if v.height() >= 588.0 { 8.0 } else { 5.0 } }
               else if desk_issued_page(s.page) { if v.height() < 588.0 { 7.0 } else { 12.0 } }
               else if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .Billing || s.page == .Weight || s.page == .EditReview || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
@@ -564,6 +583,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .Usage => desk_usage(s, mut v, p, width)
             .Billing => desk_billing_review(s, mut v, p, width)
             .Weight => desk_weight_view(s, mut v, p, width)
+            .Priority => desk_priority_view(s, mut v, p, width)
             .Tiers | .TierModels | .TierReview => desk_tier_view(s, mut v, p, width)
             .Stats => desk_stats_view(s, mut v, p, width)
             .StatsConfirm => desk_stats_confirm(s, mut v, p, width)
