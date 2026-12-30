@@ -65,10 +65,6 @@ priv fn subscription_create(args: Vec<str>) -> UiReply
         return app_error("Перевірте ID проєкту Google Cloud. Приклад — demo-team-123.")
     }
     let kind = args[0]
-    let program = subscription_program(kind)
-    let binary = subscription_program_revision(kind, program)
-    if binary.is_empty() { return app_error("Спершу встановіть програму й оновіть список.") }
-    if args[2] != binary { return subscription_stale() }
     let id = app_nonce(16)
     let version = app_nonce(16)
     if id.is_empty() || version.is_empty() { return app_serialize_error() }
@@ -80,6 +76,10 @@ priv fn subscription_create(args: Vec<str>) -> UiReply
     defer platform_unlock(lock)
     let read = read_profile(true)
     if !read.error.is_empty() { return app_error(read.error) }
+    let program = subscription_program(read.config, kind)
+    let binary = subscription_program_revision(kind, program)
+    if binary.is_empty() { return app_error("Спершу встановіть програму й оновіть список.") }
+    if args[2] != binary { return subscription_stale() }
     let created = subscription_register(mut read.config, kind, args[1].trim(), id, version)
     if !created.ok { return created }
     if !project.is_empty() {
@@ -121,7 +121,7 @@ priv fn subscription_modify(cmd: str, args: Vec<str>) -> UiReply
     let i = subscription_index(read.config, id)
     if i == read.config.subscriptions.len() { return app_bad_id() }
     let kind = read.config.subscriptions[i].kind.clone()
-    let program = subscription_program(kind)
+    let program = subscription_program(read.config, kind)
     let binary = subscription_program_revision(kind, program)
     let edit = cmd == "subscription-rename" || cmd == "subscription-gemini-edit"
     let need_program = cmd != "subscription-forget" && !edit
@@ -158,6 +158,9 @@ priv fn subscription_modify(cmd: str, args: Vec<str>) -> UiReply
 
 priv fn subscription_command(cmd: str, args: Vec<str>) -> UiReply
     needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
+    if cmd == "subscription-tool-preview" || cmd == "subscription-tool-set" {
+        return subscription_tool_command(cmd, args)
+    }
     if cmd == "subscription-browse" {
         if args.is_empty() && platform_can_browse() { return codex_folder() }
         return app_bad_args()

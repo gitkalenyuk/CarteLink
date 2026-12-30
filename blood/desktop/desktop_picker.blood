@@ -19,13 +19,21 @@ priv fn desk_decode_path(address: u64, capacity: u64) -> str needs { Platform } 
     std.sys.utf16_slice_to_utf8(buf.view_of()[0..n]) ?? ""
 }
 
-priv fn desk_picker_filter(vertex: bool) -> Vec<u16> {
-    let label = if vertex { "Сервісний акаунт Google Cloud (*.json)" } else { "Налаштування CarteLink (*.json, *.yaml, *.yml)" }
+priv fn desk_file_filter(label: str, pattern: str) -> Vec<u16> {
     let filter = std.sys.utf8_to_utf16_nul(label)
-    let patterns = std.sys.utf8_to_utf16_nul(if vertex { "*.json" } else { "*.json;*.yaml;*.yml" })
+    let patterns = std.sys.utf8_to_utf16_nul(pattern)
     for ch in patterns { filter.push(ch) }
     filter.push(0)
     move filter
+}
+
+priv fn desk_picker_filter(vertex: bool) -> Vec<u16> {
+    if vertex { desk_file_filter("Сервісний акаунт Google Cloud (*.json)", "*.json") }
+    else { desk_file_filter("Налаштування CarteLink (*.json, *.yaml, *.yml)", "*.json;*.yaml;*.yml") }
+}
+
+priv fn desk_subscription_filter() -> Vec<u16> {
+    desk_file_filter("Програми CLI та ярлики npm (*.exe, *.cmd, *.ps1)", "*.exe;*.cmd;*.ps1")
 }
 
 priv fn desk_picker_layout(owner: u64, filter: u64, file: u64, caption: u64) -> Vec<u64> {
@@ -43,29 +51,55 @@ priv fn desk_picker_layout(owner: u64, filter: u64, file: u64, caption: u64) -> 
     move opts
 }
 
+// None means a dialog error. Some("") is cancellation. This reads only the
+// selected path, never the contents of the program or npm launcher.
+priv fn desk_pick_file(title: str, types: Vec<u16>) -> Option<str> needs { Platform } {
+    let caption = desk_wide_buffer(std.sys.utf8_to_utf16_nul(title))
+    if caption == 0 { return .None }
+    defer { let _ = Platform.free(caption) }
+    let filter = desk_wide_buffer(types)
+    if filter == 0 { return .None }
+    defer { let _ = Platform.free(filter) }
+    let file = Platform.allocate(64, 65536)
+    if file == 0 { return .None }
+    defer { let _ = Platform.free(file) }
+    let options = desk_picker_layout(Platform.active_window(), filter, file, caption)
+    if Platform.pick_config(mut options.view_of_mut()) == 0 {
+        if Platform.dialog_error() != 0 { return .None }
+        return .Some("")
+    }
+    let path = desk_decode_path(file, 32768)
+    if path.is_empty() { return .None }
+    .Some(move path)
+}
+
+priv fn desk_pick_subscription_program() -> str needs { Platform } {
+    desk_pick_file("Виберіть офіційний файл програми CLI", desk_subscription_filter()).unwrap_or("")
+}
+
 priv fn desk_open_config(mut s: Desk, vertex: bool) needs { Platform } {
     if vertex {
         if s.page != .VertexFile || !desk_vertex_target_ok(s) { return }
     } else if s.page != .Import { return }
-    let error = if vertex { "Не вдалося відкрити вікно вибору файлу. Спробуйте ще раз." }
-                else { "Не вдалося відкрити вікно вибору. Введіть шлях до файлу вручну." }
     let title = if vertex { "Виберіть JSON сервісного акаунта Google Cloud" } else { "Виберіть файл налаштувань CarteLink 3" }
-    let caption = desk_wide_buffer(std.sys.utf8_to_utf16_nul(title))
-    if caption == 0 { desk_alert(mut s, error, true); return }
-    defer { let _ = Platform.free(caption) }
-    let filter = desk_wide_buffer(desk_picker_filter(vertex))
-    if filter == 0 { desk_alert(mut s, error, true); return }
-    defer { let _ = Platform.free(filter) }
-    let file = Platform.allocate(64, 65536)
-    if file == 0 { desk_alert(mut s, error, true); return }
-    defer { let _ = Platform.free(file) }
-    let options = desk_picker_layout(Platform.active_window(), filter, file, caption)
-    if Platform.pick_config(mut options.view_of_mut()) == 0 {
-        if Platform.dialog_error() != 0 { desk_alert(mut s, error, true) }
+    let .Some(path) = desk_pick_file(title, desk_picker_filter(vertex)) else {
+        let error = if vertex { "Не вдалося відкрити вікно вибору файлу. Спробуйте ще раз." }
+                    else { "Не вдалося відкрити вікно вибору. Введіть шлях до файлу вручну." }
+        desk_alert(mut s, error, true)
         return
     }
-    let path = desk_decode_path(file, 32768)
+    if path.is_empty() { return }
     if vertex { desk_vertex_select(mut s, path) } else { desk_select_import(mut s, path) }
+}
+
+test "desktop subscription program picker is a single file dialog filtered to exe and npm markers" {
+    let types = desk_subscription_filter()
+    let pattern = "*.exe;*.cmd;*.ps1"
+    let start = types.len() - pattern.len() - 2
+    assert types[start - 1] == 0 && types[types.len() - 1] == 0 && types[types.len() - 2] == 0
+    assert (std.sys.utf16_slice_to_utf8(types.view_of()[start..types.len() - 2]) ?? "") == pattern
+    let opts = desk_picker_layout(11, 12, 13, 14)
+    assert (opts[12] & 0x200) == 0 && (opts[12] & 0x02101808) == 0x02101808
 }
 
 test "desktop Win64 configuration picker preserves Cyrillic and surrogate pairs without opening a dialog" {

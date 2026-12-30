@@ -54,6 +54,9 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "copy-report" { "Копіюю звіт без особистих даних…" }
     else if cmd == "pick-config" { "Виберіть файл налаштувань…" }
     else if cmd == "pick-vertex" { "Виберіть JSON сервісного акаунта…" }
+    else if cmd == "subscription-tool-browse" { "Виберіть файл програми…" }
+    else if cmd == "subscription-tool-preview" { "Перевіряю вибір без запуску програми…" }
+    else if cmd == "subscription-tool-set" { "Зберігаю вибір програми…" }
     else if cmd == "vertex-preview" { "Перевіряю JSON на цьому комп’ютері…" }
     else if cmd == "vertex-add" { "Зберігаю дані сервісного акаунта…" }
     else if cmd == "gitlab" { "Зберігаю акаунт GitLab Duo на цьому комп’ютері…" }
@@ -224,7 +227,8 @@ fn desk_sidebar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, w: f32) {
             desk_label(mut v, "heading", "Налаштування", p.muted, 14.0, ui.FACE_SEMIBOLD)
             v.spacer("gap", .Fixed(1.0), .Fixed(4.0))
         }
-        let current = if s.page == .Stats || s.page == .StatsConfirm {
+        let current = if desk_tool_page(s.page) && s.tool.kind == "codex" { DeskPage.CodexProfiles }
+        else if s.page == .Stats || s.page == .StatsConfirm {
             if s.stats.owner.is_empty() { DeskPage.Activity } else { DeskPage.Usage }
         } else { s.page }
         let subscriptions = !s.state.subscription_apps.is_empty()
@@ -232,7 +236,7 @@ fn desk_sidebar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, w: f32) {
         desk_nav_item(mut v, p, h, current, "accounts", .Key, "Акаунти", .Accounts)
         if subscriptions { desk_nav_item(mut v, p, h, current, "subscriptions", .Account, "Підписки", .Subscriptions) }
         desk_nav_item(mut v, p, h, current, "strategy", .Loop, "Перемикання", .Policy)
-        desk_nav_item(mut v, p, h, s.page, "profiles", .Account, "Профілі Codex", .CodexProfiles)
+        desk_nav_item(mut v, p, h, current, "profiles", .Account, "Профілі Codex", .CodexProfiles)
         desk_nav_item(mut v, p, h, s.page, "programs", .Terminal, "Програми", .Clients)
         desk_nav_item(mut v, p, h, s.page, "server", .Server, "Сервер", .Server)
         desk_nav_item(mut v, p, h, s.page, "theme", .Screen, "Вигляд", .Theme)

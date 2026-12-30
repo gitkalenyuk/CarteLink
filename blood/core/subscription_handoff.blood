@@ -19,7 +19,7 @@ priv fn subscription_handoff(cmd: str, args: Vec<str>) -> UiReply
     if i == read.config.subscriptions.len() { return app_bad_id() }
     let space = read.config.subscriptions[i]
     let kind = space.kind
-    let program = subscription_program(kind)
+    let program = subscription_program(read.config, kind)
     let source = subscription_program_revision(kind, program)
     let approved = subscription_ready(read.config, id, args[1], source, true)
     if !approved.ok { return approved }
@@ -39,7 +39,7 @@ priv fn subscription_handoff(cmd: str, args: Vec<str>) -> UiReply
             }
             if !program.script.is_empty() { return app_error("Для Claude Agent установіть офіційну окрему програму Claude Code.") }
         }
-        let other = if linked { subscription_program("opencode") } else { program.clone() }
+        let other = if linked { subscription_program(read.config, "opencode") } else { program.clone() }
         let other_id = subscription_program_revision("opencode", other)
         if other_id.is_empty() || (linked && args[2] != other_id) { return subscription_stale() }
         if !subscription_opencode_workspace(home) { return app_error("Перевірте окрему теку для даних OpenCode.") }
@@ -57,7 +57,6 @@ priv fn subscription_handoff(cmd: str, args: Vec<str>) -> UiReply
             other.companion = program.exe.clone()
             action = if login { "opencode-login" } else { "opencode-open" }
         } else if major == 1 { action = if login { "login-v1" } else { "open-v1" } }
-        if subscription_program_revision("opencode", subscription_program("opencode")) != other_id { return subscription_stale() }
         program = move other
         binary = subscription_program_revision("opencode", program)
     }
@@ -68,7 +67,10 @@ priv fn subscription_handoff(cmd: str, args: Vec<str>) -> UiReply
     if !fresh.error.is_empty() { return app_error(fresh.error) }
     let current = subscription_ready(fresh.config, id, args[1], source, true)
     if !current.ok { return current }
-    if linked && subscription_program_revision(kind, subscription_program(kind)) != source { return subscription_stale() }
+    if subscription_program_revision(kind, subscription_program(fresh.config, kind)) != source { return subscription_stale() }
+    if linked && subscription_program_revision("opencode", subscription_program(fresh.config, "opencode")) != args[2] {
+        return subscription_stale()
+    }
     let index = subscription_index(fresh.config, id)
     subscription_start(mut fresh.config, index, program, binary, home, action, folder)
 }

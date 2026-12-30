@@ -204,6 +204,9 @@ pub struct UiPool {
 // executable and a running terminal say nothing about the user's account.
 @derive(std.Json)
 pub struct UiSubscriptionApp {
+    pub custom: bool = false
+    pub location: str = ""
+    pub binding: str = ""
     pub kind: str = ""
     pub title: str = ""
     pub service: str = ""

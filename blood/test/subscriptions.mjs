@@ -112,6 +112,8 @@ async function opened(args, mode, kind, command, folderName, config, expectActiv
   assert(entry && entry.id)
   if (expectActive) {
     assert(entry.active)
+    const active = app(reply.snapshot, kind)
+    await no('subscription-tool-preview', kind, binary(kind), active.binding)
     await no('subscription-forget', ...fields(entry))
     await no('subscription-login', ...fields(entry))
     await no('subscription-rename', ...fields(entry), 'Changed')

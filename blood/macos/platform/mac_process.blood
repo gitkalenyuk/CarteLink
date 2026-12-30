@@ -4,7 +4,7 @@ priv fn app_exists(path: str) -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists(path) ?? false
 }
 
-priv fn app_codex_binary() -> str needs { Platform, std.sys.Fs } {
+priv fn app_codex_default() -> str needs { Platform, std.sys.Fs } {
     let explicit = platform_env("CARTELINK_CODEX_EXE")
     if !explicit.is_empty() {
         return if client_macos_command(explicit) { explicit } else { "" }

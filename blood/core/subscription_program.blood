@@ -66,7 +66,7 @@ priv fn subscription_npm_marker(folder: str, id: str) -> bool needs { std.sys.Fs
 priv fn subscription_windows_program(kind: str, bins: Vec<str>) -> SubscriptionProgram needs { std.sys.Fs } {
     let id = subscription_binary_name(kind)
     if id.is_empty() { return SubscriptionProgram {} }
-    let entries = subscription_npm_entries(kind)
+    let npm = !subscription_npm_entries(kind).is_empty()
     // Keep PATH order even when a newer installation uses npm and an
     // older standalone copy is still present in a fallback directory.
     for folder in bins {
@@ -76,23 +76,17 @@ priv fn subscription_windows_program(kind: str, bins: Vec<str>) -> SubscriptionP
             let alternative = client_join(folder, "opencode2.exe")
             if client_command_file(alternative) { return SubscriptionProgram { exe: alternative } }
         }
-        if entries.is_empty() { continue }
+        if !npm { continue }
         if !subscription_npm_marker(folder, id) &&
            !(kind == "opencode" && subscription_npm_marker(folder, "opencode2")) { continue }
-        let modules = client_join(folder, "node_modules")
-        for entry in entries {
-            let path = client_join(modules, entry)
-            if !client_command_file(path) { continue }
-            if entry.ends_with(".exe") { return SubscriptionProgram { exe: path } }
-            let node = subscription_node_bin(bins)
-            if !node.is_empty() { return SubscriptionProgram { exe: node, script: path } }
-        }
+        let detected = subscription_windows_npm(kind, folder, bins)
+        if !detected.exe.is_empty() { return detected }
     }
     SubscriptionProgram {}
 }
 
-priv fn subscription_resolve(kind: str, bins: Vec<str>) -> SubscriptionProgram needs { Platform, std.sys.Fs } {
-    if kind == "codex" { return SubscriptionProgram { exe: app_codex_binary() } }
+priv fn subscription_automatic(kind: str, bins: Vec<str>) -> SubscriptionProgram needs { Platform, std.sys.Fs } {
+    if kind == "codex" { return SubscriptionProgram { exe: app_codex_default() } }
     if !subscription_known(kind) { return SubscriptionProgram {} }
     let explicit = subscription_override(kind)
     if !explicit.is_empty() {
@@ -126,8 +120,12 @@ priv fn subscription_bins() -> Vec<str> needs { Platform } {
     subscription_windows_bins(app_client_home())
 }
 
-priv fn subscription_program(kind: str) -> SubscriptionProgram needs { Platform, std.sys.Fs } {
-    subscription_resolve(kind, subscription_bins())
+priv fn subscription_program(p: Profile, kind: str) -> SubscriptionProgram needs { Platform, std.sys.Fs } {
+    subscription_resolve(subscription_choice(p, kind), subscription_bins())
+}
+
+priv fn app_codex_binary(p: Profile) -> str needs { Platform, std.sys.Fs } {
+    subscription_program(p, "codex").exe
 }
 
 priv fn subscription_signature(path: str) -> str needs { std.sys.Fs } {
@@ -147,14 +145,9 @@ priv fn subscription_program_revision(kind: str, program: SubscriptionProgram) -
     client_hash("cli-v2\n$kind\n$binary\n$script\n$companion")
 }
 
-priv fn subscription_catalog() -> Vec<UiSubscriptionApp> needs { Platform, std.sys.Fs } {
+priv fn subscription_catalog(p: Profile) -> Vec<UiSubscriptionApp> needs { Platform, std.sys.Fs } {
     let apps = Vec.new<UiSubscriptionApp>()
     let bins = subscription_bins()
-    for kind in subscription_kinds() {
-        let item = subscription_card(kind)
-        item.revision = subscription_program_revision(kind, subscription_resolve(kind, bins))
-        item.found = !item.revision.is_empty()
-        apps.push(move item)
-    }
+    for kind in subscription_kinds() { apps.push(subscription_detect(p, kind, bins)) }
     apps
 }

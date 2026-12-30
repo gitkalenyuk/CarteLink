@@ -390,6 +390,11 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .SubscriptionAgent(target) => desk_sub_agent_start(mut s, target)
         .SubscriptionAgentLogin(target) => desk_sub_agent_login(mut s, target)
         .SubscriptionConfirm(action, target) => desk_sub_confirm(mut s, action, target)
+        .ToolFile(kind, previous) => desk_tool_begin(mut s, kind, previous)
+        .ToolPath(kind, previous, path) => desk_tool_path(mut s, kind, previous, move path)
+        .ToolBrowse(target) => desk_tool_browse(mut s, target)
+        .ToolPreview(target, automatic) => desk_tool_preview(mut s, target, automatic)
+        .ToolSave(target) => desk_tool_save(mut s, target)
         .CodexAccess => {
             if s.page != .Login || !s.setup || s.client != "codex" { return }
             if s.state.codex_profiles.is_empty() && desk_sub_detected(s.state, "codex") {
@@ -581,6 +586,10 @@ fn desk_finished_login(mut s: Desk) {
 }
 
 fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd == "subscription-tool-preview" || cmd == "subscription-tool-set" {
+        desk_tool_reply(mut s, cmd, move reply)
+        return
+    }
     if cmd.starts_with("subscription-") { desk_sub_reply(mut s, cmd, move reply); return }
     if cmd == "balance" { desk_balance_reply(mut s, move reply); return }
     if cmd == "open-profile" {
@@ -627,7 +636,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     // Keep progress while suppressing any previously healthy status.
     if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() {
         if s.page == .VertexReview || s.page == .StatsConfirm || s.page == .EditReview ||
-           s.page == .SubscriptionReview || s.page == .SubscriptionCreate { desk_back(mut s) }
+           s.page == .SubscriptionReview || s.page == .SubscriptionCreate || s.page == .ToolReview { desk_back(mut s) }
         s.sync_failed = true
         s.state.error = reply.message.clone()
         desk_balance_clear(mut s)
@@ -643,7 +652,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if !s.state.recording { s.logging_choice = "" }
     if cmd == "state" {
         if !reply.ok && s.page == .EditReview { desk_edits_abort(mut s) }
-        if !reply.ok && s.page == .SubscriptionReview { desk_back(mut s) }
+        if !reply.ok && (s.page == .SubscriptionReview || s.page == .ToolReview) { desk_back(mut s) }
         if reply.ok && desk_sub_sync(mut s) { return }
         if s.edits.saved {
             let recent = if desk_client_id(s.state, s.edits.client) is .Some(i) {

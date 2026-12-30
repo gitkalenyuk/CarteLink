@@ -1,0 +1,210 @@
+namespace cartelink
+
+// A binary choice belongs to the application, not to an API account or
+// subscription profile. Keep the reviewed target isolated from both.
+@derive(Copy, Eq)
+enum DeskToolStep { Edit, Pick, Preview, Review, Saving }
+
+@derive(Eq)
+struct DeskTool {
+    kind: str = ""
+    previous: str = ""
+    title: str = ""
+    path: str = ""
+    checked: str = ""
+    revision: str = ""
+    note: str = ""
+    custom: bool = false
+    automatic: bool = false
+    step: DeskToolStep = .Edit
+}
+
+priv fn desk_tool_page(page: DeskPage) -> bool {
+    page == .ToolFile || page == .ToolReview
+}
+
+priv fn desk_tool_source(s: Desk, kind: str) -> bool {
+    if kind == "codex" { return s.page == .CodexProfiles || s.page == .CodexProfile }
+    if s.page == .SubscriptionProfile && kind == s.sub.kind && !desk_sub_changed(s) {
+        let .Some(i) = desk_sub_index(s.state, kind, s.sub.id) else { return false }
+        return !s.state.subscriptions[i].active && !desk_sub_detected(s.state, kind)
+    }
+    if kind == "opencode" && s.page == .SubscriptionAgent {
+        return !s.sub.agent.is_empty() && desk_sub_permitted(s, .Open)
+    }
+    s.page == .SubscriptionApp && s.sub.kind == kind
+}
+
+priv fn desk_tool_current(s: Desk) -> bool {
+    if s.sync_failed || s.tool.kind.is_empty() || s.tool.previous.is_empty() { return false }
+    let .Some(i) = desk_sub_app(s.state, s.tool.kind) else { return false }
+    let app = s.state.subscription_apps[i]
+    app.binding == s.tool.previous && app.title == s.tool.title && app.custom == s.tool.custom
+}
+
+priv fn desk_tool_ready(tool: DeskTool) -> bool {
+    if tool.step != .Review || tool.revision.is_empty() { return false }
+    if tool.automatic { return tool.custom && tool.checked.is_empty() }
+    !tool.checked.is_empty()
+}
+
+priv fn desk_tool_allowed(s: Desk, to: DeskPage) -> bool {
+    if !desk_tool_current(s) { return false }
+    if to == .ToolFile { return s.tool.step == .Edit && desk_tool_source(s, s.tool.kind) }
+    to == .ToolReview && s.page == .ToolFile && desk_tool_ready(s.tool)
+}
+
+priv fn desk_tool_begin(mut s: Desk, kind: str, previous: str) {
+    if !desk_tool_source(s, kind) { return }
+    let .Some(i) = desk_sub_app(s.state, kind) else { return }
+    let app = s.state.subscription_apps[i]
+    if s.sync_failed || previous.is_empty() || previous != app.binding {
+        desk_alert(mut s, "Оновіть список програм і повторіть вибір.", true)
+        return
+    }
+    s.tool = DeskTool {
+        kind: kind.clone(), previous: previous.clone(), title: app.title.clone(), custom: app.custom
+    }
+    desk_alert(mut s, "", false)
+    desk_go(mut s, .ToolFile)
+}
+
+priv fn desk_tool_reset(mut s: Desk) {
+    s.tool.step = .Edit
+    s.tool.checked = ""
+    s.tool.revision = ""
+    s.tool.note = ""
+    s.tool.automatic = false
+}
+
+priv fn desk_tool_leave(mut s: Desk) {
+    if s.page == .ToolReview { desk_back(mut s) }
+    if s.page == .ToolFile { desk_back(mut s) }
+    // A changed OpenCode invalidates the previous Claude Agent confirmation.
+    // Re-enter from the same Claude profile and require a new explicit action.
+    if s.page == .SubscriptionAgent || s.page == .SubscriptionProfile { let _ = desk_sub_sync(mut s) }
+}
+
+priv fn desk_tool_sync(mut s: Desk) -> bool {
+    if desk_tool_current(s) { return false }
+    desk_tool_leave(mut s)
+    desk_alert(mut s, "Вибір програми змінився. Перегляньте його ще раз.", true)
+    true
+}
+
+priv fn desk_tool_editable(s: Desk) -> bool {
+    s.page == .ToolFile && s.tool.step == .Edit && desk_tool_current(s)
+}
+
+priv fn desk_tool_path(mut s: Desk, kind: str, previous: str, move path: str) {
+    if kind != s.tool.kind || previous != s.tool.previous || !desk_tool_editable(s) { return }
+    if desk_bad_paste(mut s, path) { s.tool.path = ""; return }
+    s.tool.path = move path
+}
+
+priv fn desk_tool_browse(mut s: Desk, target: DeskTool) {
+    if !desk_tool_editable(s) || s.tool != target { return }
+    s.tool.step = .Pick
+    desk_queue(mut s, "subscription-tool-browse")
+}
+
+priv fn desk_tool_picking(s: Desk) -> bool {
+    s.page == .ToolFile && s.tool.step == .Pick && desk_tool_current(s)
+}
+
+priv fn desk_tool_picked(mut s: Desk, move path: str) {
+    if !desk_tool_picking(s) { return }
+    desk_tool_reset(mut s)
+    if path.is_empty() { return }
+    if desk_bad_paste(mut s, path) { s.tool.path = ""; return }
+    s.tool.path = move path
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_tool_unquote(value: str) -> str {
+    let path = value.trim()
+    if path.len() > 1 && path.starts_with("\"") && path.ends_with("\"") {
+        return path[1..path.len() - 1].clone()
+    }
+    move path
+}
+
+priv fn desk_tool_path_ok(path: str) -> bool {
+    if path.is_empty() || path.len() > 2000 || path.trim() != path ||
+       app_credential_like(path) || gitlab_secret(path) || !desk_codex_folder(path) { return false }
+    if std.os.macos() { return !path.ends_with("/") }
+    if !std.text.is_ascii_alpha(path.byte(0)) { return false }
+    let name = path.ascii_lower_str()
+    name.ends_with(".exe") || name.ends_with(".cmd") || name.ends_with(".ps1")
+}
+
+priv fn desk_tool_preview(mut s: Desk, target: DeskTool, automatic: bool) {
+    if !desk_tool_editable(s) || target != s.tool { return }
+    if automatic && !s.tool.custom { return }
+    let path = if automatic { "" } else { desk_tool_unquote(target.path) }
+    if !automatic && !desk_tool_path_ok(path) {
+        let note = if std.os.macos() { "Вкажіть повний шлях до виконуваного файлу програми." }
+                   else { "Вкажіть повний шлях до файлу .exe, .cmd або .ps1." }
+        desk_alert(mut s, note, true)
+        return
+    }
+    s.tool.step = .Preview
+    s.tool.automatic = automatic
+    desk_queue(mut s, "subscription-tool-preview")
+    s.job.args.push(target.kind.clone())
+    s.job.args.push(move path)
+    s.job.args.push(target.previous.clone())
+}
+
+priv fn desk_tool_save(mut s: Desk, target: DeskTool) {
+    if s.page != .ToolReview || target != s.tool || !desk_tool_current(s) || !desk_tool_ready(target) { return }
+    s.tool.step = .Saving
+    desk_queue(mut s, "subscription-tool-set")
+    s.job.args.push(target.kind.clone())
+    s.job.args.push(target.checked.clone())
+    s.job.args.push(target.previous.clone())
+    s.job.args.push(target.revision.clone())
+}
+
+// No program is launched by either command. The only path approved here is
+// the normalized path displayed in this exact review, never a later edit.
+priv fn desk_tool_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    let saving = cmd == "subscription-tool-set"
+    if saving {
+        if s.page != .ToolReview || s.tool.step != .Saving { return }
+    } else if cmd != "subscription-tool-preview" || s.page != .ToolFile || s.tool.step != .Preview { return }
+    let message = if gitlab_secret(reply.message) || app_credential_like(reply.message) { "" }
+                  else { reply.message.clone() }
+    if reply.snapshot.subscription_apps.is_empty() {
+        s.sync_failed = true
+        if saving { desk_back(mut s) } else { desk_tool_reset(mut s) }
+        desk_alert(mut s, if message.is_empty() { "Оновіть список програм і перевірте вибір знову." } else { message.clone() }, true)
+        return
+    }
+    s.state = move reply.snapshot
+    s.sync_failed = false
+    if saving && reply.ok {
+        desk_tool_leave(mut s)
+        desk_alert(mut s, if message.is_empty() { "Вибір програми збережено." } else { message.clone() }, false)
+        return
+    }
+    if desk_tool_sync(mut s) { return }
+    if !reply.ok {
+        if saving { desk_back(mut s) } else { desk_tool_reset(mut s) }
+        desk_alert(mut s, if message.is_empty() { "Перевірте файл програми й повторіть вибір." } else { message.clone() }, true)
+        return
+    }
+    let valid = if s.tool.automatic { s.tool.custom && reply.detail.is_empty() }
+                else { desk_tool_path_ok(reply.detail) }
+    if !valid || reply.revision.is_empty() {
+        desk_tool_reset(mut s)
+        desk_alert(mut s, "Не вдалося перевірити вибір. Вкажіть файл ще раз.", true)
+        return
+    }
+    s.tool.checked = move reply.detail
+    s.tool.revision = move reply.revision
+    if s.tool.automatic { s.tool.note = move message }
+    s.tool.step = .Review
+    desk_alert(mut s, "", false)
+    desk_go(mut s, .ToolReview)
+}

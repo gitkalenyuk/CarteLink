@@ -85,6 +85,7 @@ priv struct Profile {
     pools: Vec<Pool> = Vec.new<Pool>()
     codex_profiles: Vec<CodexSpace> = Vec.new<CodexSpace>()
     subscriptions: Vec<SubscriptionSpace> = Vec.new<SubscriptionSpace>()
+    subscription_tools: Vec<SubscriptionTool> = Vec.new<SubscriptionTool>()
     active: bool = false
     generation: str = ""
     starting: u64 = 0

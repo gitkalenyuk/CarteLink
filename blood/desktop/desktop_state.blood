@@ -7,6 +7,7 @@ enum DeskPage {
     Programs, Login, Providers, Authorization, AuthFields, GitLab, GitLabToken, VertexFile, VertexReview, Key, KeyModels, Waiting, Preview, Changes, Ready,
     CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
     Subscriptions, SubscriptionApp, SubscriptionCreate, SubscriptionProfile, SubscriptionAgent, SubscriptionProject, SubscriptionReview,
+    ToolFile, ToolReview,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
@@ -70,6 +71,7 @@ struct Desk {
     account: str = ""
     codex: DeskCodex = DeskCodex {}
     sub: DeskSubscription = DeskSubscription {}
+    tool: DeskTool = DeskTool {}
     subscription_query: str = ""
     program_query: str = ""
     usage: DeskUsage = DeskUsage {}
@@ -155,6 +157,11 @@ enum DeskMsg {
     SubscriptionAgent(DeskSubTarget)
     SubscriptionAgentLogin(DeskSubTarget)
     SubscriptionConfirm(DeskSubAction, DeskSubTarget)
+    ToolFile(str, str)
+    ToolPath(str, str, str)
+    ToolBrowse(DeskTool)
+    ToolPreview(DeskTool, bool)
+    ToolSave(DeskTool)
     CodexAccess
     CodexNew
     CodexProfile(str)
@@ -390,6 +397,7 @@ fn desk_home(mut s: Desk) {
     s.check = UiCheck {}
     s.codex = DeskCodex {}
     s.sub = DeskSubscription {}
+    s.tool = DeskTool {}
     s.subscription_query = ""
     s.program_query = ""
     s.vertex = DeskVertex {}

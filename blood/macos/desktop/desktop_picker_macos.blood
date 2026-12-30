@@ -3,7 +3,7 @@ namespace cartelink
 // All panels run from the main window's event loop. AppKit returns a
 // decoded POSIX path, never a shell command or a file:// URL.
 @derive(Copy)
-priv enum MacPanel { Project, Configuration, Vertex }
+priv enum MacPanel { Project, Configuration, Vertex, Program }
 
 priv fn codex_path_ok(path: str) -> bool {
     if path.len() < 2 || path.len() > 4096 || !path.starts_with("/") || path.contains("//") ||
@@ -27,6 +27,10 @@ priv fn mac_panel_options(panel: MacPanel) -> ui.desktop.OpenFileOptions {
         .Vertex => ui.desktop.OpenFileOptions {
             title: .Some("Виберіть JSON сервісного акаунта Google Cloud"), prompt: .Some("Вибрати JSON"),
             allowed_extensions: ["json"], allows_multiple: false
+        }
+        .Program => ui.desktop.OpenFileOptions {
+            title: .Some("Виберіть офіційний файл програми CLI"), prompt: .Some("Вибрати файл"),
+            can_choose_files: true, can_choose_directories: false, allows_multiple: false
         }
     }
 }
@@ -66,6 +70,24 @@ priv fn mac_select(panel: MacPanel) -> UiReply needs { Platform } {
 
 priv fn codex_folder() -> UiReply needs { Platform } {
     mac_select(.Project)
+}
+
+// macOS CLI launchers commonly have no extension. The worker checks the
+// selected file separately, after the user asks to verify the installation.
+priv fn desk_pick_subscription_program() -> str needs { Platform } {
+    let reply = mac_select(.Program)
+    if !reply.ok { return "" }
+    move reply.detail
+}
+
+test "desktop macOS CLI picker allows one extensionless file without opening it" {
+    let options = mac_panel_options(.Program)
+    assert options.can_choose_files && !options.can_choose_directories && !options.allows_multiple
+    assert options.allowed_extensions.is_empty()
+    ui.desktop.validate_open_options(options)?
+    let path = "/Users/demo/Мої програми/bin/opencode"
+    assert mac_panel_result(0, path).detail == path
+    assert mac_panel_result(1, "").detail.is_empty()
 }
 
 priv fn desk_open_config(mut s: Desk, vertex: bool) needs { Platform } {

@@ -99,7 +99,10 @@ priv fn desk_sub_details(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
         return
     }
     let agent = desk_sub_agent_revision(s)
-    if !app.found { desk_sub_install(mut v, p, app, width) }
+    if !app.found {
+        if !app.binding.is_empty() { desk_tool_link(mut v, p, app) }
+        desk_sub_install(mut v, p, app, width)
+    }
     else {
         desk_sub_status(mut v, p, app, a, width, desk_sub_permitted(s, .Status))
         v.row("actions", ui.Box.row(8.0)) { mut v =>

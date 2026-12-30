@@ -143,6 +143,11 @@ fn desk_perform(mut window: ui.Window, mut s: Desk, passive: bool)
         // access to the profile, application settings or key vault.
         let result = identity_portal(job.args)
         desk_alert(mut s, result.message, !result.ok)
+    } else if job.cmd == "subscription-tool-browse" {
+        if job.args.is_empty() && desk_tool_picking(s) {
+            let path = desk_pick_subscription_program()
+            desk_tool_picked(mut s, move path)
+        }
     } else if job.cmd == "codex-browse" || job.cmd == "subscription-browse" {
         let reply = if job.args.is_empty() && platform_can_browse() { codex_folder() } else { app_bad_args() }
         if job.cmd == "subscription-browse" { desk_sub_reply(mut s, job.cmd, move reply) }

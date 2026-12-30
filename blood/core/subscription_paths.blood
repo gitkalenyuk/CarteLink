@@ -1,0 +1,88 @@
+namespace cartelink
+
+// Global npm puts shims next to node_modules. Local npm puts them in
+// node_modules/.bin. Do not search any ancestor of a project or run a shim.
+priv fn subscription_npm_root(folder: str) -> str {
+    let name = std.path.file_name_in(.Windows, folder) ?? ""
+    if name.ascii_lower_str() == ".bin" {
+        let parent = std.path.parent_in(.Windows, folder) ?? ""
+        let base = std.path.file_name_in(.Windows, parent) ?? ""
+        if base.ascii_lower_str() == "node_modules" { return parent }
+    }
+    std.path.join_in(.Windows, folder, "node_modules")
+}
+
+priv fn subscription_codex_npm(folder: str) -> str needs { std.sys.Fs } {
+    let modules = subscription_npm_root(folder)
+    let vendor = "vendor\\x86_64-pc-windows-msvc"
+    for package in "@openai\\codex\\node_modules\\@openai\\codex-win32-x64|@openai\\codex-win32-x64|@openai\\codex".split("|") {
+        let base = client_join(client_join(modules, package), vendor)
+        for binary in "bin\\codex.exe|codex\\codex.exe".split("|") {
+            let path = client_join(base, binary)
+            if client_command_file(path) { return path }
+        }
+    }
+    ""
+}
+
+priv fn subscription_windows_npm(kind: str, folder: str, bins: Vec<str>) -> SubscriptionProgram needs { std.sys.Fs } {
+    if kind == "codex" { return SubscriptionProgram { exe: subscription_codex_npm(folder) } }
+    let modules = subscription_npm_root(folder)
+    for entry in subscription_npm_entries(kind) {
+        let path = client_join(modules, entry)
+        if !client_command_file(path) { continue }
+        if entry.ends_with(".exe") { return SubscriptionProgram { exe: path } }
+        let node = subscription_node_bin(bins)
+        if !node.is_empty() { return SubscriptionProgram { exe: node, script: path } }
+    }
+    SubscriptionProgram {}
+}
+
+priv fn subscription_mac_file(path: str) -> bool needs { std.sys.Fs } {
+    let parts = path.rsplit_once("/") ?? return false
+    if !client_posix_path(parts.before) || !client_macos_command(path) { return false }
+    let bin = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(parts.before)) ?? return false
+    bin.kind == .Dir && client_macos_executable(bin.mode)
+}
+
+// Restrict manual selection to the installed client's own command name.
+// Environment overrides remain an opt-in alternative in automatic mode.
+priv fn subscription_tool_path(kind: str, path: str, mac: bool) -> str {
+    let id = subscription_binary_name(kind)
+    if id.is_empty() || path.is_empty() || path.len() > 2000 || path.trim() != path ||
+       app_credential_like(path) || path.ends_with("/") || path.ends_with("\\") { return "" }
+    if mac {
+        if !client_posix_path(path) || path.contains(":") { return "" }
+        let name = std.path.file_name_in(.Posix, path) ?? ""
+        if name != id && !(kind == "opencode" && name == "opencode2") { return "" }
+        return std.path.normalize_in(.Posix, path)
+    }
+    if !client_windows_path(path) { return "" }
+    let full = std.path.normalize_in(.Windows, path)
+    let name = (std.path.file_name_in(.Windows, full) ?? "").ascii_lower_str()
+    if name == "$id.exe" || (kind == "opencode" && name == "opencode2.exe") { return full }
+    if kind != "codex" && subscription_npm_entries(kind).is_empty() { return "" }
+    if name == "$id.cmd" || name == "$id.ps1" ||
+       (kind == "opencode" && (name == "opencode2.cmd" || name == "opencode2.ps1")) { return full }
+    ""
+}
+
+priv fn subscription_selected(kind: str, path: str, bins: Vec<str>) -> SubscriptionProgram needs { std.sys.Fs } {
+    if path.is_empty() || subscription_tool_path(kind, path, std.os.macos()) != path { return SubscriptionProgram {} }
+    if std.os.macos() {
+        if subscription_mac_file(path) { return SubscriptionProgram { exe: path.clone() } }
+        return SubscriptionProgram {}
+    }
+    if !client_command_file(path) { return SubscriptionProgram {} }
+    if path.ascii_lower_str().ends_with(".exe") { return SubscriptionProgram { exe: path.clone() } }
+    let folder = std.path.parent_in(.Windows, path) ?? return SubscriptionProgram {}
+    subscription_windows_npm(kind, folder, bins)
+}
+
+priv fn subscription_resolve(choice: SubscriptionTool, bins: Vec<str>) -> SubscriptionProgram needs { Platform, std.sys.Fs } {
+    if choice.path.is_empty() { return subscription_automatic(choice.kind, bins) }
+    let program = subscription_selected(choice.kind, choice.path, bins)
+    // A replacement or removal must not silently launch a different file.
+    if choice.target != subscription_program_revision(choice.kind, program) { return SubscriptionProgram {} }
+    program
+}

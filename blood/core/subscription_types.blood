@@ -18,6 +18,17 @@ priv struct SubscriptionSpace {
     terminal: TerminalGrant = TerminalGrant {}
 }
 
+// The last explicit choice lives in the same encrypted profile as the
+// client list. Empty path means the user switched back to automatic search.
+// Keep its version to reject a replay after a choose / reset cycle.
+@derive(std.Json)
+priv struct SubscriptionTool {
+    kind: str = ""
+    path: str = ""
+    version: str = ""
+    target: str = ""
+}
+
 // Only a resolved absolute executable and an optional known npm entry point
 // can be launched. Neither is read from the project or parsed from a command.
 priv struct SubscriptionProgram {

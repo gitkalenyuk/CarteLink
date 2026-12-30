@@ -24,7 +24,7 @@ struct DeskSubscription {
 priv fn desk_sub_page(page: DeskPage) -> bool {
     match page {
         .Subscriptions | .SubscriptionApp | .SubscriptionCreate | .SubscriptionProfile |
-        .SubscriptionProject | .SubscriptionAgent | .SubscriptionReview => true
+        .SubscriptionProject | .SubscriptionAgent | .SubscriptionReview | .ToolFile | .ToolReview => true
         _ => false
     }
 }
@@ -84,6 +84,7 @@ priv fn desk_sub_new_ok(state: UiState, app: UiSubscriptionApp) -> bool {
 }
 
 priv fn desk_sub_allowed(s: Desk, to: DeskPage) -> bool {
+    if desk_tool_page(to) { return desk_tool_allowed(s, to) }
     if !desk_sub_page(to) || to == .Subscriptions { return true }
     let .Some(i) = desk_sub_app(s.state, s.sub.kind) else { return false }
     let app = s.state.subscription_apps[i]
@@ -108,6 +109,8 @@ priv fn desk_sub_allowed(s: Desk, to: DeskPage) -> bool {
 }
 
 priv fn desk_sub_back(mut s: Desk) -> bool {
+    if s.page == .ToolReview { desk_tool_reset(mut s) }
+    if s.page == .ToolFile { s.tool = DeskTool {} }
     if s.page == .SubscriptionReview { s.sub.review = .Idle }
     else if s.page == .SubscriptionProject { s.sub.folder = "" }
     else if s.page == .SubscriptionAgent { s.sub.agent = "" }
@@ -174,6 +177,7 @@ priv fn desk_sub_profile(mut s: Desk, kind: str, id: str) {
 // A passive refresh may change the state of a terminal. Preserve a draft,
 // and never carry a stale revision into a new launch or confirmation.
 priv fn desk_sub_sync(mut s: Desk) -> bool {
+    if desk_tool_page(s.page) { return desk_tool_sync(mut s) }
     if s.page == .SubscriptionCreate {
         if desk_sub_app(s.state, s.sub.kind) is .Some(i) {
             let app = s.state.subscription_apps[i]

@@ -1,0 +1,139 @@
+namespace cartelink
+
+priv fn subscription_tools_valid(p: Profile) -> bool {
+    if p.subscription_tools.is_empty() { return true }
+    if p.schema < 9 || p.subscription_tools.len() > subscription_kinds().len() { return false }
+    let kinds = std.Set.new<str>()
+    for choice in p.subscription_tools {
+        if subscription_binary_name(choice.kind).is_empty() || kinds.contains(choice.kind) ||
+           !pool_id_valid(choice.version, "", 32) { return false }
+        if choice.path.is_empty() {
+            if !choice.target.is_empty() { return false }
+        } else if !pool_id_valid(choice.target, "", 64) ||
+                  subscription_tool_path(choice.kind, choice.path, std.os.macos()) != choice.path { return false }
+        kinds.insert(choice.kind.clone())
+    }
+    true
+}
+
+priv fn subscription_choice(p: Profile, kind: str) -> SubscriptionTool {
+    for choice in p.subscription_tools {
+        if choice.kind == kind { return choice.clone() }
+    }
+    SubscriptionTool { kind: kind.clone() }
+}
+
+priv fn subscription_binding(choice: SubscriptionTool, binary: str) -> str {
+    client_hash("binding-v1\n${choice.kind}\n${choice.path}\n${choice.version}\n${choice.target}\n$binary")
+}
+
+priv fn subscription_tools_current(p: Profile, cached: Vec<UiSubscriptionApp>) -> bool {
+    if cached.len() != subscription_kinds().len() { return false }
+    for app in cached {
+        if app.binding != subscription_binding(subscription_choice(p, app.kind), app.revision) { return false }
+    }
+    true
+}
+
+priv fn subscription_detect(p: Profile, kind: str, bins: Vec<str>) -> UiSubscriptionApp needs { Platform, std.sys.Fs } {
+    let choice = subscription_choice(p, kind)
+    let program = subscription_resolve(choice, bins)
+    let item = subscription_card(kind)
+    item.revision = subscription_program_revision(kind, program)
+    item.binding = subscription_binding(choice, item.revision)
+    item.custom = !choice.path.is_empty()
+    item.found = !item.revision.is_empty()
+    let location = if item.custom { choice.path.clone() }
+        else if !program.script.is_empty() { program.script.clone() } else { program.exe.clone() }
+    if !app_field_private(p, location) && app_plain(location, true, false) { item.location = location }
+    item
+}
+
+// Never wait for a per-user gate while holding the profile lock. A status
+// check or a launch may already own the gate and be waiting for this lock.
+priv fn subscription_tool_gate_busy(name: str) -> bool needs { Platform } {
+    let gate = platform_lock(name, 0)
+    if gate == 0 { return true }
+    platform_unlock(gate)
+    false
+}
+
+priv fn subscription_tool_busy(p: Profile, kind: str) -> bool needs { Platform } {
+    if kind == "codex" {
+        if p.login.kind == "codex" && !p.login.id.is_empty() { return true }
+        for space in p.codex_profiles {
+            if codex_running(space) || subscription_tool_gate_busy("codex-user.${space.id}") ||
+               (!p.limits_id.is_empty() && p.limits_account == space.id) ||
+               (!p.discover_id.is_empty() && p.discover_account == space.id) { return true }
+        }
+        return false
+    }
+    for space in p.subscriptions {
+        if space.kind != kind && !(kind == "opencode" && space.kind == "claude") { continue }
+        if subscription_running(space) || subscription_tool_gate_busy("subscription-user.${space.id}") { return true }
+    }
+    false
+}
+
+priv fn subscription_tool_store(mut p: Profile, choice: SubscriptionTool) {
+    if p.schema < 9 { p.schema = 9 }
+    for space in mut p.subscriptions {
+        if space.kind == choice.kind { subscription_reset_check(mut space) }
+    }
+    for i in 0..p.subscription_tools.len() {
+        if p.subscription_tools[i].kind == choice.kind {
+            p.subscription_tools[i] = choice.clone()
+            return
+        }
+    }
+    p.subscription_tools.push(choice.clone())
+}
+
+// The preview contains no command line and causes no process launch. Rebuild
+// the entire plan under the same profile lock on confirmation, including the
+// resolved native program or the exact Node interpreter and JS entry point.
+priv fn subscription_tool_command(cmd: str, args: Vec<str>) -> UiReply needs { Platform, std.sys.Fs, std.sys.Random } {
+    let save = cmd == "subscription-tool-set"
+    if (save && args.len() != 4) || (!save && args.len() != 3) ||
+       subscription_binary_name(args[0]).is_empty() || !pool_id_valid(args[2], "", 64) { return app_bad_args() }
+    let kind = args[0]
+    let path = if args[1].is_empty() { "" } else { subscription_tool_path(kind, args[1], std.os.macos()) }
+    let auto = args[1].is_empty()
+    if !auto && path.is_empty() {
+        let name = subscription_binary_name(kind)
+        return app_error("Виберіть офіційний файл $name. Потрібен повний шлях на цьому комп’ютері.")
+    }
+    let lock = platform_lock("profile", 8000)
+    if lock == 0 { return profile_busy() }
+    defer platform_unlock(lock)
+    let read = read_profile(true)
+    if !read.error.is_empty() { return app_error(read.error) }
+    if app_field_private(read.config, path) { return app_error(app_private_field_issue()) }
+    let bins = subscription_bins()
+    let current = subscription_detect(read.config, kind, bins)
+    if current.binding != args[2] || (auto && !current.custom) { return subscription_stale() }
+    if subscription_tool_busy(read.config, kind) {
+        return app_error("Програма зайнята. Дочекайтеся завершення дії або закрийте її сеанс у терміналі.")
+    }
+    let next = if auto { subscription_automatic(kind, bins) } else { subscription_selected(kind, path, bins) }
+    let binary = subscription_program_revision(kind, next)
+    if !auto && binary.is_empty() {
+        return app_error("Файл або пакет не знайдено. Перевірте інсталяцію й доступ до неї.")
+    }
+    let marker = if auto { "" } else { subscription_signature(path) }
+    if !auto && marker.is_empty() { return subscription_stale() }
+    let revision = client_hash("tool-v1\n$kind\n${current.binding}\n$path\n$binary\n$marker")
+    if !save {
+        let note = if auto && binary.is_empty() { "Під час автоматичного пошуку програму не знайдено." }
+                   else { "Перевірте вибір перед збереженням." }
+        return UiReply { ok: true, detail: path.clone(), revision, message: note }
+    }
+    if args[3] != revision || args[1] != path { return subscription_stale() }
+    let version = app_nonce(16)
+    if version.is_empty() { return app_serialize_error() }
+    let target = if auto { "" } else { binary.clone() }
+    subscription_tool_store(mut read.config, SubscriptionTool { kind: kind.clone(), path, version, target })
+    if !save_profile(read.config) { return app_serialize_error() }
+    if auto && binary.is_empty() { return app_ok("Автопошук увімкнено. Програму ще не знайдено.") }
+    app_ok(if auto { "Автопошук увімкнено." } else { "Вибір збережено. Тепер можна увійти." })
+}

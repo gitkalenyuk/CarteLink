@@ -11,6 +11,8 @@ priv fn console_usage() -> str {
     text.push("  review-edits <codex|opencode>  |  accept-edits <codex|opencode> <revision>\n")
     text.push("  To pin a client, first use grant-create <account-id>. Without an ID you choose the shared policy.\n")
     text.push("  login [name] [codex-profile-id]  |  cancel-login  (official Codex only)\n")
+    text.push("  subscription-tool-preview <kind> <official-path-or-empty> <binding>  Check only, no execution.\n")
+    text.push("  subscription-tool-set <kind> <preview-detail> <binding> <preview-revision>  Empty path restores auto.\n")
     text.push("  subscription-create <kind> <name> <app-revision> [gemini-project-id]  Start sign-in in the official CLI.\n")
     text.push("  subscription-add <kind> <name> <app-revision> [gemini-project-id]  Save a profile without starting the CLI.\n")
     text.push("  subscription-login|subscription-status <id> <revision>  Status is available for Claude and Antigravity.\n")

@@ -598,3 +598,279 @@ test "desktop subscription status after a binary update replaces the stale revis
     desk_update(mut s, .SubscriptionAction(.Status, "sub-1", "v2"))
     assert s.job.cmd == "subscription-status" && s.job.args[1] == "v2"
 }
+
+priv fn desk_tool_test_path() -> str {
+    if std.os.macos() { "/Applications/Мої  програми/OpenCode/bin/opencode" }
+    else { "C:\\Мої  програми\\OpenCode\\bin\\opencode2.exe" }
+}
+
+priv fn desk_tool_fixture(kind: str, custom: bool) -> Desk {
+    let s = desk_sub_fixture()
+    for i in 0..s.state.subscription_apps.len() {
+        s.state.subscription_apps[i].binding = "initial"
+        if s.state.subscription_apps[i].kind == kind {
+            s.state.subscription_apps[i].custom = custom
+            if custom { s.state.subscription_apps[i].location = desk_tool_test_path() }
+        }
+    }
+    desk_update(mut s, .Go(.Subscriptions))
+    desk_update(mut s, .Subscription(kind.clone()))
+    move s
+}
+
+test "desktop subscription tool is reachable for every missing client and never replaces the Codex or Gemini history" {
+    let win = ui.Window.headless(.Light)
+    for kind in subscription_kinds() {
+        let v = desk_key_scene()
+        let s = desk_tool_fixture(kind, false)
+        let .Some(i) = desk_sub_app(s.state, kind) else { assert false; return }
+        s.state.subscription_apps[i].found = false
+        let origin = s.page
+        assert origin == if kind == "codex" { DeskPage.CodexProfiles } else { DeskPage.SubscriptionApp }
+        desk_update(mut s, .ToolFile(kind.clone(), "old"))
+        assert s.page == origin && s.job.cmd.is_empty()
+        assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("source").child("tool"))
+        assert s.page == .ToolFile && s.tool.kind == kind && s.tool.previous == "initial"
+        assert s.job.cmd.is_empty() && s.tool.path.is_empty()
+        v.input_with(mut s, .Key { key:.Escape }, desk_draw, desk_on)
+        assert s.page == origin && s.tool.kind.is_empty() && s.job.cmd.is_empty()
+        desk_update(mut s, .Back)
+        assert s.page == .Subscriptions
+    }
+    let g = desk_tool_fixture("gemini", false)
+    desk_update(mut g, .Subscription("antigravity"))
+    desk_update(mut g, .ToolFile("antigravity", "initial"))
+    desk_update(mut g, .Back)
+    assert g.page == .SubscriptionApp && g.sub.kind == "antigravity"
+    desk_update(mut g, .Back)
+    assert g.page == .SubscriptionApp && g.sub.kind == "gemini"
+}
+
+test "desktop subscription tool keyboard picker cancellation manual entry normalized preview and consent never start a client" {
+    let s = desk_tool_fixture("opencode", false)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let path = desk_tool_test_path()
+    desk_update(mut s, .ToolFile("opencode", "initial"))
+    let form = desk_scroller(s)
+    desk_update(mut s, .ToolPath("opencode", "initial", "draft"))
+    assert desk_key_enter(mut v, mut s, mut win, form.child("choose").child("browse"))
+    assert s.job.cmd == "subscription-tool-browse" && s.job.args.is_empty() && desk_on_window(s.job.cmd)
+    s.job = DeskJob {}
+    desk_tool_picked(mut s, "")
+    assert s.tool.path == "draft" && desk_tool_editable(s)
+    desk_update(mut s, .ToolBrowse(s.tool.clone()))
+    s.job = DeskJob {}
+    desk_tool_picked(mut s, path.clone())
+    assert s.tool.path == path && s.page == .ToolFile && s.job.cmd.is_empty()
+    let before = s.tool.clone()
+    let typed = if std.os.macos() { path.clone() } else { std.text.replace(path, "\\", "/") }
+    desk_update(mut s, .ToolPath("opencode", "initial", "\"$typed\""))
+    desk_update(mut s, .ToolPreview(move before, false))
+    assert s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, form.child("actions").child("preview"))
+    assert s.job.cmd == "subscription-tool-preview" && desk_scan_command(s.job.cmd) && !desk_on_window(s.job.cmd)
+    assert s.job.args.len() == 3 && s.job.args[0] == "opencode" && s.job.args[1] == typed && s.job.args[2] == "initial"
+    let preview = s.state.clone()
+    assert desk_accept(mut s, "subscription-tool-preview", UiReply { ok:true, detail:path.clone(), revision:"one", snapshot:move preview })
+    let old = s.tool.clone()
+    assert s.page == .ToolReview && old.checked == path && s.job.cmd.is_empty()
+    let actions = desk_scroller(s).child("actions")
+    assert desk_key_enter(mut v, mut s, mut win, actions.child("cancel"))
+    assert s.page == .ToolFile && s.tool.revision.is_empty() && !s.tool.path.is_empty() && s.job.cmd.is_empty()
+    desk_update(mut s, .ToolPreview(s.tool.clone(), false))
+    let fresh = s.state.clone()
+    assert desk_accept(mut s, "subscription-tool-preview", UiReply { ok:true, detail:path.clone(), revision:"two", snapshot:move fresh })
+    desk_update(mut s, .ToolSave(old.clone()))
+    assert s.page == .ToolReview && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, actions.child("save"))
+    assert s.job.cmd == "subscription-tool-set" && s.job.args.len() == 4 && !desk_on_window(s.job.cmd)
+    assert s.job.args[0] == "opencode" && s.job.args[1] == path && s.job.args[2] == "initial" && s.job.args[3] == "two"
+    let done = s.state.clone()
+    let .Some(i) = desk_sub_app(done, "opencode") else { assert false; return }
+    done.subscription_apps[i].binding = "manual"
+    done.subscription_apps[i].location = path.clone()
+    done.subscription_apps[i].custom = true
+    assert desk_accept(mut s, "subscription-tool-set", UiReply { ok:true, snapshot:move done })
+    assert s.page == .SubscriptionApp && s.sub.kind == "opencode" && s.tool.kind.is_empty()
+    assert s.job.cmd.is_empty() && s.state.subscription_apps[i].location == path && !s.problem
+}
+
+test "desktop subscription tool returning to automatic discovery requires its own review even for absent Codex" {
+    let s = desk_tool_fixture("codex", true)
+    let .Some(i) = desk_sub_app(s.state, "codex") else { assert false; return }
+    s.state.subscription_apps[i].found = false
+    let win = ui.Window.headless(.Light)
+    let v = desk_key_scene()
+    desk_update(mut s, .ToolFile("codex", "initial"))
+    desk_update(mut s, .ToolPreview(s.tool.clone(), false))
+    assert s.page == .ToolFile && s.job.cmd.is_empty()
+    desk_update(mut s, .ToolPath("codex", "initial", desk_tool_test_path()))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("auto"))
+    assert s.job.cmd == "subscription-tool-preview" && s.job.args[1].is_empty() && s.job.args[2] == "initial"
+    let preview = s.state.clone()
+    assert desk_accept(mut s, "subscription-tool-preview", UiReply {
+        ok:true, revision:"auto", message:"Під час автоматичного пошуку програму не знайдено.", snapshot:move preview
+    })
+    assert s.page == .ToolReview && s.tool.automatic && s.tool.checked.is_empty() && s.job.cmd.is_empty()
+    assert s.tool.note.contains("не знайдено")
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("save"))
+    assert s.job.cmd == "subscription-tool-set" && s.job.args[1].is_empty() && s.job.args[3] == "auto"
+    let done = s.state.clone()
+    done.subscription_apps[i].binding = "auto"
+    done.subscription_apps[i].custom = false
+    done.subscription_apps[i].location = ""
+    assert desk_accept(mut s, "subscription-tool-set", UiReply { ok:true, snapshot:move done })
+    assert s.page == .CodexProfiles && s.tool.path.is_empty() && s.job.cmd.is_empty()
+    desk_update(mut s, .ToolFile("codex", "auto"))
+    desk_update(mut s, .ToolPreview(s.tool.clone(), true))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Home)
+    assert s.tool.kind.is_empty()
+}
+
+test "desktop subscription tool rejects invalid paths unwanted auto mode and incomplete review tokens" {
+    let s = desk_tool_fixture("claude", false)
+    desk_update(mut s, .ToolFile("codex", "initial"))
+    assert s.page == .SubscriptionApp
+    desk_update(mut s, .ToolFile("claude", "initial"))
+    desk_update(mut s, .ToolPath("opencode", "initial", desk_tool_test_path()))
+    desk_update(mut s, .ToolPath("claude", "stale", desk_tool_test_path()))
+    desk_update(mut s, .Run("subscription-tool-set"))
+    desk_update(mut s, .Go(.ToolReview))
+    assert s.tool.path.is_empty() && s.page == .ToolFile && s.job.cmd.is_empty()
+    for path in ["", "  ", "~/.local/bin/claude", "run.exe", "\\\\server\\share\\app.exe", "C:\\bin\\app.exe\nrun"] {
+        desk_update(mut s, .ToolPath("claude", "initial", path.clone()))
+        desk_update(mut s, .ToolPreview(s.tool.clone(), false))
+        assert s.job.cmd.is_empty() && desk_tool_editable(s)
+    }
+    if !std.os.macos() {
+        assert desk_tool_path_ok("C:\\Програми\\claude.cmd")
+        assert desk_tool_path_ok("C:\\Програми\\claude.PS1")
+        assert !desk_tool_path_ok("C:\\Програми\\claude.bat")
+    }
+    let path = desk_tool_test_path()
+    desk_update(mut s, .ToolPath("claude", "initial", path.clone()))
+    for invalid in ["no-proof", "no-path", "relative"] {
+        desk_update(mut s, .ToolPreview(s.tool.clone(), false))
+        let detail = if invalid == "no-path" { "" } else if invalid == "relative" { "file.exe" } else { path.clone() }
+        let revision = if invalid == "no-proof" { "" } else { "reviewed" }
+        let fresh = s.state.clone()
+        assert desk_accept(mut s, "subscription-tool-preview", UiReply { ok:true, detail, revision, snapshot:move fresh })
+        assert s.problem && desk_tool_editable(s) && s.tool.path == path && s.tool.revision.is_empty()
+        desk_update(mut s, .ToolSave(s.tool.clone()))
+        assert s.job.cmd.is_empty()
+    }
+}
+
+test "desktop subscription tool a refresh never replaces the initial binding and a failed save consumes approval" {
+    let path = desk_tool_test_path()
+    for phase in ["field", "preview", "review", "failed", "busy"] {
+        let s = desk_tool_fixture("gemini", false)
+        let .Some(i) = desk_sub_app(s.state, "gemini") else { assert false; return }
+        desk_update(mut s, .ToolFile("gemini", "initial"))
+        desk_update(mut s, .ToolPath("gemini", "initial", path.clone()))
+        let same = s.state.clone()
+        assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move same })
+        assert s.tool.path == path && s.tool.previous == "initial"
+        let stale = s.state.clone()
+        stale.subscription_apps[i].binding = "other"
+        if phase == "field" {
+            let form = s.tool.clone()
+            assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move stale })
+            desk_update(mut s, .ToolPreview(move form, false))
+            assert s.page == .SubscriptionApp && s.problem && s.job.cmd.is_empty()
+            continue
+        }
+        desk_update(mut s, .ToolPreview(s.tool.clone(), false))
+        let preview = s.state.clone()
+        if phase == "preview" { preview.subscription_apps[i].binding = "other" }
+        assert desk_accept(mut s, "subscription-tool-preview", UiReply {
+            ok:true, detail:path.clone(), revision:"reviewed", snapshot:move preview
+        })
+        if phase == "preview" {
+            assert s.page == .SubscriptionApp && s.problem && s.tool.revision.is_empty()
+            continue
+        }
+        let approval = s.tool.clone()
+        assert s.page == .ToolReview && approval.revision == "reviewed"
+        if phase == "review" {
+            assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move stale })
+            assert s.page == .SubscriptionApp && s.problem && s.tool.kind.is_empty()
+        } else {
+            desk_update(mut s, .ToolSave(approval.clone()))
+            let result = if phase == "busy" { UiState {} } else { s.state.clone() }
+            assert desk_accept(mut s, "subscription-tool-set", UiReply { message:"Повторіть перевірку.", snapshot:move result })
+            assert s.problem && s.page == .ToolFile && s.tool.revision.is_empty()
+            assert s.sync_failed == (phase == "busy")
+        }
+        desk_update(mut s, .ToolSave(approval.clone()))
+        assert s.job.cmd.is_empty()
+    }
+}
+
+test "desktop subscription tool an OpenCode replacement returns to the verified Claude profile without relaunching" {
+    let s = desk_sub_agent_fixture()
+    let .Some(i) = desk_sub_app(s.state, "opencode") else { assert false; return }
+    s.state.subscription_apps[i].binding = "one"
+    let original = DeskSubTarget { id:"sub-1", revision:"v1", agent:"app-test" }
+    desk_update(mut s, .SubscriptionAgent(original.clone()))
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("tool"))
+    assert s.page == .ToolFile && s.tool.kind == "opencode" && s.sub.id == "sub-1"
+    desk_update(mut s, .Back)
+    assert s.page == .SubscriptionAgent && s.sub.agent == "app-test"
+    desk_update(mut s, .ToolFile("opencode", "one"))
+    let path = desk_tool_test_path()
+    desk_update(mut s, .ToolPath("opencode", "one", path.clone()))
+    desk_update(mut s, .ToolPreview(s.tool.clone(), false))
+    let review = s.state.clone()
+    assert desk_accept(mut s, "subscription-tool-preview", UiReply { ok:true, detail:path.clone(), revision:"yes", snapshot:move review })
+    desk_update(mut s, .ToolSave(s.tool.clone()))
+    let result = s.state.clone()
+    result.subscription_apps[i].binding = "two"
+    result.subscription_apps[i].revision = "app-next"
+    result.subscription_apps[i].location = path.clone()
+    result.subscription_apps[i].custom = true
+    assert desk_accept(mut s, "subscription-tool-set", UiReply { ok:true, snapshot:move result })
+    assert s.page == .SubscriptionProfile && s.sub.kind == "claude" && s.sub.id == "sub-1"
+    assert desk_sub_agent_revision(s) == "app-next" && s.state.accounts[0].active
+    desk_update(mut s, .SubscriptionAgent(original.clone()))
+    desk_update(mut s, .SubscriptionAgentLogin(original.clone()))
+    assert s.job.cmd.is_empty() && s.page == .SubscriptionProfile && !s.problem
+}
+
+test "desktop subscription tool a changed custom file can be reselected from an existing profile" {
+    let win = ui.Window.headless(.Light)
+    let v = desk_key_scene()
+    let s = desk_sub_signed("claude")
+    let .Some(i) = desk_sub_app(s.state, "claude") else { assert false; return }
+    s.state.subscription_apps[i].binding = "initial"
+    s.state.subscription_apps[i].found = false
+    s.state.subscription_apps[i].custom = true
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("tool"))
+    assert s.page == .ToolFile && s.tool.custom && s.sub.id == "sub-1"
+    desk_update(mut s, .ToolPreview(s.tool.clone(), true))
+    let preview = s.state.clone()
+    assert desk_accept(mut s, "subscription-tool-preview", UiReply { ok:true, revision:"auto", snapshot:move preview })
+    desk_update(mut s, .ToolSave(s.tool.clone()))
+    let done = s.state.clone()
+    done.subscription_apps[i].binding = "updated"
+    done.subscription_apps[i].found = true
+    done.subscription_apps[i].custom = false
+    done.subscriptions[0].revision = "v2"
+    assert desk_accept(mut s, "subscription-tool-set", UiReply { ok:true, snapshot:move done })
+    assert s.page == .SubscriptionProfile && s.sub.revision == "v2" && s.sub.id == "sub-1"
+    assert s.tool.kind.is_empty() && s.job.cmd.is_empty()
+
+    let c = desk_tool_fixture("codex", true)
+    let .Some(j) = desk_sub_app(c.state, "codex") else { assert false; return }
+    c.state.subscription_apps[j].found = false
+    c.state.codex_profiles.push(UiAccount { id:"codex-id", kind:"codex", name:"Робочий", enabled:true })
+    desk_update(mut c, .CodexProfile("codex-id"))
+    assert desk_key_enter(mut v, mut c, mut win, desk_scroller(c).child("tool"))
+    assert c.page == .ToolFile && c.tool.kind == "codex" && c.tool.custom
+    desk_update(mut c, .Back)
+    assert c.page == .CodexProfile && c.codex.id == "codex-id" && c.job.cmd.is_empty()
+}

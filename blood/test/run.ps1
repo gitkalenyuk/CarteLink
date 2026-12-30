@@ -66,6 +66,7 @@ try {
     Invoke-CarteNode 'universal archive transfer with synthetic bytes' @('blood/test/universal.mjs')
     Invoke-CarteNode 'profile, grants and rollback' @('blood/test/profile.mjs')
     Invoke-CarteNode 'isolated Codex sign-in' @('blood/test/signin.mjs')
+    Invoke-CarteNode 'approved CLI file locations and reset' @('blood/test/subscription-tools.mjs')
     Invoke-CarteNode 'official subscription clients with disposable profiles' @('blood/test/subscriptions.mjs')
     Invoke-CarteNode 'Vertex AI service account' @('blood/test/vertex.mjs')
     Invoke-CarteNode 'GitLab Duo isolated accounts and token replacement' @('blood/test/gitlab.mjs')

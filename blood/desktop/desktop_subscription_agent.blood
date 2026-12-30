@@ -64,4 +64,10 @@ priv fn desk_sub_agent(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
     desk_paragraph(mut v, "models", "Після підключення відкрийте проєкт і виберіть Claude Agent у меню /models в OpenCode.",
         p.ink, 14.5, width - 18.0)
     if !short { desk_button(mut v, p, "project", "Відкрити проєкт  →", .Normal, .Go(.SubscriptionProject)) }
+    if desk_sub_app(s.state, "opencode") is .Some(i) {
+        let app = s.state.subscription_apps[i]
+        if !app.binding.is_empty() {
+            desk_button(mut v, p, "tool", "Інша версія OpenCode…", .Link, .ToolFile("opencode", app.binding.clone()))
+        }
+    }
 }

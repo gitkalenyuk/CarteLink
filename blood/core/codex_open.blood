@@ -31,7 +31,7 @@ priv fn codex_manage(cmd: str, args: Vec<str>) -> UiReply
     let logout = cmd == "codex-logout"
     let selected = p.codex_profiles[codex_index(p, id)]
     let home = codex_home(id, false)
-    let exe = app_codex_binary()
+    let exe = app_codex_binary(p)
     // An uninitialized entry migrated from an early build has no keyring.
     let uninitialized = !selected.signed_in && !app_exists(codex_location(app_home(), id))
     if !logout || !uninitialized {
@@ -69,5 +69,6 @@ priv fn codex_manage(cmd: str, args: Vec<str>) -> UiReply
     let fresh = codex_approval(read.config, cmd, args)
     if !fresh.ok { return fresh }
     if read.config.codex_profiles[i].match_id != selected.match_id { return app_bad_id() }
+    if app_codex_binary(read.config) != exe { return subscription_stale() }
     codex_launch(mut read.config, i, exe, args[1], home, true)
 }

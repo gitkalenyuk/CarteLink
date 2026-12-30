@@ -28,6 +28,7 @@ priv fn subscription_cloud_id(kind: str, value: str) -> bool {
 }
 
 priv fn subscriptions_valid(p: Profile) -> bool {
+    if !subscription_tools_valid(p) { return false }
     if p.subscriptions.is_empty() { return true }
     if p.schema < 7 { return false }
     let ids = Map.new<str, bool>()
@@ -71,7 +72,7 @@ priv fn subscription_card_for(space: SubscriptionSpace, binary: str) -> UiSubscr
 }
 
 priv fn subscription_snapshot(p: Profile, mut view: UiState, ctx: ClientContext) needs { Platform, std.sys.Fs } {
-    view.subscription_apps = if ctx.subscription_apps.is_empty() { subscription_catalog() } else { ctx.subscription_apps.clone() }
+    view.subscription_apps = if !subscription_tools_current(p, ctx.subscription_apps) { subscription_catalog(p) } else { ctx.subscription_apps.clone() }
     for space in p.subscriptions {
         let binary = ""
         for app in view.subscription_apps {

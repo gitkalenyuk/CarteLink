@@ -74,8 +74,7 @@ priv fn codex_info_query(mut rpc: AppPipes, space: CodexSpace, quota: bool) -> C
     CodexDetails { models: names }
 }
 
-priv fn codex_info_fetch(space: CodexSpace, quota: bool) -> CodexDetails needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Process } {
-    let exe = app_codex_binary()
+priv fn codex_info_fetch(exe: str, space: CodexSpace, quota: bool) -> CodexDetails needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Process } {
     if exe.is_empty() { return CodexDetails { error: "Встановіть Codex CLI." } }
     let home = codex_home(space.id, false)
     if home.is_empty() { return CodexDetails { error: "Перевірте теку окремого профілю Codex." } }
@@ -126,7 +125,7 @@ priv fn codex_info_worker(ticket: str, quota: bool) -> u8 needs { Platform, std.
     if i >= source.codex_profiles.len() { return 1 }
     let space = source.codex_profiles[i]
     let result = if !space.signed_in { CodexDetails { error: "Увійдіть у профіль Codex." } }
-                 else { codex_info_fetch(space, quota) }
+                 else { codex_info_fetch(app_codex_binary(source), space, quota) }
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return 1 }
     defer platform_unlock(lock)

@@ -114,7 +114,7 @@ test "optional official Codex app-server stdio exchange in a brand new signed-ou
     provide { std.sys.Host, Platform } {
         assert !app_clean_scratch("not-an-absolute-session")
         if platform_env("CARTELINK_TEST_CODEX") == "1" {
-            let path = app_codex_binary()
+            let path = app_codex_default()
             assert !path.is_empty()
             let temp = platform_env("TEMP")
             assert std.path.is_fully_qualified_win(temp)

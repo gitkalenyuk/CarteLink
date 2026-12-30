@@ -31,19 +31,18 @@ priv fn apple_subscription_pair(kind: str, action: str, program: SubscriptionPro
 priv fn apple_subscription_selected(kind: str, action: str, program: SubscriptionProgram) -> bool needs { Platform } {
     if !apple_subscription_pair(kind, action, program) { return false }
     let runner = subscription_runner(kind, action)
-    if !apple_subscription_program(runner, program, subscription_override(runner)) { return false }
+    // The pinned program may supersede an automatic environment setting.
+    // Only the environment setting can extend the standard basename list.
+    if !apple_subscription_program(runner, program, "") &&
+       !apple_subscription_program(runner, program, subscription_override(runner)) { return false }
     if program.companion.is_empty() { return true }
     let companion = SubscriptionProgram { exe: program.companion.clone() }
-    apple_subscription_program("claude", companion, subscription_override("claude"))
+    apple_subscription_program("claude", companion, "") ||
+        apple_subscription_program("claude", companion, subscription_override("claude"))
 }
 
 priv fn apple_subscription_binary(path: str) -> bool needs { std.sys.Fs } {
-    let parts = path.rsplit_once("/") ?? return false
-    if !client_posix_path(parts.before) || !client_macos_command(path) { return false }
-    let bin = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(parts.before)) ?? return false
-    // Apply the same no-world-write and execution requirements to the
-    // containing directory before opening Terminal or running a status check.
-    bin.kind == .Dir && client_macos_executable(bin.mode)
+    subscription_mac_file(path)
 }
 
 priv fn apple_subscription_directory(info: std.sys.Stat) -> str {

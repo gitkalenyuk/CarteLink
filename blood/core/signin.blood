@@ -45,7 +45,7 @@ priv fn login_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply needs {
     if name.is_empty() { name = "ChatGPT" }
     if app_field_private(p, name) { return app_error(app_private_field_issue()) }
     if !app_name_valid(name) { return app_error("Вкажіть коротку назву профілю.") }
-    if app_codex_binary().is_empty() {
+    if app_codex_binary(p).is_empty() {
         return app_error("Для входу в ChatGPT встановіть Codex CLI. Для спільної черги додайте ключ API.")
     }
     let id = app_nonce(16)
@@ -128,7 +128,7 @@ priv fn login_worker(ticket: str) -> u8 needs { Platform, std.sys.Fs, std.sys.Ra
             return login_publish(ticket, CodexCheck {}, "Профіль змінився. Перевірте його й повторіть вхід.")
         }
     }
-    let exe = app_codex_binary()
+    let exe = app_codex_binary(source)
     if exe.is_empty() { return login_publish(ticket, CodexCheck {}, "Не вдалося знайти Codex CLI.") }
     let home = codex_home(id, true)
     if home.is_empty() { return login_publish(ticket, CodexCheck {}, "Перевірте доступ до теки профілю Codex.") }

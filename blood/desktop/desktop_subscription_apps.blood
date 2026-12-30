@@ -43,7 +43,8 @@ priv fn desk_sub_entry(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
 }
 
 priv fn desk_sub_choice(mut v: ui.View<DeskMsg>, p: DeskPaint, app: UiSubscriptionApp, width: f32) {
-    let note = if !app.found { "Як установити ${app.title} для входу" }
+    let note = if app.custom && !app.found { "Виберіть файл програми ще раз" }
+               else if !app.found { "Як установити ${app.title} для входу" }
                else if app.kind == "codex" { "Відкрити профілі ChatGPT" }
                else if app.kind == "opencode" { "ChatGPT в OpenCode · Claude Agent" }
                else if app.kind == "gemini" { "Gemini CLI та Antigravity CLI" }
@@ -58,7 +59,8 @@ priv fn desk_sub_choice(mut v: ui.View<DeskMsg>, p: DeskPaint, app: UiSubscripti
 priv fn desk_sub_tile(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
                       app: UiSubscriptionApp, width: f32) {
     let count = desk_sub_count(state, app.kind)
-    let tag = if !app.found { "Установити" } else if count > 0 { "Профілі · $count" } else { "Знайдено" }
+    let tag = if !app.found && app.custom { "Вибрати файл" }
+              else if !app.found { "Установити" } else if count > 0 { "Профілі · $count" } else { "Знайдено" }
     let note = if app.kind == "codex" { "ChatGPT · профілі Codex" }
                else if app.kind == "opencode" { "ChatGPT · вхід в OpenCode" }
                else if app.kind == "antigravity" { "Google · особисті плани" }
@@ -118,7 +120,8 @@ priv fn desk_sub_cell(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
                       app: UiSubscriptionApp, width: f32) {
     let count = desk_sub_count(state, app.kind)
     let room = width - if width >= 294.0 { 105.0 } else { 60.0 }
-    let status = if !app.found { "Установити" } else if count > 0 { "Профілі · $count" } else { "Знайдено" }
+    let status = if !app.found && app.custom { "Вибрати файл" }
+                 else if !app.found { "Установити" } else if count > 0 { "Профілі · $count" } else { "Знайдено" }
     let service = if app.kind == "antigravity" { "Google AI" }
                   else if app.kind == "gemini" && width < 285.0 { "Workspace" }
                   else { app.service.clone() }
@@ -182,11 +185,11 @@ priv fn desk_sub_catalog(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
 }
 
 priv fn desk_sub_install(mut v: ui.View<DeskMsg>, p: DeskPaint, app: UiSubscriptionApp, width: f32) {
-    desk_paragraph(mut v, "missing",
-        "Не вдалося знайти ${app.title} для входу. Перевірте встановлення за офіційною інструкцією й оновіть список.",
-        p.muted, 15.0, width - 15.0)
+    let message = if app.custom { desk_tool_unavailable() }
+                  else { "Не вдалося знайти ${app.title} для входу. Перевірте встановлення за офіційною інструкцією й оновіть список." }
+    desk_paragraph(mut v, "missing", message, p.muted, 15.0, width - 15.0)
     v.row("install", ui.Box.row(8.0)) { mut v =>
-        desk_button(mut v, p, "guide", "Як установити  ↗", .Primary, .Portal("subscription-${app.kind}"))
+        desk_button(mut v, p, "guide", "Як установити  ↗", if app.custom { .Link } else { .Primary }, .Portal("subscription-${app.kind}"))
         desk_button(mut v, p, "refresh", "Оновити список", .Normal, .Run("state"))
     }
 }
@@ -211,7 +214,13 @@ priv fn desk_sub_program(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
     let app = s.state.subscription_apps[i]
     let count = desk_sub_count(s.state, app.kind)
     let create = !s.sync_failed && desk_sub_new_ok(s.state, app)
-    desk_title(mut v, p, app.title, 30.0)
+    if app.binding.is_empty() { desk_title(mut v, p, app.title, 30.0) }
+    else {
+        v.row("source", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_title(mut v, p, app.title, if width < 510.0 { 26.0 } else { 30.0 })
+            desk_tool_link(mut v, p, app)
+        }
+    }
     desk_paragraph(mut v, "hint", app.hint, p.muted, 15.0, width - 17.0)
     if app.kind == "gemini" && desk_sub_app(s.state, "antigravity") is .Some(_) {
         desk_button(mut v, p, "google", "Особистий план Google · Antigravity CLI  →", .Link, .Subscription("antigravity"))
@@ -252,11 +261,13 @@ priv fn desk_sub_login(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSi
     desk_title(mut v, p, app.title, if m.compact { 29.0 } else { 34.0 })
     if app.kind == "codex" {
         let label = if !s.state.codex_profiles.is_empty() { "Відкрити профілі ChatGPT" }
-                    else if app.found { "Увійти через ChatGPT" } else { "Як установити Codex CLI" }
+                    else if app.found { "Увійти через ChatGPT" }
+                    else if app.custom { "Вибрати файл Codex CLI знову" } else { "Як установити Codex CLI" }
         desk_sub_card(mut v, p, "profiles", label,
             "Профілі Codex · запуск у теці проєкту", m.column, "", true, .CodexAccess)
     } else {
-        let note = if !app.found { "Як установити ${app.title} для входу" }
+        let note = if app.custom && !app.found { "Виберіть файл програми ще раз" }
+                   else if !app.found { "Як установити ${app.title} для входу" }
                    else if app.kind == "gemini" { "Особисті плани · Antigravity CLI" }
                    else if app.kind == "opencode" { "Профілі ChatGPT або Claude Agent" }
                    else if app.multiple { "Окремий вхід в офіційній програмі" }

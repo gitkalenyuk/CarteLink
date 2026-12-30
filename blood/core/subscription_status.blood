@@ -108,7 +108,7 @@ priv fn subscription_check(id: str, expected: str, cmd: str) -> UiReply
     let usage = cmd == "subscription-usage"
     if usage && kind != "antigravity" { return app_bad_args() }
     if !subscription_card(kind).can_check || (logout && kind != "claude") { return app_bad_args() }
-    let program = subscription_program(kind)
+    let program = subscription_program(read.config, kind)
     let binary = subscription_program_revision(kind, program)
     let initial = subscription_ready(read.config, id, expected, binary, true)
     if !initial.ok { return initial }
@@ -141,7 +141,7 @@ priv fn subscription_finish_check(id: str, kind: str, expected: str, binary: str
     defer platform_unlock(lock)
     let fresh = read_profile(false)
     if !fresh.error.is_empty() { return app_error(fresh.error) }
-    if binary != subscription_program_revision(kind, subscription_program(kind)) || home != subscription_home(id, false) {
+    if binary != subscription_program_revision(kind, subscription_program(fresh.config, kind)) || home != subscription_home(id, false) {
         return subscription_stale()
     }
     let current = subscription_index(fresh.config, id)

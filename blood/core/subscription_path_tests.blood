@@ -1,0 +1,70 @@
+namespace cartelink
+
+test "subscription tool paths accept only a local command for the requested official client" {
+    for kind in subscription_kinds() {
+        let base = subscription_binary_name(kind)
+        let path = "D:\\Мої програми & тест\\$base.exe"
+        assert subscription_tool_path(kind, path, false) == path
+        assert subscription_tool_path(kind, "/opt/local/bin/$base", true) == "/opt/local/bin/$base"
+        assert subscription_tool_path(kind, "../$base", true).is_empty()
+        assert subscription_tool_path(kind, "C:$base.exe", false).is_empty()
+        assert subscription_tool_path(kind, "C:\\$base.exe -v", false).is_empty()
+    }
+    for path in ["~/claude", "/usr/../bin/claude", "/bin/claude/", "/usr/bin/claude-code", "/bin/claude\n"] {
+        assert subscription_tool_path("claude", path, true).is_empty()
+    }
+    for path in ["C:\\claude.bat", "C:\\claude.js", "C:\\x\\..\\claude.exe", "C:\\con\\claude.exe",
+                 "C:\\claude.exe:bin", "\\\\server\\share\\claude.exe", "C:\\codex.exe", "C:\\claude.exe\n"] {
+        assert subscription_tool_path("claude", path, false).is_empty()
+    }
+    assert subscription_tool_path("gemini", "C:/A/GeMiNi.PS1", false) == "C:\\A\\GeMiNi.PS1"
+    assert subscription_tool_path("opencode", "C:\\bin\\opencode2.cmd", false) == "C:\\bin\\opencode2.cmd"
+    assert subscription_tool_path("opencode", "/opt/tools/opencode2", true) == "/opt/tools/opencode2"
+    assert subscription_tool_path("antigravity", "C:\\bin\\agy.cmd", false).is_empty()
+    assert subscription_tool_path("missing", "/opt/tools/missing", true).is_empty()
+}
+
+test "subscription tool npm lookup never leaves the chosen installation" {
+    assert subscription_npm_root("C:\\npm") == "C:\\npm\\node_modules"
+    assert subscription_npm_root("C:\\npm\\node_modules\\.bin") == "C:\\npm\\node_modules"
+    assert subscription_npm_root("C:\\apps\\other\\.bin") == "C:\\apps\\other\\.bin\\node_modules"
+}
+
+test "subscription tool markers keep old readers out and reject stale resets" {
+    let p = Profile {}
+    let initial = subscription_choice(p, "claude")
+    let entry = subscription_sample("claude")
+    entry.checked = 254
+    entry.checked_binary = client_hash("old")
+    entry.verified = true
+    entry.plan = "Pro"
+    p.subscriptions.push(entry.clone())
+    let choice = SubscriptionTool { kind: "claude", version: entry.version.clone(), target: client_hash("pinned"),
+        path: if std.os.macos() { "/opt/local/bin/claude" } else { "C:\\Tools\\claude.exe" } }
+    subscription_tool_store(mut p, choice)
+    assert p.schema == 9 && pool_profile_valid(p)
+    assert p.subscriptions[0].checked == 0 && !p.subscriptions[0].verified && p.subscriptions[0].plan.is_empty()
+    assert subscription_choice(p, "claude").target == choice.target
+    p.schema = 8
+    assert !pool_profile_valid(p)
+    p.schema = 9
+    let reset = SubscriptionTool { kind: "claude", version: entry.id.clone() }
+    subscription_tool_store(mut p, reset)
+    assert p.subscription_tools.len() == 1 && pool_profile_valid(p)
+    assert subscription_binding(initial, "same") != subscription_binding(reset, "same")
+    p.subscription_tools.push(choice.clone())
+    assert !pool_profile_valid(p)
+}
+
+test "subscription tool invalid choices cannot masquerade as an automatic discovery" {
+    let p = Profile { schema: 9 }
+    let choice = SubscriptionTool { kind: "unknown", version: "abcdef1234567890abcdef1234567890" }
+    subscription_tool_store(mut p, choice)
+    assert !pool_profile_valid(p)
+    p.subscription_tools[0].kind = "codex"
+    assert pool_profile_valid(p)
+    p.subscription_tools[0].target = client_hash("unused")
+    assert !pool_profile_valid(p)
+    p.subscription_tools[0].path = "codex"
+    assert !pool_profile_valid(p)
+}

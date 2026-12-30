@@ -27,7 +27,9 @@ fn desk_codex_profiles(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
         }
     }
     if !found {
-        let note = if desk_found(s.state, "codex") {
+        let custom = if desk_sub_app(s.state, "codex") is .Some(i) { s.state.subscription_apps[i].custom } else { false }
+        let note = if custom { desk_tool_unavailable() }
+        else if desk_found(s.state, "codex") {
             "Для входу в ChatGPT потрібен виконуваний файл Codex CLI. Перевірте встановлення й оновіть список програм."
         } else { "Codex CLI не знайдено. Установіть його й оновіть список програм." }
         desk_paragraph(mut v, "install", note, p.muted, 14.5, width - 18.0)
@@ -41,6 +43,15 @@ fn desk_codex_profiles(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
         desk_button(mut v, p, "waiting", "Повернутися до входу", .Normal, .Go(.Waiting))
     } else if empty && found {
         desk_button(mut v, p, "first", "Увійти через ChatGPT  →", .Primary, .CodexNew)
+    }
+    if desk_sub_app(s.state, "codex") is .Some(i) {
+        let app = s.state.subscription_apps[i]
+        if !app.binding.is_empty() {
+            v.row("source", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                desk_label(mut v, "label", "Codex CLI · ${desk_tool_status(app)}", p.muted, 14.0, ui.FACE_REGULAR)
+                desk_tool_link(mut v, p, app)
+            }
+        }
     }
     for a in s.state.codex_profiles {
         if a.kind != "codex" || a.id.is_empty() { continue }
@@ -145,7 +156,12 @@ fn desk_codex_profile(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32
             p.muted, 14.0, width - 18.0)
     } else {
         if !found {
-            desk_paragraph(mut v, "missing", "Встановіть Codex CLI й оновіть список програм.", p.link, 14.0, width - 16.0)
+            let custom = if desk_sub_app(s.state, "codex") is .Some(i) { s.state.subscription_apps[i].custom } else { false }
+            let note = if custom { desk_tool_unavailable() } else { "Встановіть Codex CLI й оновіть список програм." }
+            desk_paragraph(mut v, "missing", note, p.link, 14.0, width - 16.0)
+            if desk_sub_app(s.state, "codex") is .Some(i) {
+                if !s.state.subscription_apps[i].binding.is_empty() { desk_tool_link(mut v, p, s.state.subscription_apps[i]) }
+            }
         } else if a.enabled {
             desk_paragraph(mut v, "manual", "Виберіть теку проєкту. Перед запуском ви зможете перевірити шлях.",
                 p.muted, 14.0, width - 16.0)

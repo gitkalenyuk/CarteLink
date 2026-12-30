@@ -1,0 +1,93 @@
+namespace cartelink
+
+priv fn desk_tool_unavailable() -> str {
+    "Вибраний файл змінився або недоступний. Виберіть офіційний файл ще раз або поверніть автопошук."
+}
+
+priv fn desk_tool_status(app: UiSubscriptionApp) -> str {
+    if !app.found { return if app.custom { "Потрібен вибір" } else { "Не знайдено" } }
+    if app.custom { "Вибрано вручну" } else { "Автопошук" }
+}
+
+priv fn desk_tool_link(mut v: ui.View<DeskMsg>, p: DeskPaint, app: UiSubscriptionApp) {
+    let repair = app.custom && !app.found
+    let caption = if repair { "Вибрати знову…" } else if !app.found { "Вказати файл…" }
+                  else if app.custom { "Змінити файл…" } else { "Інша версія…" }
+    desk_button(mut v, p, "tool", caption, if repair { .Primary } else { .Link }, .ToolFile(app.kind.clone(), app.binding.clone()))
+    v.describe_label("Вибрати файл ${app.title} для входу за підпискою")
+}
+
+priv fn desk_tool_card(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, title: str, tag: str, path: str) {
+    let style = desk_card(mut v, p, false, false)
+    v.col("program", ui.Box { style, gap: 7.0, pad: ui.Insets.all(13.0) }) { mut v =>
+        v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_label(mut v, "name", title, p.ink, 18.0, ui.FACE_SEMIBOLD)
+            desk_badge(mut v, "status", tag, p.link, p.tint)
+        }
+        if !path.is_empty() { desk_codex_exact(mut v, p, "path", path, width - 49.0) }
+    }
+}
+
+priv fn desk_tool_editor(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_tool_current(s) { desk_sub_missing(mut v, p); return }
+    let .Some(i) = desk_sub_app(s.state, s.tool.kind) else { desk_sub_missing(mut v, p); return }
+    let app = s.state.subscription_apps[i]
+    desk_title(mut v, p, "Файл програми", 28.0)
+    desk_tool_card(mut v, p, width, app.title, desk_tool_status(app), app.location)
+    let kind = s.tool.kind.clone()
+    let binding = s.tool.previous.clone()
+    let entered = !s.tool.path.trim().is_empty()
+    v.row("choose", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_field_title(mut v, p, "label", "Повний шлях до файлу")
+        desk_button(mut v, p, "browse", "Вибрати файл…", if entered { .Normal } else { .Primary }, .ToolBrowse(s.tool.clone()))
+    }
+    let field = desk_field_style(mut v, p)
+    let binary = subscription_binary_name(app.kind)
+    let hint = if std.os.macos() { "/opt/homebrew/bin/$binary" } else { "C:\\…\\$binary.exe" }
+    v.field("path", hint, s.tool.path, field) { move value =>
+        .ToolPath(kind.clone(), binding.clone(), move value)
+    }
+    v.describe_label("Повний шлях до файлу ${app.title}. Можна ввести вручну.")
+    let note = if app.custom && !app.found { desk_tool_unavailable() }
+    else if std.os.macos() || (app.kind != "codex" && subscription_npm_entries(app.kind).is_empty()) {
+        "Виберіть виконуваний файл лише з офіційного джерела, якому довіряєте. Перевірка не запускає програму."
+    } else {
+        "Вибирайте лише офіційну інсталяцію, якій довіряєте. Файли .cmd і .ps1 вказують на пакет npm. CarteLink їх не запускає."
+    }
+    desk_paragraph(mut v, "trust", note, p.muted, 14.5, width - 18.0)
+    v.row("actions", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        if entered { desk_button(mut v, p, "preview", "Перевірити  →", .Primary, .ToolPreview(s.tool.clone(), false)) }
+        if app.custom {
+            desk_button(mut v, p, "auto", "Повернути автопошук…", .Link, .ToolPreview(s.tool.clone(), true))
+        }
+    }
+}
+
+priv fn desk_tool_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_tool_current(s) || s.tool.revision.is_empty() { desk_sub_missing(mut v, p); return }
+    let .Some(i) = desk_sub_app(s.state, s.tool.kind) else { desk_sub_missing(mut v, p); return }
+    let app = s.state.subscription_apps[i]
+    let automatic = s.tool.automatic
+    desk_title(mut v, p, if automatic { "Повернути автопошук?" } else { "Підтвердьте вибір" }, 27.0)
+    if automatic {
+        desk_field_title(mut v, p, "label", "Поточний файл програми")
+        desk_tool_card(mut v, p, width, app.title, "Зараз", app.location)
+    } else {
+        desk_tool_card(mut v, p, width, app.title, "Ваш вибір", s.tool.checked)
+    }
+    let effect = if automatic {
+        "CarteLink знову шукатиме програму автоматично. Поточний файл залишиться на диску."
+    } else {
+        "Цей вибір діятиме для всіх профілів ${app.title} у CarteLink. Продовжуйте лише з офіційним файлом, якому довіряєте."
+    }
+    desk_paragraph(mut v, "effect", effect, p.ink, 15.0, width - 18.0)
+    if automatic && !s.tool.note.is_empty() {
+        desk_paragraph(mut v, "note", s.tool.note, p.link, 14.5, width - 18.0)
+    }
+    desk_paragraph(mut v, "scope", "Збереження не запускає програму й не виконує вхід.", p.muted, 14.5, width - 18.0)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "cancel", "Назад", .Normal, .Back)
+        desk_button(mut v, p, "save", if automatic { "Увімкнути автопошук" } else { "Використовувати файл" },
+            .Primary, .ToolSave(s.tool.clone()))
+    }
+}

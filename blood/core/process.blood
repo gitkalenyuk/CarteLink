@@ -122,25 +122,17 @@ priv fn app_exists(path: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn app_codex_at(folder: str) -> str needs { std.sys.Fs } {
-    if !std.path.is_fully_qualified_win(folder) { return "" }
+    if !client_windows_path(folder) { return "" }
     let direct = app_join(folder, "codex.exe")
-    if app_exists(direct) { return direct }
+    if client_command_file(direct) { return direct }
     if !app_exists(app_join(folder, "codex.cmd")) && !app_exists(app_join(folder, "codex.ps1")) { return "" }
-    let vendor = "vendor\\x86_64-pc-windows-msvc"
-    for package in "node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64|node_modules\\@openai\\codex-win32-x64|node_modules\\@openai\\codex".split("|") {
-        let base = app_join(app_join(folder, package), vendor)
-        for binary in "bin\\codex.exe|codex\\codex.exe".split("|") {
-            let path = app_join(base, binary)
-            if app_exists(path) { return path }
-        }
-    }
-    ""
+    subscription_codex_npm(folder)
 }
 
-priv fn app_codex_binary() -> str needs { Platform, std.sys.Fs } {
+priv fn app_codex_default() -> str needs { Platform, std.sys.Fs } {
     let specified = platform_env("CARTELINK_CODEX_EXE")
     if !specified.is_empty() {
-        if std.path.is_fully_qualified_win(specified) && specified.ascii_lower_str().ends_with(".exe") && app_exists(specified) {
+        if client_windows_path(specified) && specified.ascii_lower_str().ends_with(".exe") && client_command_file(specified) {
             return specified.clone()
         }
         return ""

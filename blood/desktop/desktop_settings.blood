@@ -571,6 +571,8 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .SubscriptionAgent => desk_sub_agent(s, mut v, p, width)
             .SubscriptionProject => desk_sub_project(s, mut v, p, width)
             .SubscriptionReview => desk_sub_review(s, mut v, p, width)
+            .ToolFile => desk_tool_editor(s, mut v, p, width)
+            .ToolReview => desk_tool_review(s, mut v, p, width)
             .CodexProfiles => desk_codex_profiles(s, mut v, p, width)
             .CodexProfile => desk_codex_profile(s, mut v, p, width)
             .CodexModels => desk_codex_models(s, mut v, p, width)
