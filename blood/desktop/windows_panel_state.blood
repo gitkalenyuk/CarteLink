@@ -1,0 +1,152 @@
+namespace cartelink
+
+// Only explicit user actions can request a preview or a commit. The idle
+// panel keeps two public labels and the routing summary, never a full profile.
+priv struct MiniSnapshot {
+    pair: UiQuickSwitch = UiQuickSwitch {}
+    first: str = ""
+    second: str = ""
+    dark: bool = false
+    running: bool = false
+    readable: bool = false
+}
+
+priv struct MiniState {
+    view: MiniSnapshot = MiniSnapshot {}
+    pending: str = ""
+    review: str = ""
+    approval: str = ""
+    detail: str = ""
+    page: u64 = 0
+    force_review: bool = false
+    notice_open: bool = false
+    alert: str = ""
+    close: bool = false
+    drag: bool = false
+    displace: bool = false
+    store_position: bool = false
+    dx: f32 = 0.0
+    dy: f32 = 0.0
+}
+
+priv fn mini_has_pair(view: MiniSnapshot) -> bool {
+    view.readable && !view.pair.revision.is_empty() && !view.pair.first.account.is_empty() &&
+    !view.pair.second.account.is_empty()
+}
+
+priv fn mini_can(view: MiniSnapshot, action: str) -> bool {
+    if !mini_has_pair(view) { return false }
+    match action {
+        "first" => view.pair.first.ready && (view.pair.active != 1 || view.pair.armed)
+        "second" => view.pair.second.ready && view.pair.active != 2
+        "once" => !view.pair.armed && view.pair.first.ready && view.pair.second.ready
+        _ => false
+    }
+}
+
+priv fn mini_back(mut s: MiniState) {
+    s.review = ""
+    s.pending = ""
+    s.detail = ""
+    s.approval = ""
+    s.page = 0
+    s.force_review = false
+    s.notice_open = false
+}
+
+priv fn mini_replace(mut s: MiniState, move fresh: MiniSnapshot) {
+    // Pair names/availability can change without a mouse event. Cancel a
+    // pending review if the action no longer addresses what was displayed.
+    if !s.review.is_empty() && (fresh.pair != s.view.pair || fresh.first != s.view.first ||
+            fresh.second != s.view.second || !mini_can(fresh, s.review)) {
+        mini_back(mut s)
+        s.alert = "Дані змінились. Перевірте вибір ще раз."
+    } else if fresh.pair != s.view.pair || fresh.readable != s.view.readable {
+        s.alert = ""
+    }
+    if !mini_has_pair(fresh) || fresh.pair != s.view.pair { s.notice_open = false }
+    s.view = move fresh
+}
+
+priv fn mini_request(mut s: MiniState, action: str, revision: str) {
+    if action == "close" || action == "escape" && s.review.is_empty() && !s.notice_open {
+        mini_back(mut s)
+        s.close = true
+        return
+    }
+    if action == "cancel" || action == "escape" {
+        mini_back(mut s)
+        s.alert = ""
+        return
+    }
+    if s.close || !s.pending.is_empty() || s.drag { return }
+    if action == "next" || action == "prev" {
+        if s.notice_open && revision != s.view.pair.revision { return }
+        if !s.notice_open && (s.review.is_empty() || revision != s.approval) { return }
+        if action == "next" && s.page < 100 { s.page += 1 }
+        if action == "prev" && s.page != 0 { s.page -= 1 }
+        return
+    }
+    if s.notice_open { return }
+    if action == "detail" && s.review.is_empty() && revision == s.view.pair.revision && mini_has_pair(s.view) {
+        s.page = 0
+        s.notice_open = true
+        return
+    }
+    if !s.review.is_empty() {
+        if action == "confirm" && !revision.is_empty() && revision == s.approval && mini_can(s.view, s.review) {
+            s.pending = "confirm"
+        }
+        return
+    }
+    let pick = match action {
+        "review-first" => "first"
+        "review-second" => "second"
+        _ => action.clone()
+    }
+    if revision != s.view.pair.revision || !mini_can(s.view, pick) { return }
+    s.page = 0
+    s.force_review = action != pick
+    s.pending = move pick
+    s.alert = ""
+}
+
+priv fn mini_review_required(s: MiniState, action: str) -> bool {
+    // First entry into shared manual routing and a change to the one-shot
+    // rule always require review. The two selected rows then act in one click.
+    s.force_review || s.view.pair.active == 0 || s.view.pair.armed || action == "once"
+}
+
+priv fn mini_drag(mut s: MiniState, ev: ui.DragEvent) {
+    if ev.kind == .Start {
+        s.drag = true
+        s.dx = 0.0
+        s.dy = 0.0
+        return
+    }
+    if !s.drag { return }
+    if ev.kind == .Move || ev.kind == .End {
+        // Points are local to the panel, so the latest difference from the
+        // original grab point is relative to the *current* window origin.
+        let dx = ev.x - ev.start_x
+        let dy = ev.y - ev.start_y
+        if std.f32.is_finite(dx) && std.f32.is_finite(dy) {
+            s.dx = dx
+            s.dy = dy
+            s.displace = dx != 0.0 || dy != 0.0
+        }
+    }
+    if ev.kind == .End || ev.kind == .Cancel {
+        s.drag = false
+        s.store_position = ev.kind == .End
+    }
+}
+
+priv fn mini_on(mut s: MiniState, move msg: DeskMsg, move cmds: ui.Cmds<DeskMsg>) -> ui.Cmds<DeskMsg> {
+    match move msg {
+        .Panel(action, revision) => mini_request(mut s, action, revision)
+        .PanelDrag(ev) => mini_drag(mut s, ev)
+        _ => {}
+    }
+    move cmds
+}

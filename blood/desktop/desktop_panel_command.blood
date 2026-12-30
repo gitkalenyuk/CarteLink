@@ -1,0 +1,29 @@
+namespace cartelink
+
+// Do not send profile data, labels, application keys or provider tokens on
+// the command line. The helper is an independent GUI, never an API action.
+priv fn desk_panel_key(root: str) -> str {
+    let path = std.text.replace(root.lower(), "/", "\\")
+    while path.len() > 3 && path.ends_with("\\") { path = path[0..path.len() - 1].clone() }
+    "panel.${client_hash(path)}"
+}
+
+priv fn desk_panel_ticket(revision: str) -> str {
+    if revision.len() != 64 { return "" }
+    client_hash("quick-panel-v1\n$revision")
+}
+
+priv fn desk_open_panel(state: UiState, args: Vec<str>) -> UiReply needs { Platform, std.sys.Process } {
+    if !args.is_empty() || !(std.path.host_flavor() is .Windows) { return app_bad_args() }
+    let ticket = desk_panel_ticket(state.quick.revision)
+    if state.quick.first.account.is_empty() || state.quick.second.account.is_empty() || ticket.is_empty() {
+        return app_error("Спершу виберіть дві моделі та збережіть їх.")
+    }
+    let home = app_home()
+    if home.is_empty() { return app_error("Не вдалося знайти профіль CarteLink.") }
+    let probe = platform_lock(desk_panel_key(home), 0)
+    if probe == 0 { return app_ok("Мале вікно вже відкрите.") }
+    platform_unlock(probe)
+    if !app_worker("--quick-window", ticket) { return app_error("Не вдалося відкрити мале вікно. Спробуйте ще раз.") }
+    app_ok("Відкриваю перемикач спільної черги.")
+}

@@ -1,0 +1,81 @@
+namespace cartelink
+
+// Only screen coordinates are persisted. Both setting and restoring an
+// origin are best-effort, never tied to the encrypted account settings.
+@derive(std.Json, Eq, Copy)
+priv struct MiniOrigin {
+    x: i64 = 0
+    y: i64 = 0
+}
+
+priv fn mini_origin_ok(pos: MiniOrigin) -> bool {
+    pos.x >= -131072 && pos.x <= 131072 && pos.y >= -131072 && pos.y <= 131072
+}
+
+priv fn mini_read_position(root: str) -> Option<MiniOrigin> needs { std.sys.Fs } {
+    if root.is_empty() { return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(app_join(root, "quick-position-v1.json"), 92) ?? return .None
+    let pos = std.json.decode_bytes<MiniOrigin>(bytes.view_of()) ?? return .None
+    if !mini_origin_ok(pos) { return .None }
+    .Some(pos)
+}
+
+priv fn mini_store_position(root: str, pos: MiniOrigin) -> bool needs { std.sys.Fs } {
+    if root.is_empty() || !mini_origin_ok(pos) { return false }
+    let path = app_join(root, "quick-position-v1.json")
+    if (std.sys.Fs.exists(path) ?? return false) && mini_read_position(root) is .None { return false }
+    try {
+        std.sys.Fs.write_atomic(path, std.json.encode(pos))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn mini_clamp(work: ui.Rect, x: f32, y: f32) -> MiniOrigin {
+    let edge_x = work.x + desk_max(0.0, work.w - MINI_W)
+    let edge_y = work.y + desk_max(0.0, work.h - MINI_H)
+    MiniOrigin {
+        x: std.f32.round(desk_min(edge_x, desk_max(work.x, x))).to_i64(),
+        y: std.f32.round(desk_min(edge_y, desk_max(work.y, y))).to_i64()
+    }
+}
+
+priv fn mini_clip(mut surface: ui.Window) -> bool needs { ui.WindowHost } {
+    let .Some(display) = surface.window_display() else { return false }
+    let .Some((x,y)) = surface.panel_origin() else { return false }
+    let area = display.visible_rect()
+    if !(area.w > 0.0 && area.h > 0.0) { return false }
+    let pos = mini_clamp(area, x, y)
+    if pos.x == std.f32.round(x).to_i64() && pos.y == std.f32.round(y).to_i64() { return true }
+    surface.set_panel_origin(pos.x.to_f32(), pos.y.to_f32())
+}
+
+priv fn mini_position_at_open(mut surface: ui.Window, root: str) needs { std.sys.Fs, ui.WindowHost } {
+    // The Blood host rejects an origin wholly outside connected displays.
+    // If the previous monitor vanished, use the current display instead.
+    if mini_read_position(root) is .Some(pos) && surface.set_panel_origin(pos.x.to_f32(), pos.y.to_f32()) {
+        let _ = mini_clip(mut surface)
+        return
+    }
+    let .Some(display) = surface.window_display() else { return }
+    let area = display.visible_rect()
+    if !(area.w > 0.0 && area.h > 0.0) { return }
+    let pos = mini_clamp(area, area.x + area.w - MINI_W - 22.0, area.y + 32.0)
+    let _ = surface.set_panel_origin(pos.x.to_f32(), pos.y.to_f32())
+}
+
+priv fn mini_reposition(mut surface: ui.Window, mut s: MiniState, root: str) needs { std.sys.Fs, ui.WindowHost } {
+    if s.displace {
+        s.displace = false
+        if surface.panel_origin() is .Some((x,y)) {
+            let _ = surface.set_panel_origin(x + s.dx, y + s.dy)
+        }
+    }
+    if s.store_position {
+        s.store_position = false
+        let _ = mini_clip(mut surface)
+        if surface.panel_origin() is .Some((x,y)) {
+            let pos = MiniOrigin { x: std.f32.round(x).to_i64(), y: std.f32.round(y).to_i64() }
+            let _ = mini_store_position(root, pos)
+        }
+    }
+}

@@ -1,0 +1,214 @@
+namespace cartelink
+
+priv const MINI_W: f32 = 360.0
+priv const MINI_H: f32 = 294.0
+
+priv fn mini_header(mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    v.row("top", ui.Box { h: .Fixed(36.0), align: .Center, gap: 5.0 }) { mut v =>
+        v.row("handle", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            desk_mark(mut v)
+            desk_label(mut v, "name", "Спільна черга", p.ink, 17.0, ui.FACE_BOLD)
+            let ink = p.muted
+            v.canvas("grip", ui.Size { w: 18.0, h: 16.0 }) { mut c, _time =>
+                let pen = ui.canvas.StrokeStyle { width: 2.2, ink, caps: ui.CAP_ROUND }
+                for i in 0..3 {
+                    let y = 3.0 + i.to_f32() * 5.0
+                    desk_rule(mut c, pen, 6.0, y, 6.35, y)
+                    desk_rule(mut c, pen, 11.0, y, 11.35, y)
+                }
+            }
+        }
+        v.on_drag(|ev: ui.DragEvent| -> Option<DeskMsg> { .Some(.PanelDrag(ev)) })
+        v.describe_label("Перемістити вікно CarteLink")
+        let close = v.style(ui.Style { hover_bg: .Some(p.soft), pressed_bg: .Some(p.tint), radius: 10.0 })
+        v.row("close", ui.Box { style: close, w: .Fixed(36.0), h: .Fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+            let muted = p.muted
+            v.canvas("x", ui.Size { w: 18.0, h: 18.0 }) { mut c, _time =>
+                let pen = ui.canvas.StrokeStyle { width: 1.8, ink: muted, caps: ui.CAP_ROUND }
+                desk_rule(mut c, pen, 3.5, 3.5, 14.5, 14.5)
+                desk_rule(mut c, pen, 3.5, 14.5, 14.5, 3.5)
+            }
+        }
+        v.on_click(.Panel("close", ""))
+        v.describe_label("Закрити мале вікно. Вибір моделей залишиться без змін.")
+    }
+}
+
+priv fn mini_pick(s: MiniState, mut v: ui.View<DeskMsg>, p: DeskPaint, first: bool) {
+    let pair = s.view.pair
+    let choice = if first { pair.first.clone() } else { pair.second.clone() }
+    let id = if first { "first" } else { "second" }
+    let n: u64 = if first { 1 } else { 2 }
+    let name = if first { s.view.first.clone() } else { s.view.second.clone() }
+    let active = pair.active == n && choice.ready
+    let label = if name.is_empty() { "Акаунт недоступний" } else { name.clone() }
+    let enabled = mini_can(s.view, id)
+    let style = desk_card(mut v, p, enabled, active)
+    let w = desk_max(100.0, v.width() - 150.0)
+    let full = v.measure_text(label, ui.Font { size_pt: 15.0, face: ui.FACE_SEMIBOLD }) <= w &&
+               v.measure_text(choice.model, ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR }) <= w
+    let cmd = if full { id.clone() } else if first { "review-first" } else { "review-second" }
+    v.row(id, ui.Box { style, h: .Fixed(62.0), pad: ui.Insets.xy(12.0, 0.0), gap: 12.0, align: .Center }) { mut v =>
+        let chip = v.style(ui.Style { bg: .Some(if active { p.action } else { p.soft }), radius: 9.0 })
+        v.row("number", ui.Box { style: chip, w: .Fixed(31.0), h: .Fixed(31.0), align: .Center, justify: .Center }) { mut v =>
+            desk_label(mut v, "n", "$n", if active { ui.Color.from_rgb(0x261506, 1.0) } else { p.muted }, 15.0, ui.FACE_BOLD)
+        }
+        v.col("summary", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            desk_line(mut v, "account", label, p.ink, 15.0, ui.FACE_SEMIBOLD, w)
+            let subtitle = if choice.ready || choice.issue.is_empty() { choice.model.clone() } else { choice.issue.clone() }
+            desk_line(mut v, "model", subtitle, if choice.ready { p.muted } else { p.danger }, 13.0, ui.FACE_REGULAR, w)
+        }
+        if active { desk_icon(mut v, "current", .Check, p.good) }
+        else if enabled { desk_label(mut v, "next", "→", p.link, 18.0, ui.FACE_SEMIBOLD) }
+    }
+    let suffix = if active { "Вибрано" } else if enabled { "Вибрати" } else { choice.issue.clone() }
+    if enabled {
+        v.on_click(.Panel(cmd.clone(), pair.revision.clone()))
+        v.key(.Char { ch: if first { 49 } else { 50 } }, ui.Mods { ctrl: true }, .Panel(cmd, pair.revision.clone()))
+    } else if !choice.ready || !full { v.on_click(.Panel("detail", pair.revision.clone())) }
+    v.describe_label("$n. $label. ${choice.model}. $suffix")
+}
+
+priv fn mini_controls(s: MiniState, mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    let pair = s.view.pair
+    let title = if !s.view.running { "Сервер вимкнено. Вибір діятиме після запуску." }
+                else if pair.armed { "Після відповіді моделі 1 увімкнеться модель 2." }
+                else if pair.active == 0 { "Виберіть модель для всіх програм цієї черги." }
+                else { "Ручний режим · Вибір одразу змінить модель." }
+    let notice = if !s.alert.is_empty() { s.alert.clone() } else if !pair.note.is_empty() { pair.note.clone() } else { title.clone() }
+    let has_note = !s.alert.is_empty() || !pair.note.is_empty()
+    let ink = if !has_note { p.muted } else if s.alert.is_empty() && pair.active == 2 && pair.second.ready && pair.first.ready { p.good } else { p.danger }
+    if has_note {
+        let w = v.width() - 112.0
+        v.row("status", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+            desk_line(mut v, "notice", notice, ink, 13.0, ui.FACE_REGULAR, w)
+            desk_label(mut v, "explain", "Докладно", p.link, 13.0, ui.FACE_SEMIBOLD)
+        }
+        v.on_click(.Panel("detail", pair.revision.clone()))
+        v.describe_label(notice)
+    } else { desk_line(mut v, "notice", notice, ink, 13.0, ui.FACE_REGULAR, v.width() - 34.0) }
+    mini_pick(s, mut v, p, true)
+    mini_pick(s, mut v, p, false)
+    v.row("rule", ui.Box { h: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+        if pair.armed {
+            desk_badge(mut v, "waiting", "1 → 2 після відповіді", p.good, p.good_bg)
+            if mini_can(s.view, "first") {
+                desk_button(mut v, p, "stay", "Лишити 1", .Link, .Panel("first", pair.revision.clone()))
+            }
+        } else if mini_can(s.view, "once") {
+            desk_button(mut v, p, "once", "1 → 2 після відповіді", .Normal, .Panel("once", pair.revision.clone()))
+            desk_label(mut v, "hint", "Один раз", p.muted, 13.0, ui.FACE_REGULAR)
+        } else {
+            desk_label(mut v, "problem", "Для 1 → 2 потрібні дві доступні моделі.", p.muted, 13.0, ui.FACE_REGULAR)
+        }
+    }
+}
+
+// Keep every line visible. A long provider ID wraps at grapheme boundaries
+// and confirmation is only offered on the last page of the current review.
+priv fn mini_lines(mut v: ui.View<DeskMsg>, text: str, width: f32) -> Vec<str> {
+    let font = ui.Font { size_pt: 14.0, face: ui.FACE_REGULAR }
+    let result = Vec.new<str>()
+    for source in std.text.lines(text) {
+        let line = ""
+        for word in std.text.split_whitespace(source) {
+            let joined = if line.is_empty() { word.clone() } else { "$line $word" }
+            if v.measure_text(joined, font) <= width {
+                line = joined
+                continue
+            }
+            if !line.is_empty() { result.push(move line) }
+            line = ""
+            let start = 0u64
+            while start < word.len() {
+                let end = std.text.next_grapheme(word, start)
+                let trial = line.clone()
+                trial.push(word[start..end])
+                if !line.is_empty() && v.measure_text(trial, font) > width {
+                    result.push(move line)
+                    line = word[start..end].clone()
+                } else { line = trial }
+                start = end
+            }
+        }
+        if !line.is_empty() { result.push(move line) }
+    }
+    result
+}
+
+priv fn mini_info_line(slot: UiQuickSlot, account: str, key: str) -> str {
+    let name = if account.is_empty() { "Акаунт недоступний" } else { account.clone() }
+    let text = "\n$key. $name"
+    if !slot.model.is_empty() { text.push(" · ${slot.model}") }
+    if !slot.issue.is_empty() { text.push("\n${slot.issue}") }
+    text
+}
+
+priv fn mini_information(s: MiniState) -> str {
+    let text = if !s.alert.is_empty() { s.alert.clone() } else { s.view.pair.note.clone() }
+    text.push(mini_info_line(s.view.pair.first, s.view.first, "1"))
+    text.push(mini_info_line(s.view.pair.second, s.view.second, "2"))
+    text
+}
+
+priv fn mini_pages(s: MiniState, mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    let info = s.notice_open
+    let title = if info { "Стан моделей" }
+                else if s.review == "once" { "Перейти на другу після відповіді?" }
+                else if s.view.pair.armed { "Скасувати автоматичний перехід?" }
+                else { "Вибрати модель вручну?" }
+    let width = v.width() - 34.0
+    let text = if info { mini_information(s) } else { s.detail.clone() }
+    let lines = mini_lines(mut v, text, width)
+    let size = 6u64
+    let pages = if lines.is_empty() { 1u64 } else { (lines.len() + size - 1) / size }
+    let page = if s.page >= pages { pages - 1 } else { s.page }
+    let next = page + 1
+    let stamp = if info { s.view.pair.revision.clone() } else { s.approval.clone() }
+    v.row("prompt", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_label(mut v, "title", title, p.ink, 15.0, ui.FACE_SEMIBOLD)
+        if pages > 1 { desk_label(mut v, "index", "$next / $pages", p.muted, 13.0, ui.FACE_SEMIBOLD) }
+    }
+    v.col("summary", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        for i in page * size..next * size {
+            if i < lines.len() { desk_label(mut v, "line-$i", lines[i], p.muted, 14.0, ui.FACE_REGULAR) }
+        }
+    }
+    v.row("actions", ui.Box { align: .Center, gap: 5.0, justify: .End }) { mut v =>
+        if page > 0 {
+            desk_button(mut v, p, "prev", "Назад", .Link, .Panel("prev", stamp.clone()))
+            v.key(.PageUp, ui.Mods {}, .Panel("prev", stamp.clone()))
+        }
+        if !info || next < pages {
+            desk_button(mut v, p, "cancel", if info { "Закрити" } else { "Скасувати" }, .Quiet, .Panel("cancel", ""))
+        }
+        if next < pages {
+            desk_button(mut v, p, "next", "Далі  →", .Normal, .Panel("next", stamp.clone()))
+            v.key(.PageDown, ui.Mods {}, .Panel("next", stamp.clone()))
+        } else if info {
+            desk_button(mut v, p, "back", "До перемикача", .Normal, .Panel("cancel", ""))
+        } else {
+            desk_button(mut v, p, "confirm", "Підтвердити", .Primary, .Panel("confirm", stamp.clone()))
+        }
+    }
+}
+
+priv fn mini_draw(s: MiniState, mut v: ui.View<DeskMsg>) {
+    let p = desk_paint(s.view.dark)
+    let paper = v.style(ui.Style { bg: .Some(p.paper), border: .Some(p.rule), border_w: 1.0 })
+    v.key(.Escape, ui.Mods {}, .Panel("escape", ""))
+    v.col("panel", ui.Box { style: paper, h: .Fill, pad: ui.Insets.xy(16.0, 14.0), gap: 10.0 }) { mut v =>
+        mini_header(mut v, p)
+        if !mini_has_pair(s.view) {
+            v.col("empty", ui.Box { h: .Fill, gap: 10.0, justify: .Center }) { mut v =>
+                let headline = if !s.view.readable { "Профіль недоступний" } else { "Виберіть дві моделі" }
+                let hint = if !s.view.readable { "Перевірте профіль у головному вікні CarteLink. Чекаю на оновлення." }
+                           else { "Відкрийте «Ще → Перемикання» в основному вікні CarteLink і налаштуйте перемикач." }
+                desk_label(mut v, "empty-title", headline, p.ink, 18.0, ui.FACE_SEMIBOLD)
+                desk_paragraph(mut v, "why", hint, p.muted, 14.0, 310.0)
+            }
+        } else if s.notice_open || !s.review.is_empty() { mini_pages(s, mut v, p) }
+        else { mini_controls(s, mut v, p) }
+    }
+    v.describe_locale("uk-UA")
+}

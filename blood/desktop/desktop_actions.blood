@@ -628,6 +628,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .History(value) => desk_history_change(mut s, value)
         .Theme(id) => { desk_queue(mut s, "theme"); s.job.args.push(move id) }
         .Run(cmd) => desk_run(mut s, cmd)
+        .Panel(_, _) | .PanelDrag(_) => {}
     }
 }
 

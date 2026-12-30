@@ -79,7 +79,12 @@ priv fn desk_adjust_display(mut win: ui.Window, mut view: DeskViewport) -> bool 
 priv fn desk_window_attempt(dark: bool, software: bool) -> ui.Window needs { Platform, ui.WindowHost } {
     let view = DeskViewport {}
     let mode = ui.SurfaceMode.Standard { start_hidden: true }
-    if !software { return ui.Window.open(view.width, view.height, "CarteLink", if dark { .Dark } else { .Light }, mode) }
+    desk_open_surface(view.width, view.height, "CarteLink", mode, dark, software)
+}
+
+priv fn desk_open_surface(w: f32, h: f32, title: str, mode: ui.SurfaceMode, dark: bool, software: bool) -> ui.Window
+    needs { Platform, ui.WindowHost } {
+    if !software { return ui.Window.open(w, h, title, if dark { .Dark } else { .Light }, mode) }
     // Read by GetEnvironmentVariableW in Blood 0.0.26's shell_win.c at
     // open time. Restore the exact process-local value before any worker
     // or child can start, including when WARP initialization fails.
@@ -91,7 +96,7 @@ priv fn desk_window_attempt(dark: bool, software: bool) -> ui.Window needs { Pla
     if n >= 32768 || Platform.env_write(key.view_of(), .Some(one.view_of())) == 0 {
         return ui.Window.headless(if dark { .Dark } else { .Light })
     }
-    let win = ui.Window.open(view.width, view.height, "CarteLink", if dark { .Dark } else { .Light }, mode)
+    let win = ui.Window.open(w, h, title, if dark { .Dark } else { .Light }, mode)
     let saved: Option<[u16]> = if missing { .None } else { .Some(prior.view_of()) }
     if Platform.env_write(key.view_of(), saved) == 0 && win.is_open() { win.close() }
     win

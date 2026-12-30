@@ -136,6 +136,8 @@ struct Desk {
 enum DeskMsg {
     QuickAction(u64, str, str)
     QuickChoice(u64, UiQuickSlot)
+    Panel(str, str)
+    PanelDrag(ui.DragEvent)
     BlockAction(DeskBlockAction, u64)
     BlockItem(u64, str)
     BlockQuery(u64, str)

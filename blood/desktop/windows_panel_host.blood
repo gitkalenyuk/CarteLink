@@ -1,0 +1,152 @@
+namespace cartelink
+
+priv fn mini_name(p: Profile, slot: UiQuickSlot) -> str {
+    let i = account_index(p, slot.account)
+    if i == p.accounts.len() || !account_shared(p.accounts[i]) { return "" }
+    p.accounts[i].name.clone()
+}
+
+priv fn mini_read() -> Option<MiniSnapshot> needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let lock = platform_lock("profile", 35)
+    if lock == 0 { return .None }
+    defer platform_unlock(lock)
+    let data = read_profile(false)
+    if !data.error.is_empty() || data.missing { return .Some(MiniSnapshot { dark: platform_dark() }) }
+    let p = data.config
+    let pair = quick_status(p, app_now())
+    .Some(MiniSnapshot {
+        first: mini_name(p, pair.first), second: mini_name(p, pair.second),
+        dark: p.theme == "dark" || (p.theme == "system" && platform_dark()),
+        running: p.active && engine_live(p.generation), readable: true, pair
+    })
+}
+
+priv fn mini_execute(cmd: str, action: str, proof: str) -> UiReply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    // All writes take the same checked preview/save path as the main window.
+    if (cmd != "quick-set" && cmd != "quick-preview") ||
+       (action != "first" && action != "second" && action != "once") || proof.is_empty() { return app_bad_args() }
+    let args = Vec.new<str>()
+    args.push(action.clone())
+    args.push(proof.clone())
+    ui_backend_for(cmd, args, client_paths(app_client_home(), ""))
+}
+
+priv fn mini_result(mut s: MiniState, reply: UiReply) {
+    mini_back(mut s)
+    s.alert = if reply.ok { "" } else { reply.message.clone() }
+}
+
+priv fn mini_apply(mut s: MiniState)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    let command = std.mem.replace(mut s.pending, "")
+    if s.close || command.is_empty() { return }
+    if command == "confirm" {
+        if !mini_can(s.view, s.review) || s.approval.is_empty() { mini_back(mut s); return }
+        let result = mini_execute("quick-set", s.review, s.approval)
+        mini_result(mut s, result)
+        return
+    }
+    if !mini_can(s.view, command) || !s.review.is_empty() { return }
+    let preview = mini_execute("quick-preview", command, s.view.pair.revision)
+    if !preview.ok || preview.revision.is_empty() || preview.detail.is_empty() {
+        s.alert = if preview.message.is_empty() { "Вибір змінився. Перевірте дані." } else { preview.message.clone() }
+        return
+    }
+    if mini_review_required(s, command) {
+        s.review = command
+        s.detail = preview.detail
+        if s.view.pair.first.account != s.view.pair.second.account {
+            s.detail.push("\nПісля зміни акаунта програма може надіслати йому історію розмови. Запити можуть тарифікуватися.")
+        }
+        s.approval = preview.revision
+        return
+    }
+    let result = mini_execute("quick-set", command, preview.revision)
+    mini_result(mut s, result)
+}
+
+priv fn mini_show(mut window: ui.Window, s: MiniState, root: str) -> bool needs { std.sys.Fs, ui.WindowHost } {
+    if !window.is_open() { return false }
+    mini_position_at_open(mut window, root)
+    let scene = ui.Scene.new<DeskMsg>(MINI_W, MINI_H)
+    scene.prefer(.Instant)
+    let frame = scene.step_host_with(s, mut window, mini_draw)
+    if window.present(mut scene, frame, false) == 0 {
+        window.close()
+        return false
+    }
+    window.set_visible(true)
+    true
+}
+
+priv fn mini_pump(mut window: ui.Window, mut s: MiniState, root: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost } {
+    let scene = ui.Scene.new<DeskMsg>(MINI_W, MINI_H)
+    scene.prefer(.Instant)
+    let zero = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let events = std.buf.filled<ui.engine.HostEvent>(32u64, zero)
+    let checked = 0u64
+    let stamp = ""
+    let next = 0u64
+    while !s.close {
+        if s.displace || s.store_position { mini_reposition(mut window, mut s, root) }
+        let now = platform_ticks()
+        if !s.pending.is_empty() {
+            mini_apply(mut s)
+            next = 0
+            stamp = ""
+            scene.invalidate()
+        }
+        // Never rescan the CLI installations or rewrite the profile on a
+        // timer. Re-read only on change or when time-based limits may expire.
+        if !s.drag && now >= next {
+            let current = engine_access_stamp()
+            if current != stamp || current.is_empty() || now >= checked + 5000 {
+                if mini_read() is .Some(snapshot) {
+                    let before = s.view.dark
+                    mini_replace(mut s, move snapshot)
+                    if before != s.view.dark { let _ = window.set_theme(if s.view.dark { .Dark } else { .Light }) }
+                    stamp = current
+                    checked = now
+                    scene.invalidate()
+                }
+            }
+            next = now + 500
+        }
+        let frame = scene.step_host_with(s, mut window, mini_draw)
+        if !(frame is .Idle) || window.has_pending_submit() {
+            let _ = window.present(mut scene, frame, false)
+        }
+        let batch = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0u64, 32u64)
+        let wait: u64 = if scene.wants_frame_now() { 16 } else { 350 }
+        if !window.poll_inputs_with(wait, mut batch, mut scene, mut s, ui.OutlineText {}, mini_draw, mini_on) { break }
+    }
+}
+
+priv fn mini_main(ticket: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin, ui.WindowHost } {
+    if ticket.len() != 64 { return 1 }
+    let exe = std.sys.Process.self_path() ?? return 1
+    if exe.ascii_lower_str().ends_with("-cli.exe") { return 1 }
+    let root = app_home()
+    if root.is_empty() { return 1 }
+    let guard = platform_lock(desk_panel_key(root), 0)
+    if guard == 0 { return 0 }
+    defer platform_unlock(guard)
+    let .Some(snapshot) = mini_read() else { return 1 }
+    if !mini_has_pair(snapshot) || desk_panel_ticket(snapshot.pair.revision) != ticket { return 1 }
+    let state = MiniState { view: move snapshot }
+    // A separate Blood process owns the panel. It cannot hijack input from
+    // the main app or global shortcuts. Closing either leaves the other live.
+    for software in [false, true] {
+        let mode = ui.SurfaceMode.FloatingPanel { start_hidden: true, focus: .NonActivating }
+        let win = desk_open_surface(MINI_W, MINI_H, "CarteLink · Спільна черга", mode, state.view.dark, software)
+        if mini_show(mut win, state, root) {
+            defer win.close()
+            mini_pump(mut win, mut state, root)
+            return 0
+        }
+    }
+    2
+}

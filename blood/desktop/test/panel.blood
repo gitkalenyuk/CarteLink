@@ -1,0 +1,156 @@
+namespace cartelink
+
+// This entry point has no path to a visible surface or the user's vault.
+priv fn mini_frame(mut window: ui.Window, s: MiniState, label: str, button: str, result: str) -> bool needs { ui.WindowHost } {
+    let v = ui.Scene.new<DeskMsg>(MINI_W, MINI_H)
+    v.prefer(.Instant)
+    let kind = v.step_host_with(s, mut window, mini_draw)
+    let _ = window.present_offscreen(mut v, kind, true)
+    let theme = if s.view.dark { "dark" } else { "light" }
+    if !window.screenshot("$theme-panel-$label.png") { return false }
+    if button.is_empty() { return true }
+    let id = ui.Id.root().child("panel")
+    for item in button.split("/") { id = id.child(item) }
+    let .Some(box) = v.rect_of(id) else { return false }
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    if box.x < 0.0 || box.y < 0.0 || box.x + box.w > MINI_W || box.y + box.h > MINI_H { return false }
+    let copy = s.clone()
+    v.input_with(mut copy, .Down { x, y }, mini_draw, mini_on)
+    v.input_with(mut copy, .Up { x, y }, mini_draw, mini_on)
+    if result == "close" { return copy.close }
+    if result == "next" { return copy.page == 1 && copy.pending.is_empty() }
+    if result == "info" { return copy.notice_open }
+    if result == "full" { return copy.pending == "first" && copy.force_review }
+    if result == "return" { return !copy.notice_open && copy.review.is_empty() && copy.pending.is_empty() }
+    copy.pending == result && !copy.close
+}
+
+priv fn mini_frames(dark: bool) -> u8 needs { ui.WindowHost } {
+    let window = ui.Window.open(MINI_W, MINI_H, "CarteLink", if dark { .Dark } else { .Light },
+                                .Headless { scale: .Scale1x })
+    if !window.is_open() { return 61 }
+    defer window.close()
+    let state = MiniState { view: MiniSnapshot {
+        first: "Робочий", second: "Особистий", dark, running: true, readable: true,
+        pair: UiQuickSwitch {
+            first: UiQuickSlot { account: "fake1", role: "main", model: "gpt-5.4", ready: true },
+            second: UiQuickSlot { account: "fake2", role: "fast", model: "claude-sonnet-4-6", ready: true },
+            revision: "sample"
+        }
+    } }
+    if !mini_frame(mut window, state, "ready", "first", "first") { return 62 }
+    state.view.pair.active = 1
+    if !mini_frame(mut window, state, "one", "second", "second") { return 63 }
+    state.view.pair.armed = true
+    if !mini_frame(mut window, state, "armed", "rule/stay", "first") { return 64 }
+    state.view.pair.active = 2
+    state.view.pair.armed = false
+    if !mini_frame(mut window, state, "two", "rule/once", "once") { return 65 }
+    state.review = "once"
+    state.detail = "Спільна черга перейде в ручний режим.\nУсі три стандартні ролі → Робочий · gpt-5.4\nПісля першої завершеної текстової відповіді → Особистий · claude-sonnet-4-6\nОкремі ключі та іменовані черги залишаться без змін."
+    state.approval = "reviewed"
+    if !mini_frame(mut window, state, "review", "actions/confirm", "confirm") { return 66 }
+    state.detail.push("\nПерегляньте обидві назви уважно, перш ніж підтвердити зміну спільної черги.")
+    if !mini_frame(mut window, state, "review-long", "actions/next", "next") { return 74 }
+    state.page = 1
+    if !mini_frame(mut window, state, "review-end", "actions/confirm", "confirm") { return 75 }
+    state.page = 0
+    state.review = "first"
+    if !mini_frame(mut window, state, "cancel", "actions/cancel", "return") { return 67 }
+    mini_back(mut state)
+    state.view.first = "Робочий профіль команди мобільних і настільних програм із дуже довгим описом"
+    state.view.second = "Інший профіль із назвою довшою за відведену ширину"
+    if !mini_frame(mut window, state, "long-name", "first", "full") { return 71 }
+    state.view.pair.first.ready = false
+    state.view.pair.first.issue = "Вимкнена модель"
+    state.view.pair.second.model = "accounting/tools/with-an-excessively-long-model-name-v2"
+    state.view.pair.note = "Перший акаунт зараз недоступний. Перевірте налаштування."
+    if !mini_frame(mut window, state, "unavailable", "first", "info") { return 68 }
+    state.notice_open = true
+    if !mini_frame(mut window, state, "detail", "actions/next", "next") { return 72 }
+    state.page = 1
+    if !mini_frame(mut window, state, "detail-end", "actions/back", "return") { return 73 }
+    state.page = 0
+    state.notice_open = false
+    state.view.pair = UiQuickSwitch {}
+    if !mini_frame(mut window, state, "empty", "top/close", "close") { return 69 }
+    state.view.readable = false
+    if !mini_frame(mut window, state, "locked", "top/close", "close") { return 70 }
+    0
+}
+
+// Perform real preview and save calls under a throwaway DPAPI home. Check
+// all path bindings first. Calling this executable by itself is read-only.
+priv fn mini_journey() -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+    let entry = std.sys.Process.self_path() ?? return 81
+    let cwd = std.path.parent_in(.Windows, entry) ?? return 81
+    let root = app_home()
+    if root != app_join(cwd, "WindowTest") || app_client_home() != root || platform_env("USERPROFILE") != root ||
+       !std.path.is_fully_qualified_win(root) || (std.sys.Fs.exists(root) ?? return 81) { return 81 }
+    let raw = read_profile(true)
+    if !raw.error.is_empty() || !raw.config.accounts.is_empty() { return 82 }
+    let p = raw.config
+    p.schema = 19
+    p.accounts.push(Identity { id: "a", name: "Профіль A", model: "alpha", kind: "api", token: "fake-a", base: "http://127.0.0.1:62831/v1" })
+    p.accounts.push(Identity { id: "b", name: "Профіль B", model: "beta", kind: "api", token: "fake-b", base: "http://127.0.0.1:62832/v1" })
+    p.selected = "a"
+    let args = "save|a|main|b|main".split("|")
+    args.push(quick_revision(p))
+    let check = quick_command(mut p, "quick-preview", args, app_now())
+    if !check.ok { return 83 }
+    args[5] = check.revision
+    if !quick_command(mut p, "quick-set", args, app_now()).ok || !save_profile(p) { return 84 }
+    let .Some(snapshot) = mini_read() else { return 85 }
+    if !mini_has_pair(snapshot) || snapshot.running || snapshot.pair.active != 0 || snapshot.first != "Профіль A" { return 86 }
+    let s = MiniState { view: snapshot }
+    let original = s.view.pair.revision.clone()
+    mini_request(mut s, "first", original)
+    mini_apply(mut s)
+    if s.review != "first" || s.approval.is_empty() || !s.detail.contains("alpha") { return 87 }
+    let approve = s.approval.clone()
+    mini_request(mut s, "confirm", approve)
+    mini_apply(mut s)
+    let .Some(started) = mini_read() else { return 88 }
+    if started.pair.active != 1 || started.pair.armed || started.pair.revision == original { return 89 }
+    mini_replace(mut s, started)
+    let selected = s.view.pair.revision.clone()
+    mini_request(mut s, "second", original)
+    if !s.pending.is_empty() { return 90 }
+    mini_request(mut s, "second", selected)
+    mini_apply(mut s)
+    let .Some(second) = mini_read() else { return 91 }
+    if !s.review.is_empty() || second.pair.active != 2 || second.running { return 92 }
+    mini_replace(mut s, second)
+    let previous = s.view.pair.revision.clone()
+    mini_request(mut s, "once", previous)
+    mini_apply(mut s)
+    if s.review != "once" || !s.detail.contains("beta") { return 93 }
+    let other = s.approval.clone()
+    mini_request(mut s, "confirm", other)
+    mini_apply(mut s)
+    let .Some(armed) = mini_read() else { return 94 }
+    if !armed.pair.armed || armed.pair.active != 1 || armed.running { return 95 }
+    let replay = mini_execute("quick-set", "once", other)
+    if replay.ok || replay.detail != "stale" { return 96 }
+    let position = MiniOrigin { x: -932, y: 198 }
+    if !mini_store_position(root, position) { return 97 }
+    let .Some(point) = mini_read_position(root) else { return 98 }
+    if point != position || mini_store_position(root, MiniOrigin { x: 999999 }) { return 99 }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Platform, GatewayWin, ui.WindowHost } {
+        if std.os.args().contains("--fixture") {
+            let run = mini_journey()
+            if run != 0 { return run }
+        }
+        for dark in [false, true] {
+            let code = mini_frames(dark)
+            if code != 0 { return code }
+        }
+        0
+    }
+}

@@ -1,0 +1,128 @@
+namespace cartelink
+
+priv fn mini_sample() -> MiniState {
+    MiniState { view: MiniSnapshot {
+        first: "Personal", second: "Team", readable: true, running: true,
+        pair: UiQuickSwitch {
+            first: UiQuickSlot { account: "one", role: "main", model: "alpha", ready: true },
+            second: UiQuickSlot { account: "two", role: "max", model: "beta", ready: true },
+            revision: "start"
+        }
+    } }
+}
+
+test "desktop mini panel keeps its two explicit choices independent from stale and multiple events" {
+    let s = mini_sample()
+    mini_request(mut s, "first", "old")
+    mini_request(mut s, "clear", "start")
+    mini_request(mut s, "off", "start")
+    assert s.pending.is_empty() && s.review.is_empty() && !s.close
+    mini_request(mut s, "first", "start")
+    mini_request(mut s, "second", "start")
+    assert s.pending == "first" && mini_review_required(s, s.pending)
+    mini_request(mut s, "escape", "")
+    assert s.close && s.pending.is_empty()
+    mini_request(mut s, "first", "start")
+    assert s.pending.is_empty()
+}
+
+test "desktop mini panel always reviews automatic transitions, manual activation and truncated names" {
+    let s = mini_sample()
+    assert mini_review_required(s, "first") && mini_review_required(s, "second")
+    s.view.pair.active = 2
+    assert mini_can(s.view, "once") && mini_review_required(s, "once")
+    assert !mini_review_required(s, "first") && !mini_can(s.view, "second")
+    mini_request(mut s, "review-first", "start")
+    assert s.pending == "first" && mini_review_required(s, s.pending)
+    mini_back(mut s)
+    assert !s.force_review && s.pending.is_empty()
+    s.view.pair.active = 1
+    s.view.pair.armed = true
+    assert !mini_can(s.view, "once") && mini_review_required(s, "second")
+    assert mini_can(s.view, "first") && mini_review_required(s, "first")
+    s.view.pair.first.ready = false
+    assert !mini_can(s.view, "first") && mini_can(s.view, "second")
+}
+
+test "desktop mini panel cancels a stale review if the account, permission, status or revision changes" {
+    for case in 0..5 {
+        let s = mini_sample()
+        s.review = "once"
+        s.detail = "first, second"
+        s.approval = "reviewed"
+        mini_request(mut s, "confirm", "other")
+        mini_request(mut s, "first", "start")
+        assert s.pending.is_empty()
+        mini_request(mut s, "confirm", "reviewed")
+        assert s.pending == "confirm"
+        let view = s.view.clone()
+        if case == 0 { view.first = "Other" }
+        if case == 1 { view.pair.second.model = "delta" }
+        if case == 2 { view.pair.second.ready = false }
+        if case == 3 { view.pair.revision = "after" }
+        if case == 4 { view.readable = false }
+        mini_replace(mut s, view)
+        assert s.review.is_empty() && s.approval.is_empty() && s.detail.is_empty()
+        assert s.pending.is_empty() && !s.alert.is_empty() && !s.close
+    }
+}
+
+test "desktop mini panel keeps extended explanations read-only and lets Escape return before exit" {
+    let s = mini_sample()
+    s.alert = "check the limit"
+    mini_request(mut s, "detail", "start")
+    assert s.notice_open && mini_information(s).contains("Personal") && mini_information(s).contains("Team")
+    mini_request(mut s, "next", "other")
+    assert s.page == 0
+    mini_request(mut s, "next", "start")
+    assert s.page == 1
+    mini_request(mut s, "prev", "start")
+    mini_request(mut s, "second", "start")
+    assert s.page == 0 && s.pending.is_empty() && s.notice_open
+    mini_request(mut s, "escape", "")
+    assert !s.notice_open && !s.close && s.page == 0
+    mini_request(mut s, "escape", "")
+    assert s.close
+}
+
+test "desktop mini panel restores only finite desktop positions and keeps the drag handle reachable" {
+    let area = ui.Rect { x: -1600.0, y: 30.0, w: 1600.0, h: 800.0 }
+    let lower = mini_clamp(area, -5000.0, -900.0)
+    assert lower.x == -1600 && lower.y == 30
+    let upper = mini_clamp(area, -1.0, 900.0)
+    assert upper.x == -360 && upper.y == 536
+    let small = mini_clamp(ui.Rect { x: 8.0, y: 10.0, w: 250.0, h: 200.0 }, 250.0, 250.0)
+    assert small.x == 8 && small.y == 10
+    assert mini_origin_ok(lower) && !mini_origin_ok(MiniOrigin { x: 131073 })
+    let s = mini_sample()
+    let ev = ui.DragEvent {
+        kind: .Start, x: 19.0, y: 15.0, start_x: 19.0, start_y: 15.0, dx: 0.0, dy: 0.0,
+        rect: ui.Rect { x: 0.0, y: 0.0, w: 220.0, h: 42.0 }
+    }
+    mini_drag(mut s, ev)
+    mini_request(mut s, "first", "start")
+    assert s.drag && !s.displace && s.pending.is_empty()
+    ev.kind = .Move
+    ev.x = -6.0
+    ev.y = 33.0
+    mini_drag(mut s, ev)
+    assert s.displace && s.dx == -25.0 && s.dy == 18.0 && !s.store_position
+    ev.kind = .End
+    mini_drag(mut s, ev)
+    assert !s.drag && s.store_position
+    s.store_position = false
+    ev.kind = .Start
+    mini_drag(mut s, ev)
+    ev.kind = .Cancel
+    mini_drag(mut s, ev)
+    assert !s.drag && !s.store_position
+}
+
+test "desktop mini panel uses a separate scope and a launch token without path or account data" {
+    let dir = "C:\\Users\\Synthetic\\Profile"
+    assert desk_panel_key(dir) == desk_panel_key("c:/users/synthetic/profile/")
+    assert desk_panel_key(dir) != desk_panel_key("c:/other") && !desk_panel_key(dir).contains("Synthetic")
+    let stamp = client_hash("one")
+    assert desk_panel_ticket(stamp).len() == 64 && desk_panel_ticket(stamp) != stamp
+    assert desk_panel_ticket("").is_empty() && desk_panel_ticket("bad").is_empty()
+}

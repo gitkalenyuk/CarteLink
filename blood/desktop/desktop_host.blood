@@ -142,7 +142,10 @@ fn desk_perform(mut window: ui.Window, mut s: Desk, passive: bool)
     let job = std.mem.replace(mut s.job, DeskJob {})
     let dark = s.state.dark
     let previous_notice = s.notice.clone()
-    if job.cmd == "blocked-pick" {
+    if job.cmd == "quick-window" {
+        let reply = desk_open_panel(s.state, job.args)
+        desk_reply(mut s, job.cmd, move reply)
+    } else if job.cmd == "blocked-pick" {
         if job.args.is_empty() && desk_block_picker_ready(s) { desk_block_picked(mut s, desk_prompt_v3_picker()) }
     } else if job.cmd == "prompt-v3-pick" {
         if job.args.is_empty() && desk_prompt_legacy_ready(s) { desk_prompt_legacy_picked(mut s, desk_prompt_v3_picker()) }
