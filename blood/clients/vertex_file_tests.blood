@@ -1,12 +1,5 @@
 namespace cartelink
 
-// A short DER sequence, intentionally NOT a private key. Unit tests cover
-// parsing, profile and approval logic without embedding credentials. The
-// public action must still reject this fixture at the Windows CNG boundary.
-priv fn vertex_test_document() -> str {
-    r#"{"type":"service_account","project_id":"synthetic-demo-42","private_key_id":"0123456789abcdef0123456789abcdef01234567","private_key":"-----BEGIN PRIVATE KEY-----\nMAMCAQE=\n-----END PRIVATE KEY-----\n","client_email":"synthetic-account@synthetic-demo-42.iam.gserviceaccount.com","client_id":"unused","auth_uri":"https://ignored.invalid","token_uri":"https://oauth2.googleapis.com/token","universe_domain":"googleapis.com","extra":"untrusted metadata"}"#
-}
-
 test "Vertex JSON imports only reviewed service identity fields and never previews private data" {
     let candidate = vertex_document(vertex_test_document())?
     assert candidate.name == "Vertex AI · synthetic-demo-42"

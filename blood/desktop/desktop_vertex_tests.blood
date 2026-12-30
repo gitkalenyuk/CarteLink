@@ -2,24 +2,6 @@ namespace cartelink
 
 // All paths, projects and approvals here are synthetic. These tests exercise
 // the native view and messages only, never a dialog, file read or API call.
-priv fn desk_vertex_sample() -> Identity {
-    let project = "cartelink-demo-cloud-123456789"
-    let info = identity_source(PendingLogin { kind: "vertex", oauth_project: project.clone() })
-    Identity { oauth_project: project, base: info.base.clone() }
-}
-
-priv fn desk_vertex_fixture() -> UiState {
-    let state = desk_test_connected()
-    let demo = desk_vertex_sample()
-    state.accounts[1].kind = "compat"
-    state.accounts[1].preset = "vertex"
-    state.accounts[1].base = demo.base.clone()
-    state.accounts[1].oauth_kind = "vertex-service"
-    state.accounts[1].enabled = false
-    state.accounts[1].grant = true
-    move state
-}
-
 priv fn desk_vertex_test_review(mut s: Desk, revision: str) {
     let result = vertex_preview_reply(desk_vertex_sample(), revision, s.vertex.target)
     result.snapshot = s.state.clone()

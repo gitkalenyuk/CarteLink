@@ -38,7 +38,7 @@ for (const part of ['core', 'clients', 'shared', 'identity', 'desktop', 'engine'
     if (windows.has(part + '/' + file) || (part !== 'clients' && file.startsWith('windows_'))) continue
     if (file.endsWith('_tests.blood') && !part.startsWith('macos/') &&
         !['entra_tests.blood', 'macos_paths_tests.blood', 'client_tests.blood', 'migration_zip_tests.blood', 'usage_tests.blood', 'weight_tests.blood', 'stats_tests.blood',
-          'gitlab_tests.blood', 'vertex_location_tests.blood', 'desktop_vertex_region_tests.blood', 'desktop_fixtures_tests.blood', 'desktop_gitlab_tests.blood',
+          'gitlab_tests.blood', 'vertex_location_tests.blood', 'desktop_vertex_region_tests.blood', 'desktop_vertex_fixtures_tests.blood', 'desktop_fixtures_tests.blood', 'desktop_gitlab_tests.blood',
           'desktop_hosted_tests.blood', 'hosted_catalog_tests.blood', 'doctor_tests.blood',
           'desktop_doctor_tests.blood', 'private_fields_tests.blood', 'desktop_private_tests.blood',
           'desktop_open_tests.blood', 'desktop_copy_tests.blood', 'client_scan_tests.blood',
