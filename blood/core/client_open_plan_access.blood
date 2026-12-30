@@ -1,0 +1,108 @@
+namespace cartelink
+
+// A launch reads the same sealed, committed binding as the client screen. No
+// connection transaction, repair, recovery or file creation is performed here.
+priv struct ClientLaunchInput {
+    access: AppAccess = AppAccess {}
+    revision: str = ""
+    path: str = ""
+    extra: str = ""
+    backup: str = ""
+    layers: Vec<str> = Vec.new<str>()
+}
+
+priv fn client_launch_issue(message: str) -> ClientLaunchInput {
+    ClientLaunchInput { access: AppAccess { error: message.clone() } }
+}
+
+priv fn client_launch_ready(p: Profile, info: ClientInfo, now: u64) -> AppAccess {
+    if !info.error.is_empty() { return AppAccess { error: info.error.clone() } }
+    if !info.connected || info.stale_route || info.edited || !info.backup ||
+        (!info.account_id.is_empty() && !info.pool_id.is_empty()) {
+        return AppAccess { error: "Перевірте підключення цієї програми й збережені налаштування." }
+    }
+    let access = app_access(p, client_target(info), now)
+    if !access.error.is_empty() { return access }
+    let base = app_base(p.port)
+    if !client_local(base, access.key) || (!access.grant.is_empty() && !route_grant_unique(p, access.grant)) ||
+        access.account != info.account_id || access.pool_id != info.pool_id {
+        return AppAccess { error: "Доступ змінився. Підключіть програму ще раз." }
+    }
+    // A connection can expose only a secondary model. A launch, however,
+    // starts with the primary role. Check the same rules without reserving it.
+    let main = "cartelink-main"
+    let grant = access.grant
+    let denial = key_authorize(p, grant, main, now * 1000, true)
+    if denial.authorization_status == 429 {
+        return AppAccess { error: "Ліміт окремого ключа вичерпано. Дочекайтеся відновлення доступу." }
+    }
+    if denial.authorization_status != 0 {
+        return AppAccess { error: "Перевірте строк дії ключа й дозвіл на основну модель." }
+    }
+    let index = account_for_grant(p, main, Vec.new<str>(), now, grant)
+    if index >= p.accounts.len() || !route_grant_allows(p, index, grant) {
+        return AppAccess { error: "Зараз немає доступної основної моделі. Перевірте акаунти, дозволи й ліміти." }
+    }
+    let a = p.accounts[index]
+    let effective = quick_want(p, !grant.is_empty(), main)
+    if !gate_provider_kind(a.kind) || !a.managed_auth.is_empty() || !entra_bound(a) || !vertex_bound(a) ||
+        (gitlab_marked(a) && !gitlab_bound(a)) || tier_model(a, effective).is_empty() {
+        return AppAccess { error: "Перевірте налаштування сервісу та основної моделі." }
+    }
+    access
+}
+
+priv fn client_launch_read(p: Profile, ctx: ClientContext, id: str, now: u64) -> ClientLaunchInput
+    needs { Platform, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, ClientProblem } {
+    let path = client_path_for(id, ctx)?
+    let s = client_load(path, id)?
+    let base = app_base(p.port)
+    let info = client_binding(s, base, p)
+    if !s.saved.exists || !s.file.exists || (id == "gemini" && !s.extra.exists) {
+        return client_launch_issue("Спершу підключіть програму до API CarteLink.")
+    }
+    // Even a pending no-op can still be rolled back. Launch only the last
+    // fully confirmed pair, never a draft awaiting verification.
+    if !s.journal.pending.is_empty() || !s.journal.pending_extra.is_empty() || !s.journal.receipt.is_empty() ||
+       !s.journal.next_route.is_empty() || !client_matches_last(s) {
+        return client_launch_issue("Налаштування змінилися або перевірка не завершена. Перевірте підключення програми.")
+    }
+    if !client_session_private(s)? { return client_launch_issue(client_permissions_error().message) }
+    let issue = client_override_issue(id, ctx, path)?
+    if !issue.is_empty() { return client_launch_issue(issue) }
+    if client_shadowed_for(id, path, ctx)? { return client_launch_issue(client_shadow_warning()) }
+    let layers = ""
+    let files = Vec.new<str>()
+    if id == "opencode" {
+        let review = client_open_review(ctx, path, s.file.text)
+        if !review.issue.is_empty() { return client_launch_issue(review.issue) }
+        layers = review.revision.clone()
+        files = move review.files
+    }
+    let access = client_launch_ready(p, info, now)
+    if !access.error.is_empty() { return ClientLaunchInput { access } }
+    if s.journal.route != client_route(base, access.key) { return client_launch_issue("Ключ або адреса сервера змінилися. Перевірте підключення.") }
+    let main = client_review_file(path, s.file)?
+    let second = client_review_file(s.extra_path, s.extra)?
+    let sealed = client_review_file(s.backup, s.saved)?
+    let saved = client_stamp(s.saved)
+    let revision = client_hash("client-files-v1\n$id\n${ctx.home}\n$path\n${s.extra_path}\n${s.backup}\n${s.parent_key}\n$main\n$second\n$sealed\n${s.journal.last}\n${s.journal.last_extra}\n$saved\n${s.journal.route}\n$layers")
+    if !client_recheck(s)? || !client_same(s.saved, client_read(s.backup, CLIENT_MAX_BACKUP)?) { fail client_changed() }
+    ClientLaunchInput { access, revision, path, extra: s.extra_path.clone(), backup: s.backup.clone(), layers: files }
+}
+
+priv fn client_launch_input(p: Profile, ctx: ClientContext, id: str, now: u64) -> ClientLaunchInput needs { Platform, std.sys.Fs } {
+    if !client_known(id) { return client_launch_issue("Виберіть програму для запуску.") }
+    if !p.active || p.generation.is_empty() || p.port == 0 { return client_launch_issue("Запустіть локальний сервер CarteLink.") }
+    try { client_launch_read(p, ctx, id, now)? } catch {
+        ClientProblem { message } => client_launch_issue(message),
+        std.sys.IoError { .. } => client_launch_issue("Немає доступу до налаштувань програми."),
+        std.Malformed { .. } => client_launch_issue("Перевірте кодування файлів налаштувань."),
+        std.json.Bad { .. } => client_launch_issue("Не вдалося перевірити захищену копію налаштувань.")
+    }
+}
+
+priv fn client_open_access(p: Profile, ctx: ClientContext, id: str, now: u64) -> AppAccess needs { Platform, std.sys.Fs } {
+    let source = client_launch_input(p, ctx, id, now)
+    move source.access
+}

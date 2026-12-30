@@ -1,0 +1,10 @@
+namespace cartelink
+
+// Resolve junctions and installation aliases. The shared guard also requires
+// the resulting entry to exist and to identify the original object by file ID.
+priv fn client_open_physical(path: str) -> str needs { Platform, std.sys.Fs } {
+    if !client_windows_path(path) { return "" }
+    let resolved = std.sys.Fs.resolve(path) ?? return ""
+    if !client_windows_path(resolved) { return "" }
+    std.path.normalize_in(.Windows, resolved)
+}

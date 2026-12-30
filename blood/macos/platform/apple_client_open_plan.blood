@@ -1,0 +1,6 @@
+namespace cartelink
+
+// F_GETPATH follows the installed command rather than a Homebrew symlink.
+priv fn client_open_physical(path: str) -> str needs { Platform, std.sys.Fs } {
+    apple_agy_resolve(path)
+}

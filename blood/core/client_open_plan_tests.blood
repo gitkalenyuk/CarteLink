@@ -1,0 +1,327 @@
+namespace cartelink
+
+priv fn client_launch_test_profile() -> Profile {
+    let p = Profile { schema: 20, active: true, generation: "engine-A", key: "cl-master-local-secret", selected: "a" }
+    p.accounts.push(Identity { id: "a", name: "Перший", kind: "api", model: "primary", fast_model: "swift", token: "provider-token-one",
+        base: "http://127.0.0.1:29999/private-path", grant_id: "only-first", grant_key: "cl-api-local-secret" })
+    p.accounts.push(Identity { id: "b", name: "Другий", kind: "compat", model: "backup", token: "provider-token-two",
+        base: "http://127.0.0.1:29999/private-path" })
+    p.pools.push(Pool { id: "pool-one", name: "Робочі", policy: "round-robin", members: "b|a".split("|"),
+        grant_id: "pool-grant-test", grant_key: "cl-api-pool-local-secret" })
+    p
+}
+
+priv fn client_launch_test_link(ctx: ClientContext, id: str, key: str) -> bool needs { Platform, std.sys.Fs } {
+    let base = "http://127.0.0.1:8317"
+    let plan = client_action_for("preview", id, ctx, base, key, "")
+    if !plan.ok { return false }
+    let staged = client_action_for("apply", id, ctx, base, key, plan.revision)
+    staged.ok && client_action_for("commit", id, ctx, base, key, staged.revision).ok
+}
+
+test "all seven API clients require a committed binding and a read-only launch review" {
+    provide { std.sys.MemFs, Platform } {
+        let p = client_launch_test_profile()
+        let ctx = ClientContext { home: client_test_home() }
+        let folder = client_join(ctx.home, "Проєкт")
+        std.sys.Fs.make_dir_all(folder)?
+        for id in app_clients() {
+            assert !client_launch_name(id).is_empty()
+            let path = client_path_for(id, ctx)?
+            assert client_open_access(p, ctx, id, 100).key.is_empty()
+            assert !std.sys.Fs.exists(path)?
+            let draft = client_action_for("preview", id, ctx, app_base(p.port), p.key, "")
+            assert draft.ok
+            let staged = client_action_for("apply", id, ctx, app_base(p.port), p.key, draft.revision)
+            assert staged.ok && client_open_access(p, ctx, id, 100).key.is_empty()
+            assert client_action_for("commit", id, ctx, app_base(p.port), p.key, staged.revision).ok
+            let before = std.sys.Fs.read_text(path)?
+            let sealed = std.sys.Fs.read_text("$path.cartelink.v2.bak")?
+            let access = client_open_access(p, ctx, id, 100)
+            assert access.key == p.key && access.grant.is_empty() && access.error.is_empty()
+            if !std.os.macos() {
+                let exe = client_join(ctx.home, "$id.exe")
+                std.sys.Fs.write_atomic(exe, "inert synthetic file")?
+                let program = SubscriptionProgram { exe: exe.clone() }
+                let review = client_open_plan(p, ctx, id, folder, program, 100)
+                assert review.ok && api_budget_hex(review.revision, 64)
+                let detail = review.detail
+                assert detail.contains(exe) && detail.contains(folder) && detail.contains(path)
+                assert detail.contains("Перший") && detail.contains("Другий") && detail.contains(app_base(p.port))
+                assert detail.contains("довірені") && detail.contains("коштувати") && detail.len() <= 8192
+                assert !detail.contains("provider-token") && !detail.contains("private-path") && !detail.contains("cl-api-")
+                assert !detail.contains(p.key) && !detail.contains(sealed) && !detail.contains(before)
+                assert client_open_plan(p, ctx, id, folder, program, 101).revision == review.revision
+                if id == "copilot" { assert detail.contains("--model=cartelink/main") }
+                if id == "gemini" { assert detail.contains("settings.json") && detail.contains(".env") }
+            }
+            assert std.sys.Fs.read_text(path)? == before && std.sys.Fs.read_text("$path.cartelink.v2.bak")? == sealed
+            std.sys.Fs.write_atomic(path, "$before\n")?
+            assert client_open_access(p, ctx, id, 100).key.is_empty()
+        }
+        assert p.accounts[0].requests == 0 && p.accounts[1].requests == 0
+    }
+}
+
+test "launch checks never substitute the shared queue after a private or named key changes" {
+    provide { std.sys.MemFs, Platform } {
+        let p = client_launch_test_profile()
+        let ctx = ClientContext { home: client_test_home() }
+        p.accounts[0].private_only = true
+        assert client_launch_test_link(ctx, "claude", p.accounts[0].grant_key)
+        let pin = client_open_access(p, ctx, "claude", 100)
+        assert pin.account == "a" && pin.key == p.accounts[0].grant_key
+        p.accounts[0].key_rules.models = "swift".split("|")
+        assert client_open_access(p, ctx, "claude", 100).key.is_empty()
+        p.accounts[0].key_rules.models = "primary".split("|")
+        p.accounts[0].key_rules.rpm = 1
+        p.accounts[0].key_rules.samples.push(40_001)
+        assert client_open_access(p, ctx, "claude", 100).key.is_empty()
+        assert client_open_access(p, ctx, "claude", 101).key == pin.key
+        p.accounts[0].key_rules.daily = 1
+        p.accounts[0].key_rules.used = 1
+        assert client_open_access(p, ctx, "claude", 101).key.is_empty()
+        p.accounts[0].key_rules = KeyRules { enabled: false }
+        assert client_open_access(p, ctx, "claude", 101).key.is_empty()
+        p.accounts[0].key_rules = KeyRules { expires: "2025-01-01" }
+        assert client_open_access(p, ctx, "claude", 1_800_000_000).key.is_empty()
+        p.accounts[0].key_rules = KeyRules {}
+        p.accounts[0].cooldown_until = 101
+        assert client_open_access(p, ctx, "claude", 100).key.is_empty()
+        p.accounts[0].grant_key = "cl-api-replacement"
+        assert client_open_access(p, ctx, "claude", 101).key.is_empty()
+        p.accounts[0].private_only = false
+        assert client_launch_test_link(ctx, "qwen", p.pools[0].grant_key)
+        let group = client_open_access(p, ctx, "qwen", 100)
+        assert group.pool_id == "pool-one" && group.key == p.pools[0].grant_key
+        p.pools[0].paused = true
+        assert client_open_access(p, ctx, "qwen", 100).key.is_empty()
+        p.pools[0].paused = false
+        p.blocked_models = "backup".split("|")
+        assert client_open_access(p, ctx, "qwen", 100).key.is_empty()
+        assert client_open_access(p, ctx, "qwen", 101).key == group.key
+        p.pools[0].key_rules.models = "swift".split("|")
+        assert client_open_access(p, ctx, "qwen", 101).key.is_empty()
+        p.pools[0].key_rules = KeyRules {}
+        p.pools[0].grant_key = "cl-api-new-pool-secret"
+        assert client_open_access(p, ctx, "qwen", 101).key.is_empty()
+    }
+}
+
+test "project boundaries compare path components and reject disguised paths" {
+    assert !client_launch_outside("C:\\Work\\Sub\\codex.exe", "c:/work/", false)
+    assert !client_launch_outside("C:\\Work\\..\\bin\\codex.exe", "C:\\Work", false)
+    assert !client_launch_outside("\\\\host\\x\\bin.exe", "C:\\Work", false)
+    assert client_launch_outside("C:\\Work2\\bin.exe", "C:/Work", false)
+    assert client_launch_outside("/workshop/bin", "/work", true)
+    assert !client_launch_outside("/work/tool", "/work/", true)
+    assert !client_launch_outside("/work/../tool", "/work", true)
+    assert !client_launch_outside("/work", "/work", true)
+    assert !client_launch_path(Profile {}, "script")
+    assert !client_launch_printable("bad\u{202e}exe")
+}
+
+test "a launch review binds the files, program, project, API generation and possible receivers" {
+    provide { std.sys.MemFs, Platform } {
+        let p = client_launch_test_profile()
+        let ctx = ClientContext { home: client_test_home() }
+        assert client_launch_test_link(ctx, "codex", p.key)
+        let before = client_launch_input(p, ctx, "codex", 100)
+        assert !before.revision.is_empty()
+        let config = std.sys.Fs.read_text(before.path)?
+        std.sys.Fs.rename(before.path, "${before.path}.bak")?
+        std.sys.Fs.write_atomic(before.path, config)?
+        let after = client_launch_input(p, ctx, "codex", 100)
+        assert !after.revision.is_empty() && before.revision != after.revision
+    }
+    if !std.os.macos() {
+        provide { std.sys.MemFs, Platform } {
+            let p = client_launch_test_profile()
+            let ctx = ClientContext { home: client_test_home() }
+            let folder = client_join(ctx.home, "Проєкт")
+            let other = client_join(ctx.home, "Інший")
+            let exe = client_join(ctx.home, "codex.exe")
+            let program = SubscriptionProgram { exe: exe.clone() }
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.make_dir_all(other)?
+            std.sys.Fs.write_atomic(exe, "fixture")?
+            let path = client_path_for("codex", ctx)?
+            let parent = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+            std.sys.Fs.make_dir_all(parent)?
+            std.sys.Fs.write_atomic(path, "# hidden configuration comment\n")?
+            assert client_launch_test_link(ctx, "codex", p.key)
+            let first = client_open_plan(p, ctx, "codex", folder, program, 100)
+            assert first.ok && !first.detail.contains("hidden configuration")
+            assert client_open_plan(p, ctx, "codex", other, program, 100).revision != first.revision
+            p.accounts[0].requests = 23
+            p.cursor = "b"
+            assert client_open_plan(p, ctx, "codex", folder, program, 100).revision == first.revision
+            p.accounts[1].revision += 1
+            assert client_open_plan(p, ctx, "codex", folder, program, 100).revision != first.revision
+            p.accounts[1].revision = 0
+            p.generation = "engine-B"
+            assert client_open_plan(p, ctx, "codex", folder, program, 100).revision != first.revision
+            p.generation = "engine-A"
+            p.accounts[1].usage.limit = 16
+            assert client_open_plan(p, ctx, "codex", folder, program, 100).revision != first.revision
+            p.accounts[1].usage.limit = 0
+            p.prompt.enabled = true
+            p.prompt.revision = "changed"
+            p.prompt.text = "invisible instructions"
+            let prompt = client_open_plan(p, ctx, "codex", folder, program, 100)
+            assert prompt.ok && prompt.revision != first.revision && !prompt.detail.contains("invisible")
+            p.prompt = UiPromptDraft {}
+            let original = std.sys.Fs.read_text(path)?
+            std.sys.Fs.rename(path, "$path.old")?
+            std.sys.Fs.write_atomic(path, original)?
+            let reissued = client_open_plan(p, ctx, "codex", folder, program, 100)
+            assert reissued.ok && reissued.revision != first.revision
+            std.sys.Fs.write_atomic(exe, "changed inert file")?
+            let changed = client_open_plan(p, ctx, "codex", folder, program, 100)
+            assert changed.ok && changed.revision != reissued.revision
+            std.sys.Fs.rename(folder, client_join(ctx.home, "Prior"))?
+            std.sys.Fs.make_dir_all(folder)?
+            let replaced = client_open_plan(p, ctx, "codex", folder, program, 100)
+            assert replaced.ok && replaced.revision != changed.revision
+            p.active = false
+            assert !client_open_plan(p, ctx, "codex", folder, program, 100).ok
+            p.active = true
+            p.port = 7001
+            assert !client_open_plan(p, ctx, "codex", folder, program, 100).ok
+            p.port = 8317
+            p.key = "cl-new-key"
+            assert !client_open_plan(p, ctx, "codex", folder, program, 100).ok
+        }
+    }
+}
+
+test "no shell or project-supplied executable, script, alias or companion can be approved" {
+    provide { std.sys.MemFs, Platform } {
+        let sample = SubscriptionProgram { exe: "relative" }
+        assert !client_launch_files(Profile {}, "qwen", "relative", sample).ok
+    }
+    if !std.os.macos() {
+        provide { std.sys.MemFs, Platform } {
+            let p = client_launch_test_profile()
+            let home = client_test_home()
+            let folder = client_join(home, "work")
+            let outside = client_join(home, "workshop")
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.make_dir_all(outside)?
+            let exe = client_join(outside, "node.exe")
+            let script = client_join(outside, "cli.mjs")
+            let shim = client_join(outside, "qwen.cmd")
+            let internal = client_join(folder, "qwen.exe")
+            let inner = client_join(folder, "cli.js")
+            let inside_file = client_join(folder, "alias.exe")
+            let outside_file = client_join(outside, "alias.exe")
+            let alias = client_join(home, "alias")
+            for path in [exe.clone(), script.clone(), shim.clone(), internal.clone(), inner.clone()] {
+                std.sys.Fs.write_atomic(path, "inert synthetic file")?
+            }
+            std.sys.Fs.symlink(internal, outside_file)?
+            std.sys.Fs.symlink(exe, inside_file)?
+            std.sys.Fs.symlink(folder, alias)?
+            let good = SubscriptionProgram { exe: exe.clone(), script: script.clone() }
+            let first = client_launch_files(p, "qwen", folder, good)
+            assert first.ok && first.detail.contains(exe) && first.detail.contains(script)
+            std.sys.Fs.write_atomic(script, "changed inert entry")?
+            assert client_launch_files(p, "qwen", folder, good).revision != first.revision
+            for path in [shim.clone(), internal.clone(), inside_file, outside_file, client_join(alias, "qwen.exe"),
+                         client_join(home, "absent.exe"), "qwen.exe", "C:\\sandbox\\bad\u{202e}.exe"] {
+                assert !client_launch_files(p, "qwen", folder, SubscriptionProgram { exe: path.clone() }).ok
+            }
+            assert !client_launch_files(p, "qwen", alias, SubscriptionProgram { exe: internal }).ok
+            assert !client_launch_files(p, "qwen", folder, SubscriptionProgram { exe: exe.clone(), script: inner }).ok
+            assert !client_launch_files(p, "qwen", folder, SubscriptionProgram { exe: exe.clone(), script: shim }).ok
+            assert !client_launch_files(p, "qwen", folder, SubscriptionProgram { exe: exe.clone(), companion: script }).ok
+            assert !client_launch_files(p, "qwen", exe, good).ok
+            assert !client_launch_files(p, "qwen", "relative", good).ok
+            let pasted = client_join(home, p.key)
+            std.sys.Fs.make_dir_all(pasted)?
+            let blocked = client_launch_files(p, "qwen", pasted, good)
+            assert !blocked.ok && !blocked.message.contains(p.key) && blocked.detail.is_empty()
+        }
+    }
+}
+
+test "review includes only the approved audience, including an armed second destination" {
+    let source = client_launch_test_profile()
+    let access = app_access(source, "a", 100)
+    let review = app_access_preview(source, access, ClientResult { ok: true, revision: "files" })
+    client_launch_sources(source, access, mut review)
+    assert review.ok && review.detail.contains("Перший") && !review.detail.contains("Другий")
+    source.accounts[0].name = "short"
+    source.accounts[0].token = "short"
+    let concealed = app_access_preview(source, access, ClientResult { ok: true, revision: "files" })
+    client_launch_sources(source, access, mut concealed)
+    assert !concealed.ok && concealed.detail.is_empty() && !concealed.message.contains("short")
+    if !std.os.macos() {
+        provide { std.sys.MemFs, Platform } {
+            let p = client_launch_test_profile()
+            let ctx = ClientContext { home: client_test_home() }
+            let folder = client_join(ctx.home, "Проєкт")
+            let exe = client_join(ctx.home, "gemini.exe")
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.write_atomic(exe, "fixture")?
+            let program = SubscriptionProgram { exe }
+            let key = p.accounts[0].grant_key.clone()
+            assert client_launch_test_link(ctx, "gemini", key)
+            let pin = client_open_plan(p, ctx, "gemini", folder, program, 100)
+            assert pin.ok && pin.detail.contains("Перший") && !pin.detail.contains("Другий") && !pin.detail.contains(key)
+            let config = client_path_for("gemini", ctx)?
+            let dir = std.path.parent_in(std.path.host_flavor(), config) ?? ""
+            let settings = client_join(dir, "settings.json")
+            std.sys.Fs.write_atomic(settings, "{}")?
+            assert !client_open_plan(p, ctx, "gemini", folder, program, 100).ok
+            assert client_launch_test_link(ctx, "qwen", p.pools[0].grant_key)
+            p.pools[0].key_rules.daily = 10
+            let group = client_open_plan(p, ctx, "qwen", folder, program, 100)
+            assert group.ok && group.detail.contains("Робочі") && group.detail.contains("Перший") && group.detail.contains("Другий")
+            assert group.detail.contains("за добу UTC") && !group.detail.contains(p.pools[0].grant_key)
+            p.pools[0].members.swap(0, 1)
+            assert client_open_plan(p, ctx, "qwen", folder, program, 100).revision != group.revision
+            assert client_launch_test_link(ctx, "codex", p.key)
+            p.policy = "manual"
+            let fixed = client_open_plan(p, ctx, "codex", folder, program, 100)
+            assert fixed.ok && !fixed.detail.contains("Другий")
+            p.quick = QuickPlan { active: 1, armed: true, version: "review", first: QuickBookmark { account: "a", role: "fast", model: "swift" },
+                second: QuickBookmark { account: "b", role: "main", model: "backup" } }
+            let armed = client_open_plan(p, ctx, "codex", folder, program, 100)
+            assert armed.ok && armed.revision != fixed.revision && armed.detail.contains("Другий") && armed.detail.contains("swift")
+            p.blocked_models = "swift".split("|")
+            assert !client_open_plan(p, ctx, "codex", folder, program, 100).ok
+            p.quick = QuickPlan {}
+            p.policy = "drain"
+            for i in 0..96 {
+                p.accounts.push(Identity { name: "Додатковий тестовий акаунт для перевірки обмеження розміру списку $i",
+                    id: "additional-$i", kind: "api", model: "synthetic" })
+            }
+            let overflow = client_open_plan(p, ctx, "codex", folder, program, 100)
+            assert !overflow.ok && overflow.detail.is_empty() && overflow.revision.is_empty()
+        }
+    }
+}
+
+test "global OpenCode layers and environment conflicts are part of the checked input" {
+    provide { std.sys.MemFs, Platform } {
+        let p = client_launch_test_profile()
+        let ctx = ClientContext { home: client_test_home() }
+        assert client_launch_test_link(ctx, "opencode", p.key)
+        let before = client_launch_input(p, ctx, "opencode", 100)
+        assert !before.revision.is_empty() && before.layers.is_empty()
+        let dir = std.path.parent_in(std.path.host_flavor(), before.path) ?? ""
+        let extra = client_join(dir, "config.json")
+        std.sys.Fs.write_atomic(extra, r#"{"theme":"hidden-layer-value"}"#)?
+        let modified = client_launch_input(p, ctx, "opencode", 100)
+        assert modified.layers.contains(extra) && !modified.revision.is_empty() && modified.revision != before.revision
+        ctx.opencode_inline = true
+        assert client_open_access(p, ctx, "opencode", 100).key.is_empty()
+        assert client_launch_test_link(ctx, "kimi", p.key)
+        ctx.kimi_env = true
+        assert client_open_access(p, ctx, "kimi", 100).key.is_empty()
+        assert client_launch_test_link(ctx, "copilot", p.key)
+        ctx.copilot_env = true
+        assert client_open_access(p, ctx, "copilot", 100).key.is_empty()
+    }
+}

@@ -1,0 +1,100 @@
+namespace cartelink
+
+priv fn client_launch_name(id: str) -> str {
+    match id {
+        "codex" => "Codex CLI"
+        "claude" => "Claude Code"
+        "gemini" => "Gemini CLI"
+        "opencode" => "OpenCode"
+        "kimi" => "Kimi Code CLI"
+        "copilot" => "GitHub Copilot CLI · --model=cartelink/main"
+        "qwen" => "Qwen Code"
+        _ => ""
+    }
+}
+
+priv fn client_launch_member(p: Profile, access: AppAccess, index: u64) -> bool {
+    let a = p.accounts[index]
+    if !access.account.is_empty() { return a.id == access.account }
+    if !access.pool_id.is_empty() {
+        let slot = pool_index(p, access.pool_id)
+        return slot < p.pools.len() && p.pools[slot].members.contains(a.id)
+    }
+    account_shared(a) && a.enabled && (p.policy != "manual" || p.selected == a.id ||
+        (p.quick.armed && p.quick.second.account == a.id))
+}
+
+// Supplement the normal connection review with launch-specific configuration.
+// Bind settings, not spent counters or round-robin positions. The current
+// permissions and available main model are checked again on every call.
+priv fn client_launch_sources(p: Profile, access: AppAccess, mut review: UiReply) {
+    let signature = review.revision.clone()
+    let limits = false
+    for i in 0..p.accounts.len() {
+        if !client_launch_member(p, access, i) { continue }
+        let a = p.accounts[i]
+        // Even a short user-defined credential must not double as a label.
+        if app_field_private(p, a.name) || app_field_private(p, a.model) ||
+            app_field_private(p, a.fast_model) || app_field_private(p, a.max_model) {
+            review = app_error("Перевірте назву акаунта й моделі. Ці поля не повинні містити ключів.")
+            return
+        }
+        let budget = api_budget_index(p, a)
+        let quota = if budget < p.api_budgets.len() { p.api_budgets[budget].version.clone() } else { "" }
+        if a.usage.limit != 0 || (budget < p.api_budgets.len() && p.api_budgets[budget].limit != 0) { limits = true }
+        signature = app_confirm_revision(a, "$signature\n${a.kind}\n${a.preset}\n${a.fast_model}\n${a.max_model}\n${a.usage.limit}\n$quota\n${a.billing.version}")
+    }
+    if access.grant.is_empty() && p.quick.active != 0 {
+        let label = if p.quick.active == 1 { quick_label(p, p.quick.first) } else { quick_label(p, p.quick.second) }
+        review.detail.push("\nЗараз усі три стандартні ролі → $label")
+        if p.quick.armed {
+            review.detail.push("\nПісля завершеної текстової відповіді → ${quick_label(p, p.quick.second)}, якщо ця закладка доступна.")
+        }
+        signature = client_hash("$signature\n${p.quick.version}")
+    }
+    if !access.grant.is_empty() {
+        let slot = pool_index(p, access.pool_id)
+        let index = account_index(p, access.account)
+        if slot < p.pools.len() { client_launch_limits(p.pools[slot].key_rules, mut review.detail) }
+        else if index < p.accounts.len() { client_launch_limits(p.accounts[index].key_rules, mut review.detail) }
+    }
+    if limits { review.detail.push("\nДіють денні ліміти запитів.") }
+    if p.prompt.enabled { review.detail.push("\nУвімкнено інструкції API CarteLink для вибраних сервісів.") }
+    review.detail.push("\nCarteLink не переписує налаштувань програми. Відкривайте лише довірені проєкти. Правила довіри, змінні середовища й файли проєкту можуть змінити підключення. Запити до сервісів можуть коштувати грошей.")
+    review.revision = client_hash("client-launch-v1\n$signature\n${p.prompt.revision}\n${review.detail}")
+}
+
+priv fn client_launch_limits(rules: KeyRules, mut text: str) {
+    if rules.rpm != 0 { text.push("\nЛіміт ключа за хвилину · ${rules.rpm}") }
+    if rules.daily != 0 { text.push("\nЛіміт ключа за добу UTC · ${rules.daily}") }
+    if !rules.expires.is_empty() { text.push("\nКлюч діє до ${rules.expires} включно за UTC.") }
+    if !rules.models.is_empty() { text.push("\nКлюч дозволяє лише вибрані моделі.") }
+}
+
+priv fn client_open_plan(p: Profile, ctx: ClientContext, id: str, folder: str, program: SubscriptionProgram, now: u64) -> UiReply
+    needs { Platform, std.sys.Fs } {
+    let label = client_launch_name(id)
+    if label.is_empty() { return app_bad_args() }
+    let source = client_launch_input(p, ctx, id, now)
+    if !source.access.error.is_empty() { return app_error(source.access.error) }
+    let files = client_launch_files(p, id, folder, program)
+    if !files.ok { return files }
+    let base = app_base(p.port)
+    let detail = "$label\n${files.detail}\nНалаштування · ${source.path}"
+    if !source.extra.is_empty() { detail.push("\nТакож · ${source.extra}") }
+    for path in source.layers { detail.push("\nІнші налаштування OpenCode · $path") }
+    detail.push("\nЗахищена копія · ${source.backup}\nЛокальний API · $base")
+    let stamp = client_hash("connected-client-v1\n$id\n${source.revision}\n${files.revision}\n$base\n${p.generation}")
+    let review = app_access_preview(p, source.access, ClientResult { ok: true, revision: stamp, detail })
+    if !review.ok { return review }
+    client_launch_sources(p, source.access, mut review)
+    if !review.ok { return review }
+    if review.detail.len() > 8192 {
+        return app_error("Огляд завеликий. Виберіть коротший шлях або підключіть програму до меншої черги.")
+    }
+    if !client_launch_printable(review.detail) || app_field_private(p, review.detail) {
+        return app_error("Перевірте назви й шляхи. Не вдалося безпечно показати всі дані запуску.")
+    }
+    review.message = "Перевірте проєкт, програму й доступ до API перед запуском."
+    move review
+}

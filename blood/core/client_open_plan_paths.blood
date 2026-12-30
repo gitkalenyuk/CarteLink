@@ -1,0 +1,125 @@
+namespace cartelink
+
+priv struct ClientLaunchPath {
+    physical: str = ""
+    identity: str = ""
+    revision: str = ""
+}
+
+// All strings shown in the confirmation must keep one unambiguous reading
+// order. Never shorten a path or include a pasted credential in a warning.
+priv fn client_launch_printable(value: str) -> bool {
+    for marker in ["\u{85}", "\u{2028}", "\u{2029}", "\u{202a}", "\u{202b}", "\u{202c}",
+                   "\u{202d}", "\u{202e}", "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}"] {
+        if value.contains(marker) { return false }
+    }
+    true
+}
+
+priv fn client_launch_path(p: Profile, value: str) -> bool {
+    value.len() <= 8000 && client_absolute(value) && codex_path_ok(value) &&
+        client_launch_printable(value) && !app_field_private(p, value)
+}
+
+priv fn client_launch_outside(file: str, folder: str, mac: bool) -> bool {
+    if mac {
+        if !client_posix_path(file) || !client_posix_path(folder) { return false }
+    } else if !client_windows_path(file) || !client_windows_path(folder) { return false }
+    let flavor = std.path.host_flavor()
+    if mac { flavor = .Posix } else { flavor = .Windows }
+    let path = std.path.normalize_in(flavor, file).ascii_lower_str()
+    let dir = std.path.normalize_in(flavor, folder).ascii_lower_str()
+    if std.path.is_root_in(flavor, dir) || path == dir { return false }
+    let separator = if mac { "/" } else { "\\" }
+    if !dir.ends_with(separator) { dir.push(separator) }
+    !path.starts_with(dir)
+}
+
+// Check both the entered path and its resolved parents by filesystem identity.
+// A separator test alone misses NTFS short names, case variants and aliases.
+priv fn client_launch_ancestors(path: str, project: str) -> str needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let dir = std.path.parent_in(flavor, path) ?? return ""
+    let chain = ""
+    for _depth in 0..256 {
+        let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dir)) ?? return ""
+        if stat.kind != .Dir || (stat.inode == 0 && stat.inode_hi == 0) { return "" }
+        let identity = "${stat.dev}.${stat.inode_hi}.${stat.inode}"
+        if identity == project { return "" }
+        chain.push("/$identity")
+        if std.path.is_root_in(flavor, dir) { return client_hash(chain) }
+        let next = std.path.parent_in(flavor, dir) ?? return ""
+        if next.len() >= dir.len() { return "" }
+        dir = move next
+    }
+    ""
+}
+
+priv fn client_launch_object(p: Profile, path: str, project: str) -> ClientLaunchPath needs { Platform, std.sys.Fs } {
+    if !client_launch_path(p, path) { return ClientLaunchPath {} }
+    let physical = client_open_physical(path)
+    if !client_launch_path(p, physical) { return ClientLaunchPath {} }
+    let object = std.sys.Fs.lstat(physical) ?? return ClientLaunchPath {}
+    let actual = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return ClientLaunchPath {}
+    if object.dev != actual.dev || object.inode_hi != actual.inode_hi || object.inode != actual.inode ||
+        (object.inode == 0 && object.inode_hi == 0) { return ClientLaunchPath {} }
+    let identity = "${object.dev}.${object.inode_hi}.${object.inode}"
+    if project.is_empty() {
+        if object.kind != .Dir || std.path.is_root_in(std.path.host_flavor(), physical) { return ClientLaunchPath {} }
+    } else if object.kind != .File || object.len == 0 || object.nlink > 1 { return ClientLaunchPath {} }
+    let target = client_launch_ancestors(physical, project)
+    if target.is_empty() { return ClientLaunchPath {} }
+    let raw = if physical == path { target.clone() } else { client_launch_ancestors(path, project) }
+    if raw.is_empty() { return ClientLaunchPath {} }
+    let link = std.sys.Fs.lstat(path) ?? return ClientLaunchPath {}
+    let proof = client_hash("$path\n$physical\n$raw\n$target\n$identity\n${link.dev}.${link.inode_hi}.${link.inode}")
+    ClientLaunchPath { physical, identity, revision: proof }
+}
+
+priv fn client_launch_label(title: str, path: str, physical: str) -> str {
+    let label = "$title · $path"
+    if std.path.normalize_in(std.path.host_flavor(), path) != physical {
+        label.push("\nФактичний шлях · $physical")
+    }
+    label
+}
+
+priv fn client_launch_files(p: Profile, id: str, folder: str, program: SubscriptionProgram) -> UiReply needs { Platform, std.sys.Fs } {
+    if !client_launch_path(p, folder) { return app_error("Виберіть повний шлях до локальної теки проєкту.") }
+    let selected = subscription_project(folder)
+    if !selected.ok { return selected }
+    let dir = client_launch_object(p, folder, "")
+    if dir.identity.is_empty() { return app_error("Не вдалося перевірити розташування проєкту. Виберіть локальну теку.") }
+    let rejected = app_error("Перевірте файл програми. Він має бути встановлений поза текою проєкту.")
+    if program.exe.is_empty() || !program.companion.is_empty() { return rejected }
+    let mac = std.os.macos()
+    if mac {
+        if !program.script.is_empty() || !client_macos_command(program.exe) { return rejected }
+    } else {
+        if !program.exe.ascii_lower_str().ends_with(".exe") { return rejected }
+        if !program.script.is_empty() {
+            let interpreter = std.path.file_name_in(.Windows, program.exe) ?? return rejected
+            let entry = program.script.ascii_lower_str()
+            if !interpreter.eq_ignore_ascii_case("node.exe") || (!entry.ends_with(".js") && !entry.ends_with(".mjs")) { return rejected }
+        }
+    }
+    let detail = client_launch_label("Проєкт", folder, dir.physical)
+    let proof = dir.revision.clone()
+    for path in [program.exe.clone(), program.script.clone()] {
+        if path.is_empty() { continue }
+        if !client_launch_outside(path, folder, mac) || !client_launch_outside(path, dir.physical, mac) { return rejected }
+        let file = client_launch_object(p, path, dir.identity)
+        if file.identity.is_empty() || !client_launch_outside(file.physical, folder, mac) ||
+            !client_launch_outside(file.physical, dir.physical, mac) { return rejected }
+        let label = if path == program.exe { "Програма" } else { "Сценарій Node.js" }
+        detail.push("\n")
+        detail.push(client_launch_label(label, path, file.physical))
+        proof.push(file.revision)
+    }
+    let binary = subscription_program_revision(id, program)
+    if binary.is_empty() { return rejected }
+    let choice = subscription_choice(p, id)
+    if !choice.path.is_empty() && choice.target != binary { return rejected }
+    let selected_tool = subscription_binding(choice, binary)
+    UiReply { ok: true, detail, revision: client_hash("api-cli-files-v1\n$id\n$selected_tool\n$proof") }
+}

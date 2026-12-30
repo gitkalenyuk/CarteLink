@@ -18,6 +18,7 @@ priv struct ClientOpenLayer {
 priv struct ClientOpenReview {
     revision: str = ""
     issue: str = ""
+    files: Vec<str> = Vec.new<str>()
 }
 
 // Use the same byte-aligned JSONC view as the editor. Reject duplicate keys
@@ -203,6 +204,7 @@ priv fn client_open_review(ctx: ClientContext, path: str, source: str) -> Client
     let standard = client_join(config, "opencode")
     let legacy = client_join(ctx.home, ".opencode")
     let layers = Vec.new<ClientOpenLayer>()
+    let files = Vec.new<str>()
     let state = ""
     // V1 reads ~/.opencode and OPENCODE_CONFIG_DIR after the explicit
     // file. V2 gives the explicit file priority. Refuse ambiguous routes
@@ -232,6 +234,7 @@ priv fn client_open_review(ctx: ClientContext, path: str, source: str) -> Client
             state.push(client_stamp(saved))
             if !saved.exists { continue }
             let identity = client_review_file(file, saved) ?? return ClientOpenReview { issue: client_changed().message }
+            files.push(file.clone())
             state.push(identity)
             let lower = client_open_layer(saved.text, label, false) ?? return ClientOpenReview {
                 issue: "Перевірте JSON у $label. OpenCode також читає цей файл."
@@ -253,5 +256,5 @@ priv fn client_open_review(ctx: ClientContext, path: str, source: str) -> Client
     }
     layers.push(move selected)
     let issue = client_open_policy(layers) ?? "Перевірте об’єкти agents, agent і mode та поля model у налаштуваннях OpenCode."
-    ClientOpenReview { issue, revision: client_hash(state) }
+    ClientOpenReview { issue, revision: client_hash(state), files }
 }
