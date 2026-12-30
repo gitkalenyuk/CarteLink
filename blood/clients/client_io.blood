@@ -36,6 +36,7 @@ priv fn client_join(dir: str, file: str) -> str {
 priv struct ClientContext {
     home: str = ""
     found: Vec<str> = Vec.new<str>()
+    subscription_apps: Vec<UiSubscriptionApp> = Vec.new<UiSubscriptionApp>()
     scan: ClientSearch = ClientSearch {}
     codex_home: str = ""
     opencode_config: str = ""

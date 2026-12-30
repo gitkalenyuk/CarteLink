@@ -1,0 +1,30 @@
+namespace cartelink
+
+// A directory reference, not a provider identity. The official program owns
+// sign-in and all session files. Never add these records to engine routing.
+@derive(std.Json)
+priv struct SubscriptionSpace {
+    id: str = ""
+    kind: str = ""
+    name: str = ""
+    version: str = ""
+    checked: u64 = 0
+    verified: bool = false
+    plan: str = ""
+    pid: u32 = 0
+    created: u64 = 0
+    terminal: TerminalGrant = TerminalGrant {}
+}
+
+// Only a resolved absolute executable and an optional known npm entry point
+// can be launched. Neither is read from the project or parsed from a command.
+priv struct SubscriptionProgram {
+    exe: str = ""
+    script: str = ""
+}
+
+priv struct SubscriptionCapture {
+    ok: bool = false
+    code: u32 = 1
+    output: str = ""
+}
