@@ -7,13 +7,14 @@ param(
     [switch]$Instructions,
     [switch]$Blocked,
     [switch]$Quick,
+    [switch]$Panel,
     [switch]$Motion,
     [switch]$Journey,
     [string]$OutputPath
 )
 $ErrorActionPreference = 'Stop'
-if (@($Motion, $Journey, $Compact, $Profiles, $Instructions, $Blocked, $Quick).Where({ $_.IsPresent }).Count -gt 1) {
-    throw 'Use -Motion, -Journey, -Compact, -Profiles, -Instructions, -Blocked and -Quick in separate runs.'
+if (@($Motion, $Journey, $Compact, $Profiles, $Instructions, $Blocked, $Quick, $Panel).Where({ $_.IsPresent }).Count -gt 1) {
+    throw 'Use -Motion, -Journey, -Compact, -Profiles, -Instructions, -Blocked, -Quick and -Panel in separate runs.'
 }
 if (-not $IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
     throw 'The renderer requires Windows x64 and PowerShell 7.'
@@ -33,7 +34,7 @@ if (!(Test-Path -LiteralPath $compiler -PathType Leaf) -or !(Test-Path -LiteralP
     throw 'Run pwsh -File blood/toolchain.ps1 first.'
 }
 if (!$OutputPath) {
-    $folder = if ($Motion) { 'screens-motion' } elseif ($Compact) { 'screens-compact' } elseif ($Profiles) { 'screens-profiles' } elseif ($Instructions) { 'screens-instructions' } elseif ($Blocked) { 'screens-blocked' } elseif ($Quick) { 'screens-quick' } else { 'screens' }
+    $folder = if ($Motion) { 'screens-motion' } elseif ($Compact) { 'screens-compact' } elseif ($Profiles) { 'screens-profiles' } elseif ($Instructions) { 'screens-instructions' } elseif ($Blocked) { 'screens-blocked' } elseif ($Quick) { 'screens-quick' } elseif ($Panel) { 'screens-panel' } else { 'screens' }
     $OutputPath = Join-Path $stage $folder
 }
 $OutputPath = [IO.Path]::GetFullPath($OutputPath)
@@ -58,7 +59,7 @@ try {
             Copy-Item -LiteralPath $file.FullName -Destination $source
         }
     }
-    $entry = if ($Journey) { 'journey.blood' } else { 'screens.blood' }
+    $entry = if ($Journey) { 'journey.blood' } elseif ($Panel) { 'panel.blood' } else { 'screens.blood' }
     if ($Journey) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'journey_controls.blood'),(Join-Path $PSScriptRoot 'journey_windows.blood') -Destination $source
     }
@@ -82,11 +83,11 @@ try {
     }
     Push-Location -LiteralPath $work
     try {
-    if ($Motion) { & $program --motion } elseif ($Compact) { & $program --compact } elseif ($Profiles) { & $program --profiles } elseif ($Instructions) { & $program --instructions } elseif ($Blocked) { & $program --blocked } elseif ($Quick) { & $program --quick } else { & $program }
+    if ($Motion) { & $program --motion } elseif ($Compact) { & $program --compact } elseif ($Profiles) { & $program --profiles } elseif ($Instructions) { & $program --instructions } elseif ($Blocked) { & $program --blocked } elseif ($Quick) { & $program --quick } elseif ($Panel) { & node.exe (Join-Path $PSScriptRoot 'panel.mjs') $program } else { & $program }
         if ($LASTEXITCODE -ne 0) { throw "Native rendering failed with code $LASTEXITCODE." }
     } finally { Pop-Location }
     $images = Get-ChildItem -LiteralPath $work -File -Filter '*.png'
-    $expectedCount = if ($Motion) { 162 } elseif ($Compact) { 354 } elseif ($Profiles) { 18 } elseif ($Instructions -or $Blocked) { 40 } elseif ($Quick) { 48 } else { 28 }
+    $expectedCount = if ($Motion) { 162 } elseif ($Compact) { 354 } elseif ($Profiles) { 18 } elseif ($Instructions -or $Blocked) { 40 } elseif ($Quick) { 48 } elseif ($Panel) { 28 } else { 28 }
     if ($images.Count -ne $expectedCount) { throw "Expected $expectedCount images, got $($images.Count)." }
     if ($Motion) { & (Join-Path $PSScriptRoot 'motion-review.ps1') -Source $work -OutputPath $OutputPath }
     foreach ($file in $images) { Copy-Item -LiteralPath $file.FullName -Destination $OutputPath -Force }

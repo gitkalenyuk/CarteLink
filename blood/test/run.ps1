@@ -133,6 +133,8 @@ try {
         Invoke-CarteScript 'native screens' (@('blood/desktop/test/render.ps1') + $extra)
         Invoke-CarteScript 'API instruction editor and review' (@('blood/desktop/test/render.ps1','-Instructions') + $extra)
         Invoke-CarteScript 'disabled API model list and review' (@('blood/desktop/test/render.ps1','-Blocked') + $extra)
+        Invoke-CarteScript 'saved choices and quick switching' (@('blood/desktop/test/render.ps1','-Quick') + $extra)
+        Invoke-CarteScript 'small API switcher with a temporary Windows profile' (@('blood/desktop/test/render.ps1','-Panel') + $extra)
         Invoke-CarteScript 'daily subscription profiles' (@('blood/desktop/test/render.ps1','-Profiles') + $extra)
         Invoke-CarteScript 'compact native screens' (@('blood/desktop/test/render.ps1','-Compact') + $extra)
         Invoke-CarteScript 'headless wizard, backend, model and undo' (@('blood/desktop/test/render.ps1','-Journey') + $extra)
