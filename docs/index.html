@@ -143,6 +143,7 @@
           <button type="button" data-screen="profiles" aria-pressed="false">Мої профілі</button>
           <button type="button" data-screen="login" aria-pressed="false">Доступ до API</button>
           <button type="button" data-screen="preview" aria-pressed="false">Перевірка</button>
+          <button type="button" data-screen="project" aria-pressed="false">Запуск</button>
           <button type="button" data-screen="home" aria-pressed="false">Головна</button>
           <button type="button" data-screen="accounts" aria-pressed="false">Акаунти</button>
           <button type="button" data-screen="policy" aria-pressed="false">Перемикання</button>
@@ -161,7 +162,7 @@
           </span>
           <span class="zoom-hint" aria-hidden="true"><svg class="icon"><use href="#expand"/></svg></span>
         </button>
-        <div class="caption"><span id="step-index">01 / 15</span><p id="step-info" aria-live="polite">Маєте підписку? Виберіть «Увійти за підпискою». Якщо у вас є ключ API, виберіть програму в нижньому списку.</p></div>
+        <div class="caption"><span id="step-index">01 / 16</span><p id="step-info" aria-live="polite">Маєте підписку? Виберіть «Увійти за підпискою». Якщо у вас є ключ API, виберіть програму в нижньому списку.</p></div>
         <dialog id="viewer" aria-label="Екрани CarteLink">
           <div class="viewer-toolbar">
             <button type="button" class="icon-btn prev" aria-label="Попередній знімок"><svg class="icon"><use href="#arrow"/></svg></button>
@@ -200,7 +201,7 @@
         <ol>
           <li><div><h3 id="first-step">Відкрийте CarteLink.exe</h3><p id="first-hint">Розпакуйте ZIP в окрему теку й запустіть програму звідти.</p></div></li>
           <li><div><h3>Виберіть спосіб входу</h3><p>Для підписки виберіть «Увійти за підпискою» та програму. Для API виберіть програму в нижньому списку й додайте ключ.</p></div></li>
-          <li><div><h3>Відкрийте проєкт</h3><p>Завершіть вхід в офіційній програмі й відкрийте теку з вибраним профілем. Для API перегляньте й підтвердьте зміни. CarteLink збереже резервну копію.</p></div></li>
+          <li><div><h3>Відкрийте проєкт</h3><p>Завершіть вхід в офіційній програмі й відкрийте теку з вибраним профілем. Для API підтвердьте зміни. CarteLink збереже резервну копію й запропонує відкрити проєкт у підключеній програмі.</p></div></li>
         </ol>
         <details class="build" id="build"><summary>Зібрати з коду</summary>
           <p id="build-hint">У теці з кодом версії 4 відкрийте PowerShell 7. Потрібні Git, інструменти C++ для x64 та Windows SDK. Перша збірка завантажить Blood і LLVM.</p>

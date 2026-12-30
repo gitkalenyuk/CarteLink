@@ -17,7 +17,7 @@ const version = manifest.match(/^\s*version:\s*"(\d+\.\d+\.\d+(?:-[a-z]+\.\d+)?)
 assert(version, 'Missing the CarteLink version')
 const tag = 'v' + version
 const icons = ['windows', 'github', 'claude-code', 'qwen-icon', 'opencode-icon', 'openai', 'gemini', 'google-icon', 'github-copilot', 'moonshot-ai-icon']
-const screens = ['first', 'subscriptions', 'profiles', 'login', 'preview', 'home', 'accounts', 'policy', 'quick', 'pool', 'activity', 'usage', 'stats', 'migration', 'doctor']
+const screens = ['first', 'subscriptions', 'profiles', 'login', 'preview', 'project', 'home', 'accounts', 'policy', 'quick', 'pool', 'activity', 'usage', 'stats', 'migration', 'doctor']
 const assets = [
   'index.html', '.nojekyll', 'favicon.ico', 'assets/brand/cartelink-128.webp',
   ...['site.css', 'site.js', 'cover.png', 'cover-dark.png', 'switch.png', 'light-panel.png', 'dark-panel.png'].map(file => `assets/site/${file}`),

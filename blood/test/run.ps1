@@ -134,6 +134,7 @@ try {
         Invoke-CarteScript 'API instruction editor and review' (@('blood/desktop/test/render.ps1','-Instructions') + $extra)
         Invoke-CarteScript 'disabled API model list and review' (@('blood/desktop/test/render.ps1','-Blocked') + $extra)
         Invoke-CarteScript 'saved choices and quick switching' (@('blood/desktop/test/render.ps1','-Quick') + $extra)
+        Invoke-CarteScript 'connected API project review and launch' (@('blood/desktop/test/render.ps1','-Projects') + $extra)
         Invoke-CarteScript 'small API switcher with a temporary Windows profile' (@('blood/desktop/test/render.ps1','-Panel') + $extra)
         Invoke-CarteScript 'daily subscription profiles' (@('blood/desktop/test/render.ps1','-Profiles') + $extra)
         Invoke-CarteScript 'compact native screens' (@('blood/desktop/test/render.ps1','-Compact') + $extra)
@@ -141,7 +142,7 @@ try {
         Invoke-CarteScript 'native connection, success and error motion' (@('blood/desktop/test/render.ps1','-Motion') + $extra)
         $screenFiles = Get-ChildItem -LiteralPath 'docs/assets/screens' -Filter '*.png' -File
         foreach ($tone in @('light','dark')) {
-            foreach ($screen in @('first','subscriptions','profiles','login','preview','home','accounts','policy','quick','pool','activity','usage','stats','migration','doctor')) {
+            foreach ($screen in @('first','subscriptions','profiles','login','preview','project','home','accounts','policy','quick','pool','activity','usage','stats','migration','doctor')) {
                 if ($screenFiles.Name -notcontains "$tone-$screen.png") { throw "Missing $tone-$screen.png" }
             }
             $panel = Get-FileHash -LiteralPath "target/desktop-dev/screens-panel/$tone-panel-armed.png"
@@ -152,6 +153,9 @@ try {
         foreach ($file in $screenFiles) {
             $folder = if ($file.Name -like '*-quick.png') { 'screens-quick' } else { 'screens' }
             $fresh = Join-Path "target/desktop-dev/$folder" $file.Name
+            if ($file.Name -like '*-project.png') {
+                $fresh = Join-Path 'target/desktop-dev/screens-projects' ($file.Name -replace '-project.png$','-project-client.png')
+            }
             if ((Get-FileHash -LiteralPath $fresh).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
                 Write-Warning "Review screen changes or system font differences in $fresh"
             }

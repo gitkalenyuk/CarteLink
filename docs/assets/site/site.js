@@ -49,7 +49,7 @@ function installNavigation() {
       link.setAttribute('download','CarteLink-Windows-x64.zip')
       link.querySelector('span').textContent = 'Завантажити для Windows'
     })
-    get('#distribution').textContent = 'Локальна збірка 4.0.0-alpha.9 · ZIP · x64'
+    get('#distribution').textContent = 'Локальна збірка 4.0.0-alpha.10 · ZIP · x64'
   }
 }
 
@@ -167,15 +167,15 @@ function installProgramGuides() {
       note = 'Це окремий сеанс. Налаштування входу в Google зберігаються.'
       slide = 'first'
     } else {
-      const after = id === 'copilot' ? 'Перезапустіть клієнт і виберіть CarteLink через /model.' : 'Перезапустіть клієнт і відкрийте новий діалог.'
+      const after = id === 'copilot' ? ' У разі запуску поза CarteLink виберіть модель через /model.' : ''
       steps = [
         'На старті або в «Ще → Програми» виберіть ' + name + (id === 'kimi' ? ' 2. У Windows потрібен Git Bash.' : '.'),
         'Додайте акаунт із доступом до API або виберіть чергу. Натисніть «Переглянути файли й акаунти».',
-        'Звірте зміни та підтвердьте підключення. ' + after
+        'Звірте зміни та підтвердьте підключення. Натисніть «Відкрити проєкт…», виберіть теку та підтвердьте запуск.' + after
       ]
       note = (id === 'qwen' ? 'Для Qwen Code доступне підключення через API. ' : '') +
         'CarteLink збереже копію файлів. Щоб повернути їх, відкрийте картку програми й натисніть «Скасувати зміни».'
-      slide = 'preview'
+      slide = id === 'codex' ? 'project' : 'preview'
     }
     get('#app-guide ol').replaceChildren(...steps.map(step => {
       const item = document.createElement('li')
@@ -184,7 +184,7 @@ function installProgramGuides() {
     }))
     get('.guide-foot p').textContent = note
     screen.dataset.slide = slide
-    screen.querySelector('span').textContent = {subscriptions:'Показати підписки',preview:'Показати зміни',first:'Показати стартовий екран'}[slide]
+    screen.querySelector('span').textContent = {subscriptions:'Показати підписки',preview:'Показати зміни',project:'Показати запуск',first:'Показати стартовий екран'}[slide]
   }
   function close() {
     panel.hidden = true
@@ -234,6 +234,7 @@ function installShowcase() {
     profiles: 'Усі збережені профілі в одному списку. Виберіть потрібний, відкрийте теку проєкту й підтвердьте запуск.',
     login: 'Додайте ключ API або виберіть «Інші способи». Якщо вже маєте акаунти API, можна використати готову чергу.',
     preview: 'Перевірте, які файли зміняться і до яких акаунтів підуть запити. Підтвердьте підключення.',
+    project: 'У картці програми натисніть «Відкрити проєкт…» для запуску з API. Через «Підписка · ChatGPT» можна окремо відкрити профілі Codex.',
     home: 'Перевірте стан локального зв’язку. Кнопка «Змінити» відкриває вибір моделі.',
     accounts: 'Після першого підключення виберіть «Додати ще один акаунт». Згодом відкрийте «Ще → Акаунти».',
     policy: 'Виберіть, коли переходити на інший акаунт. Для окремої програми можна закріпити один акаунт.',
@@ -287,7 +288,7 @@ function installShowcase() {
   })
   function alignImage() {
     // At 100% start beside the sidebar on settings screens.
-    const inset = ['usage','stats','accounts','policy','quick','activity','doctor'].includes(current) ? 294 : 32
+    const inset = ['usage','stats','accounts','policy','project','quick','activity','doctor'].includes(current) ? 294 : 32
     pan.scrollTo(viewer.dataset.zoom === 'true' ? inset : 0,0)
   }
   const showScreen = () => {

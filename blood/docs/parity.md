@@ -1,6 +1,6 @@
 # Що залишилося з CarteLink 3
 
-Порівняння [вихідного коду CarteLink 3.0.0](https://github.com/gitkalenyuk/CarteLink/tree/7e51465450b7c8d39018c8658b267e067ffd5891) та локальної гілки Blood 4.0.0-alpha.9. Ця збірка поки не замінює v3 за всіма сценаріями. Збережіть стару версію та її дані, якщо покладаєтесь на функції, перелічені [нижче](#чого-ще-бракує).
+Порівняння [вихідного коду CarteLink 3.0.0](https://github.com/gitkalenyuk/CarteLink/tree/7e51465450b7c8d39018c8658b267e067ffd5891) та локальної гілки Blood 4.0.0-alpha.10. Ця збірка поки не замінює v3 за всіма сценаріями. Збережіть стару версію та її дані, якщо покладаєтесь на функції, перелічені [нижче](#чого-ще-бракує).
 
 ## Де моя програма
 
@@ -14,11 +14,11 @@
 | Gemini CLI | Сумісні робочі акаунти Google. Окремі профілі зі своїми ID проєктів Google Cloud. Для [особистих планів Google](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) використовуйте Antigravity | Так, зі скасуванням змін |
 | OpenCode | ChatGPT або вибір провайдера у власному діалозі OpenCode. Claude Agent через перевірений профіль Claude Code й OpenCode 2 | Так, зі скасуванням змін |
 | Kimi Code CLI 2 | Kimi. Окремі профілі | Так, зі скасуванням змін |
-| GitHub Copilot CLI | Вхід у GitHub і перемикання через `/user switch` у Copilot CLI | Так, після перезапуску виберіть модель |
+| GitHub Copilot CLI | Вхід у GitHub і перемикання через `/user switch` у Copilot CLI | Так, запуск з CarteLink вибирає `cartelink/main` |
 | Qwen Code | [Безплатний вхід Qwen OAuth припинено](https://qwenlm.github.io/qwen-code-docs/en/users/qwen-serve-sessions/) | Так, зі скасуванням змін |
 | Kiro CLI, Devin CLI, Grok Build, Command Code, CodeBuddy Code, Muse Code та Cursor Agent | У кожній програмі доступний її власний вхід | Автоматичного редагування немає |
 
-У [v3](https://github.com/gitkalenyuk/CarteLink/blob/7e51465450b7c8d39018c8658b267e067ffd5891/src/connect.rs) автоматично налаштовувалися п’ять клієнтів. [У гілці Blood](../clients/clients.blood) збереглися всі п’ять і додано два. Є також [20 інструкцій для ручного підключення](../clients/manual.blood). Установлення клієнта, оформлення плану та авторизацію виконує сам користувач.
+У [v3](https://github.com/gitkalenyuk/CarteLink/blob/7e51465450b7c8d39018c8658b267e067ffd5891/src/connect.rs) автоматично налаштовувалися п’ять клієнтів. [У гілці Blood](../clients/clients.blood) збереглися всі п’ять і додано два. [Запуск із вибраної теки](clients.md#відкрити-проєкт-через-api) доступний для всіх семи. Є також [20 інструкцій для ручного підключення](../clients/manual.blood). Установлення клієнта, оформлення плану та авторизацію виконує сам користувач.
 
 ## Що сталося зі старими кнопками входу
 

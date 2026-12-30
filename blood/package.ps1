@@ -14,7 +14,7 @@ $null = New-Item $draft,$licenses -ItemType Directory -Force
 try {
     foreach ($exe in @('CarteLink.exe','CarteLink-CLI.exe')) {
         $path = Join-Path $Source $exe
-        if ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion -ne '4.0.0-alpha.9') { throw "Missing or unexpected version in $exe" }
+        if ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion -ne '4.0.0-alpha.10') { throw "Missing or unexpected version in $exe" }
         Copy-Item -LiteralPath $path -Destination $draft
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'packaging\START-HERE.txt'),(Join-Path $PSScriptRoot 'docs\clients.md'),(Join-Path $PSScriptRoot 'docs\usage.md'),(Join-Path $PSScriptRoot 'docs\providers.md'),(Join-Path $PSScriptRoot 'docs\parity.md'),(Join-Path $PSScriptRoot 'docs\gitlab.md') -Destination $draft

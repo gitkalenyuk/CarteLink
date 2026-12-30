@@ -106,11 +106,11 @@ async function evaluate(bundle, browser, base, mode, width, height){
       assert.match(await steps.innerText(),/Qwen Code доступне підключення через API/)
     }
     assert.equal(await api.getAttribute('aria-pressed'),'true')
-    assert.match(await steps.innerText(), client === 'antigravity' ? /відкличте доступ у «Сеансах»/ : /Переглянути файли й акаунти.+Скасувати зміни/s)
+    assert.match(await steps.innerText(), client === 'antigravity' ? /відкличте доступ у «Сеансах»/ : /Переглянути файли й акаунти.+Відкрити проєкт.+Скасувати зміни/s)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), 'API guide overflow')
-    if(full && ['claude','antigravity'].includes(client)){
+    if(full && ['claude','antigravity','codex'].includes(client)){
       await steps.locator('a').click()
-      const wanted = client === 'claude' ? 'preview' : 'first'
+      const wanted = client === 'claude' ? 'preview' : client === 'codex' ? 'project' : 'first'
       assert.equal(await page.locator('[data-screen='+wanted+']').getAttribute('aria-pressed'),'true')
       await steps.locator('.guide-close').click()
     } else await page.keyboard.press('Escape')
@@ -206,18 +206,18 @@ async function evaluate(bundle, browser, base, mode, width, height){
   await page.locator('#open-subscriptions').click()
   assert.equal(await page.locator('[data-screen=subscriptions]').getAttribute('aria-pressed'),'true')
   assert.match(await page.locator('#step-info').textContent(),/Claude Code.+Codex CLI.+OpenCode.+Antigravity CLI/)
-  for(const screen of ['first','subscriptions','profiles','login','preview','home','accounts','policy','quick','pool','activity','usage','stats','migration','doctor','first']) {
+  for(const screen of ['first','subscriptions','profiles','login','preview','project','home','accounts','policy','quick','pool','activity','usage','stats','migration','doctor','first']) {
     await page.locator(`[data-screen=${screen}]`).click()
     await page.locator('#screen').evaluate(img=>img.decode())
     assert.ok((await page.locator('#screen').getAttribute('src')).endsWith(`${mode}-${screen}.png`))
   }
-  assert.equal(await page.locator('#step-index').textContent(),'01 / 15')
+  assert.equal(await page.locator('#step-index').textContent(),'01 / 16')
   const rows = await page.locator('.screen-options button').evaluateAll(buttons => {
     const groups = new Map()
     for (const button of buttons) groups.set(button.offsetTop,(groups.get(button.offsetTop)||0)+1)
     return [...groups.values()]
   })
-  assert.equal(rows.reduce((a,b)=>a+b,0),15)
+  assert.equal(rows.reduce((a,b)=>a+b,0),16)
   assert.ok(Math.min(...rows)>1,'Single screen option stranded on a line at width '+width)
   for (const [id, content] of [
     ['subscription-login', /Підписки.+головного екрана.+Claude Code.+Codex CLI.+OpenCode.+Моїх профілях.+другого акаунта/],
