@@ -5,7 +5,7 @@
 ## Що перевірено
 
 - `CarteLink.exe` і `CarteLink-CLI.exe` мають формат [PE32+](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format) для AMD64, графічну й консольну підсистеми відповідно. В обох мовних копіях [маніфесту](https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests) кожного файла вказано Windows 10, звичайні права користувача, PerMonitorV2 і підтримку довгих шляхів.
-- В обох програмах збігаються всі 348 статичних імпортів з 28 DLL. Для 324 імен та 24 порядкових номерів знайдено відповідники в [Windows 10 SDK 10.0.19041.5](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP.x64/10.0.19041.5). Явних імпортів лише для Windows 11 немає.
+- Локальна збірка має 349 імпортів, збірка з Visual Studio 2026 у GitHub Actions має 341. У кожної збірки графічна й консольна програми мають збігатися за всіма імпортами. Обидві таблиці містять 28 DLL і 24 порядкові номери. Усі імена та номери звірено з [Windows 10 SDK 10.0.19041.5](https://www.nuget.org/packages/Microsoft.Windows.SDK.CPP.x64/10.0.19041.5). Явних імпортів лише для Windows 11 немає.
 - Прямих залежностей від `VCRUNTIME*.dll`, `MSVCP*.dll`, .NET або WebView2 немає. [Universal CRT](https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment) входить до Windows 10. Для запуску готової програми не потрібно встановлювати Visual Studio.
 
 ## Як повторити
