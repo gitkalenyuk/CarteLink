@@ -7,9 +7,27 @@
 
 Відкрийте проєкт зі своїм профілем Claude, ChatGPT або Google. Для роботи через API зберіть кілька акаунтів у чергу та виберіть, коли CarteLink має перейти до наступного.
 
-**4.0.0-alpha.10 · Windows x64 · Blood** · [Порт для Mac](blood/macos/README.md)
+**[Завантажити для Windows](https://github.com/gitkalenyuk/CarteLink/releases/download/v4.0.0-alpha.10/CarteLink-Windows-x64.zip)** · **[Завантажити для Mac](https://github.com/gitkalenyuk/CarteLink/releases/download/v4.0.0-alpha.10/CarteLink-macOS-universal.zip)** · [Вихідний код](https://github.com/gitkalenyuk/CarteLink/releases/download/v4.0.0-alpha.10/CarteLink-Blood-source-v4.0.0-alpha.10.zip) · [Сайт](https://gitkalenyuk.github.io/CarteLink/)
 
-Це гілка розробки. Збірку 4.0 для неї ще не опубліковано. [Публічні випуски](https://github.com/gitkalenyuk/CarteLink/releases) можуть містити попередню версію. Для перевірки 4.0 [зіберіть її з коду](#збірка-на-windows).
+[4.0.0-alpha.10](https://github.com/gitkalenyuk/CarteLink/releases/tag/v4.0.0-alpha.10) — перший публічний випуск CarteLink на Blood. Це альфа. Профілі з підписками ви вибираєте вручну. Автоматичне перемикання працює для акаунтів і ключів API.
+
+| Система | Як запустити |
+| --- | --- |
+| Windows 11 або 10, x64 | Розпакуйте весь ZIP в окрему теку й відкрийте `CarteLink.exe`. Збірка без цифрового підпису видавця. Перевірено у Windows 11 |
+| macOS 15 або новіша, Apple Silicon та Intel | Розпакуйте ZIP, перенесіть `CarteLink.app` у «Програми» та відкрийте її. Є локальний технічний підпис. Підпису Developer ID і нотаріального засвідчення Apple немає |
+
+Перед оновленням зупиніть локальний сервер і закрийте попередню версію та мале вікно. Збережіть резервну копію. [Контрольні суми завантажень](https://github.com/gitkalenyuk/CarteLink/releases/download/v4.0.0-alpha.10/SHA256SUMS.txt) · [Що змінилося з v3](blood/docs/parity.md).
+
+<details>
+<summary>Завантажити попередню версію 3.0.0</summary>
+
+[Windows x64](https://github.com/gitkalenyuk/CarteLink/releases/download/v3.0.0-mac/CarteLink-3.0.0-windows.exe) · [Mac Universal](https://github.com/gitkalenyuk/CarteLink/releases/download/v3.0.0-mac/CarteLink-3.0.0.dmg) · [Усі пакети й інструкції](https://github.com/gitkalenyuk/CarteLink/releases/tag/v3.0.0-mac)
+
+[Код із тегу релізу](https://github.com/gitkalenyuk/CarteLink/archive/refs/tags/v3.0.0-mac.zip) · [Остання редакція коду v3 перед переходом на Blood](https://github.com/gitkalenyuk/CarteLink/releases/download/v3.0.0-mac/CarteLink-v3-7e51465-git.zip)
+
+У версії 4 є окремий профіль та частковий імпорт даних із v3. Сеанси входу й плагіни старого рушія не переносяться. Одночасно запускати обидва сервери на одному порту не можна.
+
+</details>
 
 [Перший запуск](#перший-запуск) · [Підписки](#вхід-за-підпискою) · [Програми й відкат](blood/docs/clients.md) · [Вхід](blood/identity/README.md) · [Провайдери](blood/docs/providers.md) · [Перевірки](blood/docs/verification.md) · [Зміни](CHANGELOG.md)
 
@@ -106,10 +124,10 @@
 | Вхід для API | OpenRouter, Hugging Face, Google Gemini, Vertex AI та Azure OpenAI через Microsoft Entra. [Вимоги](blood/identity/README.md) |
 | Налаштування API | [Власні інструкції та AGENTS.md](blood/docs/usage.md#інструкції-api) і [список вимкнених моделей](blood/docs/usage.md#вимкнені-моделі) для всіх черг |
 | GitLab Duo | [Окремий персональний токен і обмін на короткостроковий доступ](blood/docs/gitlab.md) для Responses або Messages |
-| Профілі Codex | Ручний запуск офіційного Codex CLI в теці проєкту, список моделей та ліміти ChatGPT. Потрібен доступ до сховища облікових даних Windows |
+| Профілі Codex | Ручний запуск офіційного Codex CLI в теці проєкту, список моделей та ліміти ChatGPT. Потрібен доступ до системного сховища облікових даних |
 | Сервісний акаунт | [Google Vertex AI через JSON](blood/docs/clients.md#сервісний-акаунт-google-cloud-для-vertex-ai) з вибором проєкту з файла, регіону й моделі та можливістю замінити ключ |
 | Перенесення з 3.x | [Імпорт із ZIP, JSON або YAML](blood/docs/clients.md#перенесення-api-ключів-із-cartelink-3). Статичні ключі додаються вимкненими. Для сумісних власних назв моделей потрібне окреме підтвердження |
-| Платформи | Перевірено на Windows 11 x64. Для [Windows 10](blood/docs/windows.md) і [macOS 15+](blood/macos/README.md) ще потрібен запуск на самих системах |
+| Платформи | Windows 11 x64, [Windows 10 x64](blood/docs/windows.md) та [macOS 15+](blood/macos/README.md). Потрібна додаткова перевірка на чистій Windows 10 |
 
 Назва клієнта в таблиці означає підтримку його підключення. Вона не гарантує доступу до підписки цього ж бренду. Власні розширення попереднього Go-рушія не завантажуються. [Межі сумісності та міграція](blood/docs/providers.md).
 
@@ -137,11 +155,13 @@ pwsh -NoProfile -File .\blood\build.ps1 -Bootstrap -Release -Test -Package
 
 ## Збірка на Mac
 
-Для Apple Silicon є [інструкція з пакування](blood/macos/README.md) і [ручна збірка в GitHub Actions](.github/workflows/macos.yml). Для Mac з Intel передбачено [окрему перевірку універсальної збірки](.github/workflows/universal.yml). З Windows перевірено компіляцію об’єктів Mach-O для ARM64 і x86_64. Компонування, запуск застосунку, системні діалоги та інтеграцію з Keychain ще треба перевірити на Mac.
+[Інструкція з пакування](blood/macos/README.md) описує складання застосунку для Apple Silicon і спільного пакета для обох архітектур. Для цих варіантів є окремі процеси GitHub Actions — [Apple Silicon](.github/workflows/macos.yml) та [Apple Silicon і Intel](.github/workflows/universal.yml). Другий перевіряє той самий ZIP на двох комп’ютерах.
 
 Для обох платформ є [спільна перевірка одного коміту](blood/docs/verification.md#один-коміт-для-windows-і-mac). Вона готує два ZIP, контрольні суми й опис збірок для перегляду. Публікація виконується окремо.
 
 ## Де зберігаються дані
+
+На Mac профіль зберігається в `~/Library/Application Support/CarteLink/Blood`. Ключ захищає [в’язка ключів macOS](blood/macos/README.md).
 
 Профіль у `%LOCALAPPDATA%\CarteLink\Blood` та резервні копії змінених конфігурацій захищені Windows DPAPI. Власні дані входу й історію окремих профілів зберігають офіційні клієнти у своїх сховищах або теках. Захист DPAPI для профілю CarteLink не поширюється автоматично на ці дані. Локальний ключ міститься у робочих файлах підключених клієнтів. Не публікуйте ці файли, профіль, ключі чи журнали авторизації.
 
