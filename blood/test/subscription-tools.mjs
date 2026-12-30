@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const target = resolve(dirname(fileURLToPath(import.meta.url)), '../../target')
@@ -37,7 +37,7 @@ function run(ok, ...args) {
 const yes = (...args) => run(true, ...args)
 const no = (...args) => run(false, ...args)
 const state = () => yes('state').snapshot
-const file = async (path, value = 'inert fixture file') => {
+const file = async (path, value = (basename(path) === 'claude.exe' ? 'MZ inert test header' : 'inert fixture file')) => {
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, value)
   return path
@@ -67,9 +67,11 @@ try {
   const before = state()
   const claude = card(before, 'claude')
   const entry = yes('subscription-add', 'claude', 'Особистий', claude.revision)
+  const diagnostic = await file(join(root, 'Text', 'claude.exe'), 'echo installation incomplete')
+  no(preview, ...intent('claude', diagnostic, claude))
   const alternative = await file(join(root, 'New', 'claude.exe'))
   const check = yes(preview, ...intent('claude', alternative, claude))
-  await file(alternative, 'different copy, changed after preview')
+  await file(alternative, 'MZ different copy, changed after preview')
   no(set, ...confirm('claude', claude, check))
   no(set, ...intent('claude', claude.location, claude), check.revision)
   assert.equal(card(state(), 'claude').binding, claude.binding)
