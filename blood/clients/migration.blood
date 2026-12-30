@@ -1,14 +1,19 @@
 namespace cartelink
 
+priv const MIGRATION_CONFIG_MAX: u64 = 8388608 // 8 MiB per JSON or YAML config
+priv const MIGRATION_ZIP_MAX: u64 = 67108864 // legacy 64 MiB archive limit
+
 // Import only static provider credentials from a single explicitly selected
-// CarteLink 3 configuration. No directory walk, environment substitution,
+// CarteLink 3 configuration or backup. No directory walk, environment substitution,
 // network lookup, auth-cache access or source-file write is part of migration.
 priv struct MigrationSource {
     yaml_file: bool = false
+    archive: bool = false
     entries: Vec<MigrationProvider> = Vec.new<MigrationProvider>()
     forbidden: Map<str, bool> = Map.new<str, bool>()
     blacklist: Map<str, bool> = Map.new<str, bool>()
     engine_port: u64 = 0
+    archive_port: u64 = 0
     embedded: u64 = 0
     skipped: u64 = 0
 }
@@ -49,31 +54,34 @@ priv fn client_import_path(path: str, selected_service: bool) -> bool {
     }
     if selected_service { return lower.ends_with(".json") }
     if lower.contains("/credentials.json") { return false }
-    lower.ends_with(".json") || lower.ends_with(".yaml") || lower.ends_with(".yml")
+    lower.ends_with(".json") || lower.ends_with(".yaml") || lower.ends_with(".yml") || lower.ends_with(".zip")
 }
 
 priv fn migration_path_ok(path: str) -> bool { client_import_path(path, false) }
 
 // A nofollow read protects the last component only. Check ancestors before
-// opening a selected JSON/YAML file and again before trusting the result.
-priv fn client_import_read(path: str, limit: u64) -> str needs { std.sys.Fs } {
-    let parents = client_parent_key(path) ?? return ""
-    let stat = std.sys.Fs.lstat(path) ?? return ""
-    if !(stat.kind is .File) || stat.nlink > 1 || stat.len == 0 || stat.len > limit { return "" }
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) ?? return ""
-    let after = client_parent_key(path) ?? return ""
-    if after != parents { return "" }
-    let current = std.sys.Fs.lstat(path) ?? return ""
-    if !(current.kind is .File) || current.nlink > 1 || current.len != stat.len ||
-        current.dev != stat.dev || current.inode != stat.inode || current.inode_hi != stat.inode_hi { return "" }
-    let text = bytes.to_str() ?? return ""
-    if text.len() != stat.len { return "" }
-    text
+// opening the selected file and again before trusting the result.
+priv fn client_import_bytes(path: str, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let parents = client_parent_key(path) ?? return std.bytes.Bytes.new()
+    let stat = std.sys.Fs.lstat(path) ?? return std.bytes.Bytes.new()
+    if !(stat.kind is .File) || stat.nlink > 1 || stat.len == 0 || stat.len > limit { return std.bytes.Bytes.new() }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) ?? return std.bytes.Bytes.new()
+    let after = client_parent_key(path) ?? return std.bytes.Bytes.new()
+    if after != parents || bytes.len() != stat.len { return std.bytes.Bytes.new() }
+    let current = std.sys.Fs.lstat(path) ?? return std.bytes.Bytes.new()
+    if !(current.kind is .File) || current.nlink > 1 ||
+        current.len != stat.len || current.dev != stat.dev || current.inode != stat.inode ||
+        current.inode_hi != stat.inode_hi { return std.bytes.Bytes.new() }
+    move bytes
 }
 
-priv fn migration_file(path: str) -> str needs { std.sys.Fs } {
-    if !migration_path_ok(path) { return "" }
-    client_import_read(path, 8388608)
+priv fn client_import_read(path: str, limit: u64) -> str needs { std.sys.Fs } {
+    client_import_bytes(path, limit).into_str() ?? ""
+}
+
+priv fn migration_file(path: str) -> std.bytes.Bytes needs { std.sys.Fs } {
+    if !migration_path_ok(path) { return std.bytes.Bytes.new() }
+    client_import_bytes(path, if std.text.ascii_lower_str(path).ends_with(".zip") { MIGRATION_ZIP_MAX } else { MIGRATION_CONFIG_MAX })
 }
 
 priv fn migration_forbid(mut src: MigrationSource, value: str) {
@@ -96,12 +104,12 @@ priv fn migration_safe_token(token: str) -> bool {
     true
 }
 
-priv fn migration_endpoint(base: str, port: u16, engine: u64) -> bool {
+priv fn migration_endpoint(base: str, port: u16, engine: u64, archive_port: u64) -> bool {
     if gitlab_secret(base) || gitlab_host(base) || !app_endpoint_issue(base, port, true).is_empty() { return false }
     let parsed = std.url.parse(base) ?? return false
     let host = std.text.ascii_lower_str(parsed.host)
     let actual = parsed.port ?? if parsed.scheme == "https" { 443 } else { 80 }
-    if app_local_host(host) && actual.to_u64() == engine { return false }
+    if app_local_host(host) && (actual.to_u64() == engine || actual.to_u64() == archive_port) { return false }
     if host == "chatgpt.com" || host.ends_with(".chatgpt.com") || host == "auth.openai.com"
         || host == "chat.openai.com" || host == "accounts.google.com" || host == "claude.ai"
         || host.ends_with(".claude.ai") || host == "oauth2.googleapis.com" { return false }
@@ -131,12 +139,12 @@ priv fn migration_identity(base: str, model: str, token: str) -> str {
 
 // Bind approval to the source file AND the existing credentials and routes.
 // Traffic counters and temporary cooldowns can change while a preview is open.
-priv fn migration_revision(p: Profile, path: str, source: str, rows: Vec<Identity>) -> str {
+priv fn migration_revision(p: Profile, path: str, source: [u8], rows: Vec<Identity>) -> str {
     let port = p.port
     let digest = "CarteLink3/static/v1\n$path\n$port\n"
     digest.push(client_hash(p.key))
     digest.push(client_hash(p.new_scope))
-    digest.push(client_hash(source))
+    std.enc.push_hex(mut digest, std.crypto.sha256(source), 32)
     digest.push(client_hash(std.json.encode(rows)))
     for item in p.accounts {
         digest.push(client_hash(item.id))
@@ -203,7 +211,7 @@ priv fn migration_build(p: Profile, move src: MigrationSource) -> MigrationPlan 
     }
     for entry in src.entries {
         let base = app_endpoint(entry.base)
-        if entry.keys.is_empty() || entry.models.is_empty() || !migration_endpoint(base, p.port, src.engine_port)
+        if entry.keys.is_empty() || entry.models.is_empty() || !migration_endpoint(base, p.port, src.engine_port, src.archive_port)
             || !migration_public_metadata(base, sensitive) {
             skipped += 1
             continue
@@ -265,24 +273,30 @@ priv fn migration_build(p: Profile, move src: MigrationSource) -> MigrationPlan 
     }
     let count = rows.len()
     let embedded = src.embedded
-    let format = if src.yaml_file { "YAML" } else { "JSON" }
+    let format = if src.archive { "ZIP" } else if src.yaml_file { "YAML" } else { "JSON" }
+    let logins = if src.archive { "Входи через браузер не переносимо." } else { "Входів без API-ключа $embedded" }
     let note = if gitlab { "Додайте PAT окремо через «GitLab Duo»." } else { "Моделей з каталогу $suggested" }
-    let detail = "CarteLink 3 · $format · нових записів $count\nПовторів $duplicates · несумісних $skipped\nВходів без API-ключа $embedded\n$note\nУсі нові записи будуть вимкнені.\nПочатковий файл не зміниться."
+    let detail = "CarteLink 3 · $format · нових записів $count\nПовторів $duplicates · несумісних $skipped\n$logins\n$note\nУсі нові записи будуть вимкнені.\nПочатковий файл не зміниться."
     if gitlab && rows.is_empty() { return MigrationPlan { error: gitlab_pat_issue(), detail: move detail } }
     MigrationPlan { rows: move rows, detail: move detail }
 }
 
 priv fn migration_plan(p: Profile, file: str) -> MigrationPlan needs { std.sys.Fs } {
     let raw = migration_file(file)
-    if raw.is_empty() { return MigrationPlan { error: "Виберіть локальний файл JSON або YAML до 8 МіБ." } }
-    let body = client_utf8(raw)
-    let src = if std.text.ascii_lower_str(file).ends_with(".json") {
-        migration_json(body) ?? return MigrationPlan { error: "Потрібен коректний config.json від CarteLink 3." }
+    let lower = std.text.ascii_lower_str(file)
+    if raw.len() == 0 { return MigrationPlan { error: "Виберіть локальну ZIP-копію до 64 МіБ або JSON чи YAML до 8 МіБ." } }
+    let plan = if lower.ends_with(".zip") {
+        migration_zip_plan(p, raw.view_of())
     } else {
-        migration_yaml(body) ?? return MigrationPlan { error: "Потрібен коректний config.yaml від CarteLink 3." }
+        let body = client_utf8(raw.to_str() ?? return MigrationPlan { error: "Потрібен файл у форматі UTF-8." })
+        let src = if lower.ends_with(".json") {
+            migration_json(body) ?? return MigrationPlan { error: "Потрібен коректний config.json від CarteLink 3." }
+        } else {
+            migration_yaml(body) ?? return MigrationPlan { error: "Потрібен коректний config.yaml від CarteLink 3." }
+        }
+        migration_build(p, move src)
     }
-    let plan = migration_build(p, move src)
-    if !plan.rows.is_empty() { plan.revision = migration_revision(p, file, raw, plan.rows) }
+    if !plan.rows.is_empty() { plan.revision = migration_revision(p, file, raw.view_of(), plan.rows) }
     plan
 }
 
@@ -305,7 +319,7 @@ priv fn migration_apply(mut p: Profile, file: str, revision: str) -> UiReply nee
     let nonce = app_nonce(32)
     if nonce.is_empty() { return app_error("Не вдалося створити записи. Змін немає.") }
     let latest = migration_file(file)
-    if latest.is_empty() || migration_revision(p, file, latest, plan.rows) != revision {
+    if latest.len() == 0 || migration_revision(p, file, latest.view_of(), plan.rows) != revision {
         return app_error("Вміст файлу змінився. Перегляньте ще раз.")
     }
     let count = plan.rows.len()

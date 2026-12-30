@@ -8,7 +8,7 @@ test "desktop macOS panel choices are single-purpose and cancel cleanly" {
     assert project.can_choose_directories && !project.can_choose_files && !project.allows_multiple
     assert config.can_choose_files && !config.can_choose_directories && !config.allows_multiple
     assert vertex.can_choose_files && !vertex.can_choose_directories && !vertex.allows_multiple
-    assert std.text.join(config.allowed_extensions, "|") == "json|yaml|yml"
+    assert std.text.join(config.allowed_extensions, "|") == "zip|json|yaml|yml"
     assert std.text.join(vertex.allowed_extensions, "|") == "json"
     ui.desktop.validate_open_options(project)?
     ui.desktop.validate_open_options(config)?
@@ -51,6 +51,8 @@ test "desktop macOS accepts only reviewed POSIX paths and keeps migration separa
     assert desk_codex_folder("/Users/demo/Мій проєкт")
     assert !desk_codex_folder("/Users/../secret")
     assert desk_import_path("/Users/demo/Мої файли/config.yaml") == "/Users/demo/Мої файли/config.yaml"
+    assert desk_import_path("/Users/demo/Мої файли/Копія.ZIP") == "/Users/demo/Мої файли/Копія.ZIP"
+    assert desk_drive_path("/Users/demo/backup.zip", true).is_empty()
     assert desk_import_path("/Users/demo/credentials.json").is_empty()
     assert desk_import_path("/Users/demo/.codex/auth.json").is_empty()
     assert desk_import_path("/Users/demo/config.json ").is_empty()

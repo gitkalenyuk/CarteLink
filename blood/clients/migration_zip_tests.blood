@@ -1,0 +1,234 @@
+namespace cartelink
+
+// Synthetic, memory-only fixtures. Mirror the v3 ZipWriter header layout
+// with both raw Deflate and stored members, never through an external tool.
+priv struct MigrationZipFixture {
+    data: Vec<u8> = Vec.new<u8>()
+    directory: Vec<u8> = Vec.new<u8>()
+    count: u16 = 0
+}
+
+priv fn migration_zip_add(mut fixture: MigrationZipFixture, name: str, text: str, compress: bool) {
+    let payload = Vec.new<u8>()
+    if compress { std.compress.deflate.deflate_into(text, mut payload) }
+    else { payload.push_bytes(text) }
+    let offset = fixture.data.len()
+    let common = Vec.new<u8>()
+    common.push_u16_le(20)
+    common.push_u16_le(0x0800)
+    common.push_u16_le(if compress { 8 } else { 0 })
+    common.push_u32_le(0x00210000)
+    common.push_u32_le(std.hash.crc32(text))
+    common.push_u32_le(payload.len().to_u32())
+    common.push_u32_le(text.len().to_u32())
+    common.push_u16_le(name.len().to_u16())
+    common.push_u16_le(0)
+    fixture.data.push_u32_le(0x04034b50)
+    fixture.data.push_bytes(common.view_of())
+    fixture.data.push_bytes(name)
+    fixture.data.push_bytes(payload.view_of())
+    fixture.directory.push_u32_le(0x02014b50)
+    fixture.directory.push_u16_le(20)
+    fixture.directory.push_bytes(common.view_of())
+    fixture.directory.push_u32_le(0)
+    fixture.directory.push_u16_le(0)
+    fixture.directory.push_u32_le(0x81a40000)
+    fixture.directory.push_u32_le(offset.to_u32())
+    fixture.directory.push_bytes(name)
+    fixture.count += 1
+}
+
+priv fn migration_zip_finish(move fixture: MigrationZipFixture) -> Vec<u8> {
+    let directory = fixture.data.len()
+    fixture.data.push_bytes(fixture.directory.view_of())
+    fixture.data.push_u32_le(0x06054b50)
+    fixture.data.push_u32_le(0)
+    fixture.data.push_u16_le(fixture.count)
+    fixture.data.push_u16_le(fixture.count)
+    fixture.data.push_u32_le(fixture.directory.len().to_u32())
+    fixture.data.push_u32_le(directory.to_u32())
+    fixture.data.push_u16_le(0)
+    move fixture.data
+}
+
+priv fn migration_zip_fixture(compress: bool) -> MigrationZipFixture {
+    let zip = MigrationZipFixture {}
+    migration_zip_add(mut zip, "manifest.json", r#"{"app":"CarteLink","version":"3.0.0","created":"2026-01-02T03:04:05Z"}"#, compress)
+    migration_zip_add(mut zip, "config.json",
+        r#"{"schema":3,"apiKey":"cl-fake-local","cliproxy":{"port":38170,"managementSecret":"sample-admin"},"modelBlacklist":["hidden-model"],"providers":[{"baseUrl":"https://sample.example/v1","keys":["synthetic-one","sample-internal"],"models":["text-small"]},{"baseUrl":"http://127.0.0.1:38001/v1","keys":["sample-loop"],"models":["loop"]}]}"#, compress)
+    move zip
+}
+
+priv fn migration_zip_add_yaml(mut zip: MigrationZipFixture) {
+    migration_zip_add(mut zip, "data/cliproxy/config.yaml", r#"# Managed by CarteLink 3
+host: 127.0.0.1
+port: 38001
+api-keys:
+- cl-internal-fake
+- sample-internal
+openai-compatibility:
+- name: never-show-user-label
+  base-url: https://sample.example/v1
+  api-key-entries:
+  - api-key: synthetic-one
+  - api-key: synthetic-two
+  - api-key: sample-admin
+  models:
+  - name: text-small
+  - name: hidden-model
+"#, true)
+}
+
+test "migration ZIP combines both allowlists before preview, deduplicates and requires fresh consent" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let home = client_test_home()
+        std.sys.Fs.make_dir_all(home)?
+        let path = client_join(home, "Резервна копія.ZIP")
+        let fixture = migration_zip_fixture(true)
+        migration_zip_add_yaml(mut fixture)
+        for name in ["data/metrics.json", "data/errors.jsonl", "data/account-health.json",
+                     "data/cliproxy/auths/Демо @ (1).json", "plugins.json"] {
+            let at = fixture.data.len() + 30 + name.len()
+            migration_zip_add(mut fixture, name, "synthetic-omitted", true)
+            // Reserved Deflate block type. These entries must never be inflated.
+            fixture.data[at] = 7
+        }
+        let bytes = migration_zip_finish(move fixture)
+        std.sys.Fs.write_atomic(path, bytes.view_of())?
+        let p = Profile { key: "local-application-key", policy: "manual", new_scope: "pools" }
+        let before = std.json.encode(p)
+        let preview = migration_preview(p, path)
+        assert preview.ok && preview.revision.len() == 64
+        assert preview.detail.contains("ZIP") && preview.detail.contains("нових записів 2")
+        assert preview.detail.contains("Входи через браузер не переносимо.")
+        assert std.json.encode(p) == before
+        for secret in ["synthetic", "text-small", "sample", "never-show", "Демо", "Резервна", "sample.example"] {
+            assert !std.json.encode(preview).contains(secret)
+        }
+        assert !migration_apply(mut p, path, "").ok
+        // A change to an ignored member also invalidates the whole-file approval.
+        let changed = bytes.clone()
+        let directory = std.bytes.load_u32_le(bytes.view_of(), bytes.len() - 6).to_u64()
+        changed[directory - 1] = changed[directory - 1] ^ 1
+        std.sys.Fs.write_atomic(path, changed.view_of())?
+        let again = migration_preview(p, path)
+        assert again.ok && again.revision != preview.revision && again.detail == preview.detail
+        assert !migration_apply(mut p, path, preview.revision).ok
+        assert std.json.encode(p) == before
+        std.sys.Fs.write_atomic(path, bytes.view_of())?
+        assert migration_apply(mut p, path, preview.revision).ok
+        assert p.accounts.len() == 2 && p.accounts[0].token == "synthetic-one" && p.accounts[1].token == "synthetic-two"
+        for a in p.accounts {
+            assert !a.enabled && a.pools_only && a.model == "text-small" && a.base == "https://sample.example/v1"
+        }
+        assert !migration_preview(p, path).ok && !migration_apply(mut p, path, preview.revision).ok
+        assert p.accounts.len() == 2 && !p.accounts[0].enabled && !p.accounts[1].enabled
+        assert std.crypto.sha256(migration_file(path).view_of()) == std.crypto.sha256(bytes.view_of())
+    }
+}
+
+test "migration ZIP accepts stored config alone and rejects invalid or unrelated configuration" {
+    let source = migration_zip_finish(migration_zip_fixture(false))
+    let plan = migration_zip_plan(Profile {}, source.view_of())
+    assert plan.rows.len() == 3 && !plan.rows[0].enabled
+    for manifest in ["{}", "{\"app\":\"Other\",\"version\":\"3.0.0\"}", "{\"app\":\"CarteLink\",\"version\":\"4.0.0\"}",
+        "{\"app\":\"CarteLink\",\"version\":\"3.x.0\"}", "{\"app\":\"CarteLink\",\"version\":\"3.0.0\",\"version\":\"3.0.0\"}",
+        "{\"app\":\"CarteLink\",\"version\":\"3.0.0\"}{}"] {
+        let zip = MigrationZipFixture {}
+        migration_zip_add(mut zip, "manifest.json", manifest, true)
+        migration_zip_add(mut zip, "config.json", r#"{"schema":3,"apiKey":"cl-demo","providers":[]}"#, false)
+        let bytes = migration_zip_finish(move zip)
+        assert migration_zip_plan(Profile {}, bytes.view_of()).error.contains("підтвердити")
+    }
+    for required in ["config.json", "manifest.json"] {
+        let zip = MigrationZipFixture {}
+        migration_zip_add(mut zip, required, "{}", true)
+        migration_zip_add(mut zip, "plugins.json", "{}", true)
+        let bytes = migration_zip_finish(move zip)
+        assert migration_zip_index(bytes.view_of()) is .None
+    }
+    let zip = migration_zip_fixture(true)
+    migration_zip_add(mut zip, "data/cliproxy/config.yaml", "unrelated: value", true)
+    let bytes = migration_zip_finish(move zip)
+    let invalid = migration_zip_plan(Profile {}, bytes.view_of())
+    assert invalid.rows.is_empty() && invalid.error.contains("config.yaml")
+}
+
+test "migration ZIP rejects unexpected paths, unsafe leaf names, duplicates and fake headers" {
+    for name in ["", "config.json", "manifest.json", "CONFIG.JSON", "other.json", "config.yaml",
+        "../config.json", "/config.json", "C:\\config.json", "data\\cliproxy\\config.yaml", "config.json:alias",
+        "data/cliproxy/auths/.hidden.json", "data/cliproxy/auths/a..b.json", "data/cliproxy/auths/sub/key.json",
+        "data/cliproxy/auths/other.exe", "data/cliproxy/auths/name:alt.json", "data/cliproxy/auths/ДЕМО.json"] {
+        let zip = migration_zip_fixture(true)
+        migration_zip_add(mut zip, "data/cliproxy/auths/демо.json", "ignored", true)
+        migration_zip_add(mut zip, name, "{}", true)
+        let bytes = migration_zip_finish(move zip)
+        assert migration_zip_index(bytes.view_of()) is .None
+    }
+    let bytes = migration_zip_finish(migration_zip_fixture(true))
+    for n in 0..bytes.len() { assert migration_zip_index(bytes.view_of()[0..n]) is .None }
+    let end = bytes.len() - 22
+    let at = std.bytes.load_u32_le(bytes.view_of(), end + 16).to_u64()
+    for pos in [0u64, 18, 30, at, at + 16, at + 30, at + 34, at + 42, at + 46,
+                end, end + 4, end + 8, end + 10, end + 12, end + 16, end + 20] {
+        let corrupt = bytes.clone()
+        corrupt[pos] = corrupt[pos] ^ 1
+        assert migration_zip_index(corrupt.view_of()) is .None
+    }
+    for flag in [1u16, 8, 64, 8192] {
+        let altered = bytes.clone()
+        altered.put_u16_le(6, flag)
+        altered.put_u16_le(at + 8, flag)
+        assert migration_zip_index(altered.view_of()) is .None
+    }
+    let link = bytes.clone()
+    link.put_u32_le(at + 38, 0xa1ff0000)
+    assert migration_zip_index(link.view_of()) is .None
+    let unsupported = bytes.clone()
+    unsupported.put_u16_le(8, 93)
+    unsupported.put_u16_le(at + 10, 93)
+    assert migration_zip_index(unsupported.view_of()) is .None
+    let crowded = bytes.clone()
+    crowded.put_u16_le(end + 8, 4097)
+    crowded.put_u16_le(end + 10, 4097)
+    assert migration_zip_index(crowded.view_of()) is .None
+    bytes.push(0)
+    assert migration_zip_index(bytes.view_of()) is .None
+}
+
+test "migration ZIP enforces bounds, full Deflate consumption and CRC on each selected entry" {
+    for compress in [true, false] {
+        let zip = migration_zip_fixture(compress)
+        migration_zip_add_yaml(mut zip)
+        let bytes = migration_zip_finish(move zip)
+        let .Some(index) = migration_zip_index(bytes.view_of()) else { assert false; return }
+        let directory = std.bytes.load_u32_le(bytes.view_of(), bytes.len() - 6).to_u64()
+        let at = directory
+        let local = 0u64
+        for part in [index.manifest, index.config, index.yaml] {
+            let bad_crc = bytes.clone()
+            bad_crc.put_u32_le(local + 14, part.crc ^ 1)
+            bad_crc.put_u32_le(at + 16, part.crc ^ 1)
+            assert migration_zip_index(bad_crc.view_of()) is .Some(_)
+            assert migration_zip_plan(Profile {}, bad_crc.view_of()).rows.is_empty()
+            let bad_size = bytes.clone()
+            bad_size.put_u32_le(local + 22, 8388609)
+            bad_size.put_u32_le(at + 24, 8388609)
+            assert migration_zip_index(bad_size.view_of()) is .None
+            if part.method == 8 {
+                let broken = bytes.clone()
+                broken[part.offset] = 7
+                assert migration_zip_plan(Profile {}, broken.view_of()).rows.is_empty()
+                let crowded = bytes.clone()
+                crowded.put_u32_le(local + 22, 1)
+                crowded.put_u32_le(at + 24, 1)
+                assert migration_zip_plan(Profile {}, crowded.view_of()).rows.is_empty()
+                let trailing = part
+                trailing.packed += 1
+                assert migration_zip_text(bytes.view_of(), trailing).is_empty()
+            }
+            at += 46 + std.bytes.load_u16_le(bytes.view_of(), at + 28).to_u64()
+            local = part.offset + part.packed
+        }
+    }
+}

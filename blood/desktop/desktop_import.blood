@@ -51,8 +51,8 @@ priv fn desk_select_import(mut s: Desk, value: str) {
     let path = desk_import_path(value)
     desk_clear_import(mut s)
     if path.is_empty() {
-        let note = if std.os.macos() { "Виберіть файл JSON або YAML чи введіть повний шлях, що починається з «/»." }
-                   else { "Виберіть локальний файл JSON або YAML. Потрібен повний шлях із літерою диска." }
+        let note = if std.os.macos() { "Виберіть ZIP, JSON або YAML чи введіть повний шлях, що починається з «/»." }
+                   else { "Виберіть локальний ZIP, JSON або YAML. Потрібен повний шлях із літерою диска." }
         desk_alert(mut s, note, true)
         return
     }
@@ -86,15 +86,15 @@ fn desk_import_form(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
     let width = m.column - 16.0
     desk_title(mut v, p, "Імпорт із CarteLink 3", if m.compact { 27.0 } else { 31.0 })
     desk_paragraph(mut v, "intro",
-        "Виберіть попередній файл config.json або config.yaml. Спочатку ви побачите, скільки ключів API можна перенести.",
+        "Виберіть свою ZIP-копію або файл config.json чи config.yaml. Спочатку ви побачите кількість сумісних ключів API.",
         p.muted, 15.0, width)
     let field = desk_field_style(mut v, p)
     v.col("source", ui.Box { gap: 7.0 }) { mut v =>
-        desk_field_title(mut v, p, "label", "Файл налаштувань на цьому комп’ютері")
+        desk_field_title(mut v, p, "label", "Резервна копія або файл налаштувань")
         v.field("path", "Повний шлях до файлу", s.import_path, field) { move value => .ImportPath(move value) }
     }
     desk_paragraph(mut v, "privacy",
-        "CarteLink не змінить старий файл. Вхід через браузер потрібно буде повторити окремо.",
+        "Перенесемо лише ключі API, адреси сервісів і моделі. Входи через браузер, історію й плагіни пропустимо. Нові акаунти будуть вимкнені.",
         p.muted, 14.0, width)
     v.row("actions", ui.Box.row(10.0)) { mut v =>
         if s.import_path.trim().is_empty() {

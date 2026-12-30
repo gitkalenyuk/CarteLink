@@ -21,8 +21,8 @@ priv fn mac_panel_options(panel: MacPanel) -> ui.desktop.OpenFileOptions {
             can_choose_files: false, can_choose_directories: true, allows_multiple: false
         },
         .Configuration => ui.desktop.OpenFileOptions {
-            title: .Some("Виберіть файл налаштувань CarteLink 3"), prompt: .Some("Вибрати файл"),
-            allowed_extensions: ["json", "yaml", "yml"], allows_multiple: false
+            title: .Some("Виберіть копію або налаштування CarteLink 3"), prompt: .Some("Вибрати файл"),
+            allowed_extensions: ["zip", "json", "yaml", "yml"], allows_multiple: false
         },
         .Vertex => ui.desktop.OpenFileOptions {
             title: .Some("Виберіть JSON сервісного акаунта Google Cloud"), prompt: .Some("Вибрати JSON"),

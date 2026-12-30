@@ -29,7 +29,7 @@ priv fn desk_file_filter(label: str, pattern: str) -> Vec<u16> {
 
 priv fn desk_picker_filter(vertex: bool) -> Vec<u16> {
     if vertex { desk_file_filter("Сервісний акаунт Google Cloud (*.json)", "*.json") }
-    else { desk_file_filter("Налаштування CarteLink (*.json, *.yaml, *.yml)", "*.json;*.yaml;*.yml") }
+    else { desk_file_filter("Копії та налаштування CarteLink (*.zip, *.json, *.yaml, *.yml)", "*.zip;*.json;*.yaml;*.yml") }
 }
 
 priv fn desk_subscription_filter() -> Vec<u16> {
@@ -81,7 +81,7 @@ priv fn desk_open_config(mut s: Desk, vertex: bool) needs { Platform } {
     if vertex {
         if s.page != .VertexFile || !desk_vertex_target_ok(s) { return }
     } else if s.page != .Import { return }
-    let title = if vertex { "Виберіть JSON сервісного акаунта Google Cloud" } else { "Виберіть файл налаштувань CarteLink 3" }
+    let title = if vertex { "Виберіть JSON сервісного акаунта Google Cloud" } else { "Виберіть копію або налаштування CarteLink 3" }
     let .Some(path) = desk_pick_file(title, desk_picker_filter(vertex)) else {
         let error = if vertex { "Не вдалося відкрити вікно вибору файлу. Спробуйте ще раз." }
                     else { "Не вдалося відкрити вікно вибору. Введіть шлях до файлу вручну." }
@@ -116,6 +116,9 @@ test "desktop Win64 configuration picker preserves Cyrillic and surrogate pairs 
         assert opts[1] == 15 && opts[3] == 17 && opts[11] == 18
         let filter = desk_picker_filter(false)
         assert filter[filter.len() - 1] == 0 && filter[filter.len() - 2] == 0
+        let config = "*.zip;*.json;*.yaml;*.yml"
+        let start = filter.len() - config.len() - 2
+        assert (std.sys.utf16_slice_to_utf8(filter.view_of()[start..filter.len() - 2]) ?? "") == config
         let json = desk_picker_filter(true)
         let pattern = std.sys.utf16_slice_to_utf8(json.view_of()[json.len() - 8..json.len() - 2]) ?? ""
         assert pattern == "*.json" && json[json.len() - 1] == 0 && json[json.len() - 2] == 0

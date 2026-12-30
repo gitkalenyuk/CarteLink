@@ -762,8 +762,10 @@ test "desktop migration accepts only local configuration paths and requires a fr
     let path = "D:\\Моя тека\\config.JSON"
     assert desk_import_path("\"${path}\"") == path
     assert desk_import_path("C:/cfg/config.yml") == "C:/cfg/config.yml"
+    assert desk_import_path("D:\\Копії\\CarteLink.ZIP") == "D:\\Копії\\CarteLink.ZIP"
+    assert desk_drive_path("D:\\Копії\\CarteLink.zip", true).is_empty()
     for bad in ["config.yaml", "\\\\server\\config.json", "C:\\..\\config.json", "C:\\config.json:alternate.json",
-                "E:config.yml", "E:\\config.exe", "C:\\*.yaml", "\\\\?\\C:\\config.yaml"] {
+                "E:config.yml", "E:\\config.exe", "C:\\*.yaml", "\\\\?\\C:\\config.yaml", "C:\\auths\\backup.zip", "copy.zip"] {
         assert desk_import_path(bad).is_empty()
     }
     let s = Desk { state: desk_test_connected(), page: .Accounts }
@@ -786,6 +788,19 @@ test "desktop migration accepts only local configuration paths and requires a fr
     s.job = DeskJob {}
     desk_reply(mut s, "import", UiReply { message: "Файл змінено", snapshot: desk_test_connected() })
     assert s.page == .Import && s.import_revision.is_empty() && s.problem
+    desk_update(mut s, .Run("import"))
+    assert s.job.cmd == ""
+    let copy = "D:\\Копії\\CarteLink.ZIP"
+    desk_update(mut s, .ImportPath(copy.clone()))
+    desk_update(mut s, .Run("import-preview"))
+    assert s.job.cmd == "import-preview" && s.job.args.len() == 1 && s.job.args[0] == copy
+    s.job = DeskJob {}
+    desk_reply(mut s, "import-preview", UiReply {
+        ok: true, detail: "CarteLink 3 · ZIP", revision: "zip-approval", snapshot: desk_test_connected()
+    })
+    assert s.page == .ImportReview && s.import_revision == "zip-approval" && s.job.cmd == ""
+    desk_update(mut s, .Back)
+    assert s.page == .Import && s.import_revision.is_empty() && s.import_path == copy
     desk_update(mut s, .Run("import"))
     assert s.job.cmd == ""
     desk_update(mut s, .Back)

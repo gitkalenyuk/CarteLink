@@ -79,8 +79,10 @@ test "client imports reject symlinked parent folders in v3 and Vertex profiles" 
         std.sys.Fs.make_dir_all(source)?
         std.sys.Fs.write_atomic(real, "{}")?
         std.sys.Fs.symlink(source, alias)?
-        assert migration_file(real) == "{}" && vertex_read_json(real) == "{}"
-        assert migration_file(linked).is_empty() && vertex_read_json(linked).is_empty()
+        assert migration_file(real).to_str()? == "{}" && vertex_read_json(real) == "{}"
+        assert migration_file(linked).len() == 0 && vertex_read_json(linked).is_empty()
+        std.sys.Fs.write_atomic(client_join(source, "copy.zip"), "zip")?
+        assert migration_file(client_join(alias, "copy.zip")).len() == 0
         for folder in [".local/share/opencode", "Library/Application Support/opencode"] {
             let file = client_join(client_join(home, folder), "data.json")
             assert !migration_path_ok(file) && !vertex_path_ok(file)

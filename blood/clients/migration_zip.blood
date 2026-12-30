@@ -1,0 +1,159 @@
+namespace cartelink
+
+// Reader for the narrow format written by CarteLink 3 backup.rs (zip 9,
+// SimpleFileOptions over a seekable Cursor). No extraction, path joining,
+// password support, descriptors, ZIP64, extra fields or archive comments.
+// Inspect metadata for all entries, but keep payload ranges for only three.
+@derive(Copy)
+priv struct MigrationZipPart {
+    offset: u64 = 0
+    packed: u64 = 0
+    size: u64 = 0
+    crc: u32 = 0
+    method: u16 = 0
+}
+
+priv struct MigrationZip {
+    manifest: MigrationZipPart = MigrationZipPart {}
+    config: MigrationZipPart = MigrationZipPart {}
+    yaml: MigrationZipPart = MigrationZipPart {}
+}
+
+priv fn migration_zip_name(name: str, utf8: bool) -> bool {
+    if name == "manifest.json" || name == "config.json" || name == "data/cliproxy/config.yaml" ||
+       name == "data/metrics.json" || name == "data/errors.jsonl" || name == "data/account-health.json" ||
+       name == "plugins.json" { return true }
+    let prefix = "data/cliproxy/auths/"
+    if !name.starts_with(prefix) { return false }
+    let file = name[prefix.len()..]
+    if !file.ends_with(".json") || file.len() > 200 || file.starts_with(".") || file.contains("..") { return false }
+    // Same leaf-name allowlist as backup.rs. Never open these entries.
+    for c in std.text.chars(file) {
+        if c >= 128 && !utf8 { return false }
+        if !std.text.is_alphanumeric(c) && c != 45 && c != 95 && c != 46 && c != 64 &&
+           c != 43 && c != 32 && c != 40 && c != 41 { return false }
+    }
+    true
+}
+
+priv fn migration_zip_index(bytes: [u8]) -> Option<MigrationZip> {
+    if bytes.len() < 22 || bytes.len() > MIGRATION_ZIP_MAX { return .None }
+    let end = bytes.len() - 22
+    let count = std.bytes.load_u16_le(bytes, end + 10).to_u64()
+    let directory = std.bytes.load_u32_le(bytes, end + 16).to_u64()
+    if std.bytes.load_u32_le(bytes, end) != 0x06054b50 || std.bytes.load_u32_le(bytes, end + 4) != 0 ||
+       std.bytes.load_u16_le(bytes, end + 20) != 0 || count < 2 || count > 4096 ||
+       std.bytes.load_u16_le(bytes, end + 8).to_u64() != count ||
+       directory + std.bytes.load_u32_le(bytes, end + 12).to_u64() != end { return .None }
+    let archive = MigrationZip {}
+    let seen = Map.new<str, bool>()
+    let total = 0u64
+    let at = directory
+    let local = 0u64
+    for _i in 0..count {
+        if at + 46 > end || local + 30 > directory { return .None }
+        if std.bytes.load_u32_le(bytes, at) != 0x02014b50 || std.bytes.load_u32_le(bytes, local) != 0x04034b50 ||
+           std.bytes.load_u32_le(bytes, at + 42).to_u64() != local { return .None }
+        // Directory entries follow physical order. Require contiguous local
+        // records, equal header fields and exact name bytes before reading any body.
+        for i in 0..24 {
+            if bytes[at + 6 + i] != bytes[local + 4 + i] { return .None }
+        }
+        let version = std.bytes.load_u16_le(bytes, at + 6)
+        let flags = std.bytes.load_u16_le(bytes, at + 8)
+        let method = std.bytes.load_u16_le(bytes, at + 10)
+        let attrs = std.bytes.load_u32_le(bytes, at + 38)
+        let kind = attrs & 0xf0000000
+        if version < 10 || version > 20 || (method != 0 && method != 8) ||
+           (flags != 0 && flags != 0x0800) || (kind != 0 && kind != 0x80000000) || (attrs & 0x0418) != 0 ||
+           std.bytes.load_u32_le(bytes, at + 30) != 0 || std.bytes.load_u16_le(bytes, at + 34) != 0 ||
+           std.bytes.load_u16_le(bytes, local + 28) != 0 { return .None }
+        let length = std.bytes.load_u16_le(bytes, at + 28).to_u64()
+        let offset = local + 30 + length
+        let next = at + 46 + length
+        if length == 0 || length > 220 || offset > directory || next > end { return .None }
+        for i in 0..length {
+            if bytes[at + 46 + i] != bytes[local + 30 + i] { return .None }
+        }
+        let name = std.bytes.to_str(bytes[at + 46..next]) ?? return .None
+        if !migration_zip_name(name, flags == 0x0800) { return .None }
+        let folded = std.text.lower(name)
+        if seen.contains(folded) { return .None }
+        seen.insert(move folded, true)
+        let packed = std.bytes.load_u32_le(bytes, at + 20).to_u64()
+        let size = std.bytes.load_u32_le(bytes, at + 24).to_u64()
+        total += size
+        if offset + packed > directory || size > MIGRATION_ZIP_MAX || total > 268435456 ||
+           (method == 0 && size != packed) || (method == 8 && packed < 2) { return .None }
+        let entry = MigrationZipPart { offset, packed, size, method, crc: std.bytes.load_u32_le(bytes, at + 16) }
+        if name == "manifest.json" { archive.manifest = entry }
+        else if name == "config.json" { archive.config = entry }
+        else if name == "data/cliproxy/config.yaml" { archive.yaml = entry }
+        at = next
+        local = offset + packed
+    }
+    if at != end || local != directory || archive.manifest.size == 0 || archive.manifest.size > 16384 ||
+       archive.config.size == 0 || archive.config.size > MIGRATION_CONFIG_MAX || archive.yaml.size > MIGRATION_CONFIG_MAX ||
+       (archive.yaml.offset != 0 && archive.yaml.size == 0) { return .None }
+    .Some(move archive)
+}
+
+priv fn migration_zip_text(bytes: [u8], part: MigrationZipPart) -> str {
+    if part.offset > bytes.len() || part.packed > bytes.len() - part.offset ||
+       part.size == 0 || part.size > MIGRATION_CONFIG_MAX { return "" }
+    let body = bytes[part.offset..part.offset + part.packed]
+    if part.method == 0 {
+        if part.packed != part.size || std.hash.crc32(body) != part.crc { return "" }
+        return std.bytes.to_str(body) ?? ""
+    }
+    if part.method != 8 { return "" }
+    // Enforce the advertised size during inflation, not only after allocation.
+    let opts = std.compress.deflate.Options { max_out: part.size, max_blocks: 32768, size_hint: part.size }
+    let data = std.compress.deflate.inflate_consumed(body, opts, 32768) ?? return ""
+    if data.consumed != part.packed || data.bytes.len() != part.size ||
+       std.hash.crc32(data.bytes.view_of()) != part.crc { return "" }
+    data.bytes.into_str() ?? ""
+}
+
+priv fn migration_zip_manifest(text: str) -> bool fails { std.json.Bad, std.Malformed } {
+    let check = std.json.Cursor.new(text)
+    check.skip_value()?
+    if !check.at_end() { return false }
+    let root = std.json.Cursor.new(text)
+    migration_json_unique(root)?
+    if root.field("app")?.as_str()? != "CarteLink" { return false }
+    let version = root.field("version")?.as_str()?
+    if version.len() > 32 { return false }
+    let parts = version.split(".")
+    if parts.len() != 3 || parts[0] != "3" { return false }
+    for i in 1..3 {
+        if parts[i].is_empty() { return false }
+        for j in 0..parts[i].len() {
+            if !std.text.is_ascii_digit(parts[i].byte(j)) { return false }
+        }
+    }
+    true
+}
+
+priv fn migration_zip_plan(p: Profile, bytes: [u8]) -> MigrationPlan {
+    let .Some(index) = migration_zip_index(bytes) else {
+        return MigrationPlan { error: "Виберіть оригінальну ZIP-копію CarteLink 3 з config.json. Кожен файл налаштувань має бути до 8 МіБ." }
+    }
+    if !(migration_zip_manifest(migration_zip_text(bytes, index.manifest)) ?? false) {
+        return MigrationPlan { error: "Не вдалося підтвердити, що це резервна копія CarteLink 3." }
+    }
+    let src = migration_json(client_utf8(migration_zip_text(bytes, index.config))) ??
+        return MigrationPlan { error: "Пошкоджено або не підтримується config.json у ZIP-копії." }
+    src.archive = true
+    if index.yaml.offset != 0 {
+        let engine = migration_yaml(client_utf8(migration_zip_text(bytes, index.yaml))) ??
+            return MigrationPlan { error: "Не вдалося перевірити config.yaml у ZIP-копії. Виберіть окремий config.json або іншу копію." }
+        // Both configs can refer to the same API credential. Merge their
+        // exclusions before deduplication so local keys stay local across files.
+        src.archive_port = engine.engine_port
+        for key in engine.forbidden.keys_view() { src.forbidden.insert(key.clone(), true) }
+        src.skipped += engine.skipped
+        for row in move engine.entries { src.entries.push(move row) }
+    }
+    migration_build(p, move src)
+}
