@@ -322,9 +322,9 @@ priv fn client_description(id: str, s: ClientSession, base: str) -> str {
     let changes = if id == "codex" {
         "Codex CLI • model_provider = cartelink\nmodel = cartelink-main\n$base/v1/responses\nЛокальний ключ CarteLink ••••••••\nПовторними запитами керуватиме CarteLink."
     } else if id == "opencode" {
-        "OpenCode • провайдер CarteLink (@ai-sdk/openai)\nОсновна модель і назви чатів • cartelink/cartelink-main\n$base/v1/responses\nЛокальний ключ CarteLink ••••••••"
+        "OpenCode • провайдер CarteLink (@ai-sdk/openai)\nОсновна модель і назви чатів • cartelink/cartelink-main\nТакож у меню • CarteLink Fast і CarteLink Max\n$base/v1/responses\nЛокальний ключ CarteLink ••••••••"
     } else if id == "claude" {
-        "Claude Code • модель cartelink-main, зокрема Haiku\nANTHROPIC_BASE_URL = $base\nANTHROPIC_AUTH_TOKEN = ••••••••\nПриберемо ANTHROPIC_API_KEY з цього файлу, якщо він є. Ключ залишиться у резервній копії."
+        "Claude Code • основна модель і Sonnet → cartelink-main\nHaiku → cartelink-fast · Opus → cartelink-max\nANTHROPIC_BASE_URL = $base\nANTHROPIC_AUTH_TOKEN = ••••••••\nПриберемо ANTHROPIC_API_KEY з цього файлу, якщо він є. Ключ залишиться у резервній копії."
     } else if id == "gemini" {
         let settings = s.extra_path
         "Gemini CLI • модель cartelink-main\nGOOGLE_GEMINI_BASE_URL = $base\nGEMINI_API_KEY = ••••••••\nТакож виберемо вхід через API-ключ у $settings. Використовуйте довірену робочу папку."

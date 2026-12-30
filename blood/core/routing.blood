@@ -7,22 +7,12 @@ priv fn account_index(p: Profile, id: str) -> u64 {
     p.accounts.len()
 }
 
-priv fn route_alias(model: str) -> bool {
-    match model {
-        "" | "cartelink-main" | "cartelink-fast" | "cartelink-max"
-        | "claude-cartelink-fast" | "claude-cartelink-main" | "claude-cartelink-max"
-        | "cursor-small" | "cursor-sonnet" | "cursor-primary" | "cursor-default"
-        | "codex-mini" | "codex-smart" | "codex-default" | "codex-reason"
-        | "windsurf-fast" | "windsurf-base" | "windsurf-adv"
-        | "cascade-fast" | "cascade-base" | "cascade-adv" | "cascade-advanced" => true,
-        _ => false
-    }
-}
-
 priv fn app_model_names(p: Profile) -> Vec<str> {
     let names = "cartelink-main|cartelink-fast|cartelink-max".split("|")
     for a in p.accounts {
-        if a.enabled && account_shared(a) && !a.model.is_empty() && !names.contains(a.model) { names.push(a.model.clone()) }
+        if !a.enabled || !account_shared(a) { continue }
+        if !a.model.is_empty() && !names.contains(a.model) { names.push(a.model.clone()) }
+        tier_list(a, mut names)
     }
     names
 }
@@ -31,7 +21,9 @@ priv fn app_settings(p: Profile) -> EngineSettings {
     let grants = Vec.new<EngineGrant>()
     for a in p.accounts {
         if a.enabled && !a.grant_key.is_empty() && route_grant_unique(p, a.grant_id) {
-            grants.push(EngineGrant { id: a.grant_id.clone(), key: a.grant_key.clone(), model: a.model.clone() })
+            let models = Vec.new<str>()
+            tier_list(a, mut models)
+            grants.push(EngineGrant { id: a.grant_id.clone(), key: a.grant_key.clone(), model: a.model.clone(), models })
         }
     }
     queue_grants(p, mut grants)
@@ -64,7 +56,7 @@ priv fn next_route(p: Profile, want: str, exclude: Vec<str>, now: u64) -> u64 {
         if p.policy == "manual" && index != selected { continue }
         let a = p.accounts[index]
         if !a.enabled || !account_shared(a) || account_wait(a, now) != 0 || exclude.contains(a.id) { continue }
-        if !alias && want != a.model { continue }
+        if !alias && !tier_matches(a, want) { continue }
         if anchor.factor == 0 { return index }
         pick = weight_earlier(pick, weight_next(anchor, index, index, a.weight))
     }
@@ -89,7 +81,7 @@ priv fn unavailable_route_for(p: Profile, want: str, now: u64, grant: str, allow
     }
     for i in 0..p.accounts.len() {
         let a = p.accounts[i]
-        if !a.enabled || (!route_alias(want) && a.model != want) { continue }
+        if !a.enabled || (!route_alias(want) && !tier_matches(a, want)) { continue }
         if grant.is_empty() {
             if !account_shared(a) || (p.policy == "manual" && a.id != p.selected) { continue }
         } else if slot < p.pools.len() {
@@ -245,6 +237,7 @@ priv fn identity_problem(a: Identity, now: u64) -> str {
 priv fn identity_snapshot(a: Identity, active: bool, now: u64) -> UiAccount {
     UiAccount {
         id: a.id.clone(),
+        fast_model: a.fast_model.clone(), max_model: a.max_model.clone(), tier_revision: tier_revision(a),
         balance_provider: balance_provider(a),
         balance_revision: a.revision,
         rate: service_rate_view(a, now),

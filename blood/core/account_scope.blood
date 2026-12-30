@@ -10,7 +10,7 @@ priv fn account_scope_valid(scope: str) -> bool {
     scope == "private" || scope == "pools" || scope == "shared"
 }
 
-priv fn profile_latest_schema() -> u32 { 10 }
+priv fn profile_latest_schema() -> u32 { 11 }
 
 // Schema 3 is sticky. A reader unaware of pools_only would mistake a hidden
 // account for a shared one. Never downgrade after deleting a pool or changing
@@ -21,6 +21,7 @@ priv fn account_scopes_valid(p: Profile) -> bool {
     if p.schema < 3 && p.new_scope != "shared" { return false }
     if !weight_cursor_valid(p, p.cursor, p.cursor_turn, p.policy) { return false }
     for a in p.accounts {
+        if !tier_valid(a, p.schema) { return false }
         if a.weight < 1 || a.weight > 10 || ((p.schema < 5 || a.private_only) && a.weight != 1) { return false }
         if !billing_rule_valid(a, p.schema) { return false }
         if a.pools_only && (a.private_only || p.schema < 3) { return false }

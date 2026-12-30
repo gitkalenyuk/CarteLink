@@ -11,6 +11,8 @@ priv fn console_usage() -> str {
     text.push("  review-edits <codex|opencode>  |  accept-edits <codex|opencode> <revision>\n")
     text.push("  To pin a client, first use grant-create <account-id>. Without an ID you choose the shared policy.\n")
     text.push("  login [name] [codex-profile-id]  |  cancel-login  (official Codex only)\n")
+    text.push("  tier-preview <account-id> <tier-revision> <fast-or-empty> <max-or-empty>\n")
+    text.push("  tier-set <account-id> <tier-revision> <fast-or-empty> <max-or-empty> <preview-revision>\n")
     text.push("  agy-preview <project> <account-pool-or-empty> <antigravity-revision>  Review a temporary API session.\n")
     text.push("  agy-open <project> <account-pool-or-empty> <antigravity-revision> <preview-revision>\n")
     text.push("  agy-revoke <session-id> <session-revision>  Block future requests without closing the terminal.\n")

@@ -146,10 +146,22 @@ priv fn app_key_change(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply ne
         }
     }
     if edit {
+        if p.accounts[index].token != draft.token && p.accounts[index].base == draft.base &&
+           p.accounts[index].kind == draft.kind &&
+           (gate_contains_secret(p.accounts[index].fast_model, draft.token) ||
+            gate_contains_secret(p.accounts[index].max_model, draft.token)) {
+            return app_error(app_private_field_issue())
+        }
         let changed = p.accounts[index].token != draft.token || p.accounts[index].base != draft.base ||
             p.accounts[index].model != draft.model || p.accounts[index].kind != draft.kind
         if p.accounts[index].token != draft.token || p.accounts[index].base != draft.base || p.accounts[index].kind != draft.kind {
             billing_forget(mut p.accounts[index])
+        }
+        let reset_tiers = (p.accounts[index].base != draft.base || p.accounts[index].kind != draft.kind) &&
+            (!p.accounts[index].fast_model.is_empty() || !p.accounts[index].max_model.is_empty())
+        if reset_tiers {
+            p.accounts[index].fast_model = ""
+            p.accounts[index].max_model = ""
         }
         p.accounts[index].name = draft.name
         p.accounts[index].base = draft.base
@@ -166,6 +178,7 @@ priv fn app_key_change(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply ne
             p.accounts[index].streak = 0
             p.accounts[index].status = 0
         }
+        if reset_tiers { return app_ok("Сервіс змінився. Для всіх задач тепер діє основна модель.") }
         return app_ok("Зміни збережено.")
     }
     let id = app_nonce(16)

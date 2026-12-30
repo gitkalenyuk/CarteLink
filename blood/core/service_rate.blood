@@ -27,7 +27,7 @@ priv fn service_rate_view(a: Identity, now: u64) -> ServiceRate {
 // overlap within one second. A newer response without usable headers clears
 // this view too. It must not be overwritten by an older, slower stream.
 priv fn service_rate_record(mut a: Identity, route: EngineRoute, status: u64, rate: ServiceRate, now: u64) {
-    if a.id != route.id || a.revision != route.revision || a.model != route.model ||
+    if a.id != route.id || a.revision != route.revision || !tier_matches(a, route.model) ||
         route.reservation == 0 || route.reservation > a.requests || route.reservation <= a.rate_reservation { return }
     a.rate_reservation = route.reservation
     a.rate_revision = route.revision

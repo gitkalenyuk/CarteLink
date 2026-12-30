@@ -83,7 +83,10 @@ function providers() {
     pending.set(account, { status, started, wait, variant })
     return { entered, release }
   }
-  return { server, trace, fail }
+  function expectModel(account, name) {
+    fixtures[account] = responsesFixture([upstream[account]], name, marker)
+  }
+  return { server, trace, fail, expectModel }
 }
 
 function local(port, token, endpoint, model) {
@@ -111,7 +114,7 @@ function local(port, token, endpoint, model) {
   })
 }
 
-async function setup(session, cli, providers) {
+async function setup(session, cli, providers, options) {
   const home = path.join(session, 'home')
   const exe = mac ? cli : path.join(session, 'CarteLink-CLI.exe')
   if (!mac) await copyFile(cli, exe)
@@ -125,12 +128,18 @@ async function setup(session, cli, providers) {
   await mkdir(env.CARTELINK_HOME, { mode: 0o700 })
   await mkdir(env.PATH, { mode: 0o700 })
   const configs = {}
-  for (const id of ['codex', 'opencode']) {
+  for (const id of options.tiers ? ['codex', 'opencode', 'claude'] : ['codex', 'opencode']) {
     // Make doctor deterministic without searching the user's PATH. These
     // inert files are only used by detection, never passed to runClientSmoke.
     const markerFile = path.join(env.PATH, mac ? id : id + '.exe')
     await writeFile(markerFile, mac ? '#!/bin/sh\nexit 78\n' : 'detection only', { flag: 'wx', mode: 0o700 })
-    const [[relative, text]] = Object.entries(seed[id])
+    const [[relative, sample]] = Object.entries(seed[id])
+    const text = id === 'claude' ? JSON.stringify({ env: {
+      KEEP_LOCAL: 'ok', ANTHROPIC_API_KEY: priorSecret,
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'prev-haiku',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'prev-sonnet',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'prev-opus'
+    } }) : sample
     const file = path.join(home, relative)
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
     await writeFile(file, text, { flag: 'wx', mode: 0o600 })
@@ -166,7 +175,7 @@ async function setup(session, cli, providers) {
     const stat = await lstat(file)
     assert(stat.isFile() && stat.nlink === 1 && stat.size <= 2 * 1024 * 1024 && await realpath(file) === file)
     const text = await readFile(file, 'utf8')
-    assert(text.includes('http://127.0.0.1:' + port + '/v1') && text.includes(aliases[0]))
+    assert(text.includes('http://127.0.0.1:' + port + (id === 'claude' ? '"' : '/v1')) && text.includes(aliases[0]))
     assert(!upstream.some(value => text.includes(value)), 'Upstream credential written to a client')
     const keys = text.match(/cl-(?:api-)?[0-9a-f]{64}/g) ?? []
     assert(keys.length === 1 && keys[0].startsWith('cl-api-') === scoped, 'Wrong local grant in ' + id)
@@ -215,7 +224,7 @@ async function setup(session, cli, providers) {
     }
   }
   const { trace, fail } = providers
-  async function catalog(token, members) {
+  async function catalog(token, members, extra = []) {
     const start = trace.length
     const { code, body } = await local(port, token, '/v1/models')
     if (!members) {
@@ -223,7 +232,7 @@ async function setup(session, cli, providers) {
     } else {
       assert.equal(code, 200)
       const visible = body.data.map(item => item.id)
-      assert.deepEqual(visible.sort(), [...aliases, ...members.map(i => models[i])].sort(), 'Model list escaped its grant')
+      assert.deepEqual(visible.sort(), [...aliases, ...members.map(i => models[i]), ...extra].sort(), 'Model list escaped its grant')
       for (const [i, name] of models.entries()) {
         const single = await local(port, token, '/v1/models/' + name)
         assert.equal(single.code, members.includes(i) ? 200 : 404, 'Single-model route escaped its grant')
@@ -255,10 +264,10 @@ async function setup(session, cli, providers) {
     assert(version)
     return { id, version }
   }
-  return { run, boot, stop, key, original, doctor, catalog, ask, revoked, models, smoke, trace, fail, configs }
+  return { run, boot, stop, key, original, doctor, catalog, ask, revoked, models, smoke, trace, fail, configs, expectModel: providers.expectModel }
 }
 
-export async function inSandbox(cli, test) {
+export async function inSandbox(cli, test, options = {}) {
   assert((mac || process.platform === 'win32') && Number(process.versions.node.split('.')[0]) >= 24,
     'Windows or an isolated GitHub Actions Mac and Node.js 24+ required')
   if (mac) await import('../../../macos/isolated.mjs')
@@ -283,7 +292,7 @@ export async function inSandbox(cli, test) {
   const session = await mkdtemp(path.join(root, 'queues-'))
   const targets = providers()
   try {
-    const lab = await setup(session, app, targets)
+    const lab = await setup(session, app, targets, options)
     try {
       return await test(lab, await lab.boot())
     } finally { await lab.stop() }

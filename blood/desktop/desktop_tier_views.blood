@@ -47,7 +47,7 @@ priv fn desk_tier_editor(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
         desk_codex_exact(mut v, p, "main", "Основна · cartelink-main · ${a.model}", width - 14.0)
     }
     desk_paragraph(mut v, "tip",
-        "У Claude Code та інших програмах використовуйте ці псевдоніми. Для порожніх полів завжди діє основна модель.",
+        "У Claude Code це Haiku для швидких задач, Sonnet для звичайних і Opus для складних. Порожнє поле означає «як основна».",
         p.muted, 14.5, width - 15.0)
     desk_tier_field(s.tiers, mut v, p, .Fast, a)
     desk_tier_field(s.tiers, mut v, p, .Max, a)

@@ -56,7 +56,7 @@ priv fn review_member(a: Identity, ratio: u64, payment: bool) -> str {
     let model = a.model
     let title = if ratio == 1 { name } else { "$name ×$ratio" }
     let note = if !a.enabled { " (вимкнено)" } else if payment { " (402)" } else { "" }
-    "$title · $model$note"
+    "$title · $model$note${tier_note(a)}"
 }
 
 // An explicit shared connection approves the *current* audience as well as
@@ -98,7 +98,7 @@ priv fn app_access_preview(p: Profile, access: AppAccess, draft: ClientResult) -
     let name = p.accounts[i].name
     let info = draft.detail
     reply.revision = app_confirm_revision(p.accounts[i], draft.revision)
-    reply.detail = "$info\nЛише акаунт «$name». Без перемикання."
+    reply.detail = "$info\nЛише акаунт «$name». Без перемикання.\nОсновна · ${p.accounts[i].model}${tier_note(p.accounts[i])}"
     move reply
 }
 

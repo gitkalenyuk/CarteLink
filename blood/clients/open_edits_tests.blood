@@ -85,6 +85,23 @@ test "OpenCode edit review preserves preexisting title model and previous local 
     assert !client_open_edits(old, client_open_edited_sample(old).replace("other/title", "user/title")).safe
 }
 
+test "OpenCode updates a single-model installation and refuses unrecognized model edits" {
+    for source in ["{}", r#"{"providers":{},"agents":{}}"#] {
+        let single = client_opencode_shape(source, "http://127.0.0.1:8412", "fixture-key", false) ?? ""
+        assert !single.is_empty() && !single.contains("cartelink-fast")
+        let updated = client_open_edited_sample(single)
+        assert updated.contains("CarteLink Fast") && updated.contains("CarteLink Max")
+        assert client_open_edited_sample(updated) == updated
+        let changed = client_json_put(updated, "theme", "auto") ?? ""
+        let undo = client_open_edits(single, changed)
+        assert undo.safe && undo.restored.contains("auto") && !undo.restored.contains("cartelink-fast")
+        for altered in [updated.replace("CarteLink Fast", "Different"), updated.replace("cartelink-max", "other")] {
+            assert !client_open_edits(single, altered).safe
+            assert (client_opencode(altered, "http://127.0.0.1:8412", "another") ?? "").is_empty()
+        }
+    }
+}
+
 test "OpenCode edit review handles reordered providers and repeated unrelated edits" {
     let ours = r#"{"name":"CarteLink","models":{"cartelink-main":{"name":"CarteLink"}},"npm":"@ai-sdk/openai","options":{"apiKey":"fixture-key","baseURL":"http://127.0.0.1:8412/v1"}}"#
     let original = client_open_edited_sample("")

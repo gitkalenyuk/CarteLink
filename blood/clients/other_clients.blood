@@ -13,7 +13,9 @@ priv fn client_claude(source: str, base: str, key: str) -> str fails { std.Malfo
     env = client_json_put(env, "ANTHROPIC_BASE_URL", base)?
     env = client_json_put(env, "ANTHROPIC_AUTH_TOKEN", key)?
     env = client_json_put(env, "ANTHROPIC_MODEL", "cartelink-main")?
-    env = client_json_put(env, "ANTHROPIC_DEFAULT_HAIKU_MODEL", "cartelink-main")?
+    env = client_json_put(env, "ANTHROPIC_DEFAULT_HAIKU_MODEL", "cartelink-fast")?
+    env = client_json_put(env, "ANTHROPIC_DEFAULT_SONNET_MODEL", "cartelink-main")?
+    env = client_json_put(env, "ANTHROPIC_DEFAULT_OPUS_MODEL", "cartelink-max")?
     root = client_json_set(root, "env", env)?
     root = client_json_put(root, "model", "cartelink-main")?
     client_json_final(source, root)?

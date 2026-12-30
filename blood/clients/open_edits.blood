@@ -152,7 +152,8 @@ priv fn client_open_edits_checked(original: str, current: str) -> ClientEditPlan
 
     // Compare with what this version actually wrote. Never infer ownership
     // from a model prefix or from the presence of a provider named cartelink.
-    let expected = client_opencode(initial, base, key)?
+    let roles = client_open_fields(client_json_view(client_json_get(link, "models", "{}")?)?)?.len() == 3
+    let expected = client_opencode_shape(initial, base, key, roles)?
     let registered = client_json_get(client_json_get(expected, group, "{}")?, "cartelink", "")?
     if registered.is_empty() { return ClientEditPlan {} }
     if link != registered {
@@ -190,7 +191,7 @@ priv fn client_open_edits_checked(original: str, current: str) -> ClientEditPlan
     if candidate.root().len() == 0 && !client_open_edit_comments(edited)? {
         edited = if prior.root().len() == 0 && !client_open_edit_comments(old)? { initial.clone() } else { "{}" }
     }
-    let check = client_json_view(client_opencode(edited, base, key)?)?
+    let check = client_json_view(client_opencode_shape(edited, base, key, roles)?)?
     let reapplied = client_open_edit_doc(check)?
     if !client_open_edit_same(now.root(), reapplied.root()) { return ClientEditPlan {} }
     if initial.len() != original.len() { edited = "${original[0..3]}$edited" }

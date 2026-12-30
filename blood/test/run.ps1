@@ -72,6 +72,7 @@ try {
     Invoke-CarteNode 'GitLab Duo isolated accounts and token replacement' @('blood/test/gitlab.mjs')
     Invoke-CarteNode 'cloud account endpoint shortcuts' @('blood/test/hosted.mjs')
     Invoke-CarteNode 'local diagnostic report and data minimization' @('blood/test/doctor.mjs')
+    Invoke-CarteNode 'account-specific model roles and v3 aliases' @('blood/test/tiers.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     $queues = @('blood/clients/test/queues.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     if ($PinnedClients) { $queues += @('--clients','codex,opencode') }
     Invoke-CarteNode 'separate account queues for each client and shared quotas' $queues

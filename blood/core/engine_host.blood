@@ -137,6 +137,7 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
         return AppReservation { refresh: account.id.clone(), gitlab: account.oauth_kind == GITLAB_AUTH }
     }
     let route = reserve_grant(mut read.config, i, now, grant)
+    if !route.id.is_empty() { route.model = tier_model(read.config.accounts[i], want) }
     stats_begin(mut read.config, i, mut route, now)
     if !read.config.activity_id.is_empty() {
         route.activity_id = read.config.activity_id.clone()

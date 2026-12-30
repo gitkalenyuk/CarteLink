@@ -127,6 +127,9 @@ pub struct UiDay {
 
 @derive(std.Json)
 pub struct UiAccount {
+    pub fast_model: str = ""
+    pub max_model: str = ""
+    pub tier_revision: str = ""
     pub days: Vec<UiDay> = Vec.new<UiDay>()
     pub rate: ServiceRate = ServiceRate {}
     pub billing_supported: bool = false

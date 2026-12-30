@@ -47,6 +47,12 @@ priv fn client_opencode_conflict(source: str) -> str fails { std.Malformed, std.
 }
 
 priv fn client_opencode(source: str, base: str, key: str) -> str fails { std.Malformed, std.json.Bad } {
+    client_opencode_shape(source, base, key, true)?
+}
+
+// Early v4 builds generated one model. Keep that precise shape available
+// to the three-way restore of an existing installation.
+priv fn client_opencode_shape(source: str, base: str, key: str, roles: bool) -> str fails { std.Malformed, std.json.Bad } {
     let root = if std.text.trim(source).is_empty() { "{}\n" } else { source.clone() }
     // OpenCode 1.x writes its schema on first run. Include it up front so
     // a first run doesn't invalidate the post-apply fingerprint.
@@ -81,6 +87,14 @@ priv fn client_opencode(source: str, base: str, key: str) -> str fails { std.Mal
     if !refresh {
         link = client_json_put(link, runner, adapter)?
         link = client_json_set(link, "models", r#"{"cartelink-main":{"name":"CarteLink"}}"#)?
+    }
+    if roles {
+        let models = client_json_get(link, "models", "{}")?
+        if client_json_get(models, "cartelink-fast", "")?.is_empty() {
+            models = client_json_set(models, "cartelink-fast", r#"{"name":"CarteLink Fast"}"#)?
+            models = client_json_set(models, "cartelink-max", r#"{"name":"CarteLink Max"}"#)?
+            link = client_json_set(link, "models", models)?
+        }
     }
     link = client_json_set(link, settings, options)?
     providers = client_json_set(providers, "cartelink", link)?

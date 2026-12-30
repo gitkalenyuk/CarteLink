@@ -1,0 +1,110 @@
+namespace cartelink
+
+test "tier model resolves every historical role alias and retains strict exact names" {
+    let a = Identity { id: "x", kind: "api", model: "primary", fast_model: "sp/quick", max_model: "deep" }
+    for key in "cartelink-fast|claude-cartelink-fast|cursor-small|codex-mini|windsurf-fast|cascade-fast".split("|") {
+        assert route_alias(key) && tier_model(a, key) == "sp/quick" && !app_model_valid(key)
+    }
+    for key in "cartelink-main|claude-cartelink-main|cursor-sonnet|cursor-primary|cursor-default|codex-smart|codex-default|windsurf-base|cascade-base".split("|") {
+        assert route_alias(key) && tier_model(a, key) == "primary" && !app_model_valid(key)
+    }
+    for key in "cartelink-max|claude-cartelink-max|codex-reason|windsurf-adv|cascade-adv|cascade-advanced".split("|") {
+        assert route_alias(key) && tier_model(a, key) == "deep" && !app_model_valid(key)
+    }
+    for key in "sp/quick|deep|primary".split("|") {
+        assert !route_alias(key) && tier_model(a, key) == key && app_model_valid(key)
+    }
+    assert tier_model(a, "") == "primary"
+    assert tier_model(a, "unknown") == "" && tier_model(a, "cartelink-MAX") == ""
+}
+
+test "tier model preview is bound to the identity, primary, choices and one revision" {
+    let p = route_fixture("manual")
+    let stamp = tier_revision(p.accounts[0])
+    let args = "a|$stamp|same|".split("|")
+    let review = tier_command(mut p, "tier-preview", args)
+    assert review.ok && review.detail.contains("як основна") && !review.revision.is_empty()
+    assert p.schema == 1 && p.accounts[0].fast_model == ""
+    args.push(review.revision.clone())
+    args[3] = "premium"
+    assert !tier_command(mut p, "tier-set", args).ok
+    args[3] = ""
+    args[0] = "b"
+    assert !tier_command(mut p, "tier-set", args).ok
+    args[0] = "a"
+    assert tier_command(mut p, "tier-set", args).ok && p.schema == 11
+    assert !tier_command(mut p, "tier-set", args).ok
+    assert app_set_model(mut p, "a", "new").ok
+    assert tier_model(p.accounts[0], "cartelink-fast") == "same"
+    assert tier_model(p.accounts[0], "cartelink-max") == "new"
+    assert tier_model(p.accounts[1], "cartelink-max") == "same"
+    let current = tier_revision(p.accounts[0])
+    let pending = "a|$current||new".split("|")
+    let draft = tier_command(mut p, "tier-preview", pending)
+    assert draft.ok
+    pending.push(draft.revision.clone())
+    assert app_set_model(mut p, "a", "switched").ok
+    assert !tier_command(mut p, "tier-set", pending).ok
+}
+
+test "tier choices cannot be nested aliases, private credentials, unsafe model IDs or a managed login" {
+    let p = route_fixture("manual")
+    p.accounts[0].token = "internal-test-secret-model"
+    let stamp = tier_revision(p.accounts[0])
+    for model in ["cartelink-main", "codex-reason", "api_key-guess", "cl-api-private", "internal-test-secret-model", "/broken", "p//n", "bad model"] {
+        let args = "a|$stamp|$model|".split("|")
+        let review = tier_command(mut p, "tier-preview", args)
+        assert !review.ok && !review.detail.contains(model) && !review.message.contains(model)
+    }
+    p.accounts[0].max_model = "highest"
+    assert !tier_valid(p.accounts[0], 10) && tier_valid(p.accounts[0], 11)
+    p.accounts[0].managed_auth = "official"
+    assert tier_revision(p.accounts[0]).is_empty() && !tier_valid(p.accounts[0], 11)
+    p.accounts[0].managed_auth = ""
+    p.accounts[0].oauth_kind = "azure-entra"
+    p.accounts[0].fast_model = "other/path"
+    assert !tier_valid(p.accounts[0], 11)
+}
+
+test "tier overrides stay on their approved endpoint and reset before saving a different provider" {
+    provide { std.sys.Host } {
+        let p = Profile { key: "cl-local" }
+        assert app_key_change(mut p, "Test|https://a.example/v1|primary|fake|custom".split("|"), false).ok
+        p.schema = 11
+        p.accounts[0].fast_model = "quick"
+        p.accounts[0].max_model = "power"
+        let id = p.accounts[0].id.clone()
+        let edit = "$id|Test 2|https://a.example/v1|second||custom".split("|")
+        assert app_key_change(mut p, edit, true).ok
+        assert p.accounts[0].fast_model == "quick" && p.accounts[0].max_model == "power"
+        edit[4] = "quick"
+        assert !app_key_change(mut p, edit, true).ok && p.accounts[0].token == "fake"
+        edit[4] = ""
+        edit[2] = "https://b.example/v1"
+        assert !app_key_change(mut p, edit, true).ok
+        assert p.accounts[0].fast_model == "quick"
+        edit[4] = "other"
+        assert app_key_change(mut p, edit, true).ok
+        assert p.accounts[0].fast_model == "" && p.accounts[0].max_model == ""
+    }
+}
+
+test "tier names only appear in the model lists for keys with the matching scope" {
+    let p = route_fixture("drain")
+    p.accounts[2].private_only = true
+    p.accounts[2].grant_id = "pin"
+    p.accounts[2].grant_key = "private"
+    p.accounts[2].model = "pin-primary"
+    p.accounts[2].fast_model = "pin-quick"
+    p.accounts[2].max_model = "pin-best"
+    p.accounts[1].fast_model = "shared-quick"
+    p.accounts[1].max_model = "shared-quick"
+    let settings = app_settings(p)
+    let names = gate_visible_models(settings, "")
+    let single = gate_visible_models(settings, "pin")
+    assert names.len() == 5 && names.contains("shared-quick") && !names.contains("pin-best")
+    assert single.len() == 6 && single.contains("pin-quick") && !single.contains("shared-quick")
+    assert next_route(p, "pin-best", Vec.new<str>(), 1) == 3
+    assert next_route(p, "shared-quick", Vec.new<str>(), 1) == 1
+    assert account_for_grant(p, "pin-best", Vec.new<str>(), 1, "pin") == 2
+}

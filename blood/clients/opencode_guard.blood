@@ -52,9 +52,14 @@ priv fn client_open_owned(clean: str, native: bool) -> bool fails { std.Malforme
     let models = client_open_fields(provider.get_str("models") ?? "{}")?
     let npm = client_open_string(provider, if native { "package" } else { "npm" })?
     if npm == (if native { "aisdk:@ai-sdk/openai" } else { "@ai-sdk/openai" }) {
-        if models.len() != 1 { return false }
+        if models.len() != 1 && models.len() != 3 { return false }
         let meta = client_open_fields(models.get_str("cartelink-main") ?? "{}")?
-        return meta.len() == 1 && client_open_string(meta, "name")? == "CarteLink"
+        if meta.len() != 1 || client_open_string(meta, "name")? != "CarteLink" { return false }
+        if models.len() == 1 { return true }
+        let fast = client_open_fields(models.get_str("cartelink-fast") ?? "{}")?
+        let power = client_open_fields(models.get_str("cartelink-max") ?? "{}")?
+        return fast.len() == 1 && power.len() == 1 && client_open_string(fast, "name")? == "CarteLink Fast" &&
+            client_open_string(power, "name")? == "CarteLink Max"
     }
     // Version 3 generated one or two local aliases, each named after its ID.
     if native || npm != "@ai-sdk/openai-compatible" || models.len() == 0 || models.len() > 2 { return false }

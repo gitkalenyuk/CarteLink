@@ -1,0 +1,96 @@
+namespace cartelink
+
+// Keep all 21 v3 aliases in one table. A blank tier follows future changes
+// to the primary model. An explicit choice, even of the current primary,
+// keeps its name when the primary is changed.
+priv fn tier_role(want: str) -> str {
+    match want {
+        "cartelink-fast" | "claude-cartelink-fast" | "cursor-small" | "codex-mini" |
+        "windsurf-fast" | "cascade-fast" => "fast"
+        "" | "cartelink-main" | "claude-cartelink-main" | "cursor-sonnet" | "cursor-primary" |
+        "cursor-default" | "codex-smart" | "codex-default" | "windsurf-base" | "cascade-base" => "main"
+        "cartelink-max" | "claude-cartelink-max" | "codex-reason" | "windsurf-adv" |
+        "cascade-adv" | "cascade-advanced" => "max"
+        _ => ""
+    }
+}
+
+priv fn route_alias(model: str) -> bool { !tier_role(model).is_empty() }
+
+priv fn tier_matches(a: Identity, want: str) -> bool {
+    !want.is_empty() && (want == a.model || want == a.fast_model || want == a.max_model)
+}
+
+priv fn tier_model(a: Identity, want: str) -> str {
+    let role = tier_role(want)
+    if role.is_empty() { return if tier_matches(a, want) { want.clone() } else { "" } }
+    if role == "fast" && !a.fast_model.is_empty() { return a.fast_model.clone() }
+    if role == "max" && !a.max_model.is_empty() { return a.max_model.clone() }
+    a.model.clone()
+}
+
+priv fn tier_list(a: Identity, mut names: Vec<str>) {
+    if !a.fast_model.is_empty() && !names.contains(a.fast_model) { names.push(a.fast_model.clone()) }
+    if !a.max_model.is_empty() && !names.contains(a.max_model) { names.push(a.max_model.clone()) }
+}
+
+priv fn tier_eligible(a: Identity) -> bool {
+    !a.id.is_empty() && !a.model.is_empty() && a.managed_auth.is_empty() && gate_provider_kind(a.kind)
+}
+
+priv fn tier_valid_name(a: Identity, value: str) -> bool {
+    value.is_empty() || (gate_model_safe(value, a) && (a.oauth_kind != "azure-entra" || entra_deployment(value)))
+}
+
+priv fn tier_valid(a: Identity, schema: u32) -> bool {
+    if a.fast_model.is_empty() && a.max_model.is_empty() { return true }
+    schema >= 11 && tier_eligible(a) && tier_valid_name(a, a.fast_model) && tier_valid_name(a, a.max_model)
+}
+
+priv fn tier_revision(a: Identity) -> str {
+    if !tier_eligible(a) { return "" }
+    client_hash("models-v1\n${a.id}\n${a.revision}\n${a.name}\n${a.kind}\n${a.preset}\n${a.base}\n${a.model}\n${a.fast_model}\n${a.max_model}")
+}
+
+priv fn tier_label(value: str) -> str {
+    if value.is_empty() { "як основна" } else { value.clone() }
+}
+
+priv fn tier_note(a: Identity) -> str {
+    let note = ""
+    if !a.fast_model.is_empty() { note.push("\nШвидка · ${a.fast_model}") }
+    if !a.max_model.is_empty() { note.push("\nПотужна · ${a.max_model}") }
+    note
+}
+
+priv fn tier_command(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply {
+    let preview = cmd == "tier-preview"
+    if (preview && args.len() != 4) || (!preview && (cmd != "tier-set" || args.len() != 5)) {
+        return app_bad_args()
+    }
+    let i = account_index(p, args[0])
+    if i == p.accounts.len() { return app_bad_id() }
+    let fast = args[2].trim()
+    let power = args[3].trim()
+    if app_field_private(p, fast) || app_field_private(p, power) { return app_error(app_private_field_issue()) }
+    let a = p.accounts[i]
+    let stamp = tier_revision(a)
+    if stamp.is_empty() || stamp != args[1] {
+        return app_error("Акаунт змінився. Перевірте актуальні моделі й повторіть вибір.")
+    }
+    if !tier_valid_name(a, fast) || !tier_valid_name(a, power) {
+        return app_error("Укажіть повну назву моделі сервісу або залиште поле порожнім для основної моделі.")
+    }
+    let revision = client_hash("tier-edit-v1\n$stamp\n$fast\n$power")
+    if preview {
+        let detail = "Акаунт · ${a.name}\nОсновна · ${a.model}\nШвидка · ${tier_label(fast)}\nПотужна · ${tier_label(power)}"
+        return UiReply { ok: true, revision, detail, message: "Перевірте моделі перед збереженням." }
+    }
+    if args[4] != revision { return app_error("Вибір змінився. Перегляньте моделі ще раз.") }
+    if a.fast_model == fast && a.max_model == power { return app_ok("Ці моделі вже вибрано.") }
+    if p.schema < 11 { p.schema = 11 }
+    p.accounts[i].fast_model = fast
+    p.accounts[i].max_model = power
+    p.accounts[i].revision += 1
+    app_ok("Моделі збережено. Наступні запити врахують ваш вибір.")
+}

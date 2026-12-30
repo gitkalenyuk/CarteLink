@@ -82,7 +82,7 @@ priv fn pool_next(p: Profile, slot: u64, want: str, excluded: Vec<str>, now: u64
         let i = account_index(p, id)
         if i >= none { continue }
         let a = p.accounts[i]
-        if !queue_account(a) || account_wait(a, now) != 0 || (!alias && want != a.model) { continue }
+        if !queue_account(a) || account_wait(a, now) != 0 || (!alias && !tier_matches(a, want)) { continue }
         if anchor.factor == 0 { return i }
         pick = weight_earlier(pick, weight_next(anchor, i, pos, a.weight))
     }
@@ -104,6 +104,7 @@ priv fn queue_grants(p: Profile, mut grants: Vec<EngineGrant>) {
             active = true
             let model = p.accounts[i].model
             if !model.is_empty() && !models.contains(model) { models.push(model.clone()) }
+            tier_list(p.accounts[i], mut models)
         }
         if active {
             grants.push(EngineGrant { id: group.grant_id.clone(), key: group.grant_key.clone(), models })

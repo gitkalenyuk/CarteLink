@@ -12,6 +12,8 @@ priv struct Identity {
     preset: str = ""
     base: str = ""
     model: str = ""
+    fast_model: str = ""
+    max_model: str = ""
     token: str = ""
     grant_id: str = ""
     grant_key: str = ""
