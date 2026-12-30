@@ -116,6 +116,8 @@ priv fn vertex_revision(p: Profile, file: str, raw: str, replace: str) -> str {
             binding.push(client_hash(a.account_id))
             binding.push(client_hash(a.name))
             binding.push(client_hash(a.model))
+            binding.push(client_hash(a.base))
+            binding.push(client_hash(a.vertex_location))
             binding.push(client_hash(a.grant_id))
             binding.push(client_hash(a.grant_key))
             binding.push(if a.enabled { "on" } else { "off" })
@@ -147,13 +149,18 @@ priv fn vertex_preview_reply(candidate: Identity, revision: str, replace: str) -
     let project = candidate.oauth_project
     let base = candidate.base
     let verb = if replace.is_empty() { "Додати акаунт" } else { "Замінити ключ" }
+    let detail = if candidate.vertex_location.is_empty() && (candidate.model.is_empty() || candidate.model == vertex_default_model()) {
+        "Vertex AI · $project\n$base\nGoogle Cloud · доступ cloud-platform"
+    } else { vertex_summary(project, candidate.vertex_location, candidate.model) }
+    if detail.is_empty() || base.is_empty() || base != vertex_endpoint(project, candidate.vertex_location) { return app_bad_args() }
     UiReply {
         ok: true, revision: revision.clone(), message: "$verb? Вхід у Google під час першого запиту.",
-        detail: "Vertex AI · $project\n$base\nGoogle Cloud · доступ cloud-platform"
+        detail
     }
 }
 
 priv fn vertex_store(mut p: Profile, candidate: Identity, replace: str) -> UiReply needs { std.sys.Random } {
+    if !service_bound(candidate) { return app_bad_args() }
     if !replace.is_empty() {
         let index = account_index(p, replace)
         if index >= p.accounts.len() { return app_bad_id() }
@@ -177,6 +184,7 @@ priv fn vertex_store(mut p: Profile, candidate: Identity, replace: str) -> UiRep
     }
     let added = candidate.clone()
     added.id = id.clone()
+    if !added.vertex_location.is_empty() && p.schema < 14 { p.schema = 14 }
     account_insert(mut p, move added)
     app_ok("Сервісний акаунт Vertex AI додано.")
 }
@@ -186,14 +194,34 @@ priv fn vertex_file_action(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply
     if cmd != "vertex-preview" && cmd != "vertex-add" { return app_bad_args() }
     let preview = cmd == "vertex-preview"
     let count = if preview { 1u64 } else { 2u64 }
-    if args.len() < count || args.len() > count + 1 || args.len() > count && args[count].is_empty() {
+    if args.len() < count || args.len() > count + 2 || args.len() > count && args[count].is_empty() {
         return app_bad_args()
     }
     let file = args[0]
-    let replace = if args.len() > count { args[count].clone() } else { "" }
+    let replace = if args.len() == count + 1 { args[count].clone() } else { "" }
+    if !replace.is_empty() && vertex_location_known(replace) {
+        return app_error("Після регіону вкажіть точний ID моделі для Chat Completions.")
+    }
+    let location = ""
+    let model = vertex_default_model()
+    if args.len() == count + 2 {
+        let issue = vertex_location_issue(p, args[count], args[count + 1])
+        if !issue.is_empty() { return app_error(issue) }
+        location = vertex_location_store(args[count])
+        model = args[count + 1].clone()
+    } else if !replace.is_empty() {
+        // A service key replacement is never authorization to move data.
+        let i = account_index(p, replace)
+        if i >= p.accounts.len() || !service_bound(p.accounts[i]) { return app_bad_id() }
+        location = p.accounts[i].vertex_location.clone()
+        model = p.accounts[i].model.clone()
+    }
     let raw = vertex_read_json(file)
     if raw.is_empty() { return app_error("Виберіть локальний JSON сервісного акаунта до 64 КіБ без посилань.") }
     let revision = vertex_revision(p, file, raw, replace)
+    if !location.is_empty() || model != vertex_default_model() {
+        revision = client_hash("region-v1\n$revision\n$location\n$model")
+    }
     if !preview && args[1] != revision {
         return app_error("Файл або акаунт змінився. Перегляньте ще раз.")
     }
@@ -201,6 +229,10 @@ priv fn vertex_file_action(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply
     if candidate.oauth_secret.is_empty() || !service_key_valid(candidate.oauth_secret) {
         return app_error("Потрібен JSON сервісного акаунта Google з дійсним ключем PKCS#8.")
     }
+    candidate.base = vertex_endpoint(candidate.oauth_project, location)
+    candidate.vertex_location = location
+    candidate.model = model
+    if !service_bound(candidate) { return app_bad_args() }
     let issue = vertex_target(p, replace, candidate)
     if !issue.is_empty() { return app_error(issue) }
     if preview { return vertex_preview_reply(candidate, revision, replace) }

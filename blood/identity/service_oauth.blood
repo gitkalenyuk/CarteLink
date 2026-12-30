@@ -5,8 +5,7 @@ namespace cartelink
 priv fn service_bound(a: Identity) -> bool {
     if a.oauth_kind != "vertex-service" || a.preset != "vertex" || a.kind != "compat" ||
        !vertex_email_ok(a.oauth_client) || !vertex_key_id_ok(a.account_id) || !identity_project(a.oauth_project) { return false }
-    let source = identity_source(PendingLogin { kind: "vertex", oauth_project: a.oauth_project.clone() })
-    source.base == a.base && !source.base.is_empty()
+    vertex_bound(a)
 }
 
 priv fn service_unsigned(a: Identity, now: u64) -> str {

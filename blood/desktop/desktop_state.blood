@@ -11,7 +11,7 @@ enum DeskPage {
     KeyLimits, KeyAllow, KeyLimitReview,
     Agy, AgyRoutes, AgyGrant, AgyReview, AgySessions, AgyRevoke,
     Tiers, TierModels, TierReview,
-    Priority,
+    Priority, VertexLocation,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
@@ -72,6 +72,9 @@ struct Desk {
     import_revision: str = ""
     import_detail: str = ""
     vertex: DeskVertex = DeskVertex {}
+    vertex_region: DeskVertexRegion = DeskVertexRegion {}
+    vertex_code: str = "global"
+    vertex_model: str = ""
     gitlab: DeskGitLab = DeskGitLab {}
 
     account: str = ""
@@ -153,6 +156,10 @@ enum DeskMsg {
     OAuthClient(str)
     OAuthProject(str)
     OAuthTenant(str)
+    VertexCode(str)
+    VertexModel(str)
+    VertexSubmit(DeskVertexRegion)
+    VertexDirectory
     Portal(str)
     Account(str)
     Subscription(str)
@@ -438,6 +445,9 @@ fn desk_home(mut s: Desk) {
     s.subscription_query = ""
     s.program_query = ""
     s.vertex = DeskVertex {}
+    s.vertex_region = DeskVertexRegion {}
+    s.vertex_code = "global"
+    s.vertex_model = ""
     s.gitlab = DeskGitLab {}
     s.back.clear()
     s.client = ""
@@ -486,6 +496,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if desk_issued_page(to) && !desk_issued_enter(mut s, to) { return }
     if to == .Weight && !desk_weight_start(mut s) { return }
     if to == .Priority && !desk_priority_start(mut s) { return }
+    if to == .VertexLocation && !desk_region_enter(mut s) { return }
     if to == .EditReview && (!desk_edits_source(s.page) || !desk_edits_current(s)) { return }
     if to == .Stats && !desk_stats_start(mut s) { return }
     if to == .StatsConfirm && (s.page != .Stats || !desk_stats_current(s, s.stats.pending)) { return }
@@ -531,6 +542,13 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 }
 
 fn desk_back(mut s: Desk) {
+    if s.page == .VertexLocation && s.vertex_region.directory { s.vertex_region.directory = false; return }
+    if (s.page == .VertexLocation || s.page == .AuthFields) && !s.vertex_region.approval.is_empty() {
+        s.vertex_region.approval = ""
+        s.vertex_region.detail = ""
+        return
+    }
+    if s.page == .VertexLocation || s.page == .AuthFields { s.vertex_region = DeskVertexRegion {} }
     if desk_sub_back(mut s) { return }
     if desk_agy_page(s.page) { desk_agy_back(mut s) }
     if desk_tier_page(s.page) { desk_tier_back(mut s) }

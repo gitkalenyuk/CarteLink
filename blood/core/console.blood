@@ -35,10 +35,12 @@ priv fn console_usage() -> str {
     text.push("  codex-check <profile-id> <project-directory>  (preflight, no interactive window)\n")
     text.push("  codex-models <profile-id>  |  codex-model <profile-id> <model>  |  codex-logout <profile-id>\n")
     text.push("  identity openrouter <name>\n")
-    text.push("  reauthorize <account-id>       Repeat browser login for a saved API account\n")
+    text.push("  reauthorize <account-id> [vertex_revision]   Repeat browser login for a saved API account\n")
     text.push("  identity azure-entra <name> <client-id> <tenant-id> <resource> <deployment>\n")
     text.push("  identity huggingface <name> <client-id>\n")
     text.push("  identity <gemini-native|vertex> <name> <client-id> <project>  (client secret via stdin)\n")
+    text.push("  vertex-login-preview <name> <client-id> <project> <location> <model>\n")
+    text.push("  identity vertex <name> <client-id> <project> <location> <model> <revision>  (secret via stdin)\n")
     text.push("  balance <account-id> [revision]            (explicit request to supported provider)\n")
     text.push("  public-models <preset>                       (no key, built-in endpoints only)\n")
     text.push("  draft-models <base> <preset> [account-id]    (API key via stdin)\n")
@@ -46,7 +48,8 @@ priv fn console_usage() -> str {
     text.push("  edit-key <id> <name> <base> <model> [preset] (new key via stdin)\n")
     text.push("  gitlab <name> <model> <responses|messages> [account-id] (fine-grained PAT via stdin)\n")
     text.push("  import-preview <absolute-path>  |  import <absolute-path> <revision>\n")
-    text.push("  vertex-preview <absolute-json> [id] | vertex-add <absolute-json> <revision> [id]\n")
+    text.push("  vertex-preview <absolute-json> [id | location model] | vertex-add <absolute-json> <revision> [id | location model]\n")
+    text.push("  vertex-region-preview <id> <location> <model> [vertex_revision] | vertex-region-set <id> <location> <model> <revision>\n")
     text.push("  choose <id> | toggle <id> | move <id> <up|down> | delete <id>\n")
     text.push("  rename <id> <name> | policy <drain|round-robin|manual>\n")
     text.push("  stats <on|off|clear> [stats_revision]   Daily totals by account, up to 30 UTC days. Off by default. Off clears all days.\n")
@@ -89,11 +92,12 @@ priv fn app_cli_args(argv: Vec<str>) -> UiReply
         if args[0] == "azure-entra" {
             if args.len() != 6 || args[2].is_empty() { return app_bad_args() }
         } else if identity_google(args[0]) {
-            if args.len() != 4 || std.sys.Stdio.is_tty(0) { return app_error("Передайте секрет клієнта Google через стандартний ввід.") }
+            if (args.len() != 4 && !(args[0] == "vertex" && args.len() == 7)) ||
+                std.sys.Stdio.is_tty(0) { return app_error("Передайте секрет клієнта Google через стандартний ввід.") }
             let input = std.sys.Stdio.read_all_bytes(4096) ?? return app_bad_args()
             defer input.zeroize()
             let secret = input.to_str() ?? return app_bad_args()
-            args.push(secret.trim())
+            args.insert(4, secret.trim()) ?? return app_bad_args()
         } else if args.len() > 3 { return app_bad_args() }
     }
     if cmd == "gitlab" {

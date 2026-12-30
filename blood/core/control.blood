@@ -55,13 +55,17 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
         if card.grant { card.key_limits = key_snapshot(a.id, a.name, a.grant_id, a.key_rules, stamp, card.tier_revision) }
         if p.stats_since != 0 { card.days = stats_visible(a, now) }
         card.scope_revision = account_scope_revision(p, a, membership.contains(a.id))
+        if vertex_account(a) && vertex_bound(a) {
+            card.vertex_location = vertex_location_name(a.vertex_location)
+            card.vertex_revision = vertex_edit_revision(p, a)
+        }
         if !a.private_only {
             card.weight_revision = weight_revision(a, card.scope_revision)
             card.priority_revision = priority_revision(card.scope_revision)
         }
         if card.billing_supported { card.billing_revision = billing_revision(a, card.scope_revision) }
         if active || card.grant || membership.contains(a.id) || !card.tier_revision.is_empty() {
-            if !hosted_azure(a.preset) {
+            if !hosted_azure(a.preset) && a.vertex_location.is_empty() {
                 card.models = if a.model_list.is_empty() { app_models(a.preset) } else { a.model_list.clone() }
             }
             if !card.models.contains(a.model) { card.models.push(a.model.clone()) }

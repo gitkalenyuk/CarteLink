@@ -81,7 +81,7 @@ priv fn unavailable_route_for(p: Profile, want: str, now: u64, grant: str, allow
             if !queue_member(p, slot, i) { continue }
             if !key_model_allowed(p.pools[slot].key_rules, a, want) { continue }
         } else if a.grant_id != grant || a.grant_key.is_empty() || !key_model_allowed(a.key_rules, a, want) { continue }
-        if !gate_provider_kind(a.kind) || !a.managed_auth.is_empty() || !entra_bound(a) ||
+        if !gate_provider_kind(a.kind) || !a.managed_auth.is_empty() || !entra_bound(a) || !vertex_bound(a) ||
            !app_route_issue(p, i, grant, allow).is_empty() { continue }
         if sole && a.id != attempted[0] { sole = false }
         let remaining = account_wait(a, now)
@@ -116,7 +116,8 @@ priv fn reserve_route(mut p: Profile, index: u64, now: u64) -> EngineRoute {
 
 priv fn reserve_for(mut p: Profile, index: u64, now: u64, scoped: bool) -> EngineRoute {
     if index >= p.accounts.len() || !p.accounts[index].enabled || (!scoped && !account_shared(p.accounts[index])) ||
-       !gate_provider_kind(p.accounts[index].kind) || !p.accounts[index].managed_auth.is_empty() || !entra_bound(p.accounts[index]) {
+       !gate_provider_kind(p.accounts[index].kind) || !p.accounts[index].managed_auth.is_empty() || !entra_bound(p.accounts[index]) ||
+       !vertex_bound(p.accounts[index]) {
         return EngineRoute { error: "No available account for this model." }
     }
     if gitlab_marked(p.accounts[index]) && !gitlab_delegated(p.accounts[index], now) {

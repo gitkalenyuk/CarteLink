@@ -150,6 +150,11 @@ priv fn gate_model_url(base: str, kind: str, cursor: str) -> str {
 // Explicit refresh only. No chat request, account rotation or settings write.
 // Follow only encoded cursors on the configured service, never provider URLs.
 pub fn gateway_models(account: Identity) -> GatewayModels needs { GatewayWin } {
+    // The OpenAI-compatible inference resource is not a model catalog.
+    // Never append /models and send a Google credential to that derived URL.
+    if vertex_account(account) || !account.vertex_location.is_empty() {
+        return GatewayModels { error: hosted_manual_note("vertex") }
+    }
     if gitlab_marked(account) { return GatewayModels { error: gitlab_model_issue() } }
     if !gate_provider_kind(account.kind) {
         return GatewayModels { error: "Виберіть підтримуваний API-сервіс для оновлення списку моделей." }

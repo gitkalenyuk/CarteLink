@@ -1,7 +1,8 @@
 namespace cartelink
 
 priv fn identity_request(p: Profile, args: Vec<str>, now: u64) -> PendingLogin {
-    if args.len() < 2 || args.len() > 6 { return PendingLogin {} }
+    let renew_vertex = args.len() == 7 && args[0] == "vertex"
+    if args.len() < 2 || (args.len() > 6 && !renew_vertex && !vertex_login_confirmed(p, args)) { return PendingLogin {} }
     let login = PendingLogin { kind: args[0].clone(), name: args[1].trim(), started: now }
     if login.name.is_empty() { login.name = identity_name(login.kind) }
     if login.kind == "azure-entra" && args.len() == 6 &&
@@ -15,10 +16,17 @@ priv fn identity_request(p: Profile, args: Vec<str>, now: u64) -> PendingLogin {
     if args.len() >= 3 { login.oauth_client = args[2].trim() }
     if args.len() >= 4 { login.oauth_project = args[3].trim() }
     if args.len() >= 5 { login.oauth_secret = args[4].trim() }
-    if args.len() == 6 {
+    if args.len() == 8 {
+        login.vertex_location = vertex_location_store(args[5])
+        if !login.vertex_location.is_empty() || args[6] != vertex_default_model() {
+            login.vertex_model = args[6].clone()
+        }
+    }
+    if args.len() == 6 || renew_vertex {
         let i = account_index(p, args[5])
         if i >= p.accounts.len() || p.accounts[i].oauth_kind != login.kind { return PendingLogin {} }
         let current = p.accounts[i]
+        if renew_vertex && args[6] != vertex_edit_revision(p, current) { return PendingLogin {} }
         login.replace = current.id.clone()
         // Re-authorize the same client. Do not copy its secret into a new one
         // or expose the previous secret to the form or CLI.
@@ -27,6 +35,11 @@ priv fn identity_request(p: Profile, args: Vec<str>, now: u64) -> PendingLogin {
         login.oauth_client = current.oauth_client.clone()
         login.oauth_project = current.oauth_project.clone()
         login.oauth_secret = current.oauth_secret.clone()
+        if login.kind == "vertex" {
+            if !vertex_bound(current) { return PendingLogin {} }
+            login.vertex_location = current.vertex_location.clone()
+            if !current.vertex_location.is_empty() { login.vertex_model = current.model.clone() }
+        }
         if login.kind == "azure-entra" {
             if !entra_bound(current) { return PendingLogin {} }
             login.oauth_tenant = current.oauth_tenant.clone()
@@ -41,8 +54,11 @@ priv fn identity_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply
     needs { Platform, std.sys.Process, std.sys.Random } {
     if !p.login.id.is_empty() { return app_error("Завершіть або скасуйте попередній вхід.") }
     let login = identity_request(p, args, now)
+    if args.len() >= 7 && login.kind.is_empty() {
+        return app_error("Параметри Vertex AI змінилися. Перегляньте адресу ще раз.")
+    }
     for value in [login.name.clone(), login.oauth_client.clone(), login.oauth_project.clone(),
-                  login.oauth_tenant.clone(), login.deployment.clone()] {
+                  login.oauth_tenant.clone(), login.deployment.clone(), login.vertex_model.clone()] {
         if app_field_private(p, value) || app_embeds_key(value, login.oauth_secret) { return app_error(app_private_field_issue()) }
     }
     if app_key_local(p, login.oauth_secret) { return app_error("Локальний ключ CarteLink не є секретом OAuth.") }
@@ -53,6 +69,7 @@ priv fn identity_begin(mut p: Profile, args: Vec<str>, now: u64) -> UiReply
     if login.id.is_empty() || !app_worker("--identity", login.id) {
         return app_error("Не вдалося почати вхід. Спробуйте ще раз.")
     }
+    if !login.vertex_model.is_empty() && p.schema < 14 { p.schema = 14 }
     p.login = move login
     app_ok(p.login.note)
 }
@@ -74,6 +91,8 @@ priv fn identity_complete(mut p: Profile, ticket: str, account: Identity, issue:
     let source = identity_source(login)
     if account.token.is_empty() || account.id != ticket || account.oauth_kind != login.kind ||
         account.preset != source.id || account.kind != source.kind || account.base != source.base ||
+        (login.kind == "vertex" && (!vertex_bound(account) || login.oauth_project != account.oauth_project ||
+        login.oauth_client != account.oauth_client || login.vertex_location != account.vertex_location || source.model != account.model)) ||
         (login.kind == "azure-entra" && (!entra_bound(account) || login.oauth_tenant != account.oauth_tenant ||
         login.oauth_client != account.oauth_client || login.deployment != account.model)) {
         p.login.note = "Не вдалося підтвердити вхід. Спробуйте ще раз."
@@ -88,6 +107,7 @@ priv fn identity_complete(mut p: Profile, ticket: str, account: Identity, issue:
     if !login.replace.is_empty() {
         let i = account_index(p, login.replace)
         if i >= p.accounts.len() || p.accounts[i].oauth_kind != login.kind || p.accounts[i].base != source.base ||
+            (login.kind == "vertex" && (!vertex_bound(p.accounts[i]) || p.accounts[i].oauth_client != login.oauth_client)) ||
             (login.kind == "azure-entra" && (!entra_bound(p.accounts[i]) || p.accounts[i].oauth_tenant != login.oauth_tenant ||
             p.accounts[i].oauth_client != login.oauth_client)) {
             p.login.note = "Акаунт змінився під час входу. Оновіть список."

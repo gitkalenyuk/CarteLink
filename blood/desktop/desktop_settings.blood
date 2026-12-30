@@ -230,6 +230,9 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         if !s.sync_failed && desk_tier_allowed(a) { desk_tier_link(mut v, p, a, width) }
         else { desk_line(mut v, "model", model, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 12.0) }
         if a.oauth_kind == "vertex" || a.oauth_kind == "vertex-service" {
+            if !a.vertex_revision.is_empty() && !s.sync_failed {
+                desk_button(mut v, p, "region", "Регіон Vertex AI · ${a.vertex_location}  →", .Link, .Go(.VertexLocation))
+            }
             let endpoint = std.text.replace(a.base, "/projects/", "/projects/\n")
             desk_paragraph(mut v, "base", endpoint, p.muted, 13.0, width - 12.0)
             v.describe_label(a.base)
@@ -584,6 +587,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .Billing => desk_billing_review(s, mut v, p, width)
             .Weight => desk_weight_view(s, mut v, p, width)
             .Priority => desk_priority_view(s, mut v, p, width)
+            .VertexLocation => desk_region_view(s, mut v, p, width)
             .Tiers | .TierModels | .TierReview => desk_tier_view(s, mut v, p, width)
             .Stats => desk_stats_view(s, mut v, p, width)
             .StatsConfirm => desk_stats_confirm(s, mut v, p, width)

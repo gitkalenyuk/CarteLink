@@ -1,0 +1,107 @@
+namespace cartelink
+
+// Fixed Google Cloud destinations only. This is a list of endpoint locations,
+// not a promise that any model or payment plan is available in every location.
+// https://docs.cloud.google.com/gemini/platform/resources/locations
+priv fn vertex_locations() -> Vec<str> {
+    let codes = "global|eu|us|us-central1|us-east1|us-east4|us-east5|us-south1|us-west1|us-west4"
+    codes.push("|northamerica-northeast1|southamerica-east1|europe-central2|europe-north1|europe-southwest1")
+    codes.push("|europe-west1|europe-west2|europe-west3|europe-west4|europe-west6|europe-west8|europe-west9")
+    codes.push("|asia-east1|asia-east2|asia-northeast1|asia-northeast3|asia-south1|asia-southeast1")
+    codes.push("|australia-southeast1|me-central1|me-central2|me-west1")
+    codes.split("|")
+}
+
+priv fn vertex_location_known(code: str) -> bool {
+    code == "global" || vertex_locations().contains(code)
+}
+
+priv fn vertex_location_name(stored: str) -> str {
+    if stored.is_empty() { "global" } else { stored.clone() }
+}
+
+priv fn vertex_location_store(code: str) -> str {
+    if code == "global" { "" } else { code.clone() }
+}
+
+priv fn vertex_default_model() -> str { "google/gemini-3.5-flash" }
+
+// Keep the old v1 global address byte-for-byte. Google's regional OpenAI
+// example uses a location-prefixed service and v1beta1. US and EU have
+// their own .rep. hosts and v1 resource paths. Never retry a different URL.
+// https://docs.cloud.google.com/gemini/platform/models/migrate/openai/examples
+// https://docs.cloud.google.com/gemini/platform/models/partner-models/use-partner-models
+priv fn vertex_endpoint(project: str, stored: str) -> str {
+    if !identity_project(project) || stored == "global" { return "" }
+    let code = vertex_location_name(stored)
+    if !vertex_location_known(code) { return "" }
+    let service = match code {
+        "global" => "aiplatform.googleapis.com/v1"
+        "eu" => "aiplatform.eu.rep.googleapis.com/v1"
+        "us" => "aiplatform.us.rep.googleapis.com/v1"
+        _ => "${code}-aiplatform.googleapis.com/v1beta1"
+    }
+    "https://$service/projects/$project/locations/$code/endpoints/openapi"
+}
+
+priv fn vertex_account(a: Identity) -> bool {
+    a.oauth_kind == "vertex" || a.oauth_kind == "vertex-service"
+}
+
+priv fn vertex_bound(a: Identity) -> bool {
+    if !vertex_account(a) { return a.vertex_location.is_empty() && a.preset != "vertex" }
+    if a.preset != "vertex" || a.kind != "compat" || a.base.is_empty() || !a.managed_auth.is_empty() { return false }
+    a.base == vertex_endpoint(a.oauth_project, a.vertex_location)
+}
+
+priv fn vertex_login_valid(login: PendingLogin, schema: u32) -> bool {
+    if login.vertex_location.is_empty() && login.vertex_model.is_empty() { return true }
+    schema >= 14 && login.kind == "vertex" && !vertex_endpoint(login.oauth_project, login.vertex_location).is_empty() &&
+        app_model_valid(login.vertex_model)
+}
+
+priv fn vertex_location_issue(p: Profile, code: str, model: str) -> str {
+    if !vertex_location_known(code) { return "Виберіть адресу зі списку Vertex AI." }
+    if !gate_model_safe(model, Identity {}) || app_field_private(p, model) || gitlab_secret(model) {
+        return "Укажіть точний ID моделі для Chat Completions, доступної у вибраному регіоні."
+    }
+    ""
+}
+
+// All three flows display the actual project, location, resource and model.
+// No source path, account email, OAuth client ID or secret is part of this text.
+priv fn vertex_summary(project: str, stored: str, model: str) -> str {
+    let base = vertex_endpoint(project, stored)
+    if base.is_empty() || !app_model_valid(model) { return "" }
+    "Vertex AI · $project\n$base\nGoogle Cloud · доступ cloud-platform\n${vertex_location_name(stored)}\n$model"
+}
+
+priv fn vertex_login_preview(p: Profile, args: Vec<str>) -> UiReply {
+    if args.len() != 5 { return app_bad_args() }
+    let name = args[0].trim()
+    let client = args[1].trim()
+    let project = args[2].trim()
+    let code = args[3]
+    let model = args[4]
+    let problem = vertex_location_issue(p, code, model)
+    if !problem.is_empty() { return app_error(problem) }
+    for field in [name.clone(), client.clone(), project.clone()] {
+        if app_field_private(p, field) || gitlab_secret(field) { return app_error(app_private_field_issue()) }
+    }
+    let login = PendingLogin { kind: "vertex", name: if name.is_empty() { identity_name("vertex") } else { name.clone() },
+        oauth_client: client.clone(), oauth_project: project.clone(), vertex_location: vertex_location_store(code),
+        vertex_model: model.clone() }
+    let issue = identity_issue(login)
+    if !issue.is_empty() { return app_error(issue) }
+    let detail = vertex_summary(project, login.vertex_location, model)
+    let stamp = client_hash("vertex-login-v1\n${client_hash(p.key)}\n${p.new_scope}\n$name\n$client\n$detail")
+    UiReply { ok: true, revision: stamp, detail, message: "Перевірте регіон та модель перед входом у Google." }
+}
+
+priv fn vertex_login_confirmed(p: Profile, args: Vec<str>) -> bool {
+    if args.len() != 8 || args[0] != "vertex" { return false }
+    let fields = Vec.new<str>()
+    for j in [1u64, 2u64, 3u64, 5u64, 6u64] { fields.push(args[j].clone()) }
+    let reviewed = vertex_login_preview(p, fields)
+    reviewed.ok && reviewed.revision == args[7]
+}

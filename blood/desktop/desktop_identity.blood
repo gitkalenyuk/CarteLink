@@ -43,8 +43,11 @@ fn desk_authorization(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSiz
             desk_paragraph(mut v, "permission", "Виберіть акаунт вашої організації з доступом до цього ресурсу Azure.", p.link, 14.0, w)
         } else if identity_google(s.preset) {
             if vertex {
+                let location = if desk_account_id(s.state, s.account) is .Some(i) {
+                    if s.state.accounts[i].vertex_location.is_empty() { "global" } else { s.state.accounts[i].vertex_location.clone() }
+                } else { "" }
                 desk_paragraph(mut v, "billing",
-                    "Запити до глобального сервера Vertex AI оплачуються через проєкт Google Cloud.", p.muted, 15.0, w)
+                    "Регіон Vertex AI · $location. Запити оплачує проєкт Google Cloud.", p.muted, 15.0, w)
             }
             desk_paragraph(mut v, "permission", "Дозвіл cloud-platform надає широкий доступ до ресурсів Google Cloud.",
                 p.link, 14.0, w)
@@ -79,11 +82,9 @@ fn desk_authorization(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSiz
         desk_button(mut v, p, "setup", "Створити застосунок ↗", .Link, .Portal("huggingface-application"))
     } else if vertex {
         desk_paragraph(mut v, "intro",
-            "Рекомендуємо вхід через Google. Створіть клієнт OAuth типу Desktop і ввімкніть оплату та Vertex AI API у проєкті Google Cloud.",
+            "Створіть клієнт OAuth типу Desktop. Увімкніть оплату та Vertex AI API у Google Cloud. Запити можуть бути платними.",
             p.muted, 15.0, w)
-        desk_paragraph(mut v, "billing",
-            "Запити до глобального сервера Vertex AI можуть бути платними. Для Gemini API виберіть Google Gemini.",
-            p.muted, 15.0, w)
+        desk_button(mut v, p, "billing", "Регіон і модель · ${s.vertex_code}  →", .Link, .Go(.VertexLocation))
         desk_paragraph(mut v, "permission", "Дозвіл cloud-platform надає широкий доступ до ресурсів Google Cloud.",
             p.link, 14.0, w)
     } else {
@@ -131,14 +132,20 @@ priv fn desk_entra_fields(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: Des
 }
 
 fn desk_auth_fields(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
-    if s.preset == "azure-entra" {
+    let regional = s.preset == "vertex" && !s.renew
+    if regional && !s.vertex_region.approval.is_empty() {
+        desk_title(mut v, p, "Перевірте адресу Vertex AI", 25.0)
+        desk_region_address(s, mut v, p, m.column)
+        desk_paragraph(mut v, "billing", "У Google підтвердьте доступ до цього проєкту. Інші акаунти черги можуть використовувати інший регіон.", p.muted, 14.0, m.column - 18.0)
+    } else if s.preset == "azure-entra" {
         desk_entra_fields(s, mut v, p, m)
     } else {
         desk_oauth_fields(s, mut v, p, m)
     }
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         let azure = s.preset == "azure-entra"
-        let label = if azure && m.compact { "У браузер  →" } else { "Відкрити браузер  →" }
+        let label = if regional && s.vertex_region.approval.is_empty() { "Перевірити адресу" }
+                    else if azure && m.compact { "У браузер  →" } else { "Відкрити браузер  →" }
         desk_button(mut v, p, "authorize", label, .Primary, .Run("identity"))
         desk_back_button(mut v, p)
         if azure { desk_button(mut v, p, "setup", "Реєстрація ↗", .Link, .Portal("entra-application")) }

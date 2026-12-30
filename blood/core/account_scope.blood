@@ -18,10 +18,12 @@ priv fn profile_latest_schema() -> u32 { 15 }
 priv fn account_scopes_valid(p: Profile) -> bool {
     if p.schema < 1 || p.schema > profile_latest_schema() || !account_scope_valid(p.new_scope) || !stats_valid(p) || !subscriptions_valid(p) { return false }
     if !agy_sessions_valid(p) || !key_rules_valid(p) { return false }
+    if !vertex_login_valid(p.login, p.schema) { return false }
     if p.schema < 3 && p.new_scope != "shared" { return false }
     if !weight_cursor_valid(p, p.cursor, p.cursor_turn, p.policy) { return false }
     if !priority_positions_valid(p, p.positions, p.policy, p.pools.len()) { return false }
     for a in p.accounts {
+        if !vertex_bound(a) || (!a.vertex_location.is_empty() && p.schema < 14) { return false }
         if !tier_valid(a, p.schema) { return false }
         if a.priority < -1000 || a.priority > 1000 || ((p.schema < 13 || a.private_only) && a.priority != 0) { return false }
         if a.weight < 1 || a.weight > 10 || ((p.schema < 5 || a.private_only) && a.weight != 1) { return false }

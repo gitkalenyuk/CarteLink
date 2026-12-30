@@ -9,16 +9,16 @@ priv fn identity_supported(preset: str) -> bool {
 priv fn identity_google(kind: str) -> bool { kind == "gemini-native" || kind == "vertex" }
 
 // Vertex uses Google desktop OAuth, but its OpenAI-compatible resource is
-// bound to the approved project and global location, not the Gemini API host.
+// bound to the approved project and location, not the Gemini API host.
 priv fn identity_source(login: PendingLogin) -> UiPreset {
     if login.kind == "azure-entra" { return entra_source(login) }
     if login.kind != "vertex" { return app_preset(login.kind) }
-    if !identity_project(login.oauth_project) { return UiPreset {} }
-    let project = login.oauth_project
+    let base = vertex_endpoint(login.oauth_project, login.vertex_location)
+    if base.is_empty() || !vertex_login_valid(login, 14) { return UiPreset {} }
     UiPreset {
         id: "vertex", name: "Google Cloud · Vertex AI", kind: "compat",
-        base: "https://aiplatform.googleapis.com/v1/projects/$project/locations/global/endpoints/openapi",
-        model: "google/gemini-3.5-flash"
+        base,
+        model: if login.vertex_model.is_empty() { vertex_default_model() } else { login.vertex_model.clone() }
     }
 }
 
@@ -83,6 +83,7 @@ priv fn identity_portal_url(id: str) -> str {
         "huggingface-application" => "https://huggingface.co/settings/applications/new"
         "gemini-application" => "https://ai.google.dev/gemini-api/docs/oauth"
         "vertex-application" => "https://docs.cloud.google.com/gemini/platform/models/start/openai"
+        "vertex-locations" => "https://docs.cloud.google.com/gemini/platform/resources/locations"
         _ => ""
     }
 }
@@ -127,6 +128,7 @@ priv fn identity_project(value: str) -> bool {
 
 priv fn identity_issue(login: PendingLogin) -> str {
     if !identity_supported(login.kind) { return "Виберіть підтримуваний спосіб входу." }
+    if !vertex_login_valid(login, 14) { return "Перевірте регіон і модель Vertex AI." }
     if !app_name_valid(login.name) { return "Вкажіть коротку назву акаунта." }
     if login.kind == "azure-entra" { return entra_issue(login) }
     if !login.oauth_tenant.is_empty() || !login.deployment.is_empty() { return "Перевірте параметри входу." }
@@ -257,6 +259,7 @@ priv fn identity_tokens(login: PendingLogin, reply: HttpReply, now: u64) -> Iden
         base: source.base.clone(), model: source.model.clone(), token, expires,
         oauth_kind: login.kind.clone(), oauth_client: login.oauth_client.clone(),
         oauth_project: login.oauth_project.clone(), oauth_tenant: login.oauth_tenant.clone(),
+        vertex_location: login.vertex_location.clone(),
         oauth_secret: login.oauth_secret.clone(), oauth_refresh: refresh
     }
 }
@@ -265,11 +268,13 @@ priv fn identity_refresh(current: Identity) -> Identity needs { std.sys.Clock, G
     if !identity_google(current.oauth_kind) && current.oauth_kind != "huggingface" && current.oauth_kind != "azure-entra" {
         return Identity {}
     }
-    if !entra_bound(current) { return Identity {} }
+    if !entra_bound(current) || !vertex_bound(current) { return Identity {} }
     if current.oauth_refresh.is_empty() || current.oauth_refresh.len() > 16384 { return Identity {} }
     let login = PendingLogin {
         kind: current.oauth_kind.clone(), name: current.name.clone(), oauth_client: current.oauth_client.clone(),
         oauth_project: current.oauth_project.clone(), oauth_secret: current.oauth_secret.clone(),
+        vertex_location: current.vertex_location.clone(),
+        vertex_model: if current.oauth_kind == "vertex" { current.model.clone() } else { "" },
         oauth_tenant: current.oauth_tenant.clone(), deployment: if current.oauth_kind == "azure-entra" { current.model.clone() } else { "" }
     }
     if !identity_issue(login).is_empty() || identity_source(login).base != current.base { return Identity {} }

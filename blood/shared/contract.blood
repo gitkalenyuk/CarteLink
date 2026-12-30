@@ -182,6 +182,8 @@ pub struct UiAccount {
     pub weight_revision: str = ""
     pub priority: i64 = 0
     pub priority_revision: str = ""
+    pub vertex_location: str = ""
+    pub vertex_revision: str = ""
     pub models: Vec<str> = Vec.new<str>()
     pub discovering: bool = false
     pub discovery_note: str = ""

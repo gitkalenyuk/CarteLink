@@ -585,15 +585,26 @@ test "desktop compact Vertex login requests its own project and portal then rene
     assert scene.rect_of(fields.child("project")) is .Some(_)
     assert scene.rect_of(fields.child("secret").child("masked")) is .Some(_)
     desk_update(mut s, .Name("Офіс"))
-    desk_update(mut s, .OAuthClient("client-id"))
+    desk_update(mut s, .OAuthClient("test-project.apps.googleusercontent.com"))
     desk_update(mut s, .OAuthProject("project-id"))
     desk_update(mut s, .SecretText("sample-only"))
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
     assert desk_test_tab_enter(mut scene, mut s, form.child("actions").child("authorize"))
-    assert s.job.cmd == "identity" && s.job.args.len() == 5
-    assert s.job.args[0] == "vertex" && s.job.args[1] == "Офіс" && s.job.args[2] == "client-id"
+    assert s.job.cmd == "vertex-login-preview" && !s.job.args.contains("sample-only")
+    let preview = vertex_login_preview(Profile { key: "synthetic" }, s.job.args)
+    assert preview.ok && preview.detail.contains("/locations/global/endpoints/openapi")
+    preview.snapshot = s.state.clone()
+    s.job = DeskJob {}
+    desk_reply(mut s, "vertex-login-preview", move preview)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(form.child("url")) is .Some(_)
+    assert desk_test_tab_enter(mut scene, mut s, form.child("actions").child("authorize"))
+    assert s.job.cmd == "identity" && s.job.args.len() == 8
+    assert s.job.args[0] == "vertex" && s.job.args[1] == "Офіс" && s.job.args[2] == "test-project.apps.googleusercontent.com"
     assert s.job.args[3] == "project-id" && s.job.args[4] == "sample-only" && s.key == ""
+    assert s.job.args[5] == "global" && s.job.args[6] == vertex_default_model() && s.job.args[7].len() == 64
     let renew = Desk { state: desk_test_connected(), page: .Accounts }
     renew.state.accounts[1].kind = "compat"
     renew.state.accounts[1].oauth_kind = "vertex"

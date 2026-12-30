@@ -61,6 +61,7 @@ function prepare(port) {
   replace('dispatch', 'gate_session_for(mut sessions, route, endpoint.secure)',
     'gate_session_for(mut sessions, route, false)')
   const allowed = ['state', 'port', 'policy', 'identity', 'reauthorize', 'cancel-login',
+    'vertex-login-preview', 'vertex-region-preview', 'vertex-region-set', 'vertex-preview', 'vertex-add',
     'start', 'stop', 'verify', 'preview', 'connect', 'undo', 'choose', 'delete', 'grant-create',
     'grant-revoke', 'scope', 'default-scope', 'model-for', 'rename', 'add-key', 'edit-key', 'daily-limit', 'balance',
     '--engine', '--identity', '--launch-worker']

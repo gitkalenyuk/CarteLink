@@ -1,0 +1,110 @@
+namespace cartelink
+
+// Pure headless views and fake fields. No file picker, worker or browser.
+test "desktop Vertex directory requires a model and binds exactly the selected OAuth destination" {
+    let s = Desk { page: .Providers, state: desk_test_state() }
+    desk_update(mut s, .Authorization("vertex"))
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Light)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, desk_test_body(.Authorization).child("billing"))
+    assert s.page == .VertexLocation && s.vertex_region.code == "global"
+    let page = desk_scroller(s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(page.child("actions").child("apply")) is .Some(_)
+    assert desk_test_tab_enter(mut scene, mut s, page.child("locations").child("all"))
+    assert s.vertex_region.directory
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(page.child("asia-northeast3")) is .Some(_)
+    assert desk_test_tab_enter(mut scene, mut s, page.child("us-central1"))
+    assert !s.vertex_region.directory && s.vertex_region.code == "us-central1" && s.vertex_region.model.is_empty()
+    desk_update(mut s, .VertexSubmit(s.vertex_region.clone()))
+    assert s.page == .VertexLocation && s.job.cmd.is_empty()
+    desk_update(mut s, .VertexModel("google/qa"))
+    desk_update(mut s, .VertexSubmit(s.vertex_region.clone()))
+    assert s.page == .Authorization && s.vertex_code == "us-central1"
+    desk_update(mut s, .Go(.AuthFields))
+    desk_update(mut s, .Name("Test"))
+    desk_update(mut s, .OAuthClient("client-test.apps.googleusercontent.com"))
+    desk_update(mut s, .OAuthProject("vertex-project"))
+    desk_update(mut s, .SecretText("sample-only"))
+    desk_update(mut s, .Run("identity"))
+    assert s.job.cmd == "vertex-login-preview" && !s.job.args.contains("sample-only")
+    let preview = vertex_login_preview(Profile { key: "synthetic" }, s.job.args)
+    assert preview.ok && preview.detail.contains("us-central1-aiplatform.googleapis.com")
+    preview.snapshot = s.state.clone()
+    s.job = DeskJob {}
+    desk_reply(mut s, "vertex-login-preview", move preview)
+    assert !s.vertex_region.approval.is_empty()
+    desk_update(mut s, .OAuthProject("other-project"))
+    desk_update(mut s, .Run("identity"))
+    assert s.job.cmd.is_empty() && s.vertex_region.approval.is_empty()
+    desk_update(mut s, .Home)
+    assert s.vertex_code == "global" && s.vertex_model.is_empty() && s.key.is_empty()
+}
+
+test "desktop Vertex JSON uses the same location and model in review and approval" {
+    let s = Desk { page: .Providers, state: desk_test_state() }
+    desk_update(mut s, .Authorization("vertex"))
+    desk_update(mut s, .Go(.VertexLocation))
+    desk_update(mut s, .VertexCode("eu"))
+    desk_update(mut s, .VertexModel("google/qa"))
+    desk_update(mut s, .VertexSubmit(s.vertex_region.clone()))
+    desk_update(mut s, .Go(.VertexFile))
+    let path = "D:\\Synthetic\\demo.json"
+    desk_vertex_select(mut s, path)
+    assert s.job.cmd == "vertex-preview" && s.job.args.len() == 3 && s.job.args[1] == "eu" && s.job.args[2] == "google/qa"
+    let candidate = vertex_document(vertex_test_document())?
+    candidate.vertex_location = "eu"
+    candidate.model = "google/qa"
+    candidate.base = vertex_endpoint(candidate.oauth_project, "eu")
+    let reply = vertex_preview_reply(candidate, "approval", "")
+    reply.snapshot = s.state.clone()
+    s.job = DeskJob {}
+    desk_reply(mut s, "vertex-preview", move reply)
+    assert s.page == .VertexReview && desk_vertex_ready(s)
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, desk_draw)
+    let apply = desk_test_body(.VertexReview).child("actions").child("apply")
+    assert desk_test_tab_enter(mut scene, mut s, apply)
+    assert s.job.cmd == "vertex-add" && s.job.args.len() == 4 && s.job.args[1] == "approval"
+    assert s.job.args[2] == "eu" && s.job.args[3] == "google/qa"
+    s.job = DeskJob {}
+    s.vertex_code = "us"
+    desk_update(mut s, .Run("vertex-add"))
+    assert s.job.cmd.is_empty()
+}
+
+test "desktop configured Vertex region edit checks the exact account revision and prevents stale saves" {
+    let s = Desk { state: desk_vertex_fixture(), page: .Accounts }
+    s.state.accounts[1].vertex_location = "global"
+    s.state.accounts[1].vertex_revision = "current"
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Go(.VertexLocation))
+    assert desk_region_current(s) && s.vertex_region.id == "two"
+    desk_update(mut s, .VertexCode("us"))
+    desk_update(mut s, .VertexModel("google/qa"))
+    desk_update(mut s, .Run("vertex-region-set"))
+    assert s.job.cmd.is_empty()
+    let draft = s.vertex_region.clone()
+    desk_update(mut s, .VertexSubmit(draft.clone()))
+    assert s.job.cmd == "vertex-region-preview" && s.job.args[3] == "current"
+    let detail = vertex_summary(desk_vertex_sample().oauth_project, "us", "google/qa")
+    let preview = UiReply { ok: true, snapshot: s.state.clone(), revision: "confirmed", detail }
+    s.job = DeskJob {}
+    desk_reply(mut s, "vertex-region-preview", move preview)
+    assert s.vertex_region.approval == "confirmed"
+    desk_update(mut s, .VertexSubmit(draft))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .VertexSubmit(s.vertex_region.clone()))
+    assert s.job.cmd == "vertex-region-set" && s.job.args[3] == "confirmed"
+    s.job = DeskJob {}
+    s.state.accounts[1].vertex_revision = "changed"
+    desk_update(mut s, .VertexSubmit(s.vertex_region.clone()))
+    assert s.job.cmd.is_empty()
+}

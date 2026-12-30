@@ -1,0 +1,159 @@
+namespace cartelink
+
+priv fn vertex_qa_login() -> PendingLogin {
+    PendingLogin { kind: "vertex", name: "Власний проєкт", id: "ticket",
+        oauth_client: "test-example.apps.googleusercontent.com",
+        oauth_project: "my-project", oauth_secret: "example-only" }
+}
+
+priv fn vertex_qa_oauth() -> Identity {
+    let login = vertex_qa_login()
+    let reply = HttpReply { status: 200, body: r#"{"access_token":"fake-access-only","expires_in":3600,"refresh_token":"fake-refresh-only"}"# }
+    identity_tokens(login, reply, 10)
+}
+
+test "Vertex builds exact regional, multi-region and global resources from a closed set" {
+    let project = "demo-project"
+    let addresses = Vec.new<str>()
+    for code in vertex_locations() {
+        let stored = vertex_location_store(code)
+        let endpoint = vertex_endpoint(project, stored)
+        assert !endpoint.is_empty() && vertex_location_name(stored) == code
+        assert endpoint.ends_with("/projects/demo-project/locations/$code/endpoints/openapi")
+        assert !addresses.contains(endpoint)
+        addresses.push(endpoint.clone())
+    }
+    assert addresses.len() == 32
+    assert vertex_endpoint(project, "") == "https://aiplatform.googleapis.com/v1/projects/demo-project/locations/global/endpoints/openapi"
+    assert vertex_endpoint(project, "us-central1") == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/demo-project/locations/us-central1/endpoints/openapi"
+    assert vertex_endpoint(project, "eu") == "https://aiplatform.eu.rep.googleapis.com/v1/projects/demo-project/locations/eu/endpoints/openapi"
+    assert vertex_endpoint(project, "us") == "https://aiplatform.us.rep.googleapis.com/v1/projects/demo-project/locations/us/endpoints/openapi"
+    for bad in ["us-central1@host", "eu/other", "us|eu", "US", "eu.", "global.", "fake-east1", "us-central2", "x\n", "%2f", "https://example.invalid", "eu:443"] {
+        assert !vertex_location_known(bad) && vertex_endpoint(project, bad).is_empty()
+    }
+    assert vertex_endpoint("../other", "eu").is_empty()
+    assert vertex_endpoint("a-b", "eu").is_empty()
+    assert !vertex_location_known("")
+}
+
+test "Vertex region approvals bind Google project, OAuth client, name, model, profile and access" {
+    let p = Profile { key: "test-profile-one" }
+    let raw = "Work|test-example.apps.googleusercontent.com|my-project|europe-west3|google/qa".split("|")
+    let before = std.json.encode(p)
+    let preview = vertex_login_preview(p, raw)
+    assert preview.ok && preview.revision.len() == 64 && before == std.json.encode(p)
+    assert preview.detail.contains("europe-west3-aiplatform.googleapis.com") && preview.detail.contains("google/qa")
+    assert !preview.detail.contains("googleusercontent") && !preview.detail.contains(p.key)
+    let args = "vertex|Work|test-example.apps.googleusercontent.com|my-project|synthetic-secret|europe-west3|google/qa".split("|")
+    args.push(preview.revision.clone())
+    assert vertex_login_confirmed(p, args)
+    let pending = identity_request(p, args, 20)
+    assert pending.vertex_location == "europe-west3" && pending.vertex_model == "google/qa"
+    assert identity_source(pending).base == vertex_endpoint("my-project", "europe-west3")
+    for j in [1u64, 2u64, 3u64, 5u64, 6u64, 7u64] {
+        let changed = args.clone()
+        changed[j].push("x")
+        assert !vertex_login_confirmed(p, changed) && identity_request(p, changed, 20).kind.is_empty()
+    }
+    p.new_scope = "private"
+    assert !vertex_login_confirmed(p, args)
+    p.new_scope = "shared"
+    p.key = "test-profile-two"
+    assert !vertex_login_confirmed(p, args)
+    p.login = pending
+    p.schema = 13
+    assert !pool_profile_valid(p)
+    p.schema = 14
+    assert pool_profile_valid(p)
+    p.login.kind = "gemini-native"
+    assert !pool_profile_valid(p)
+}
+
+test "Vertex endpoint and location cannot disagree on signed service tokens, OAuth callbacks or reservations" {
+    let a = Identity { preset: "vertex", kind: "compat", oauth_kind: "vertex-service",
+        oauth_client: "synthetic@demo-project.iam.gserviceaccount.com", account_id: "0123456789abcdef0123456789abcdef01234567",
+        oauth_project: "demo-project", base: vertex_endpoint("demo-project", "") }
+    a.vertex_location = "eu"
+    assert !service_bound(a) && service_unsigned(a, 100).is_empty()
+    a.base = vertex_endpoint(a.oauth_project, a.vertex_location)
+    assert service_bound(a) && !service_unsigned(a, 100).is_empty()
+    a.base = std.text.replace(a.base, ".eu.rep.", ".us.rep.")
+    assert !service_bound(a)
+    let p = Profile { schema: 14, key: "synthetic" }
+    p.accounts.push(vertex_qa_oauth())
+    for bad in ["https://example.invalid", "http://127.0.0.1:8081", "https://aiplatform.googleapis.com:443", "https://aiplatform.googleapis.com/v1/projects/other-project/locations/global/endpoints/openapi"] {
+        p.accounts[0].base = bad.clone()
+        assert !pool_profile_valid(p) && !queue_account(p.accounts[0])
+        assert reserve_route(mut p, 0, 100).id.is_empty() && p.accounts[0].requests == 0
+    }
+    let login = vertex_qa_login()
+    login.vertex_location = "us-central1"
+    login.vertex_model = "google/qa"
+    p.login = login
+    let wrong = vertex_qa_oauth()
+    assert identity_complete(mut p, "ticket", wrong, "") && !p.login.ok
+    let changed = wrong.clone()
+    changed.vertex_location = "us"
+    assert !same_refresh_input(wrong, changed)
+}
+
+test "Vertex changes require a fresh exact confirmation and preserve access, counts and account pauses" {
+    let p = Profile { schema: 13, key: "synthetic" }
+    p.accounts.push(vertex_qa_oauth())
+    p.accounts[0].grant_id = "issued"
+    p.accounts[0].grant_key = "private"
+    p.accounts[0].fast_model = "fast"
+    p.accounts[0].max_model = "max"
+    p.accounts[0].requests = 42
+    p.accounts[0].cooldown_until = 210
+    p.accounts[0].status = 429
+    p.accounts[0].billing = BillingRule { version: 1, enabled: true }
+    let args = "ticket|asia-east1|google/qa".split("|")
+    args.push(vertex_edit_revision(p, p.accounts[0]))
+    let before = std.json.encode(p)
+    let preview = vertex_region_action(mut p, "vertex-region-preview", args)
+    assert preview.ok && std.json.encode(p) == before
+    assert preview.detail.contains("asia-east1-aiplatform.googleapis.com") && preview.detail.contains("основна модель")
+    assert !preview.detail.contains("fake-access") && !preview.detail.contains("googleusercontent") && !preview.detail.contains("example-only")
+    assert !vertex_region_action(mut p, "vertex-region-set", args).ok
+    args[3] = preview.revision.clone()
+    args[1] = "us-central1"
+    assert !vertex_region_action(mut p, "vertex-region-set", args).ok
+    args[1] = "asia-east1"
+    p.accounts[0].name = "Edited"
+    assert !vertex_region_action(mut p, "vertex-region-set", args).ok
+    p.accounts[0].name = "Власний проєкт"
+    assert vertex_region_action(mut p, "vertex-region-set", args).ok
+    assert !vertex_region_action(mut p, "vertex-region-set", args).ok
+    assert p.schema == 14 && pool_profile_valid(p)
+    let a = p.accounts[0]
+    assert a.vertex_location == "asia-east1" && a.model == "google/qa" && a.requests == 42 && a.status == 429
+    assert a.fast_model.is_empty() && a.max_model.is_empty() && !a.billing.enabled
+    assert a.grant_key == "private" && account_wait(a, 209) == 1
+    let draft = ClientResult { ok: true, revision: "synthetic" }
+    let pin = AppAccess { account: a.id.clone() }
+    let approved = app_access_preview(p, pin, draft)
+    assert approved.detail.contains("Vertex AI (asia-east1)")
+    assert shared_review(p, draft).detail.contains("Vertex AI (asia-east1)")
+    let restore = "ticket|global|google/another".split("|")
+    let again = vertex_region_action(mut p, "vertex-region-preview", restore)
+    restore.push(again.revision.clone())
+    assert vertex_region_action(mut p, "vertex-region-set", restore).ok
+    assert p.schema == 14 && pool_profile_valid(p) && p.accounts[0].vertex_location.is_empty()
+    assert p.accounts[0].base == vertex_endpoint("my-project", "")
+    let moved = app_access_preview(p, pin, draft)
+    assert moved.revision != approved.revision && moved.detail.contains("Vertex AI (global)")
+}
+
+test "Vertex region changes are unavailable to API keys, unconfigured locations, unsupported aliases and other logins" {
+    let p = route_fixture("drain")
+    let args = "a|eu|google/qa".split("|")
+    assert !vertex_region_action(mut p, "vertex-region-preview", args).ok
+    p.accounts.push(vertex_qa_oauth())
+    for value in ["ticket|eu|cartelink-main", "ticket|invalid|google/qa", "ticket|eu|fake-access-only", "ticket|eu|google/../foo"] {
+        assert !vertex_region_action(mut p, "vertex-region-preview", value.split("|")).ok
+    }
+    p.login.replace = "ticket"
+    assert !vertex_region_action(mut p, "vertex-region-preview", "ticket|eu|google/qa".split("|")).ok
+    assert hosted_manual("vertex")
+}

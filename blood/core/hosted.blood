@@ -15,10 +15,11 @@ priv fn hosted_input(id: str) -> bool {
 }
 
 priv fn hosted_manual(preset: str) -> bool {
-    hosted_azure(preset) || preset == "bedrock-runtime"
+    hosted_azure(preset) || preset == "bedrock-runtime" || preset == "vertex"
 }
 
 priv fn hosted_manual_note(preset: str) -> str {
+    if preset == "vertex" { return "Введіть ID моделі з Google Cloud для вибраного регіону й тарифу." }
     if preset == "bedrock-runtime" { return "Введіть ID моделі або профілю з Amazon Bedrock. Runtime не має спільного списку моделей." }
     "Введіть назву розгортання в Azure. Загальний каталог може відрізнятися."
 }

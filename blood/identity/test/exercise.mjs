@@ -2,7 +2,7 @@
 // Only the browser launch and remote destinations are replaced by run.mjs.
 const assert = (await import('node:assert/strict')).default
 const {serveBalance, exerciseBalances} = await import('./balances.mjs')
-const {createHash, randomBytes} = await import('node:crypto')
+const {createHash, generateKeyPairSync, randomBytes, verify} = await import('node:crypto')
 const {spawn} = await import('node:child_process')
 const {once} = await import('node:events')
 const {createServer, request} = await import('node:http')
@@ -55,6 +55,7 @@ const providers = {
 const pending = new Map(), tokens = new Map(), refreshes = new Map()
 const seen = {opened: 0, rejected: 0, exchanges: 0, refreshes: 0, modelCalls: 0}
 let expected, failure
+let vertexService
 
 function authorize(link) {
   const flow = expected
@@ -102,6 +103,23 @@ async function exchange(url, headers, raw, res) {
   assert(!headers.authorization && !headers.cookie)
   assert(headers['content-type'].startsWith(openrouter ? 'application/json' : 'application/x-www-form-urlencoded'))
   const fields = openrouter ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw))
+  if (fields.grant_type === 'urn:ietf:params:oauth:grant-type:jwt-bearer') {
+    assert(vertexService && url === google.token)
+    assert.deepEqual(Object.keys(fields).sort(), ['assertion', 'grant_type'])
+    const parts = fields.assertion.split('.')
+    assert.equal(parts.length, 3)
+    assert(verify('RSA-SHA256', Buffer.from(parts.slice(0, 2).join('.')), vertexService.publicKey,
+      Buffer.from(parts[2], 'base64url')))
+    const [head, claims] = parts.slice(0, 2).map(p => JSON.parse(Buffer.from(p, 'base64url')))
+    assert(head.alg === 'RS256' && head.kid === vertexService.keyId)
+    assert(claims.iss === vertexService.email && claims.aud === google.token && claims.scope === google.scope)
+    assert(!claims.sub && claims.exp - claims.iat === 600)
+    secrets.add(fields.assertion)
+    vertexService.access = secret('service')
+    tokens.set(vertexService.access, vertexService)
+    vertexService.refreshCount++
+    return response(res, 200, {access_token: vertexService.access, token_type: 'Bearer', expires_in: 3600})
+  }
   const refresh = fields.grant_type === 'refresh_token'
   const flow = refresh ? refreshes.get(fields.refresh_token) : pending.get(fields.code)
   assert(flow, 'Code or refresh value unknown or already redeemed')
@@ -229,6 +247,78 @@ async function until(read, ok) {
   throw new Error(`Timed out in ${expected?.kind} waiting for ${ok}`)
 }
 
+// Assert the HTTPS destinations before run.mjs maps them onto this single
+// loopback server. Model IDs are deliberately synthetic, not a catalog.
+async function regionalVertex({run, ask, state, begin, complete, cwd, initial}) {
+  const choice = (code, host, version) => ({
+    code, model: 'google/qa-' + code,
+    base: 'https://' + host + '/' + version + '/projects/' + project + '/locations/' + code + '/endpoints/openapi'
+  })
+  const eu = choice('eu', 'aiplatform.eu.rep.googleapis.com', 'v1')
+  const us = choice('us', 'aiplatform.us.rep.googleapis.com', 'v1')
+  const europe = choice('europe-west3', 'europe-west3-aiplatform.googleapis.com', 'v1beta1')
+  const iowa = choice('us-central1', 'us-central1-aiplatform.googleapis.com', 'v1beta1')
+  async function move(flow, target) {
+    const saved = (await state()).accounts.find(a => a.id === flow.account)
+    const args = [flow.account, target.code, target.model]
+    const preview = await run(['vertex-region-preview', ...args, saved.vertex_revision])
+    assert(preview.detail.includes(target.base) && preview.detail.includes(saved.base))
+    assert(preview.snapshot.accounts.some(a => a.id === saved.id && a.base === saved.base))
+    await run(['vertex-region-set', flow.account, 'global', target.model, preview.revision], {ok:false})
+    const approved = await run(['vertex-region-set', ...args, preview.revision])
+    const current = approved.snapshot.accounts.find(a => a.id === flow.account)
+    assert.equal(current.base, target.base)
+    assert.equal(current.vertex_location, target.code)
+    assert.equal(current.model, target.model)
+    assert.equal(current.daily_used, saved.daily_used)
+    assert.equal(current.grant, saved.grant)
+    assert.notEqual(current.vertex_revision, saved.vertex_revision)
+    await run(['vertex-region-set', ...args, preview.revision], {ok:false})
+    flow.provider = {...flow.provider, base: target.base}
+    flow.model = target.model
+    await run(['choose', flow.account])
+    await ask(flow)
+  }
+  await move(initial, eu)
+  const again = await begin('vertex', {renew:initial.account, regional:eu})
+  await complete(again)
+  await ask(again)
+  const oauth = await begin('vertex', {regional:europe, short:true})
+  await complete(oauth)
+  assert.notEqual(oauth.account, initial.account)
+  await run(['choose', oauth.account])
+  await delay(1350)
+  await ask(oauth)
+  assert.equal(oauth.refreshCount, 1)
+  await move(oauth, us)
+
+  const file = join(cwd, 'synthetic-service.json')
+  const email = 'regional-test@' + project + '.iam.gserviceaccount.com'
+  secrets.add(email)
+  for (const rotate of [false, true]) {
+    const {publicKey, privateKey} = generateKeyPairSync('rsa', {modulusLength:2048})
+    const keyId = randomBytes(20).toString('hex')
+    const pem = privateKey.export({format:'pem', type:'pkcs8'}).toString()
+    secrets.add(keyId)
+    secrets.add(pem.split('\n')[2])
+    await writeFile(file, JSON.stringify({type:'service_account', project_id:project, client_email:email,
+      private_key_id:keyId, private_key:pem, token_uri:google.token}), {mode:0o600})
+    const args = rotate ? [vertexService.account] : [iowa.code, iowa.model]
+    const review = await run(['vertex-preview', file, ...args])
+    assert(review.detail.includes(iowa.base) && review.detail.includes(iowa.model))
+    await run(['vertex-add', file, review.revision, eu.code, eu.model], {ok:false})
+    const result = await run(['vertex-add', file, review.revision, ...args])
+    const saved = result.snapshot.accounts.find(a => a.oauth_kind === 'vertex-service')
+    assert(saved && saved.vertex_location === iowa.code && saved.base === iowa.base && saved.model === iowa.model)
+    if (rotate) assert.equal(saved.id, vertexService.account)
+    vertexService = {kind:'vertex-service', provider:{base:iowa.base}, account:saved.id, model:iowa.model,
+      publicKey, keyId, email, refreshCount:0}
+    await run(['choose', saved.id])
+    await ask(vertexService)
+    assert.equal(vertexService.refreshCount, 1)
+  }
+}
+
 export async function exercise(exe, env, cwd) {
   async function run(args, {ok = true, input = ''} = {}) {
     const child = spawn(exe, args, {cwd, env, windowsHide: true, timeout: 35000})
@@ -250,15 +340,30 @@ export async function exercise(exe, env, cwd) {
   const state = async () => (await run(['state'])).snapshot
   const wait = () => until(state, s => !s.signing_in)
   async function begin(kind, options = {}) {
-    const provider = providers[kind]
+    const provider = options.regional ? {...providers[kind], base: options.regional.base} : providers[kind]
     const args = ['identity', kind, `Test ${kind}`]
     if (provider.client) args.push(provider.client)
     if (provider.tenant) args.push(provider.tenant)
     if (provider.project) args.push(provider.project)
     if (provider.model) args.push(provider.model)
+    if (options.regional && !options.renew) {
+      assert.equal(kind, 'vertex')
+      const {code, model, base} = options.regional
+      const preview = await run(['vertex-login-preview', ...args.slice(2), code, model])
+      assert(preview.detail.includes(base) && preview.detail.includes(model))
+      await run([...args, 'global', model, preview.revision], {input: provider.secret, ok: false})
+      await run([...args, code, model + 'x', preview.revision], {input: provider.secret, ok: false})
+      args.push(code, model, preview.revision)
+    }
     const flow = {kind, provider, refreshCount:0, ...options}
     expected = flow
-    const result = flow.renew ? await run(['reauthorize', flow.renew]) : await run(args, {input:provider.secret})
+    const renew = ['reauthorize', flow.renew]
+    if (flow.renew && options.regional) {
+      const current = (await state()).accounts.find(a => a.id === flow.renew)
+      await run([...renew, 'stale'], {ok:false})
+      renew.push(current.vertex_revision)
+    }
+    const result = flow.renew ? await run(renew) : await run(args, {input:provider.secret})
     assert(result.snapshot.signing_in)
     await until(() => flow.uri, Boolean)
     return flow
@@ -276,11 +381,15 @@ export async function exercise(exe, env, cwd) {
       return done
     }
     assert(done.login_ok, done.login_note)
-    const saved = done.accounts.find(a => a.oauth_kind === flow.kind)
+    const saved = done.accounts.find(a => a.oauth_kind === flow.kind && a.base === flow.provider.base)
     assert(saved && saved.enabled)
     assert.equal(saved.base, flow.provider.base)
     assert.equal(saved.preset, flow.kind)
     assert.equal(saved.id, flow.renew ?? saved.id)
+    if (flow.regional) {
+      assert.equal(saved.vertex_location, flow.regional.code)
+      assert.equal(saved.model, flow.regional.model)
+    }
     flow.model = saved.model
     flow.account = saved.id
     return done
@@ -424,19 +533,23 @@ export async function exercise(exe, env, cwd) {
     assert(resolved.grant)
     await run(['choose', ids[1]])
     await ask(recovered)
+    assert.equal(seen.refreshes, 5)
+    assert.equal(seen.modelCalls, 22)
+    await run(['policy', 'manual'])
+    await regionalVertex({run, ask, state, begin, complete, cwd, initial: active.find(x => x.kind === 'vertex')})
     await run(['undo','codex'])
     assert.equal(await readFile(config,'utf8'), initial)
     await run(['stop'])
     await until(state, s => !s.running && !s.stopping)
     clean((await readFile(join(env.CARTELINK_HOME,'profile.dat'))).toString('latin1'))
     seen.balanceCalls = await exerciseBalances({run, env, router:active[0], secret})
-    assert.equal(seen.refreshes, 5)
-    assert.equal(seen.modelCalls, 22)
+    assert.equal(seen.refreshes, 6)
+    assert.equal(seen.modelCalls, 28)
     assert.equal(seen.rejected, 15)
     assert.equal(pending.size, 0)
     if (failure) throw failure
     console.log(JSON.stringify({ok:true, isolated:true, browser:false, registrations:flows.length, ...seen,
-      cancelled:true, reauthorized:true, concurrent:true, revokedFailover:true, undo:true}))
+      cancelled:true, reauthorized:true, concurrent:true, revokedFailover:true, undo:true, regionalVertex:true}))
   } finally {
     release?.()
     await run(['stop']).catch(() => {})

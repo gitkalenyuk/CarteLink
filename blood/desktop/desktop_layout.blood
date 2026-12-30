@@ -4,7 +4,7 @@ fn desk_settings_page(page: DeskPage) -> bool {
     if desk_sub_page(page) || desk_agy_page(page) || desk_tier_page(page) { return true }
     match page {
         .KeyLimits | .KeyAllow | .KeyLimitReview => true
-        .CodexProfiles | .CodexProfile | .CodexModels | .Pools | .Pool | .PoolEdit | .PoolApps | .Priority => true
+        .CodexProfiles | .CodexProfile | .CodexModels | .Pools | .Pool | .PoolEdit | .PoolApps | .Priority | .VertexLocation => true
         .Accounts | .Account | .Usage | .Billing | .Weight | .Stats | .StatsConfirm | .Grant | .Access | .DefaultAccess | .Clients | .Client | .EditReview | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
         _ => false
     }
@@ -59,6 +59,8 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "subscription-tool-preview" { "Перевіряю вибір без запуску програми…" }
     else if cmd == "subscription-tool-set" { "Зберігаю вибір програми…" }
     else if cmd == "vertex-preview" { "Перевіряю JSON на цьому комп’ютері…" }
+    else if cmd == "vertex-login-preview" || cmd == "vertex-region-preview" { "Перевіряю адресу Vertex AI…" }
+    else if cmd == "vertex-region-set" { "Зберігаю регіон Vertex AI…" }
     else if cmd == "vertex-add" { "Зберігаю дані сервісного акаунта…" }
     else if cmd == "gitlab" { "Зберігаю акаунт GitLab Duo на цьому комп’ютері…" }
     else if cmd == "import-preview" { "Перевіряю попередні налаштування…" }

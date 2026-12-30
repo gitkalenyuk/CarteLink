@@ -1,0 +1,218 @@
+namespace cartelink
+
+// Draft destination for a new OAuth or JSON identity, or a revision-bound
+// change to an existing one. The private key / OAuth secret never lives here.
+@derive(Eq)
+struct DeskVertexRegion {
+    id: str = ""
+    version: str = ""
+    code: str = "global"
+    model: str = ""
+    approval: str = ""
+    detail: str = ""
+    pending: bool = false
+    directory: bool = false
+}
+
+priv fn desk_vertex_extended(s: Desk) -> bool {
+    !s.renew && (s.vertex_code != "global" || !s.vertex_model.is_empty())
+}
+
+priv fn desk_vertex_chosen_model(s: Desk) -> str {
+    if s.vertex_code == "global" && s.vertex_model.is_empty() { vertex_default_model() } else { s.vertex_model.clone() }
+}
+
+priv fn desk_vertex_args(mut s: Desk) {
+    if !desk_vertex_extended(s) && s.page != .AuthFields { return }
+    s.job.args.push(s.vertex_code.clone())
+    let model = desk_vertex_chosen_model(s)
+    s.job.args.push(move model)
+}
+
+priv fn desk_region_enter(mut s: Desk) -> bool {
+    if s.sync_failed || !s.job.cmd.is_empty() { return false }
+    if s.page == .Authorization && !s.renew && s.preset == "vertex" {
+        s.vertex_region = DeskVertexRegion { code: s.vertex_code.clone(), model: s.vertex_model.clone() }
+        if s.vertex_region.code == "global" && s.vertex_region.model.is_empty() { s.vertex_region.model = vertex_default_model() }
+        return true
+    }
+    if s.page != .Account { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    let a = s.state.accounts[i]
+    if a.vertex_revision.is_empty() || !vertex_location_known(a.vertex_location) { return false }
+    s.vertex_region = DeskVertexRegion { id: a.id.clone(), version: a.vertex_revision.clone(), code: a.vertex_location.clone(),
+        model: a.model.clone() }
+    true
+}
+
+priv fn desk_region_current(s: Desk) -> bool {
+    if s.page != .VertexLocation || s.sync_failed { return false }
+    if s.vertex_region.id.is_empty() { return s.preset == "vertex" && !s.renew }
+    if s.account != s.vertex_region.id || s.vertex_region.version.is_empty() { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    s.state.accounts[i].vertex_revision == s.vertex_region.version
+}
+
+priv fn desk_region_input(mut s: Desk, value: str, model: bool) {
+    if !desk_region_current(s) || s.vertex_region.pending || !s.vertex_region.approval.is_empty() { return }
+    if desk_bad_paste(mut s, value) { return }
+    if model { s.vertex_region.model = value.clone(); return }
+    s.vertex_region.directory = false
+    if value == s.vertex_region.code { return }
+    s.vertex_region.code = value.clone()
+    // Never carry a model suggestion across locations. It may be unavailable
+    // or require Provisioned Throughput on the selected regional endpoint.
+    s.vertex_region.model = if value == "global" { vertex_default_model() } else { "" }
+}
+
+priv fn desk_region_submit(mut s: Desk, draft: DeskVertexRegion) {
+    if !desk_region_current(s) || s.vertex_region != draft || draft.pending || draft.directory || !s.job.cmd.is_empty() { return }
+    let code = draft.code.trim()
+    let model = draft.model.trim()
+    if !vertex_location_known(code) || !gate_model_safe(model, Identity {}) {
+        desk_alert(mut s, "Перевірте регіон та ID моделі для Chat Completions.", true)
+        return
+    }
+    if draft.id.is_empty() {
+        s.vertex_code = code
+        s.vertex_model = if s.vertex_code == "global" && model == vertex_default_model() { "" } else { move model }
+        desk_back(mut s)
+        return
+    }
+    let save = !draft.approval.is_empty()
+    desk_queue(mut s, if save { "vertex-region-set" } else { "vertex-region-preview" })
+    s.job.args.push(draft.id.clone())
+    s.job.args.push(move code)
+    s.job.args.push(move model)
+    s.job.args.push(if save { draft.approval.clone() } else { draft.version.clone() })
+    s.vertex_region.pending = true
+}
+
+priv fn desk_vertex_login_review(mut s: Desk) {
+    if s.page != .AuthFields || s.preset != "vertex" || s.renew || s.vertex_region.pending { return }
+    desk_queue(mut s, "vertex-login-preview")
+    s.job.args.push(s.name.trim())
+    s.job.args.push(s.oauth_client.trim())
+    s.job.args.push(s.oauth_project.trim())
+    desk_vertex_args(mut s)
+    s.vertex_region.pending = true
+}
+
+priv fn desk_region_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    let login = cmd == "vertex-login-preview"
+    if !s.vertex_region.pending || (login && (s.page != .AuthFields || s.preset != "vertex" || s.renew)) ||
+        (!login && s.page != .VertexLocation) { return }
+    s.vertex_region.pending = false
+    let missing = reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() && reply.snapshot.accounts.is_empty()
+    s.sync_failed = missing
+    if !missing { s.state = move reply.snapshot }
+    if !reply.ok || missing {
+        s.vertex_region.approval = ""
+        s.vertex_region.detail = ""
+        let message = if desk_vertex_safe_note(reply.message) && !reply.message.is_empty() { reply.message.clone() }
+                      else { "Перевірте дані Vertex AI ще раз." }
+        desk_alert(mut s, message, true)
+        return
+    }
+    if cmd == "vertex-region-set" {
+        let saved = if desk_account_id(s.state, s.vertex_region.id) is .Some(i) {
+            let a = s.state.accounts[i]
+            a.vertex_location == s.vertex_region.code.trim() && a.model == s.vertex_region.model.trim()
+        } else { false }
+        s.vertex_region = DeskVertexRegion {}
+        desk_back(mut s)
+        desk_alert(mut s, if saved { "Регіон і модель збережено." } else { "Перевірте дані акаунта." }, !saved)
+        return
+    }
+    let lines = reply.detail.split("\n")
+    let code = if login { s.vertex_code.clone() } else { s.vertex_region.code.trim() }
+    let model = if login { desk_vertex_chosen_model(s) } else { s.vertex_region.model.trim() }
+    let prefix = "Vertex AI · "
+    if lines.len() < 5 || !lines[0].starts_with(prefix) || lines[3] != code || lines[4] != model ||
+       reply.revision.is_empty() || (!login && !desk_region_current(s)) {
+        desk_alert(mut s, "Оновіть акаунт і перевірте регіон ще раз.", true)
+        return
+    }
+    let project = lines[0][prefix.len()..]
+    if !login {
+        let .Some(i) = desk_account_id(s.state, s.vertex_region.id) else { return }
+        let a = s.state.accounts[i]
+        if !vertex_location_known(a.vertex_location) || vertex_endpoint(project, vertex_location_store(a.vertex_location)) != a.base {
+            desk_alert(mut s, "Проєкт змінився. Перегляньте акаунт ще раз.", true)
+            return
+        }
+    }
+    let summary = vertex_summary(project, vertex_location_store(code), model)
+    if summary.is_empty() || (login && (s.oauth_project.trim() != project || reply.detail != summary)) ||
+       (!login && !reply.detail.starts_with(summary)) {
+        desk_alert(mut s, "Не вдалося перевірити адресу Vertex AI.", true)
+        return
+    }
+    s.vertex_region.detail = move summary
+    s.vertex_region.approval = move reply.revision
+}
+
+priv fn desk_region_address(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let lines = s.vertex_region.detail.split("\n")
+    if lines.len() != 5 { return }
+    desk_label(mut v, "code", "Місце призначення · ${lines[3]}", p.link, 16.0, ui.FACE_SEMIBOLD)
+    desk_paragraph(mut v, "model", "Модель · ${lines[4]}", p.ink, 15.0, width - 18.0)
+    let target = std.text.replace(std.text.replace(lines[1], "/projects/", "/projects/\n"), "/locations/", "/\nlocations/")
+    desk_paragraph(mut v, "url", target, p.muted, 13.0, width - 18.0)
+    v.describe_label(lines[1])
+}
+
+priv fn desk_region_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_region_current(s) {
+        desk_title(mut v, p, "Акаунт змінився", 25.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    let reviewing = !s.vertex_region.approval.is_empty()
+    let existing = !s.vertex_region.id.is_empty()
+    desk_title(mut v, p, if reviewing { "Змінити адресу Vertex AI?" } else { "Регіон Vertex AI" }, 26.0)
+    if s.vertex_region.directory {
+        desk_back_button(mut v, p)
+        for code in vertex_locations() {
+            let label = if code == "global" { "global · глобальний доступ" } else if code == "eu" { "eu · Європейський Союз" }
+                        else if code == "us" { "us · США" } else { code.clone() }
+            desk_button(mut v, p, code, label, if code == s.vertex_region.code { .Primary } else { .Normal }, .VertexCode(code.clone()))
+        }
+        return
+    }
+    if reviewing {
+        let .Some(i) = desk_account_id(s.state, s.vertex_region.id) else { return }
+        let a = s.state.accounts[i]
+        desk_paragraph(mut v, "before", "Зараз · ${a.name} · ${a.vertex_location} · ${a.model}", p.muted, 14.0, width - 18.0)
+        desk_region_address(s, mut v, p, width)
+        desk_paragraph(mut v, "access", "Черги та підключені програми збережуть доступ. Інші акаунти черги можуть мати інший регіон.", p.ink, 14.0, width - 18.0)
+        if a.vertex_location != s.vertex_region.code.trim() {
+            if !a.fast_model.is_empty() || !a.max_model.is_empty() {
+                desk_paragraph(mut v, "roles", "У новому регіоні всі задачі отримають основну модель.", p.danger, 14.0, width - 18.0)
+            }
+            if a.billing_enabled { desk_paragraph(mut v, "pay", "Перехід після відмови оплати буде вимкнено.", p.danger, 14.0, width - 18.0) }
+        }
+    } else {
+        desk_paragraph(mut v, "intro", "Виберіть адресу для цього акаунта. global дає Google змогу обрати місце обробки. Звичайний регіон сам по собі не гарантує зберігання даних у ньому.", p.muted, 14.0, width - 18.0)
+        v.row("choices", ui.Box.row(8.0)) { mut v =>
+            for code in ["global", "eu", "us", "us-central1"] {
+                desk_button(mut v, p, code, code, if s.vertex_region.code == code { .Primary } else { .Normal }, .VertexCode(code.clone()))
+            }
+        }
+        let field = desk_field_style(mut v, p)
+        v.row("locations", ui.Box.row(8.0)) { mut v =>
+            v.field("region", "Наприклад, europe-west3", s.vertex_region.code, field) { move value => .VertexCode(move value) }
+            v.describe_label("Регіон Google Cloud")
+            desk_button(mut v, p, "all", "Усі регіони", .Normal, .VertexDirectory)
+        }
+        desk_field_title(mut v, p, "model-label", "ID моделі для Chat Completions")
+        v.field("model", "ID з Google Cloud", s.vertex_region.model, field) { move value => .VertexModel(move value) }
+        desk_paragraph(mut v, "hint", "Перевірте модель і тариф. Деякі регіони доступні лише з попередньо виділеною потужністю. CarteLink не надсилає пробний запит.", p.muted, 14.0, width - 18.0)
+        desk_button(mut v, p, "help", "Регіони та моделі Google ↗", .Link, .Portal("vertex-locations"))
+    }
+    v.row("actions", ui.Box.row(8.0)) { mut v =>
+        let label = if reviewing { "Зберегти" } else if existing { "Переглянути зміни" } else { "Вибрати" }
+        desk_button(mut v, p, "apply", label, .Primary, .VertexSubmit(s.vertex_region.clone()))
+        desk_back_button(mut v, p)
+    }
+}

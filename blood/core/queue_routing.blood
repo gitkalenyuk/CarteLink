@@ -20,7 +20,7 @@ priv fn route_grant_unique(p: Profile, grant: str) -> bool {
 
 priv fn queue_account(a: Identity) -> bool {
     a.enabled && !a.private_only && !a.id.is_empty() && a.managed_auth.is_empty() &&
-        gate_provider_kind(a.kind) && entra_bound(a) && (!gitlab_marked(a) || gitlab_bound(a))
+        gate_provider_kind(a.kind) && entra_bound(a) && vertex_bound(a) && (!gitlab_marked(a) || gitlab_bound(a))
 }
 
 priv fn queue_open(p: Profile, slot: u64) -> bool {

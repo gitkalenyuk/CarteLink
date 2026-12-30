@@ -55,7 +55,8 @@ priv fn same_refresh_input(old: Identity, live: Identity) -> bool {
     old.id == live.id && old.base == live.base && old.kind == live.kind && old.token == live.token &&
         old.account_id == live.account_id && old.oauth_kind == live.oauth_kind &&
         old.oauth_client == live.oauth_client && old.oauth_secret == live.oauth_secret &&
-        old.oauth_tenant == live.oauth_tenant && old.oauth_project == live.oauth_project && old.oauth_refresh == live.oauth_refresh
+        old.oauth_tenant == live.oauth_tenant && old.oauth_project == live.oauth_project &&
+        old.vertex_location == live.vertex_location && old.oauth_refresh == live.oauth_refresh
 }
 
 // Session handles on a provider are private to that account. A request

@@ -83,6 +83,15 @@ fn desk_identity(mut s: Desk) {
         return
     }
     if !s.renew && s.preset != "openrouter" && s.page != .AuthFields { return }
+    if s.preset == "vertex" && !s.renew {
+        if s.vertex_region.approval.is_empty() { desk_vertex_login_review(mut s); return }
+        let current = vertex_summary(s.oauth_project.trim(), vertex_location_store(s.vertex_code), desk_vertex_chosen_model(s))
+        if current.is_empty() || current != s.vertex_region.detail || s.sync_failed {
+            s.vertex_region = DeskVertexRegion {}
+            desk_alert(mut s, "Перевірте регіон і проєкт ще раз.", true)
+            return
+        }
+    }
     desk_queue(mut s, "identity")
     s.job.args.push(s.preset.clone())
     s.job.args.push(s.name.trim())
@@ -91,6 +100,9 @@ fn desk_identity(mut s: Desk) {
         s.job.args.push("")
         s.job.args.push("")
         s.job.args.push(s.account.clone())
+        if s.preset == "vertex" && !s.vertex_region.version.is_empty() {
+            s.job.args.push(s.vertex_region.version.clone())
+        }
     } else if s.preset != "openrouter" {
         s.job.args.push(s.oauth_client.trim())
         if s.preset == "azure-entra" {
@@ -100,6 +112,11 @@ fn desk_identity(mut s: Desk) {
         } else if identity_google(s.preset) {
             s.job.args.push(s.oauth_project.trim())
             s.job.args.push(std.mem.replace(mut s.key, ""))
+            if s.preset == "vertex" {
+                desk_vertex_args(mut s)
+                s.job.args.push(s.vertex_region.approval.clone())
+                s.vertex_region = DeskVertexRegion {}
+            }
         }
     }
 }
@@ -192,6 +209,7 @@ fn desk_run(mut s: Desk, cmd: str) {
     if cmd == "review-edits" || cmd == "accept-edits" { return }
     if cmd.starts_with("key-limits-") || (desk_issued_page(s.page) && cmd != "state") { return }
     if cmd == "priority" || (s.page == .Priority && cmd != "state") { return }
+    if cmd.starts_with("vertex-region-") || cmd == "vertex-login-preview" || (s.page == .VertexLocation && cmd != "state") { return }
     if cmd == "stats" || cmd == "weight" || cmd == "balance" || cmd == "scope" || cmd == "default-scope" ||
        cmd == "billing-fallback" || cmd == "billing-resume" { return }
     if desk_doctor_command(mut s, cmd) { return }
@@ -330,6 +348,9 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .GitLabProtocol(value) => desk_gitlab_switch(mut s, value)
         .Renew => {
             if desk_account_id(s.state, s.account) is .Some(i) {
+                s.vertex_region = DeskVertexRegion {}
+                s.vertex_code = "global"
+                s.vertex_model = ""
                 if s.state.accounts[i].oauth_kind == GITLAB_AUTH { desk_go(mut s, .GitLab); return }
                 s.setup = false
                 s.more_key = DeskMoreKey {}
@@ -341,6 +362,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
                     desk_go(mut s, .VertexFile)
                 } else if !s.state.accounts[i].oauth_kind.is_empty() {
                     s.preset = s.state.accounts[i].oauth_kind.clone()
+                    if s.preset == "vertex" { s.vertex_region.version = s.state.accounts[i].vertex_revision.clone() }
                     desk_go(mut s, .Authorization)
                 } else {
                     s.base = s.state.accounts[i].base.clone()
@@ -353,6 +375,9 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .SelectPreset(id) => desk_choose_preset(mut s, id)
         .Authorization(id) => {
             if identity_supported(id) {
+                s.vertex_region = DeskVertexRegion {}
+                s.vertex_code = "global"
+                s.vertex_model = ""
                 s.preset = move id
                 s.name = desk_unique_name(s.state, identity_name(s.preset))
                 s.oauth_client = ""
@@ -372,6 +397,12 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .OAuthProject(value) => {
             if desk_bad_paste(mut s, value) { s.oauth_project = ""; return }
             s.oauth_project = move value
+        }
+        .VertexCode(value) => desk_region_input(mut s, value, false)
+        .VertexModel(value) => desk_region_input(mut s, value, true)
+        .VertexSubmit(draft) => desk_region_submit(mut s, draft)
+        .VertexDirectory => {
+            if desk_region_current(s) && s.vertex_region.approval.is_empty() { s.vertex_region.directory = true }
         }
         .OAuthTenant(value) => {
             if desk_bad_paste(mut s, value) { s.oauth_tenant = ""; return }
@@ -619,6 +650,10 @@ fn desk_finished_login(mut s: Desk) {
 }
 
 fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd == "vertex-login-preview" || cmd == "vertex-region-preview" || cmd == "vertex-region-set" {
+        desk_region_reply(mut s, cmd, move reply)
+        return
+    }
     if cmd == "tier-preview" || cmd == "tier-set" {
         desk_tier_reply(mut s, cmd, move reply)
         return
@@ -698,6 +733,12 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if s.page == .Stats || s.page == .StatsConfirm { desk_stats_normalize(mut s) }
     if !s.state.recording { s.logging_choice = "" }
     if cmd == "state" {
+        if s.page == .VertexLocation && (!reply.ok || !desk_region_current(s)) {
+            s.vertex_region = DeskVertexRegion {}
+            desk_back(mut s)
+            desk_alert(mut s, "Акаунт змінився. Перевірте регіон ще раз.", true)
+            return
+        }
         if desk_tier_page(s.page) && (!reply.ok || !desk_tier_current(s)) {
             desk_tier_close(mut s)
             desk_alert(mut s, "Акаунт змінився. Перегляньте його моделі ще раз.", true)

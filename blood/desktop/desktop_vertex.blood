@@ -41,15 +41,18 @@ priv fn desk_vertex_begin(mut s: Desk) -> bool {
     true
 }
 
-// The only displayable project metadata is the fixed three-line summary.
+// The only displayable project metadata is a canonical endpoint summary.
 // In particular, never render the original JSON, email, path or private key.
 priv fn desk_vertex_summary_ok(detail: str) -> bool {
-    if detail.is_empty() || detail.len() > 512 { return false }
+    if detail.is_empty() || detail.len() > 768 { return false }
     let lines = detail.split("\n")
     let prefix = "Vertex AI · "
-    if lines.len() != 3 || !lines[0].starts_with(prefix) { return false }
+    if (lines.len() != 3 && lines.len() != 5) || !lines[0].starts_with(prefix) { return false }
     let project = lines[0][prefix.len()..]
     if !identity_project(project) { return false }
+    if lines.len() == 5 {
+        return vertex_location_known(lines[3]) && detail == vertex_summary(project, vertex_location_store(lines[3]), lines[4])
+    }
     let source = identity_source(PendingLogin { kind: "vertex", oauth_project: project.clone() })
     if source.base.is_empty() || lines[1] != source.base { return false }
     let safe = Identity { oauth_project: project.clone(), base: source.base.clone() }
@@ -66,6 +69,12 @@ priv fn desk_vertex_safe_note(text: str) -> bool {
 }
 
 priv fn desk_vertex_ready(s: Desk) -> bool {
+    if !s.renew {
+        let lines = s.vertex.detail.split("\n")
+        if desk_vertex_extended(s) {
+            if lines.len() != 5 || lines[3] != s.vertex_code || lines[4] != s.vertex_model { return false }
+        } else if lines.len() != 3 { return false }
+    }
     desk_vertex_target_ok(s) && !s.vertex.revision.is_empty() && !s.vertex.path.is_empty() &&
         desk_drive_path(s.vertex.path, true) == s.vertex.path &&
         desk_vertex_summary_ok(s.vertex.detail)
@@ -83,6 +92,7 @@ priv fn desk_vertex_select(mut s: Desk, path: str) {
     desk_queue(mut s, "vertex-preview")
     s.job.args.push(path.clone())
     if s.renew { s.job.args.push(s.vertex.target.clone()) }
+    else { desk_vertex_args(mut s) }
 }
 
 priv fn desk_vertex_cmd(mut s: Desk, cmd: str) {
@@ -99,6 +109,7 @@ priv fn desk_vertex_cmd(mut s: Desk, cmd: str) {
     s.job.args.push(s.vertex.path.clone())
     s.job.args.push(s.vertex.revision.clone())
     if s.renew { s.job.args.push(s.vertex.target.clone()) }
+    else { desk_vertex_args(mut s) }
 }
 
 priv fn desk_vertex_previewed(mut s: Desk, detail: str, revision: str) {
@@ -150,7 +161,7 @@ priv fn desk_vertex_file(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: Desk
             p.muted, 14.5, w)
     }
     desk_paragraph(mut v, "billing",
-        "Увімкніть оплату в проєкті. Запити до глобального сервера Vertex AI можуть бути платними. Дозвіл cloud-platform дає широкий доступ у Google Cloud.",
+        "Увімкніть оплату в проєкті. Запити до Vertex AI можуть бути платними. Дозвіл cloud-platform дає широкий доступ у Google Cloud.",
         p.muted, 14.5, w)
     desk_paragraph(mut v, "local",
         "Перевірка локальна. Лише після підтвердження CarteLink збереже ключ у зашифрованому профілі.",
@@ -170,6 +181,9 @@ priv fn desk_vertex_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: De
     let endpoint = std.text.replace(std.text.replace(lines[1], "/projects/", "/projects/\n"), "/locations/", "/\nlocations/")
     v.col("summary", ui.Box { style: card, gap: 5.0, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
         desk_line(mut v, "project", lines[0], p.ink, 15.0, ui.FACE_SEMIBOLD, m.column - 40.0)
+        if lines.len() == 5 {
+            desk_paragraph(mut v, "region", "${lines[3]} · ${lines[4]}", p.link, 14.0, m.column - 40.0)
+        }
         desk_paragraph(mut v, "detail", endpoint, p.muted, if m.compact { 13.0 } else { 14.0 }, m.column - 40.0)
         v.describe_label(lines[1])
         desk_line(mut v, "cloud", lines[2], p.ink, 13.5, ui.FACE_REGULAR, m.column - 40.0)
@@ -178,7 +192,7 @@ priv fn desk_vertex_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: De
         "CarteLink зашифрує ключ на цьому комп’ютері. Вхід у Google відбудеться під час першого запиту.",
         p.muted, 14.0, m.column - 16.0)
     desk_paragraph(mut v, "scope",
-        "Дозвіл cloud-platform надає широкий доступ. Запити до глобального сервера можуть бути платними.",
+        "Запити можуть бути платними. Інші акаунти черги можуть мати інший регіон.",
         p.link, 14.0, m.column - 16.0)
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         desk_button(mut v, p, "cancel", "Назад", .Normal, .Back)

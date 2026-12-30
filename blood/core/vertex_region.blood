@@ -1,0 +1,77 @@
+namespace cartelink
+
+// Clients can use accounts in different locations through the same queue.
+// Include the location for every reviewed recipient, including global.
+priv fn vertex_review_note(a: Identity) -> str {
+    if !vertex_account(a) || !vertex_bound(a) { return "" }
+    " · Vertex AI (${vertex_location_name(a.vertex_location)})"
+}
+
+// Bind a location change to the same account, project, authorization and
+// affected settings. Ordinary usage and short-lived token renewals are not edits.
+priv fn vertex_edit_revision(p: Profile, a: Identity) -> str {
+    if !vertex_account(a) || !vertex_bound(a) { return "" }
+    let scope = account_scope_revision(p, a, true)
+    let target = "${a.oauth_kind}\n${a.oauth_project}\n${a.vertex_location}\n${a.fast_model}\n${a.max_model}"
+    client_hash("vertex-region-v1\n${client_hash(p.key)}\n$scope\n$target\n${a.key_rules.version}")
+}
+
+priv fn vertex_region_action(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply {
+    let save = cmd == "vertex-region-set"
+    if (!save && cmd != "vertex-region-preview") || args.len() < 3 || args.len() > 4 || (save && args.len() != 4) {
+        return app_bad_args()
+    }
+    let i = account_index(p, args[0])
+    if i == p.accounts.len() { return app_bad_id() }
+    let a = p.accounts[i]
+    let stamp = vertex_edit_revision(p, a)
+    if stamp.is_empty() { return app_error("Виберіть акаунт Vertex AI.") }
+    if p.login.replace == a.id || p.discover_account == a.id {
+        return app_error("Дочекайтеся завершення входу чи оновлення акаунта.")
+    }
+    let code = args[1]
+    let model = args[2]
+    let problem = vertex_location_issue(p, code, model)
+    if !problem.is_empty() { return app_error(problem) }
+    let stored = vertex_location_store(code)
+    let base = vertex_endpoint(a.oauth_project, stored)
+    if base.is_empty() { return app_bad_args() }
+    let detail = vertex_summary(a.oauth_project, stored, model)
+    let revision = client_hash("approve-vertex-v1\n$stamp\n$detail")
+    if args.len() == 4 && args[3] != (if save { revision } else { stamp }) {
+        return app_error("Акаунт або місце обробки змінилися. Перегляньте дані ще раз.")
+    }
+    let changed = base != a.base
+    if !changed && model == a.model { return app_error("Цей регіон і модель уже вибрані.") }
+    if !save {
+        let reply = UiReply { ok: true, revision, detail, message: "Перевірте регіон і модель Vertex AI." }
+        if changed {
+            reply.detail.push("\nПопередня адреса · ${a.base}\nАкаунт залишиться у своїх чергах. Підключені програми збережуть доступ.")
+            if !a.fast_model.is_empty() || !a.max_model.is_empty() {
+                reply.detail.push("\nДля всіх задач діятиме нова основна модель.")
+            }
+            if a.billing.enabled { reply.detail.push("\nПерехід після відмови оплати буде вимкнено.") }
+        }
+        return reply
+    }
+    if changed {
+        if p.schema < 14 { p.schema = 14 }
+        billing_forget(mut p.accounts[i])
+        p.accounts[i].fast_model = ""
+        p.accounts[i].max_model = ""
+        p.accounts[i].model_list.clear()
+        p.accounts[i].discovery_note = ""
+        p.accounts[i].discovery_ok = false
+        p.accounts[i].vertex_location = stored
+        p.accounts[i].base = base
+        p.accounts[i].rate = ServiceRate {}
+        p.accounts[i].rate_reservation = 0
+        p.accounts[i].rate_revision = 0
+    }
+    p.accounts[i].model = model.clone()
+    p.accounts[i].revision += 1
+    // Keep active pauses and the account-wide usage ledger. A location change
+    // must not defeat a daily cap or an existing provider backoff.
+    if p.accounts[i].cooldown_until == 0 { p.accounts[i].status = 0 }
+    app_ok("Регіон і модель Vertex AI збережено.")
+}
