@@ -46,7 +46,7 @@ try {
             try {
                 if ($name -match '\.(txt|md|html)$') {
                     $content = [IO.File]::ReadAllText($inputPath).Replace("`r`n","`n")
-                    if ($name -eq 'signin.md') {
+                    if ($name -in @('signin.md','engine.md')) {
                         $content = $content.Replace('../docs/clients.md','clients.md').Replace('../docs/providers.md','providers.md') -creplace '\[([^\]]+)\]\([A-Za-z0-9_]+_tests\.blood\)', '$1'
                     }
                     if ($name -eq 'providers.md') {
