@@ -127,12 +127,13 @@ try {
     }
     if ($Screens) {
         Invoke-CarteScript 'native screens' (@('blood/desktop/test/render.ps1') + $extra)
+        Invoke-CarteScript 'daily subscription profiles' (@('blood/desktop/test/render.ps1','-Profiles') + $extra)
         Invoke-CarteScript 'compact native screens' (@('blood/desktop/test/render.ps1','-Compact') + $extra)
         Invoke-CarteScript 'headless wizard, backend, model and undo' (@('blood/desktop/test/render.ps1','-Journey') + $extra)
         Invoke-CarteScript 'native connection, success and error motion' (@('blood/desktop/test/render.ps1','-Motion') + $extra)
         $screenFiles = Get-ChildItem -LiteralPath 'docs/assets/screens' -Filter '*.png' -File
         foreach ($tone in @('light','dark')) {
-            foreach ($screen in @('first','subscriptions','login','preview','home','accounts','policy','pool','activity','usage','stats','doctor')) {
+            foreach ($screen in @('first','subscriptions','profiles','login','preview','home','accounts','policy','pool','activity','usage','stats','migration','doctor')) {
                 if ($screenFiles.Name -notcontains "$tone-$screen.png") { throw "Missing $tone-$screen.png" }
             }
         }

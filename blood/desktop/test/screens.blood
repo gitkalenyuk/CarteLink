@@ -126,6 +126,18 @@ priv fn public_series(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys
     catalogue.state.clients[2].found = true
     public_subscription_apps(mut catalogue, true)
     if !public_frame(mut win, mut catalogue, .Subscriptions, "subscriptions") { return 178 }
+    let profiles = public_profile_demo(dark, art)
+    let daily = Desk { art }
+    desk_begin(mut daily, profiles.state.clone())
+    if daily.page != .Subscriptions || !public_frame(mut win, mut daily, .Subscriptions, "profiles") { return 179 }
+    let restore = s.clone()
+    restore.import_detail = "CarteLink 3 · ZIP · нових записів 4\nПовторів 1 · несумісних 3\nВходи через браузер не переносимо.\nМоделей з каталогу 0\nУсі нові записи будуть вимкнені.\nПочатковий файл не зміниться."
+    restore.import_revision = "preview"
+    restore.import_names_revision = "names"
+    restore.import_names = 3
+    restore.import_names_total = 6
+    restore.import_with_names = true
+    if !public_frame(mut win, mut restore, .ImportReview, "migration") { return 180 }
     desk_update(mut s, .Setup("codex"))
     if s.page != .Login || !public_frame(mut win, mut s, .Login, "login") { return 5 }
     s.back.clear()
@@ -1049,18 +1061,11 @@ priv fn public_motion(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys
 
 // A separate synthetic daily-use set keeps the usual compact suite and
 // public first-run screenshots independent of saved sign-ins.
-priv fn public_daily(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
-    let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
-    if !win.is_open() { return 61 }
-    defer win.close()
-    let art = desk_assets(mut win)
-    defer desk_release(mut win, art)
-    if art.portal.is_none() || art.account.is_none() || art.backup.is_none() || art.ready.is_none() { return 62 }
+priv fn public_profile_demo(dark: bool, art: DeskArt) -> Desk {
     let demo = public_wizard(dark, art)
     demo.setup = false
     demo.state.clients[2].found = true
     public_subscription_apps(mut demo, true)
-    let s = Desk { art }
     demo.state.codex_profiles.push(UiAccount {
         kind: "codex", id: "codex-demo", name: "Особистий", model: "gpt-6.2-sol", enabled: true
     })
@@ -1077,6 +1082,18 @@ priv fn public_daily(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.
     demo.state.subscriptions.push(UiSubscription {
         kind: "gemini", id: "lab", name: "Лабораторія", revision: "example-4"
     })
+    move demo
+}
+
+priv fn public_daily(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+    if !win.is_open() { return 61 }
+    defer win.close()
+    let art = desk_assets(mut win)
+    defer desk_release(mut win, art)
+    if art.portal.is_none() || art.account.is_none() || art.backup.is_none() || art.ready.is_none() { return 62 }
+    let demo = public_profile_demo(dark, art)
+    let s = Desk { art }
     desk_begin(mut s, demo.state.clone())
     if s.page != .Subscriptions || !public_frame(mut win, mut s, .Subscriptions, "compact-profiles") { return 63 }
     desk_update(mut s, .Find(.Subscriptions, "Особистий"))

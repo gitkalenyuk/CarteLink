@@ -130,12 +130,12 @@ async function evaluate(bundle, browser, base, mode, width, height){
   await page.locator('#open-subscriptions').click()
   assert.equal(await page.locator('[data-screen=subscriptions]').getAttribute('aria-pressed'),'true')
   assert.match(await page.locator('#step-info').textContent(),/Claude Code.+Codex CLI.+OpenCode.+Antigravity CLI/)
-  for(const screen of ['first','subscriptions','login','preview','home','accounts','policy','pool','activity','usage','stats','doctor','first']) {
+  for(const screen of ['first','subscriptions','profiles','login','preview','home','accounts','policy','pool','activity','usage','stats','migration','doctor','first']) {
     await page.locator(`[data-screen=${screen}]`).click()
     await page.locator('#screen').evaluate(img=>img.decode())
     assert.ok((await page.locator('#screen').getAttribute('src')).endsWith(`${mode}-${screen}.png`))
   }
-  assert.equal(await page.locator('#step-index').textContent(),'01 / 12')
+  assert.equal(await page.locator('#step-index').textContent(),'01 / 14')
   const rows = await page.locator('.screen-options button').evaluateAll(buttons => {
     const groups = new Map()
     for (const button of buttons) groups.set(button.offsetTop,(groups.get(button.offsetTop)||0)+1)
@@ -151,6 +151,7 @@ async function evaluate(bundle, browser, base, mode, width, height){
     ['account-weights', /Частка запитів.+×2.+×1.+дві з трьох/],
     ['account-access', /Доступ нових акаунтів.+Окремі черги.+Лише окремий ключ/],
     ['daily-totals', /Статистика.+всіх API-акаунтів.+7 або 30 днів.+вимкнено/],
+    ['migration-v3', /Імпорт із версії 3.+ZIP.+JSON.+YAML.+вимкненими/],
     ['model-roles', /Моделі для задач.+Haiku.+Sonnet.+Opus.+CarteLink Fast.+CarteLink Max.+Власні назви моделей/],
     ['key-rules', /окремий ключ.+60 секунд.+добу UTC.+дозволені моделі/],
     ['provider-balance', /DeepSeek.+Kimi API.+OpenRouter.+бюджет/]

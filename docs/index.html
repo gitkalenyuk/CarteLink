@@ -120,6 +120,7 @@
         <div class="screen-options" role="group" aria-label="Екрани CarteLink">
           <button type="button" data-screen="first" aria-pressed="true">Початок</button>
           <button type="button" data-screen="subscriptions" aria-pressed="false">Підписки</button>
+          <button type="button" data-screen="profiles" aria-pressed="false">Мої профілі</button>
           <button type="button" data-screen="login" aria-pressed="false">Доступ до API</button>
           <button type="button" data-screen="preview" aria-pressed="false">Перевірка</button>
           <button type="button" data-screen="home" aria-pressed="false">Головна</button>
@@ -129,6 +130,7 @@
           <button type="button" data-screen="activity" aria-pressed="false">Журнал</button>
           <button type="button" data-screen="usage" aria-pressed="false">Використання</button>
           <button type="button" data-screen="stats" aria-pressed="false">Статистика</button>
+          <button type="button" data-screen="migration" aria-pressed="false">Імпорт із v3</button>
           <button type="button" data-screen="doctor" aria-pressed="false">Діагностика</button>
         </div>
         <button type="button" class="screen-stage" aria-haspopup="dialog" aria-controls="viewer" aria-label="CarteLink — збільшити знімок програми">
@@ -138,7 +140,7 @@
           </span>
           <span class="zoom-hint" aria-hidden="true"><svg class="icon"><use href="#expand"/></svg></span>
         </button>
-        <div class="caption"><span id="step-index">01 / 12</span><p id="step-info" aria-live="polite">Маєте підписку? Виберіть «Увійти за підпискою». Якщо у вас є ключ API, виберіть програму в нижньому списку.</p></div>
+        <div class="caption"><span id="step-index">01 / 14</span><p id="step-info" aria-live="polite">Маєте підписку? Виберіть «Увійти за підпискою». Якщо у вас є ключ API, виберіть програму в нижньому списку.</p></div>
         <dialog id="viewer" aria-label="Екрани CarteLink">
           <div class="viewer-toolbar">
             <button type="button" class="icon-btn prev" aria-label="Попередній знімок"><svg class="icon"><use href="#arrow"/></svg></button>
@@ -196,6 +198,7 @@
         <details><summary>Куди потрапляють запити та ключі?</summary><p>Сервер слухає лише <code>127.0.0.1</code> на вашому комп’ютері. Текст запиту надсилається вибраному провайдеру. У Windows профіль із ключами захищає DPAPI. На Mac для цього використовується в’язка ключів Keychain. У налаштуваннях клієнта зберігається окремий локальний ключ CarteLink.</p></details>
         <details><summary>Що буде, коли закінчиться ліміт?</summary><p>У двох автоматичних режимах CarteLink ставить акаунт на паузу після відповіді про ліміт. Якщо відповідь моделі ще не почалася, запит може перейти до наступного доступного акаунта. У ручному режимі треба вибрати інший акаунт самостійно. Якщо сервіс відхилив оплату з кодом 402, запит зупиниться. У «Використанні» можна окремо дозволити перемикання після такої відмови. Наступний акаунт отримає той самий запит і може витратити кошти.</p></details>
         <details><summary>Чи можу я сам обмежити кількість запитів?</summary><p>Так. Відкрийте акаунт і виберіть «Використання». Вкажіть кількість спроб за добу. Повторні запити та перевірка моделі враховуються. Лічильник починається з нуля о 00:00 UTC. Тут також видно кількість токенів, якщо її повідомляє провайдер. Вартість запитів залежить від тарифу.</p></details>
+        <details id="migration-v3"><summary>Як перенести акаунти з CarteLink 3?</summary><p>Відкрийте «Ще → Акаунти → Імпорт із версії 3». Виберіть власну ZIP-копію або файл JSON чи YAML. Перевірте кількість нових записів і вирішіть, чи додавати сумісні назви моделей. Акаунти API з’являться вимкненими. Перед увімкненням звірте адресу й модель. Для підписок увійдіть заново в офіційні програми.</p></details>
         <details id="model-roles"><summary>Як вибрати різні моделі для різних задач?</summary><p>Відкрийте «Ще → Акаунти», виберіть акаунт API й натисніть «Моделі для задач». У Claude Code за підключення через API запити Haiku підуть до швидкої моделі, Sonnet до основної, Opus до потужної. В OpenCode можна вибрати CarteLink Fast або CarteLink Max. Якщо поле порожнє, діє основна модель цього акаунта. Через «Власні назви моделей» можна зберегти звичні імена чи префікси для кожної ролі.</p></details>
         <details id="key-rules"><summary>Як обмежити доступ однієї програми?</summary><p>Створіть окремий ключ акаунта або черги й підключіть через нього програму. Відкрийте «Обмеження ключа», задайте кількість запитів за останні 60 секунд або за добу UTC, строк дії та дозволені моделі. Ці правила спільні для всіх програм з цим ключем.</p></details>
         <details id="provider-balance"><summary>Де перевірити залишок коштів?</summary><p>У картці акаунта відкрийте «Використання». Для DeepSeek і Kimi API натисніть «Перевірити баланс». Для OpenRouter натисніть «Перевірити бюджет», щоб побачити залишок за чинним лімітом або витрати ключа за день. Ці дані можуть відрізнятися від загального балансу акаунта. Перевірка не запускає модель.</p></details>

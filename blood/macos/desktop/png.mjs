@@ -7,7 +7,7 @@ import { crc32, inflateSync } from 'node:zlib'
 
 const width = 1120
 const height = 700
-const pages = ['first', 'subscriptions', 'login', 'preview', 'home', 'accounts', 'policy', 'pool', 'activity', 'usage', 'stats', 'doctor']
+const pages = ['first', 'subscriptions', 'profiles', 'login', 'preview', 'home', 'accounts', 'policy', 'pool', 'activity', 'usage', 'stats', 'migration', 'doctor']
 const signature = Buffer.from('89504e470d0a1a0a', 'hex')
 
 function check(ok, message) {
@@ -121,7 +121,7 @@ export function verifyScreens(directory) {
       const name = `${theme}-${page}.png`
       check(files.includes(name), `Missing native screenshot ${name}`)
       let digest
-      const illustrated = ['first', 'login', 'preview', 'home'].includes(page)
+      const illustrated = ['first', 'login', 'preview', 'home', 'migration'].includes(page)
       try { digest = inspect(join(directory, name), theme === 'dark', illustrated) }
       catch (error) { throw new Error(`${name}: ${error.message}`) }
       check(!seen.has(digest), `${name} repeats the pixels of ${seen.get(digest)}`)
