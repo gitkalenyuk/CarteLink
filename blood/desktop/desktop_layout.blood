@@ -66,6 +66,7 @@ fn desk_header(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
 
 fn desk_loading_label(cmd: str) -> str {
     if cmd == "prompt-read" { return "Відкриваю інструкції API…" }
+    if cmd == "prompt-v3-pick" || cmd == "prompt-import" { return "Відкриваю чернетку з версії 3…" }
     if cmd == "prompt-pick" || cmd == "prompt-file" { return "Перевіряю локальний файл AGENTS.md…" }
     if cmd == "prompt-paste" { return "Вставляю текст…" }
     if cmd == "prompt-preview" { return "Перевіряю інструкції на цьому комп’ютері…" }

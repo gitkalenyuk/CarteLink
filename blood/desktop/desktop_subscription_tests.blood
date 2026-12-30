@@ -1439,10 +1439,10 @@ test "desktop daily folder rejects stale accounts and never carries an unconfirm
     let item = desk_daily_items(s.state)[1].clone()
     let gen = s.daily_generation
     s.state.subscriptions[0].revision = "other"
-    desk_update(mut s, .ProfileReview(item.clone(), gen))
+    desk_update(mut s, .ProfileReview(move item, gen))
     assert s.page == .Subscriptions && s.job.cmd.is_empty()
     let fresh = desk_daily_items(s.state)[1].clone()
-    desk_update(mut s, .ProfileReview(fresh.clone(), gen))
+    desk_update(mut s, .ProfileReview(move fresh, gen))
     assert s.page == .SubscriptionReview && s.sub.from_picker
     desk_update(mut s, .Back)
     desk_sub_path(mut s, "same", "$path-manual")

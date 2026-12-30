@@ -1,0 +1,42 @@
+namespace cartelink
+
+// File selection lives on the UI thread, bounded parsing on the worker.
+// An import cannot cover unsaved edits. The same confirmation that guards
+// manual editing guards these drafts as well.
+priv fn desk_prompt_legacy_ready(s: Desk) -> bool {
+    s.page == .Prompt && desk_prompt_current(s) && !desk_prompt_dirty(s) && s.prompt.request == "prompt-v3-pick"
+}
+
+priv fn desk_prompt_legacy_picked(mut s: Desk, move result: Option<str>) {
+    if !desk_prompt_legacy_ready(s) { return }
+    s.prompt.request = ""
+    let .Some(path) = move result else {
+        desk_alert(mut s, "Не вдалося вибрати файл із версії 3.", true)
+        return
+    }
+    if path.is_empty() { return }
+    let lower = path.ascii_lower_str()
+    if !(lower.ends_with(".zip") || lower.ends_with(".json")) || !migration_path_ok(path) {
+        desk_alert(mut s, desk_prompt_issue("legacy", "prompt-import"), true)
+        return
+    }
+    desk_prompt_request(mut s, "prompt-import")
+    s.job.args.push(move path)
+}
+
+priv fn desk_prompt_legacy_draft(mut s: Desk, detail: str) {
+    if s.page != .Prompt || !desk_prompt_current(s) || desk_prompt_dirty(s) { return }
+    let .Some(draft) = prompt_draft_json(detail) else {
+        desk_alert(mut s, desk_prompt_issue("legacy", "prompt-import"), true)
+        return
+    }
+    if draft.revision != s.prompt.draft.revision || draft.enabled || draft.agents_enabled ||
+       draft.override_reasoning || !draft.reasoning.is_empty() || !prompt_issue(draft).is_empty() ||
+       !prompt_saved(draft) || app_credential_like(draft.text) || app_credential_like(draft.agents) {
+        desk_alert(mut s, "Перевірте файл. Поточні інструкції залишилися без змін.", true)
+        return
+    }
+    let stamp = s.prompt.stamp + 1
+    s.prompt = DeskPrompt { stamp, draft: move draft, edited: true }
+    desk_alert(mut s, "Чернетка з версії 3. Перевірте текст. Інструкції та AGENTS.md вимкнені.", false)
+}

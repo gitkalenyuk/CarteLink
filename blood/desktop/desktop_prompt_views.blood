@@ -84,8 +84,14 @@ priv fn desk_prompt_summary(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, widt
         desk_prompt_link(s, mut v, p, width, "reason", .Loop, "Рівень міркування", note, .Reason)
     }
     v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-        desk_prompt_btn(s, mut v, p, "review", "Переглянути зміни  →", .Primary, .Preview)
-        desk_button(mut v, p, "cancel", "Скасувати", .Quiet, .Back)
+        let dirty = desk_prompt_dirty(s)
+        if dirty {
+            desk_prompt_btn(s, mut v, p, "review", "Переглянути зміни  →", .Primary, .Preview)
+        } else {
+            desk_prompt_btn(s, mut v, p, "import", "Перенести з версії 3…", .Normal, .ImportV3)
+            v.describe_label("Перенести лише текст інструкцій із копії CarteLink 3. Чернетка буде вимкнена.")
+        }
+        desk_button(mut v, p, "cancel", if dirty { "Скасувати" } else { "Назад" }, .Quiet, .Back)
         if s.state.prompt.saved {
             v.space()
             desk_prompt_btn(s, mut v, p, "remove", "Видалити", .Danger, .Remove)

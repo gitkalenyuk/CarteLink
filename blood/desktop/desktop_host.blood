@@ -141,7 +141,9 @@ fn desk_perform(mut window: ui.Window, mut s: Desk, passive: bool)
     let job = std.mem.replace(mut s.job, DeskJob {})
     let dark = s.state.dark
     let previous_notice = s.notice.clone()
-    if job.cmd == "prompt-pick" {
+    if job.cmd == "prompt-v3-pick" {
+        if job.args.is_empty() && desk_prompt_legacy_ready(s) { desk_prompt_legacy_picked(mut s, desk_prompt_v3_picker()) }
+    } else if job.cmd == "prompt-pick" {
         if job.args.is_empty() && desk_prompt_input(s, true) { desk_prompt_picked(mut s, desk_prompt_picker()) }
     } else if job.cmd == "prompt-paste" {
         if job.args.is_empty() && desk_prompt_input(s, false) { desk_prompt_clipboard(mut s, window.clipboard_read() ?? "") }

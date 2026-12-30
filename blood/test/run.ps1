@@ -129,6 +129,7 @@ try {
     }
     if ($Screens) {
         Invoke-CarteScript 'native screens' (@('blood/desktop/test/render.ps1') + $extra)
+        Invoke-CarteScript 'API instruction editor and review' (@('blood/desktop/test/render.ps1','-Instructions') + $extra)
         Invoke-CarteScript 'daily subscription profiles' (@('blood/desktop/test/render.ps1','-Profiles') + $extra)
         Invoke-CarteScript 'compact native screens' (@('blood/desktop/test/render.ps1','-Compact') + $extra)
         Invoke-CarteScript 'headless wizard, backend, model and undo' (@('blood/desktop/test/render.ps1','-Journey') + $extra)

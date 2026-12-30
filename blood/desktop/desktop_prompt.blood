@@ -4,7 +4,7 @@ namespace cartelink
 // lengths and a revision. Buttons contain a local generation, never a draft.
 @derive(Copy, Eq)
 enum DeskPromptAction {
-    Read, Toggle, Text, Agents, Rules, Reason, Preview, Remove, Confirm, Discard,
+    Read, ImportV3, Toggle, Text, Agents, Rules, Reason, Preview, Remove, Confirm, Discard,
     All, OpenAI, Anthropic, Gemini, Prepend, Append, Replace,
     Default, Low, Medium, High, Override,
     Include, Pick, Paste, Clear, Done, ReadText, Previous, Next, AddLine
@@ -203,6 +203,7 @@ priv fn desk_prompt_action(mut s: Desk, action: DeskPromptAction, stamp: u64) {
         .Rules => desk_prompt_navigate(mut s, .PromptRules)
         .Reason => if desk_prompt_can_reason(s.prompt.draft.scope) { desk_prompt_navigate(mut s, .PromptReason) }
         .Text | .Agents => desk_prompt_edit(mut s, action == .Agents)
+        .ImportV3 => if !desk_prompt_dirty(s) { desk_prompt_request(mut s, "prompt-v3-pick") }
         .Preview | .Remove => desk_prompt_submit(mut s, action == .Remove, false)
         _ => ()
     }
@@ -211,6 +212,7 @@ priv fn desk_prompt_action(mut s: Desk, action: DeskPromptAction, stamp: u64) {
 priv fn desk_prompt_issue(code: str, cmd: str) -> str {
     match code {
         "secret" => "Текст схожий на секретний ключ. Вилучіть його перед збереженням."
+        "legacy" => "Виберіть ZIP-копію або config.json від CarteLink 3 з текстом інструкцій."
         "file" => "Виберіть локальний AGENTS.md у UTF-8 до 64 КіБ без посилань."
         "size" => "Скоротіть текст до 16 КіБ, а AGENTS.md до 64 КіБ."
         "empty" => "Додайте інструкцію або виберіть рівень міркування."
@@ -239,7 +241,8 @@ priv fn desk_prompt_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if cmd != s.prompt.request || cmd.is_empty() { return }
     s.prompt.request = ""
     if (cmd == "prompt-read" && s.page != .Accounts) || (cmd == "prompt-file" && s.page != .PromptEditor) ||
-       (cmd == "prompt-preview" && s.page != .Prompt) || (cmd == "prompt-set" && s.page != .PromptReview) { return }
+       ((cmd == "prompt-preview" || cmd == "prompt-import") && s.page != .Prompt) ||
+       (cmd == "prompt-set" && s.page != .PromptReview) { return }
     let valid = desk_prompt_token(reply.snapshot.prompt.revision)
     if valid {
         s.state = move reply.snapshot
@@ -285,7 +288,9 @@ priv fn desk_prompt_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         desk_alert(mut s, desk_prompt_issue(reply.detail, cmd), true)
         return
     }
-    if cmd == "prompt-file" {
+    if cmd == "prompt-import" {
+        desk_prompt_legacy_draft(mut s, reply.detail)
+    } else if cmd == "prompt-file" {
         desk_prompt_import(mut s, move reply.detail)
     } else if cmd == "prompt-preview" {
         if !desk_prompt_token(reply.revision) || reply.detail.is_empty() {

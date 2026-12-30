@@ -38,12 +38,53 @@ priv fn desk_prompt_preview_fixture(mut s: Desk) {
     let _ = desk_accept(mut s, "prompt-preview", move reply)
 }
 
+test "desktop instructions legacy draft loads only on request, off, without overwriting active or pending edits" {
+    let win = ui.Window.headless(.Light)
+    let v = desk_key_scene()
+    let s = desk_prompt_fixture("current")
+    let name = if std.os.macos() { "/Users/demo/backup.zip" } else { "C:\\Test\\backup.zip" }
+    let link = desk_scroller(s).child("actions").child("import")
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    assert s.job.cmd == "prompt-v3-pick" && desk_on_window(s.job.cmd)
+    s.job = DeskJob {}
+    desk_prompt_legacy_picked(mut s, .Some(""))
+    assert s.job.cmd.is_empty() && s.prompt.draft.text == "current"
+    desk_pr(mut s, .ImportV3)
+    s.job = DeskJob {}
+    desk_prompt_legacy_picked(mut s, .Some(name.clone()))
+    assert s.job.cmd == "prompt-import" && !desk_on_window(s.job.cmd) && s.job.args[0] == name
+    let edit = UiPromptDraft { revision: s.prompt.draft.revision.clone(), text:"old draft", agents:"project", scope:"anthropic", mode:"append" }
+    let active = edit.clone()
+    active.enabled = true
+    let wrong = UiReply { ok:true, detail:std.json.encode(active), snapshot:s.state.clone() }
+    assert desk_accept(mut s, "prompt-import", move wrong)
+    assert s.prompt.draft.text == "current" && !s.prompt.edited
+    desk_pr(mut s, .ImportV3)
+    s.job = DeskJob {}
+    desk_prompt_legacy_picked(mut s, .Some(name.clone()))
+    let ok = UiReply { ok:true, detail:std.json.encode(edit), snapshot:s.state.clone() }
+    assert desk_accept(mut s, "prompt-import", move ok)
+    assert s.prompt.draft == edit && desk_prompt_dirty(s) && !s.prompt.draft.enabled && !s.prompt.draft.agents_enabled
+    assert !s.notice.contains("old draft") && !s.notice.contains("backup.zip") && s.prompt.approval.is_empty()
+    desk_pr(mut s, .ImportV3)
+    assert s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("review"))
+    assert s.job.cmd == "prompt-preview" && !s.job.args[0].contains("backup.zip")
+    desk_prompt_preview_fixture(mut s)
+    assert s.page == .PromptReview && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Back)
+    assert s.page == .PromptDiscard
+    desk_pr(mut s, .Discard)
+    assert s.page == .Accounts && s.prompt.draft.text.is_empty() && s.prompt.draft.agents.is_empty()
+}
+
 test "desktop instructions explicit open, multiline keyboard paste and review require two separate actions" {
     let s = desk_prompt_case("")
     let v = desk_key_scene()
     let win = ui.Window.headless(.Light)
     desk_key_frame(mut v, mut s, mut win)
-    for cmd in ["prompt-read","prompt-file","prompt-paste","prompt-pick","prompt-preview","prompt-set"] {
+    for cmd in ["prompt-read","prompt-file","prompt-v3-pick","prompt-import","prompt-paste","prompt-pick","prompt-preview","prompt-set"] {
         desk_update(mut s, .Run(cmd.clone()))
         assert s.job.cmd.is_empty()
     }
