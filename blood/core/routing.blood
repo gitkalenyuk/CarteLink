@@ -44,23 +44,15 @@ priv fn next_route(p: Profile, want: str, exclude: Vec<str>, now: u64) -> u64 {
     if count == 0 { return count }
     let alias = route_alias(want)
     let selected = account_index(p, p.selected)
-    let start = if selected < count { selected } else { 0 }
-    if p.policy == "round-robin" {
-        let last = account_index(p, p.cursor)
-        if last < count { start = (last + 1) % count }
-    }
-    let anchor = weight_anchor(p, p.pools.len())
-    let pick = WeightSlot { index: count }
-    for offset in 0..count {
-        let index = (start + offset) % count
+    let candidates = Vec.new<WeightSlot>()
+    for index in 0..count {
         if p.policy == "manual" && index != selected { continue }
         let a = p.accounts[index]
         if !a.enabled || !account_shared(a) || account_wait(a, now) != 0 || exclude.contains(a.id) { continue }
         if !alias && !tier_matches(a, want) { continue }
-        if anchor.factor == 0 { return index }
-        pick = weight_earlier(pick, weight_next(anchor, index, index, a.weight))
+        candidates.push(WeightSlot { index, position: index })
     }
-    pick.index
+    priority_pick(p, p.pools.len(), candidates)
 }
 
 // A caller arriving while every matching account is paused can schedule
@@ -136,10 +128,8 @@ priv fn reserve_for(mut p: Profile, index: u64, now: u64, scoped: bool) -> Engin
     }
     let id = p.accounts[index].id.clone()
     if !scoped {
-        let anchor = weight_anchor(p, p.pools.len())
-        p.cursor_turn = weight_next(anchor, index, index, p.accounts[index].weight).turn
-        p.cursor = id.clone()
-        p.selected = id.clone()
+        let shared = p.pools.len()
+        priority_reserve(mut p, shared, index)
     }
     count_reservation(mut p, index, now)
     let a = p.accounts[index]
@@ -243,6 +233,7 @@ priv fn identity_snapshot(a: Identity, active: bool, now: u64) -> UiAccount {
         balance_revision: a.revision,
         rate: service_rate_view(a, now),
         weight: a.weight,
+        priority: a.priority,
         billing_supported: billing_available(a),
         billing_enabled: a.billing.enabled,
         billing_pause: billing_pause(a, now),

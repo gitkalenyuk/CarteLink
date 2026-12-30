@@ -65,19 +65,9 @@ priv fn pool_next(p: Profile, slot: u64, want: str, excluded: Vec<str>, now: u64
     if !group.key_rules.enabled || key_expired(group.key_rules, now) { return none }
     let count = group.members.len()
     if count == 0 { return none }
-    let start = 0u64
-    for pos in 0..count {
-        if group.members[pos] == group.selected { start = pos }
-        if group.policy == "round-robin" && group.members[pos] == group.cursor {
-            start = (pos + 1) % count
-            break
-        }
-    }
     let alias = route_alias(want)
-    let anchor = weight_anchor(p, slot)
-    let pick = WeightSlot { index: none }
-    for offset in 0..count {
-        let pos = (start + offset) % count
+    let candidates = Vec.new<WeightSlot>()
+    for pos in 0..count {
         let id = group.members[pos]
         if excluded.contains(id) { continue }
         let i = account_index(p, id)
@@ -85,10 +75,9 @@ priv fn pool_next(p: Profile, slot: u64, want: str, excluded: Vec<str>, now: u64
         let a = p.accounts[i]
         if !key_model_allowed(group.key_rules, a, want) { continue }
         if !queue_account(a) || account_wait(a, now) != 0 || (!alias && !tier_matches(a, want)) { continue }
-        if anchor.factor == 0 { return i }
-        pick = weight_earlier(pick, weight_next(anchor, i, pos, a.weight))
+        candidates.push(WeightSlot { index: i, position: pos })
     }
-    pick.index
+    priority_pick(p, slot, candidates)
 }
 
 // A pause caused by a provider or daily limit is temporary. Keep the key
@@ -124,11 +113,7 @@ priv fn reserve_grant(mut p: Profile, i: u64, now: u64, grant: str) -> EngineRou
     let slot = pool_for_grant(p, grant)
     let route = reserve_for(mut p, i, now, true)
     if slot < p.pools.len() && !route.id.is_empty() {
-        let anchor = weight_anchor(p, slot)
-        let pos = weight_position(p.pools[slot], route.id)
-        p.pools[slot].cursor_turn = weight_next(anchor, i, pos, p.accounts[i].weight).turn
-        p.pools[slot].selected = route.id.clone()
-        p.pools[slot].cursor = route.id.clone()
+        priority_reserve(mut p, slot, i)
         route.pool_id = p.pools[slot].id.clone()
         route.pool_grant = grant.clone()
     }

@@ -11,6 +11,7 @@ priv struct Pool {
     selected: str = ""
     cursor: str = ""
     cursor_turn: u64 = 0
+    positions: Vec<PriorityPosition> = Vec.new<PriorityPosition>()
     paused: bool = false
     members: Vec<str> = Vec.new<str>()
     grant_id: str = ""

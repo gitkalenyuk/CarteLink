@@ -2,7 +2,7 @@ namespace cartelink
 
 // Each entry occupies w positions in one cycle. The midpoint of position k is
 // (2*k + 1)/(2*w). Compare integers and break ties in the queue's own order.
-// Only the last account and its turn are saved. Skipped accounts never accrue
+// Only the last account and turn per level are saved. Skipped accounts never accrue
 // credit during a pause, even if other members receive thousands of requests.
 @derive(Copy)
 priv struct WeightSlot {
@@ -29,20 +29,31 @@ priv fn weight_position(group: Pool, id: str) -> u64 {
 
 // The sentinel pools.len() denotes the shared queue. A zero factor keeps the
 // ordinary path for equal shares in older profiles and for explicit selection.
-priv fn weight_anchor(p: Profile, slot: u64) -> WeightSlot {
-    if p.schema < 5 { return WeightSlot {} }
-    if slot < p.pools.len() {
-        let group = p.pools[slot]
-        if group.policy != "round-robin" || group.cursor.is_empty() { return WeightSlot {} }
-        let i = account_index(p, group.cursor)
-        if i >= p.accounts.len() { return WeightSlot {} }
-        return WeightSlot { position: weight_position(group, group.cursor),
-            factor: p.accounts[i].weight, turn: group.cursor_turn }
+priv fn weight_anchor(p: Profile, slot: u64, level: i64) -> WeightSlot {
+    let named = slot < p.pools.len()
+    let round = if named { p.pools[slot].policy == "round-robin" } else { p.policy == "round-robin" }
+    let i = if named { account_index(p, p.pools[slot].cursor) } else { account_index(p, p.cursor) }
+    let turn = if named { p.pools[slot].cursor_turn } else { p.cursor_turn }
+    if i >= p.accounts.len() || p.accounts[i].priority != level {
+        i = p.accounts.len()
+        let rows = if named { p.pools[slot].positions } else { p.positions }
+        for row in rows {
+            if row.level == level {
+                i = account_index(p, row.id)
+                turn = row.turn
+                break
+            }
+        }
     }
-    if p.policy != "round-robin" || p.cursor.is_empty() { return WeightSlot {} }
-    let i = account_index(p, p.cursor)
+    if round && i < p.accounts.len() {
+        let pos = priority_position(p, slot, i)
+        if p.schema < 5 { return WeightSlot { position: pos + 1 } }
+        return WeightSlot { position: pos, factor: p.accounts[i].weight, turn }
+    }
+    let selected = if named { account_index(p, p.pools[slot].selected) } else { account_index(p, p.selected) }
+    if selected < p.accounts.len() && p.accounts[selected].priority == level { i = selected }
     if i >= p.accounts.len() { return WeightSlot {} }
-    WeightSlot { position: i, factor: p.accounts[i].weight, turn: p.cursor_turn }
+    WeightSlot { position: priority_position(p, slot, i) }
 }
 
 priv fn weight_next(anchor: WeightSlot, i: u64, pos: u64, weight: u64) -> WeightSlot {
@@ -93,8 +104,10 @@ priv fn account_weight(mut p: Profile, args: Vec<str>) -> UiReply {
     // Keep every cursor on the same account. Only a turn of this particular
     // identity can become out of range after a change of weight.
     if p.cursor == args[0] { p.cursor_turn = 0 }
+    priority_reweight(mut p.positions, args[0])
     for j in 0..p.pools.len() {
         if p.pools[j].cursor == args[0] { p.pools[j].cursor_turn = 0 }
+        priority_reweight(mut p.pools[j].positions, args[0])
     }
     app_ok("Частку збережено. Вона діє лише в режимі «По колу».")
 }

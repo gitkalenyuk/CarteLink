@@ -21,6 +21,7 @@ priv struct Identity {
     private_only: bool = false
     pools_only: bool = false
     weight: u64 = 1
+    priority: i64 = 0
     account_id: str = ""
     managed_auth: str = "" // Read-only compatibility with pre-release imports.
     oauth_kind: str = ""
@@ -80,6 +81,7 @@ priv struct Profile {
     selected: str = ""
     cursor: str = ""
     cursor_turn: u64 = 0
+    positions: Vec<PriorityPosition> = Vec.new<PriorityPosition>()
     stats_since: u64 = 0
     stats_id: str = ""
     activity_id: str = ""

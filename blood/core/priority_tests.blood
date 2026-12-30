@@ -1,0 +1,231 @@
+namespace cartelink
+
+priv fn priority_args(p: Profile, id: str, value: str) -> Vec<str> {
+    let a = p.accounts[account_index(p, id)]
+    let args = "$id|$value".split("|")
+    args.push(priority_revision(account_scope_revision(p, a, true)))
+    args
+}
+
+test "priority requires current approval, integer range and first actual change for schema 13" {
+    let old_data = "{\"schema\":12,\"accounts\":[{\"id\":\"legacy\",\"kind\":\"api\",\"model\":\"primary\"}]}"
+    let old_profile = std.json.decode<Profile>(old_data)?
+    assert old_profile.schema == 12 && old_profile.positions.is_empty() && old_profile.accounts[0].priority == 0
+    assert pool_profile_valid(old_profile)
+    let p = route_fixture("drain")
+    p.schema = 12
+    let before = std.json.encode(p)
+    for bad in ["", "+1", "01", "-0", "1.1", "1001", "-1001", "1e2", "99999999999999999999"] {
+        assert account_priority_value(bad) is .None
+    }
+    assert !account_priority(mut p, "a|20".split("|")).ok
+    assert !account_priority(mut p, "a|20|stale".split("|")).ok
+    assert !account_priority(mut p, "missing|0|stale".split("|")).ok
+    let zero = priority_args(p, "a", "0")
+    assert account_priority(mut p, zero).ok && std.json.encode(p) == before
+    let max = priority_args(p, "a", "1000")
+    assert account_priority(mut p, max).ok && p.schema == 13 && p.accounts[0].priority == 1000
+    assert !account_priority(mut p, zero).ok
+    let min = priority_args(p, "a", "-1000")
+    assert account_priority(mut p, min).ok && p.accounts[0].priority == -1000
+    assert pool_profile_valid(p)
+    p.schema = 12
+    assert !pool_profile_valid(p)
+    p.schema = 13
+    p.accounts[0].priority = 1001
+    assert !pool_profile_valid(p)
+    p.accounts[0].priority = -1001
+    assert !pool_profile_valid(p)
+    p.accounts[0].priority = 40
+    let old = priority_args(p, "a", "20")
+    assert account_weight(mut p, "a|3".split("|")).ok
+    assert !account_priority(mut p, old).ok
+    assert account_scope_set(mut p, 0, "private", 30).ok
+    let restricted = priority_args(p, "a", "10")
+    assert !account_priority(mut p, restricted).ok
+    assert p.accounts[0].priority == 0 && p.schema == 13 && pool_profile_valid(p)
+    p.accounts[0].priority = 1
+    assert !pool_profile_valid(p)
+}
+
+test "weighted primary and reserve keep independent positions across cooldowns and exact model switches" {
+    let p = route_fixture("round-robin")
+    p.schema = 13
+    p.accounts[0].priority = 8
+    p.accounts[1].priority = 8
+    p.accounts[0].weight = 3
+    p.accounts[1].weight = 2
+    p.accounts[2].priority = -4
+    p.accounts[2].model = "backup"
+    p.accounts.push(Identity { id: "d", kind: "api", model: "backup", priority: -4 })
+    assert weight_spin(mut p, 0, 3, 10) == "aba" && p.cursor_turn == 1
+    let skip = Vec.new<str>()
+    let c = next_route(p, "backup", skip, 10)
+    assert c == 2 && reserve_route(mut p, c, 10).id == "c"
+    assert p.positions.len() == 1 && p.positions[0].id == "a" && p.positions[0].turn == 1
+    assert pool_profile_valid(p)
+    let before = std.json.encode(p)
+    let view = UiState {}
+    app_queue_snapshot(p, mut view, 11)
+    assert std.text.join(view.upcoming, "") == "baab" && view.fallback == "a"
+    assert before == std.json.encode(p)
+    assert weight_spin(mut p, 0, 4, 11) == "baab"
+    p.accounts[0].cooldown_until = 100
+    p.accounts[1].cooldown_until = 100
+    assert weight_spin(mut p, 0, 3, 99) == "dcd"
+    assert weight_spin(mut p, 0, 5, 100) == "abaab"
+    assert next_route(p, "", "a|b".split("|"), 100) == 2
+    assert pool_profile_valid(p)
+}
+
+test "drain returns to the previous primary and considers daily usage before priority" {
+    let p = route_fixture("drain")
+    p.schema = 13
+    p.accounts[0].priority = 1000
+    p.accounts[1].priority = 1000
+    p.accounts[2].priority = -1000
+    p.selected = "b"
+    assert weight_spin(mut p, 0, 2, 10) == "bb"
+    p.accounts[0].cooldown_until = 30
+    p.accounts[1].cooldown_until = 30
+    assert weight_spin(mut p, 0, 3, 29) == "ccc"
+    assert weight_spin(mut p, 0, 1, 30) == "b"
+    p.accounts[0].usage.limit = 1
+    p.accounts[1].usage.limit = 4
+    let view = UiState {}
+    app_queue_snapshot(p, mut view, 31)
+    assert std.text.join(view.upcoming, "") == "bacc"
+    assert weight_spin(mut p, 0, 4, 31) == "bacc"
+    assert next_route(p, "", Vec.new<str>(), 86_400) == 0
+    assert app_preference(mut p, "policy", "manual").ok && p.positions.is_empty()
+    app_activate(mut p, "c")
+    assert weight_spin(mut p, 0, 2, 86_401) == "cc"
+    assert next_route(p, "", "c".split("|"), 86_402) == 3
+}
+
+test "priority forecasts preserve named order, independent cursors, key allowlists and pins" {
+    let p = queue_routing_fixture()
+    p.schema = 13
+    p.accounts[0].priority = -50
+    p.accounts[1].priority = 20
+    p.accounts[2].priority = 20
+    p.pools[0].members.push("c")
+    p.pools[1].members.push("c")
+    let before = std.json.encode(p)
+    assert std.text.join(pool_forecast(p, 0, 7), "") == "bcbc"
+    assert std.text.join(pool_forecast(p, 1, 7), "") == "bbbb"
+    assert std.json.encode(p) == before
+    assert weight_spin(mut p, 0, 1, 7) == "b"
+    p.pools[0].key_rules.models = "alpha".split("|")
+    assert weight_spin(mut p, 0, 2, 8) == "aa"
+    assert std.text.join(pool_forecast(p, 0, 8), "") == "aaaa"
+    p.accounts[2].fast_model = "alpha"
+    assert pool_next(p, 0, "cartelink-fast", Vec.new<str>(), 9) == 2
+    assert pool_next(p, 0, "alpha", Vec.new<str>(), 9) == 2
+    assert account_for_grant(p, "", Vec.new<str>(), 9, "only-a") == 0
+    p.pools[0].key_rules.models.clear()
+    assert weight_spin(mut p, 0, 2, 9) == "cb"
+    assert p.selected == "c" && p.cursor == "c"
+    assert weight_spin(mut p, 1, 2, 9) == "bb"
+}
+
+test "tiered first requests skip incompatible formats without weakening fixed or stateful authorizations" {
+    let p = queue_routing_fixture()
+    p.schema = 13
+    p.accounts[0].priority = 8
+    p.accounts[0].kind = "gemini"
+    p.accounts[1].priority = 3
+    let none = Vec.new<str>()
+    let api = RouteRules { only_kind: "api" }
+    let stateful = RouteRules { only_kind: "api", stateful: true }
+    let expected = RouteRules { only_kind: "api", expected: "a" }
+    app_activate(mut p, "a")
+    assert app_route_candidate(p, "", none, 10, "", api) == 0
+    assert app_route_candidate(p, "", none, 10, "only-a", api) == 0
+    assert app_route_candidate(p, "", none, 10, "one", api) == 1
+    p.accounts[1].priority = 8
+    p.pools[0].selected = "a"
+    assert pool_next(p, 0, "", none, 10) == 0
+    assert app_route_candidate(p, "", none, 10, "one", api) == 1
+    p.accounts[1].priority = 3
+    assert app_route_candidate(p, "", none, 10, "one", stateful) == 0
+    assert app_route_candidate(p, "", none, 10, "one", expected) == 0
+    assert app_preference(mut p, "policy", "drain").ok
+    assert app_route_candidate(p, "", none, 10, "", api) == 1
+    assert app_route_candidate(p, "", none, 10, "", stateful) == 0
+    assert !app_route_issue(p, 0, "", stateful).is_empty()
+    p.accounts[1].cooldown_until = 22
+    p.accounts[1].status = 429
+    assert app_route_candidate(p, "", none, 10, "", api) == 2
+    assert app_route_candidate(p, "", none, 10, "one", api) == 3
+    let delay = unavailable_route_for(p, "", 10, "one", api, none)
+    assert delay.limited && delay.retry_after == 12
+    assert app_route_candidate(p, "", none, 22, "one", api) == 1
+    p.pools[0].key_rules.models = "alpha".split("|")
+    assert app_route_candidate(p, "", none, 22, "one", api) == 0
+    p.accounts[0].priority = 0
+    p.accounts[1].priority = 0
+    p.accounts[2].priority = 100
+    p.pools[0].key_rules.models.clear()
+    // A priority outside the issued scope cannot opt this caller into routing
+    // around its first provider. The default first format error still wins.
+    assert app_route_candidate(p, "", none, 22, "one", api) == 0
+    assert p.accounts[0].requests == 0 && p.accounts[1].requests == 0
+}
+
+test "a disabled primary retains its turn while the best remaining account becomes the visible selection" {
+    let p = route_fixture("round-robin")
+    p.schema = 13
+    p.accounts[1].priority = -1
+    assert weight_spin(mut p, 0, 1, 10) == "a"
+    assert app_account_action(mut p, "toggle", "a".split("|"), 11).ok
+    assert p.selected == "c"
+    assert app_account_action(mut p, "toggle", "c".split("|"), 11).ok
+    assert p.selected == "b" && weight_spin(mut p, 0, 1, 12) == "b"
+    assert app_account_action(mut p, "toggle", "a".split("|"), 13).ok
+    assert app_account_action(mut p, "toggle", "c".split("|"), 13).ok
+    assert weight_spin(mut p, 0, 3, 13) == "cac"
+    assert pool_profile_valid(p)
+}
+
+test "changing a parked weight, access or identity cannot corrupt stored cursors" {
+    let p = route_fixture("round-robin")
+    p.schema = 13
+    p.accounts[0].weight = 3
+    p.accounts[0].priority = 10
+    p.accounts[1].priority = 5
+    assert weight_spin(mut p, 0, 3, 1) == "aaa"
+    assert reserve_route(mut p, 1, 2).id == "b"
+    assert reserve_route(mut p, 2, 2).id == "c"
+    assert p.positions.len() == 2 && p.positions[0].turn == 2 && pool_profile_valid(p)
+    assert account_weight(mut p, "a|1".split("|")).ok
+    assert p.positions[0].turn == 0 && pool_profile_valid(p)
+    assert account_scope_set(mut p, 0, "pools", 2).ok && p.positions.len() == 1
+    assert app_account_action(mut p, "delete", "b".split("|"), 2).ok
+    assert p.positions.is_empty() && pool_profile_valid(p)
+    p.positions.push(PriorityPosition { id: "b" })
+    assert !pool_profile_valid(p)
+}
+
+test "changing priority invalidates queue reviews but not a manual or pinned approval" {
+    let p = queue_routing_fixture()
+    p.accounts[0].name = "Альфа"
+    let draft = ClientResult { ok: true, detail: "file", revision: "approved" }
+    let pin = app_access(p, "a", 9)
+    let named = pool_access(p, "first", 9)
+    let pinned = app_access_preview(p, pin, draft)
+    let manual = shared_review(p, draft)
+    let group = pool_review(p, named, draft)
+    let args = priority_args(p, "a", "-12")
+    assert account_priority(mut p, args).ok
+    assert app_access_preview(p, pin, draft).revision == pinned.revision
+    assert shared_review(p, draft).revision == manual.revision
+    let fresh = pool_review(p, named, draft)
+    assert fresh.revision != group.revision && fresh.detail.contains("пріоритет -12")
+    assert app_preference(mut p, "policy", "round-robin").ok
+    let start = shared_review(p, draft)
+    assert start.detail.contains("пріоритет -12")
+    let reset = priority_args(p, "a", "0")
+    assert account_priority(mut p, reset).ok && p.schema == 13
+    assert shared_review(p, draft).revision != start.revision
+}

@@ -82,6 +82,10 @@ priv fn shared_review(p: Profile, draft: ClientResult) -> UiReply {
         signature = app_confirm_revision(a, "$signature\n$ratio\n$consent")
         if !labels.is_empty() { labels.push("\n") }
         labels.push(review_member(a, ratio, consent == "402"))
+        if !manual && a.priority != 0 {
+            signature = client_hash("$signature\npriority=${a.priority}")
+            labels.push(" · пріоритет ${a.priority}")
+        }
     }
     if labels.is_empty() { labels = "Немає ввімкнених акаунтів." }
     let mode = if manual { "вручну" } else if policy == "round-robin" { "по колу" } else { "до ліміту" }

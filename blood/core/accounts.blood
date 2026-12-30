@@ -62,20 +62,29 @@ priv fn app_activate(mut p: Profile, id: str) {
     p.selected = id.clone()
     p.cursor = ""
     p.cursor_turn = 0
+    p.positions.clear()
 }
 
 priv fn app_choose_remaining(mut p: Profile, now: u64) {
-    p.cursor = ""
-    p.cursor_turn = 0
+    // Keep an automatic tier's last turn while its current member is disabled.
+    // Deletion, losing shared access or manual mode still clears that cursor.
+    let last = account_index(p, p.cursor)
+    if p.policy == "manual" || last >= p.accounts.len() || !account_shared(p.accounts[last]) || !priority_shared(p) {
+        p.cursor = ""
+        p.cursor_turn = 0
+    }
     p.selected = ""
     if p.policy == "manual" { return }
+    let next = next_route(p, "", Vec.new<str>(), now)
+    if next < p.accounts.len() {
+        p.selected = p.accounts[next].id.clone()
+        return
+    }
+    // All enabled members are paused. Keep a visible selection for editing.
     for a in p.accounts {
         if a.enabled && account_shared(a) {
-            if p.selected.is_empty() { p.selected = a.id.clone() }
-            if account_wait(a, now) == 0 {
-                p.selected = a.id.clone()
-                return
-            }
+            p.selected = a.id.clone()
+            return
         }
     }
 }
@@ -209,6 +218,7 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
             if p.discover_account == args[0] { p.discover_id = ""; p.discover_account = "" }
             if p.limits_account == args[0] { p.limits_id = ""; p.limits_account = "" }
             let _ = p.accounts.remove(i) ?? return app_bad_id()
+            priority_forget(mut p.positions, args[0])
             app_activity_forget(mut p, args[0])
             pool_forget_account(mut p, args[0])
             if p.selected == args[0] { app_choose_remaining(mut p, now) }
@@ -227,7 +237,9 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
         "toggle" => {
             p.accounts[i].enabled = !p.accounts[i].enabled
             if !p.accounts[i].enabled && p.selected == args[0] { app_choose_remaining(mut p, now) }
-            if p.selected.is_empty() && p.accounts[i].enabled && account_shared(p.accounts[i]) && p.policy != "manual" { app_activate(mut p, args[0]) }
+            if p.selected.is_empty() && p.accounts[i].enabled && account_shared(p.accounts[i]) && p.policy != "manual" {
+                app_choose_remaining(mut p, now)
+            }
             app_ok(if p.accounts[i].enabled { "Акаунт увімкнено." } else { "Акаунт вимкнено." })
         },
         "move" => {
@@ -267,6 +279,7 @@ priv fn app_preference(mut p: Profile, cmd: str, value: str) -> UiReply {
             p.policy = value.clone()
             p.cursor = ""
             p.cursor_turn = 0
+            p.positions.clear()
             app_ok("Правила перемикання збережено.")
         },
         "theme" => {

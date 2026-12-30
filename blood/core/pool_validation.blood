@@ -46,7 +46,9 @@ priv fn pool_profile_valid(p: Profile) -> bool {
             keys.insert(a.grant_key.clone(), true)
         }
     }
-    for pool in p.pools {
+    for slot in 0..p.pools.len() {
+        let pool = p.pools[slot]
+        if !priority_positions_valid(p, pool.positions, pool.policy, slot) { return false }
         if !weight_cursor_valid(p, pool.cursor, pool.cursor_turn, pool.policy) { return false }
         let lower = std.text.lower(pool.name)
         if !pool_id_valid(pool.id, "pool-", 32) || !pool_id_valid(pool.grant_id, "pool-grant-", 32) ||

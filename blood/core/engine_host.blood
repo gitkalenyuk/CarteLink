@@ -92,21 +92,45 @@ priv fn app_route_issue(p: Profile, i: u64, grant: str, allow: RouteRules) -> st
     ""
 }
 
-// Respect the first selection. After an eligible provider has actually
-// failed, skip incompatible fallback routes without reserving any of them.
+// Only an explicitly ranked scope opts into format-aware first selection.
+// Default queues keep their existing first-provider checks. In particular a
+// priority configured on a hidden account cannot change another key's policy.
+priv fn app_route_ranked(p: Profile, first: u64, grant: str, want: str) -> bool {
+    if p.schema < 13 { return false }
+    if p.accounts[first].priority != 0 { return true }
+    let slot = pool_for_grant(p, grant)
+    for i in 0..p.accounts.len() {
+        let a = p.accounts[i]
+        if a.priority == 0 || !queue_account(a) || (!route_alias(want) && !tier_matches(a, want)) { continue }
+        if grant.is_empty() {
+            if account_shared(a) { return true }
+        } else if slot < p.pools.len() && p.pools[slot].members.contains(a.id) && key_model_allowed(p.pools[slot].key_rules, a, want) {
+            return true
+        }
+    }
+    false
+}
+
+// An incompatible provider is never reserved. Stateful requests, fixed grants
+// and manual choices cannot silently cross to a different provider.
 priv fn app_route_candidate(p: Profile, want: str, excluded: Vec<str>, now: u64, grant: str, allow: RouteRules) -> u64 {
     let first = account_for_grant(p, want, excluded, now, grant)
     let fixed = if grant.is_empty() { p.policy == "manual" } else { pool_for_grant(p, grant) == p.pools.len() }
-    if first >= p.accounts.len() || excluded.is_empty() ||
+    if first >= p.accounts.len() || !allow.expected.is_empty() ||
        (allow.only_kind.is_empty() && allow.command_issue.is_empty() && !allow.gitlab_unsupported) ||
        fixed || allow.stateful { return first }
     if app_route_issue(p, first, grant, allow).is_empty() { return first }
+    if excluded.is_empty() && !app_route_ranked(p, first, grant, want) { return first }
     let skip = excluded.clone()
     for i in 0..p.accounts.len() {
         if !app_route_issue(p, i, grant, allow).is_empty() { skip.push(p.accounts[i].id.clone()) }
     }
     let next = account_for_grant(p, want, skip, now, grant)
-    if next < p.accounts.len() { next } else { first }
+    if next < p.accounts.len() { return next }
+    if excluded.is_empty() && unavailable_route_for(p, want, now, grant, allow, excluded).retry_after != 0 {
+        return p.accounts.len()
+    }
+    first
 }
 
 priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules, attempted: Vec<str>) -> AppReservation needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random } {

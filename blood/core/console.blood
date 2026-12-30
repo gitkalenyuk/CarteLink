@@ -50,6 +50,7 @@ priv fn console_usage() -> str {
     text.push("  stats <on|off|clear> [stats_revision]   Daily totals by account, up to 30 UTC days. Off by default. Off clears all days.\n")
     text.push("  activity <on|off|clear>   Keep the last 30 API outcomes locally. Disabled by default. Off clears them.\n")
     text.push("  weight <id> <1..10> [weight_revision]  Relative share of round-robin attempts across queues.\n")
+    text.push("  priority <id> <-1000..1000> <priority_revision>  Highest available priority first in automatic queues.\n")
     text.push("  billing-fallback <id> <on|off> [revision]  Opt in per account to automatic fallback after HTTP 402.\n")
     text.push("  billing-resume <id> [revision]  Clear only the local 15-minute payment pause.\n")
     text.push("  daily-limit <id> <0..1000000>  Daily attempts per account. Resets at 00:00 UTC. Set 0 to disable.\n")

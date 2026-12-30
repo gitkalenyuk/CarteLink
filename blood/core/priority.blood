@@ -1,0 +1,155 @@
+namespace cartelink
+
+// The ordinary cursor still belongs to the last account used. Keep at most
+// one parked cursor per *other* level, so a backup request doesn't restart
+// the weighted cycle or forget the drain selection of the preferred level.
+@derive(std.Json)
+priv struct PriorityPosition {
+    level: i64 = 0
+    id: str = ""
+    turn: u64 = 0
+}
+
+priv fn priority_shared(p: Profile) -> bool {
+    if p.schema < 13 { return false }
+    for a in p.accounts {
+        if a.priority != 0 && account_shared(a) { return true }
+    }
+    false
+}
+
+priv fn priority_positions_valid(p: Profile, rows: Vec<PriorityPosition>, policy: str, slot: u64) -> bool {
+    if rows.is_empty() { return true }
+    if p.schema < 13 || policy == "manual" || rows.len() > p.accounts.len() { return false }
+    let seen = Vec.new<i64>()
+    for row in rows {
+        let i = account_index(p, row.id)
+        if i >= p.accounts.len() || p.accounts[i].priority != row.level || seen.contains(row.level) ||
+           !weight_cursor_valid(p, row.id, row.turn, policy) { return false }
+        if slot < p.pools.len() {
+            if !p.pools[slot].members.contains(row.id) { return false }
+        } else if !account_shared(p.accounts[i]) { return false }
+        seen.push(row.level)
+    }
+    true
+}
+
+priv fn priority_forget(mut rows: Vec<PriorityPosition>, id: str) {
+    for j in 0..rows.len() {
+        if rows[j].id == id {
+            let _ = rows.remove(j) ?? return
+            return
+        }
+    }
+}
+
+priv fn priority_reweight(mut rows: Vec<PriorityPosition>, id: str) {
+    for j in 0..rows.len() {
+        if rows[j].id == id { rows[j].turn = 0 }
+    }
+}
+
+priv fn priority_park(mut rows: Vec<PriorityPosition>, move previous: PriorityPosition, level: i64) {
+    if rows.is_empty() && (previous.id.is_empty() || previous.level == level) { return }
+    let count = rows.len()
+    for n in 0..count {
+        let j = count - 1 - n
+        if rows[j].level == level || (!previous.id.is_empty() && rows[j].level == previous.level) {
+            let _ = rows.remove(j) ?? return
+        }
+    }
+    if !previous.id.is_empty() && previous.level != level { rows.push(move previous) }
+}
+
+priv fn priority_position(p: Profile, slot: u64, index: u64) -> u64 {
+    if slot < p.pools.len() { weight_position(p.pools[slot], p.accounts[index].id) } else { index }
+}
+
+// Only visible, model-compatible, ready candidates reach this point. A zero
+// factor means ordinary drain, explicit selection or an old unweighted cursor.
+priv fn priority_pick(p: Profile, slot: u64, candidates: Vec<WeightSlot>) -> u64 {
+    if candidates.is_empty() { return p.accounts.len() }
+    if candidates.len() == 1 { return candidates[0].index }
+    let level = p.accounts[candidates[0].index].priority
+    for candidate in candidates {
+        let value = p.accounts[candidate.index].priority
+        if value > level { level = value }
+    }
+    let anchor = weight_anchor(p, slot, level)
+    let pick = WeightSlot { index: p.accounts.len() }
+    for candidate in candidates {
+        let a = p.accounts[candidate.index]
+        if a.priority != level { continue }
+        if anchor.factor == 0 {
+            if candidate.position >= anchor.position { return candidate.index }
+            if pick.index == p.accounts.len() { pick = candidate }
+        } else {
+            pick = weight_earlier(pick, weight_next(anchor, candidate.index, candidate.position, a.weight))
+        }
+    }
+    pick.index
+}
+
+priv fn priority_reserve(mut p: Profile, slot: u64, i: u64) {
+    let named = slot < p.pools.len()
+    let level = p.accounts[i].priority
+    let anchor = weight_anchor(p, slot, level)
+    let pos = priority_position(p, slot, i)
+    let turn = weight_next(anchor, i, pos, p.accounts[i].weight).turn
+    if p.schema >= 13 && (named || p.policy != "manual") {
+        let previous = PriorityPosition {}
+        let j = if named { account_index(p, p.pools[slot].cursor) } else { account_index(p, p.cursor) }
+        if j < p.accounts.len() {
+            previous.level = p.accounts[j].priority
+            previous.id = p.accounts[j].id.clone()
+            previous.turn = if named { p.pools[slot].cursor_turn } else { p.cursor_turn }
+        }
+        if named { priority_park(mut p.pools[slot].positions, move previous, level) }
+        else { priority_park(mut p.positions, move previous, level) }
+    }
+    let id = p.accounts[i].id.clone()
+    if named {
+        p.pools[slot].cursor_turn = turn
+        p.pools[slot].selected = id.clone()
+        p.pools[slot].cursor = move id
+    } else {
+        p.cursor_turn = turn
+        p.selected = id.clone()
+        p.cursor = move id
+    }
+}
+
+priv fn account_priority_value(text: str) -> Option<i64> {
+    let raw = text.trim()
+    if raw.is_empty() || raw.len() > 5 { return .None }
+    let negative = raw.starts_with("-")
+    let start = if negative { 1u64 } else { 0u64 }
+    let digits = raw[start..raw.len()]
+    let n = digits.parse_u64() ?? return .None
+    if n > 1000 || digits != "$n" || (negative && n == 0) { return .None }
+    if negative { .Some(-n.to_i64()) } else { .Some(n.to_i64()) }
+}
+
+priv fn priority_revision(access: str) -> str {
+    client_hash("priority-v1\n$access")
+}
+
+priv fn account_priority(mut p: Profile, args: Vec<str>) -> UiReply {
+    if args.len() != 3 { return app_bad_args() }
+    let i = account_index(p, args[0])
+    if i >= p.accounts.len() { return app_bad_id() }
+    let a = p.accounts[i]
+    if a.private_only { return app_error("Акаунт з окремим ключем не бере участі в чергах.") }
+    if args[2] != priority_revision(account_scope_revision(p, a, true)) {
+        return app_error("Акаунт, чергу або пріоритет змінено. Перегляньте налаштування ще раз.")
+    }
+    let value = account_priority_value(args[1]) ?? return app_error("Введіть ціле число від −1000 до 1000.")
+    if value == a.priority { return app_ok("Такий пріоритет уже встановлено.") }
+    if p.schema < 13 { p.schema = 13 }
+    priority_forget(mut p.positions, args[0])
+    for j in 0..p.pools.len() {
+        priority_forget(mut p.pools[j].positions, args[0])
+    }
+    p.accounts[i].priority = value
+    app_ok("Пріоритет збережено. Автоматичні черги спершу беруть доступні акаунти з найвищим пріоритетом.")
+}

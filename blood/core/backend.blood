@@ -10,6 +10,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
         "gitlab" => gitlab_account(mut p, args),
         "billing-fallback" | "billing-resume" => billing_change(mut p, cmd, args, now),
         "weight" => account_weight(mut p, args),
+        "priority" => account_priority(mut p, args),
         "daily-limit" => app_daily_limit(mut p, args, now),
         "key-limits-preview" | "key-limits-set" => key_limits_command(mut p, cmd, args, now),
         "stats" => stats_change(mut p, args, now),
@@ -157,7 +158,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
     let active_before = read.config.active
     let result = app_apply(mut read.config, cmd, args, now, ctx)
     if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" ||
-        cmd == "tier-set" || cmd == "key-limits-set" || cmd == "weight" || cmd == "billing-fallback" || cmd == "billing-resume" ||
+        cmd == "tier-set" || cmd == "key-limits-set" || cmd == "weight" || cmd == "priority" || cmd == "billing-fallback" || cmd == "billing-resume" ||
         cmd == "edit-key" || cmd == "gitlab" || cmd == "model" || cmd == "policy" || cmd == "identity" || cmd == "reauthorize" ||
        cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "rotate-key" || cmd == "stop" || cmd == "scope" ||
        (cmd.starts_with("pool-") && cmd != "pool-copy")) {
