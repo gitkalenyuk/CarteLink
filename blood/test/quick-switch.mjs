@@ -205,7 +205,7 @@ try {
     const duplicate = await review('once')
     const choices = await Promise.allSettled([0, 1].map(() => ok('quick-set', 'once', duplicate)))
     assert.equal(choices.filter(x => x.status === 'fulfilled').length, 1)
-    assert.match(choices.find(x => x.status === 'rejected').reason.message, /quick-set failed: Закладки або налаштування змінилися/)
+    assert.match(choices.find(x => x.status === 'rejected').reason.message, /quick-set failed: Пара або налаштування змінилися/)
     assert.equal((await reject('quick-set', 'once', duplicate)).detail, 'stale')
     snap = await waiting()
     assert.equal(snap.policy, 'manual')

@@ -2,11 +2,11 @@ namespace cartelink
 
 priv fn quick_error(code: str) -> UiReply {
     let message = match code {
-        "stale" => "Закладки або налаштування змінилися. Перегляньте вибір ще раз."
+        "stale" => "Пара або налаштування змінилися. Перегляньте вибір ще раз."
         "pair" => "Виберіть дві різні моделі або два різні акаунти спільної черги."
         "changed" => "Акаунт або модель змінилися. Збережіть пару ще раз."
-        "unavailable" => "Закладка зараз недоступна. Перевірте доступ, модель і ліміти."
-        _ => "Спершу збережіть дві закладки спільної черги."
+        "unavailable" => "Цей варіант зараз недоступний. Перевірте доступ, модель і ліміти."
+        _ => "Спершу збережіть пару для спільної черги."
     }
     UiReply { detail: code.clone(), message }
 }
@@ -59,7 +59,7 @@ priv fn quick_command(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiR
         detail = "1. $one\n2. $two"
         if p.quick.active != 0 { detail.push("\nЗалишиться поточний акаунт у ручному режимі зі звичайними ролями.") }
         else { detail.push("\nВибрані моделі не вмикатимуться автоматично.") }
-        message = "Дві закладки збережено."
+        message = "Пару збережено."
     } else {
         if p.quick.first.account.is_empty() { return quick_error("settings") }
         if action == "clear" || action == "off" {
@@ -68,10 +68,10 @@ priv fn quick_command(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiR
                 next.first = p.quick.first.clone()
                 next.second = p.quick.second.clone()
                 message = "Повернуто звичайні ролі акаунта."
-                detail = "Обидві закладки залишаться."
+                detail = "Обидва варіанти залишаться."
             } else {
-                message = "Закладки видалено."
-                detail = "Обидві закладки буде видалено."
+                message = "Пару видалено."
+                detail = "Обидва варіанти буде видалено."
             }
             if p.quick.active != 0 { detail.push("\nЗалишиться поточний акаунт у ручному режимі зі звичайними ролями.") }
             else { detail.push("\nПравила спільної черги залишаться без змін.") }
@@ -94,7 +94,7 @@ priv fn quick_command(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiR
                 message = "Після відповіді першої моделі ввімкнеться друга."
             } else {
                 if p.quick.armed { detail.push("\nАвтоматичний перехід буде скасовано.") }
-                message = if second { "Вибрано другу закладку." } else { "Вибрано першу закладку." }
+                message = if second { "Вибрано варіант 2." } else { "Вибрано варіант 1." }
             }
         }
     }

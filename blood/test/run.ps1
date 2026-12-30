@@ -74,6 +74,7 @@ try {
     Invoke-CarteNode 'local diagnostic report and data minimization' @('blood/test/doctor.mjs')
     Invoke-CarteNode 'API instructions and inactive v3 drafts' @('blood/test/prompt-rules.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     Invoke-CarteNode 'disabled API models and v3 list import' @('blood/test/blocked-models.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
+    Invoke-CarteNode 'quick switching and one completed answer' @('blood/test/quick-switch.mjs','--cli',(Join-Path $root 'target/blood/Release/CarteLink-CLI.exe'))
     Invoke-CarteNode 'shared API-key budgets across accounts and scopes' @('blood/test/api-budget.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     Invoke-CarteNode 'custom model selectors, scoped keys and supported aliases' @('blood/test/aliases.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     Invoke-CarteNode 'account-specific model roles and v3 aliases' @('blood/test/tiers.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
