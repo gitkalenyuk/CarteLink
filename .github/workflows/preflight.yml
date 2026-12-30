@@ -1,0 +1,45 @@
+name: Check the release against the Windows 10 SDK
+on:
+  push:
+    branches: [ci/blood-windows-imports]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      BLOOD_JOBS: "2"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      - name: Check out the selected commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build both Windows programs
+        shell: pwsh
+        run: ./blood/build.ps1 -Release -Package -Bootstrap
+      - name: Compare release imports with the pinned Microsoft SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $package = 'microsoft.windows.sdk.cpp.x64.10.0.19041.5.nupkg'
+          $sdkPath = Join-Path $PWD "target/$package"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp.x64/10.0.19041.5/$package" -OutFile $sdkPath -MaximumRetryCount 3
+          try { . ./blood/test/windows-compat.ps1 -SdkArchive $sdkPath }
+          finally {
+            $known = Get-CarteWindowsSdkSymbols $sdkPath
+            foreach($name in 'CarteLink.exe','CarteLink-CLI.exe') {
+              $subsystem=if($name -eq 'CarteLink.exe'){2}else{3}
+              $image=Get-CarteWindowsImage (Join-Path $PWD "target/blood/Release/$name") $subsystem
+              $missing=@($image.Entries|Where-Object {!$known.Contains($_)})
+              Write-Host "WINDOWS REVIEW $name $($image.Digest) count=$($image.Entries.Count) missing=$($missing.Count)"
+              if($missing.Count){Write-Host "Not in SDK $($missing -join ', ')"}
+              $image.Entries|ForEach-Object{Write-Host "WINIMPORT $name $_"}
+            }
+          }
