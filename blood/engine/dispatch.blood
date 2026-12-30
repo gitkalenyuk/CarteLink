@@ -3,6 +3,7 @@ namespace cartelink
 struct GateTarget {
     wire: str = ""
     model: str = ""
+    original_instructions: str = ""
     stream: bool = false
     compact: bool = false
     count: bool = false
@@ -316,10 +317,14 @@ priv fn gate_inspect_reply(mut relay: GateRelay, target: GateTarget, reply: Http
         if !gate_reply_shape(node, relay.wire) { return 502 }
     }
     if !target.count { gate_meter_packet(mut relay.bridge.meter, relay.wire, node, gate_text(node, "type")) }
+    if !relay.stream && !relay.original_instructions.is_empty() && node.get("instructions") is .Some(_) {
+        relay.response = gate_instruction_field(node, "instructions", relay.original_instructions)
+        if relay.response.is_empty() { relay.generated = true; return 502 }
+    }
     reply.status
 }
 
-priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, settings: EngineSettings, memo: std.sync.Mutex<GateSignatures>, mut sessions: GateSessions) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
+priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, settings: EngineSettings, instructions: GateInstructions, memo: std.sync.Mutex<GateSignatures>, mut sessions: GateSessions) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
     // The listener's header snapshot may predate a disable or revocation.
     // Revalidate the exact grant with the worker's fresh profile before parsing.
     if !gate_active_grant(settings, req.grant_id) || !gate_agy_current(req, settings) {
@@ -349,9 +354,31 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         gate_failure(fd, halt, 400, "Specify a valid model.", 0)
         return
     }
+    // Apply the rule once to the incoming format before routing. Every
+    // compatible fallback receives the same change, never a repeated prefix.
+    if gate_instruction_target(instructions, target) && !instructions.text.is_empty() {
+        let body = gate_instruction_body(root, target.wire, instructions)
+        let changed = gate_document(body) ?? {
+            gate_failure(fd, halt, 400, "The API instructions cannot be merged with this request. Check the system field and context size.", 0)
+            return
+        }
+        if target.wire == "responses" {
+            target.original_instructions = if root.get("instructions") is .Some(old) { gate_raw(old) } else { "null" }
+        }
+        gate_send_request(fd, halt, req, settings, instructions, target, changed.root(), memo, mut sessions)
+        return
+    }
+    gate_send_request(fd, halt, req, settings, instructions, target, root, memo, mut sessions)
+}
+
+priv fn gate_send_request(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, settings: EngineSettings,
+                          instructions: GateInstructions, target: GateTarget, root: std.json.DocNode,
+                          memo: std.sync.Mutex<GateSignatures>, mut sessions: GateSessions)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Platform, GatewayWin } {
     // Validate provider-bound context before reserving a request or refreshing
     // credentials. A local rejection never counts against an account's limit.
     let rules = gate_request_rules(root, target)
+    if gate_instruction_target(instructions, target) { rules.prompt_revision = instructions.revision.clone() }
     rules.agy_session = req.agy_session.clone()
     rules.command_issue = gate_command_rules(req, target)
     rules.gitlab_unsupported = target.count || target.compact || target.wire == "embeddings"
@@ -413,11 +440,18 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
             return
         }
         let body = gate_payload(root, target, route, wire, memo)
+        if gate_use_effort(root, target, route, wire, instructions) {
+            let revised = gate_effort_body(body, wire, instructions.reasoning)
+            if !revised.is_empty() { body = move revised }
+        }
         if body.is_empty() || body.len() > GATE_MAX_BODY {
             gate_failure(fd, halt, 400, "This request is not supported by the selected provider.", 0)
             return
         }
         let relay = GateRelay { want: target.wire.clone(), wire, stream: target.stream, model: route.model.clone() }
+        if relay.wire == "responses" && !target.original_instructions.is_empty() {
+            relay.original_instructions = target.original_instructions.clone()
+        }
         gate_bridge_init(fd, mut relay, root)
         let wall = std.sys.Clock.wall().ns
         let local_epoch = if wall > 0 { wall.to_u64() / 1_000_000_000 } else { 0u64 }

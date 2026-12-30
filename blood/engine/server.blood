@@ -130,12 +130,13 @@ priv fn gate_handle(move peer: GatePeer, halt: std.sync.Atomic<bool>, settings: 
     if request.status != 200 {
         gate_failure(fd, halt, request.status, gate_status_text(request.status), 0)
     } else {
-        let current = engine_settings()
+        let instructions = GateInstructions {}
+        let current = engine_request_settings(true, mut instructions)
         if !gate_same_instance(current, settings) {
             gate_failure(fd, halt, 503, "CarteLink is restarting.", 0)
             return
         }
-        gate_dispatch(fd, halt, request, current, memo, mut sessions)
+        gate_dispatch(fd, halt, request, current, instructions, memo, mut sessions)
     }
 }
 

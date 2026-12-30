@@ -17,6 +17,7 @@ struct GateRelay {
     quota_reset: u64 = 0
     rate: ServiceRate = ServiceRate {}
     response: str = ""
+    original_instructions: str = ""
     pending: std.bytes.Bytes = std.bytes.Bytes.new()
     data: str = ""
     event: str = ""
@@ -115,7 +116,10 @@ priv fn gate_stream_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateR
         relay.completed = true
         if !relay.stream {
             if !gate_reply_shape(response, "responses") { return false }
-            relay.response = gate_raw(response)
+            if !relay.original_instructions.is_empty() && response.get("instructions") is .Some(_) {
+                relay.response = gate_instruction_field(response, "instructions", relay.original_instructions)
+                if relay.response.is_empty() { relay.generated = true; return false }
+            } else { relay.response = gate_raw(response) }
         }
     } else if kind == "message_stop" {
         relay.completed = true
@@ -132,6 +136,15 @@ priv fn gate_stream_event(fd: u64, halt: std.sync.Atomic<bool>, mut relay: GateR
         }
     }
     if !relay.stream { return true }
+    // Responses can echo the effective instructions in several SSE events.
+    // Restore only the client's original metadata, never touch model output.
+    if !relay.original_instructions.is_empty() && node.get("response") is .Some(reply) &&
+       reply.get("instructions") is .Some(_) {
+        let visible = gate_instruction_field(reply, "instructions", relay.original_instructions)
+        let event = gate_instruction_field(node, "response", visible)
+        if event.is_empty() { relay.generated = true; return false }
+        return gate_emit(fd, halt, mut relay, name, event)
+    }
     gate_emit(fd, halt, mut relay, name, data)
 }
 

@@ -1,0 +1,163 @@
+namespace cartelink
+
+// A request-local snapshot. Neither the file path nor a disabled text is
+// copied into the gateway, listener state, activity records or route metadata.
+priv struct GateInstructions {
+    revision: str = ""
+    mode: str = "prepend"
+    scope: str = "all"
+    text: str = ""
+    reasoning: str = ""
+    override_reasoning: bool = false
+}
+
+priv fn gate_instructions(d: UiPromptDraft) -> GateInstructions {
+    if !d.enabled || d.revision.is_empty() || !prompt_issue(d).is_empty() { return GateInstructions {} }
+    let text = d.text.trim()
+    if d.agents_enabled {
+        if !text.is_empty() { text.push("\n\n") }
+        text.push(d.agents.trim())
+    }
+    GateInstructions { revision: d.revision.clone(), mode: d.mode.clone(), scope: d.scope.clone(),
+        text, reasoning: d.reasoning.clone(), override_reasoning: d.override_reasoning }
+}
+
+// Scope follows the client API, including when a bridge changes the format.
+// Accounting, compacting context and embeddings are not generation requests.
+priv fn gate_instruction_target(rule: GateInstructions, target: GateTarget) -> bool {
+    if rule.revision.is_empty() || target.count || target.compact { return false }
+    match target.wire {
+        "responses" | "chat" => rule.scope == "all" || rule.scope == "openai"
+        "anthropic" | "gemini" => rule.scope == "all" || rule.scope == target.wire
+        _ => false
+    }
+}
+
+// Replace exactly one field, preserving raw tool schemas, history, numbers,
+// metadata and unknown fields. Ambiguous duplicate objects fail closed.
+priv fn gate_instruction_field(node: std.json.DocNode, key: str, replacement: str) -> str {
+    if replacement.is_empty() || !gate_envelope_valid(node) { return "" }
+    let fields = node.fields()
+    let out = ""
+    while fields.next(node) is .Some(field) {
+        let name = field.key_str()
+        if name != key { gate_field(mut out, name, gate_raw(field.value)) }
+    }
+    gate_field(mut out, key, replacement)
+    "{$out}"
+}
+
+priv fn gate_instruction_string(value: str, rule: GateInstructions) -> str {
+    if value.is_empty() || rule.mode == "replace" { return gate_quote(rule.text) }
+    if rule.mode == "append" { return gate_quote("$value\n\n${rule.text}") }
+    gate_quote("${rule.text}\n\n$value")
+}
+
+priv fn gate_instruction_block(text: str, gemini: bool) -> str {
+    let literal = gate_quote(text)
+    if gemini { "{\"text\":$literal}" } else { "{\"type\":\"text\",\"text\":$literal}" }
+}
+
+// Text blocks can carry provider cache breakpoints. Prepend and append leave
+// such blocks untouched. For replacement preserve the one decorated block;
+// more than one cannot be collapsed without throwing client metadata away.
+priv fn gate_instruction_parts(parts: std.json.DocNode, rule: GateInstructions, gemini: bool) -> str {
+    if !parts.is_array() { return "" }
+    let before = ""
+    let content = ""
+    let injected = gate_instruction_block(rule.text, gemini)
+    let annotated = false
+    let items = parts.elems()
+    while items.next(parts) is .Some(block) {
+        if !gate_envelope_valid(block) || (!gemini && gate_text(block, "type") != "text") { return "" }
+        let .Some(value) = block.get("text") else { return "" }
+        let text = value.as_str() ?? return ""
+        if !gemini && text.starts_with("x-anthropic-billing-header:") {
+            if !content.is_empty() { return "" }
+            gate_item(mut before, gate_raw(block))
+            continue
+        }
+        let fields = block.fields()
+        let decorated = false
+        while fields.next(block) is .Some(field) {
+            let name = field.key_str()
+            if name == "text" || (!gemini && name == "type") { continue }
+            if gemini || (name != "cache_control" && name != "prompt_cache_breakpoint") { return "" }
+            decorated = true
+        }
+        if decorated && rule.mode == "replace" {
+            if annotated { return "" }
+            injected = gate_instruction_field(block, "text", gate_quote(rule.text))
+            if injected.is_empty() { return "" }
+            annotated = true
+        }
+        gate_item(mut content, gate_raw(block))
+    }
+    if rule.mode == "append" { gate_item(mut before, content) }
+    gate_item(mut before, injected)
+    if rule.mode == "prepend" { gate_item(mut before, content) }
+    "[$before]"
+}
+
+priv fn gate_instruction_content(node: std.json.DocNode, key: str, rule: GateInstructions, blocks: bool) -> str {
+    let .Some(value) = node.get(key) else { return gate_quote(rule.text) }
+    if value.is_null() { return gate_quote(rule.text) }
+    if value.is_str() {
+        let current = value.as_str() ?? return ""
+        if current.starts_with("x-anthropic-billing-header:") { return "" }
+        return gate_instruction_string(current, rule)
+    }
+    if !blocks { return "" }
+    gate_instruction_parts(value, rule, false)
+}
+
+// Only the first ordinary system message is the editable Chat field. Do not
+// remove developer messages, subsequent instructions, users or tool turns.
+priv fn gate_instruction_chat(root: std.json.DocNode, rule: GateInstructions) -> str {
+    let .Some(messages) = root.get("messages") else { return "" }
+    if !messages.is_array() || messages.len() == 0 { return "" }
+    let found = false
+    let out = ""
+    let rows = messages.elems()
+    while rows.next(messages) is .Some(row) {
+        if !gate_envelope_valid(row) { return "" }
+        if !found && gate_text(row, "role") == "system" {
+            if !gate_supplied(row, "content") { return "" }
+            let content = gate_instruction_content(row, "content", rule, true)
+            let item = gate_instruction_field(row, "content", content)
+            if item.is_empty() { return "" }
+            gate_item(mut out, item)
+            found = true
+        } else { gate_item(mut out, gate_raw(row)) }
+    }
+    if !found {
+        let new_message = "{\"role\":\"system\",\"content\":${gate_quote(rule.text)}}"
+        return "[$new_message,$out]"
+    }
+    "[$out]"
+}
+
+priv fn gate_instruction_gemini(root: std.json.DocNode, rule: GateInstructions) -> str {
+    // A cached resource can already own the system instruction. Do not
+    // change its semantics or replace the caller's cache id.
+    if gate_supplied(root, "cachedContent") || gate_supplied(root, "cached_content") { return "" }
+    let snake = root.get("system_instruction") is .Some(_)
+    if snake && root.get("systemInstruction") is .Some(_) { return "" }
+    let key = if snake { "system_instruction" } else { "systemInstruction" }
+    let updated = "{\"parts\":[${gate_instruction_block(rule.text, true)}]}"
+    if root.get(key) is .Some(system) && !system.is_null() {
+        let .Some(parts) = system.get("parts") else { return "" }
+        updated = gate_instruction_field(system, "parts", gate_instruction_parts(parts, rule, true))
+    }
+    gate_instruction_field(root, key, updated)
+}
+
+priv fn gate_instruction_body(root: std.json.DocNode, wire: str, rule: GateInstructions) -> str {
+    match wire {
+        "responses" => gate_instruction_field(root, "instructions", gate_instruction_content(root, "instructions", rule, false))
+        "chat" => gate_instruction_field(root, "messages", gate_instruction_chat(root, rule))
+        "anthropic" => gate_instruction_field(root, "system", gate_instruction_content(root, "system", rule, true))
+        "gemini" => gate_instruction_gemini(root, rule)
+        _ => ""
+    }
+}

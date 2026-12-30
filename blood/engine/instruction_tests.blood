@@ -1,0 +1,112 @@
+namespace cartelink
+
+priv fn gate_instruction_test(wire: str, mode: str, raw: str) -> str fails { std.json.Bad } {
+    let source = gate_document(raw)?
+    let rule = GateInstructions { text: "note", mode: mode.clone(), revision: "running" }
+    gate_instruction_body(source.root(), wire, rule)
+}
+
+test "instructions target the incoming generation protocol only" {
+    let rule = gate_instructions(UiPromptDraft { enabled: true, revision: "running", text: " note ", agents: "ignored", scope: "openai" })
+    assert rule.text == "note"
+    assert gate_instruction_target(rule, GateTarget { wire: "responses" })
+    assert gate_instruction_target(rule, GateTarget { wire: "chat" })
+    assert !gate_instruction_target(rule, GateTarget { wire: "responses", compact: true })
+    assert !gate_instruction_target(rule, GateTarget { wire: "embeddings" })
+    assert !gate_instruction_target(rule, GateTarget { wire: "anthropic" })
+    assert !gate_instruction_target(rule, GateTarget { wire: "gemini" })
+    rule.scope = "all"
+    assert gate_instruction_target(rule, GateTarget { wire: "gemini" })
+    assert !gate_instruction_target(rule, GateTarget { wire: "gemini", count: true })
+    assert !gate_instruction_target(rule, GateTarget { wire: "anthropic", count: true })
+    assert !gate_instruction_target(GateInstructions {}, GateTarget { wire: "responses" })
+}
+
+test "Responses instruction edits preserve developer items history and numbers, and hide echoed metadata" {
+    let raw = r#"{"input":[{"role":"developer","content":"keep"},{"role":"user","content":"request"}],"instructions":"client","seed":1234567890123456789}"#
+    let before = gate_document(raw)?
+    let replaced = gate_instruction_test("responses", "replace", raw)?
+    let after = gate_document(replaced)?
+    assert gate_text(after.root(), "instructions") == "note"
+    assert gate_value(after.root(), "input") == gate_value(before.root(), "input")
+    assert gate_value(after.root(), "seed") == "1234567890123456789"
+    let prefix = gate_instruction_test("responses", "prepend", raw)?
+    let suffix = gate_instruction_test("responses", "append", raw)?
+    assert prefix.contains(r#""instructions":"note\n\nclient""#)
+    assert suffix.contains(r#""instructions":"client\n\nnote""#)
+    let invalid = gate_instruction_test("responses", "replace", r#"{"instructions":[1]}"#)?
+    assert invalid.is_empty()
+    let reply = HttpReply { status: 200, body: r#"{"instructions":"private-note","output":[{"type":"message","content":[]}],"status":"completed"}"# }
+    let relay = GateRelay { wire: "responses", original_instructions: gate_quote("client") }
+    assert gate_inspect_reply(mut relay, GateTarget { wire: "responses" }, reply) == 200
+    assert !relay.response.contains("private-note") && relay.response.contains(r#""instructions":"client""#)
+}
+
+test "Chat modifies the first system field without deleting other turns, tools or developer input" {
+    let original = r#"{"messages":[{"role":"developer","content":"keep"},{"role":"system","content":"old","name":"agent"},{"role":"system","content":"later"},{"role":"tool","content":"result"}],"tools":[{}]}"#
+    let result = gate_instruction_test("chat", "replace", original)?
+    assert !result.contains("old") && result.contains("keep") && result.contains("later") && result.contains("result")
+    assert result.contains("agent") && result.contains("note") && result.contains("tools")
+    let blocks = gate_instruction_test("chat", "append", r#"{"messages":[{"role":"system","content":[{"type":"text","text":"old"}]}]}"#)?
+    assert blocks.contains(r#"[{"type":"text","text":"old"},{"type":"text","text":"note"}]"#)
+    let first = gate_instruction_test("chat", "prepend", r#"{"messages":[{"role":"user","content":"query"}]}"#)?
+    assert first.contains(r#"{"role":"system","content":"note"},{"role":"user""#)
+    let invalid = gate_instruction_test("chat", "replace", r#"{"messages":[{"role":"system","content":[{"type":"image","url":"url"}]}]}"#)?
+    let ambiguous = gate_instruction_test("chat", "append", r#"{"messages":[{"role":"user","role":"system","content":"client"}]}"#)?
+    assert invalid.is_empty() && ambiguous.is_empty()
+}
+
+test "Anthropic edits retain client billing headers and cache boundaries" {
+    let plain = gate_instruction_test("anthropic", "prepend", r#"{"system":"client"}"#)?
+    assert plain.contains(r#""system":"note\n\nclient""#)
+    let original = r#"{"system":[{"type":"text","text":"x-anthropic-billing-header: value"},{"type":"text","text":"old","cache_control":{"type":"ephemeral"}},{"type":"text","text":"later"}]}"#
+    let result = gate_instruction_test("anthropic", "replace", original)?
+    assert result.contains("x-anthropic-billing-header: value") && result.contains("ephemeral") && result.contains("note")
+    assert !result.contains("old") && !result.contains("later")
+    let added = gate_instruction_test("anthropic", "prepend", original)?
+    assert added.contains(r#"value"},{"type":"text","text":"note"},{"type":"text","text":"old""#)
+    let ambiguous = gate_instruction_test("anthropic", "replace", r#"{"system":[{"type":"text","text":"old","cache_control":{}},{"type":"text","text":"old","cache_control":{}}]}"#)?
+    assert ambiguous.is_empty()
+}
+
+test "Gemini instructions accept text parts only and never detach cached instructions" {
+    let added = gate_instruction_test("gemini", "append", r#"{"systemInstruction":{"role":"user","parts":[{"text":"client"}]},"contents":[]}"#)?
+    assert added.contains(r#"{"text":"client"},{"text":"note"}"#) && added.contains("user") && added.contains("contents")
+    let snake = gate_instruction_test("gemini", "replace", r#"{"system_instruction":{"parts":[{"text":"client"}]}}"#)?
+    assert snake.contains("system_instruction") && !snake.contains("client") && !snake.contains("systemInstruction")
+    let cached = gate_instruction_test("gemini", "prepend", r#"{"cachedContent":"cache-id"}"#)?
+    let both = gate_instruction_test("gemini", "prepend", r#"{"systemInstruction":null,"system_instruction":null}"#)?
+    let multimodal = gate_instruction_test("gemini", "replace", r#"{"systemInstruction":{"parts":[{"text":"client","inlineData":{}}]}}"#)?
+    assert cached.is_empty() && both.is_empty() && multimodal.is_empty()
+}
+
+test "effort control stays on verified OpenAI models, respects client fields and requests no internal reasoning" {
+    let target = GateTarget { wire: "responses" }
+    let rule = GateInstructions { revision: "running", reasoning: "medium" }
+    let route = EngineRoute { base: "https://api.openai.com/v1", kind: "api", model: "gpt-5.4" }
+    let doc = gate_document(r#"{"input":"query"}"#)?
+    assert gate_use_effort(doc.root(), target, route, "responses", rule)
+    let out = gate_effort_body(r#"{"input":"query"}"#, "responses", rule.reasoning)
+    assert out == r#"{"input":"query","reasoning":{"effort":"medium"}}"#
+    let explicit = gate_document(r#"{"reasoning":{"effort":"low","other":"retain"}}"#)?
+    assert !gate_use_effort(explicit.root(), target, route, "responses", rule)
+    rule.override_reasoning = true
+    assert gate_use_effort(explicit.root(), target, route, "responses", rule)
+    let custom = gate_effort_body(gate_raw(explicit.root()), "responses", rule.reasoning)
+    assert custom.contains("retain") && !custom.contains("low") && !custom.contains("summary")
+    let sampler = gate_document(r#"{"temperature":0}"#)?
+    assert !gate_use_effort(sampler.root(), target, route, "responses", rule)
+    assert !gate_use_effort(doc.root(), target, route, "chat", rule)
+    route.base = "https://other.invalid/v1"
+    assert !gate_use_effort(doc.root(), target, route, "responses", rule)
+    route.base = "https://api.openai.com/v1"
+    route.model = "not-a-known-model"
+    assert !gate_use_effort(doc.root(), target, route, "responses", rule)
+    route.model = "gpt-5.4"
+    target.wire = "chat"
+    let tools = gate_document(r#"{"tools":[{}]}"#)?
+    assert !gate_use_effort(tools.root(), target, route, "chat", rule)
+    assert gate_use_effort(doc.root(), target, route, "chat", rule)
+    assert gate_effort_body("{}", "chat", "medium") == r#"{"reasoning_effort":"medium"}"#
+    assert gate_effort_body("{}", "chat", "unknown").is_empty()
+}

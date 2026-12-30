@@ -9,6 +9,14 @@ priv fn app_serialize_error() -> UiReply {
 }
 
 pub fn engine_settings() -> EngineSettings needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Platform } {
+    let unused = GateInstructions {}
+    engine_request_settings(false, mut unused)
+}
+
+// Only an authenticated request worker needs a copy of the active text.
+// The listener, health checks and model listings do not retain it.
+priv fn engine_request_settings(include_prompt: bool, mut instructions: GateInstructions) -> EngineSettings
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Platform } {
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return EngineSettings {} }
     defer platform_unlock(lock)
@@ -17,6 +25,7 @@ pub fn engine_settings() -> EngineSettings needs { std.sys.Fs, std.sys.Random, s
     let result = app_settings(read.config)
     key_settings(read.config, mut result, key_limits_ms())
     agy_engine_sessions(read.config, mut result)
+    if include_prompt && read.config.prompt.enabled { instructions = gate_instructions(read.config.prompt) }
     result
 }
 
@@ -141,6 +150,11 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
     let read = read_profile(false)
     if !read.error.is_empty() || !read.config.active {
         return AppReservation { route: EngineRoute { error: "Gateway inactive." } }
+    }
+    // A replacement or removal during a credential refresh or fallback must
+    // not send the old prompt on a new attempt. Check before any reservation.
+    if !allow.prompt_revision.is_empty() && !prompt_request_current(read.config, allow.prompt_revision) {
+        return AppReservation { route: EngineRoute { rejected: true, error: "Review the API instructions in CarteLink and try again." } }
     }
     if !allow.agy_session.is_empty() && !agy_engine_allowed(read.config, allow.agy_session, grant) {
         return AppReservation { route: EngineRoute { authorization_status: 401, error: "This CLI session is no longer active." } }

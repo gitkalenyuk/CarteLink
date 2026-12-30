@@ -1,0 +1,103 @@
+namespace cartelink
+
+priv fn prompt_fixture_args(draft: UiPromptDraft) -> Vec<str> {
+    let args = Vec.new<str>()
+    args.push(std.json.encode(draft))
+    move args
+}
+
+test "API instructions require a recent review of the exact draft and keep private content out of public state" {
+    provide { std.sys.Host } {
+        let p = Profile { key: "synthetic-editor-profile" }
+        let before = prompt_status(p)
+        assert !before.saved && !before.enabled && before.revision.len() == 64
+        assert p.schema == 1 && prompt_record_valid(p.prompt, 1)
+        let empty = prompt_fixture_args(UiPromptDraft { revision: before.revision.clone() })
+        assert prompt_command(mut p, "prompt-preview", empty).detail == "empty"
+        let draft = UiPromptDraft { revision: before.revision.clone(), enabled: true, text: " private-note ",
+            agents: " private-repository ", agents_enabled: true }
+        let args = prompt_fixture_args(draft)
+        let plan = prompt_command(mut p, "prompt-preview", args)
+        assert plan.ok && plan.revision.len() == 64 && plan.revision != before.revision
+        assert !std.json.encode(plan).contains("private-") && prompt_status(p) == before
+        let changed = draft.clone()
+        changed.mode = "append"
+        let stale = prompt_fixture_args(changed)
+        stale.push(plan.revision.clone())
+        assert prompt_command(mut p, "prompt-set", stale).detail == "stale"
+        assert prompt_status(p) == before
+        args.push(plan.revision.clone())
+        let done = prompt_command(mut p, "prompt-set", args)
+        assert done.ok && p.schema == 18 && !std.json.encode(done).contains("private-")
+        assert prompt_record_valid(p.prompt, 18) && !prompt_record_valid(p.prompt, 17)
+        let after = prompt_status(p)
+        assert after.revision != before.revision && after.saved && after.enabled
+        assert after.text_size == draft.text.len() && after.agents_size == draft.agents.len()
+        assert !std.json.encode(after).contains("private-") && after.revision != p.prompt.revision
+        let rule = gate_instructions(p.prompt)
+        assert rule.text == "private-note\n\nprivate-repository"
+        assert prompt_request_current(p, rule.revision)
+        assert prompt_command(mut p, "prompt-set", args).detail == "stale"
+        let editor = prompt_command(mut p, "prompt-read", Vec.new<str>())
+        assert editor.ok && editor.detail.contains(after.revision) && editor.detail.contains("private-note")
+        let disabled = draft.clone()
+        disabled.revision = after.revision.clone()
+        disabled.enabled = false
+        let off = prompt_fixture_args(disabled)
+        let pause = prompt_command(mut p, "prompt-preview", off)
+        off.push(pause.revision.clone())
+        assert pause.ok && prompt_command(mut p, "prompt-set", off).ok
+        assert !prompt_request_current(p, rule.revision) && gate_instructions(p.prompt).text.is_empty()
+        assert prompt_status(p).saved && !prompt_status(p).enabled
+        let clear = prompt_fixture_args(UiPromptDraft { revision: prompt_revision(p) })
+        let review = prompt_command(mut p, "prompt-preview", clear)
+        clear.push(review.revision.clone())
+        assert review.ok && prompt_command(mut p, "prompt-set", clear).ok
+        assert !prompt_status(p).saved && p.schema == 18 && prompt_record_valid(p.prompt, 18)
+        assert prompt_revision(p) != before.revision && !std.json.encode(p).contains("private-")
+        assert prompt_command(mut p, "prompt-set", args).detail == "stale"
+    }
+}
+
+test "API instructions reject credentials even when an account was added after approval" {
+    provide { std.sys.Host } {
+        let p = Profile { key: "only-a-synthetic-editor-key" }
+        let unsafe = UiPromptDraft { revision: prompt_revision(p), enabled: true, text: "key only-a-synthetic-editor-key" }
+        let denial = prompt_command(mut p, "prompt-preview", prompt_fixture_args(unsafe))
+        assert !denial.ok && denial.detail == "secret" && !std.json.encode(denial).contains(p.key)
+        let draft = UiPromptDraft { revision: prompt_revision(p), enabled: true, agents: "fixture long-secret-token-for-testing", agents_enabled: true }
+        let args = prompt_fixture_args(draft)
+        let preview = prompt_command(mut p, "prompt-preview", args)
+        args.push(preview.revision.clone())
+        assert preview.ok && prompt_command(mut p, "prompt-set", args).ok
+        assert prompt_request_current(p, p.prompt.revision)
+        p.accounts.push(Identity { token: "long-secret-token-for-testing" })
+        assert !prompt_request_current(p, p.prompt.revision)
+        assert prompt_command(mut p, "prompt-preview", prompt_fixture_args(UiPromptDraft {
+            revision: prompt_revision(p), agents: draft.agents.clone() })).detail == "secret"
+    }
+}
+
+test "prompt draft parser accepts only known settings and bounded text" {
+    assert prompt_draft_json(r#"{"text":"a","text":"b"}"#) is .None
+    assert prompt_draft_json(r#"{"text":false}"#) is .None
+    assert prompt_draft_json(r#"{"enabled":1}"#) is .None
+    assert prompt_draft_json(r#"{"path":"AGENTS.md"}"#) is .None
+    assert prompt_draft_json(r#"{"revision":"r","text":"note"}"#) is .Some(_)
+    assert prompt_issue(UiPromptDraft { enabled: true, agents: "file" }) == "empty"
+    assert prompt_issue(UiPromptDraft { enabled: true, text: "  \t\r\n" }) == "empty"
+    assert prompt_issue(UiPromptDraft { enabled: true, agents_enabled: true, text: "visible" }) == "empty"
+    assert prompt_issue(UiPromptDraft { enabled: true, reasoning: "low" }).is_empty()
+    assert prompt_issue(UiPromptDraft { override_reasoning: true }) == "settings"
+    assert prompt_issue(UiPromptDraft { reasoning: "low", scope: "gemini" }) == "settings"
+    assert prompt_issue(UiPromptDraft { reasoning: "max" }) == "settings"
+    assert prompt_issue(UiPromptDraft { mode: "rewrite" }) == "settings"
+    assert prompt_issue(UiPromptDraft { scope: "unknown" }) == "settings"
+    assert !prompt_file_path("AGENTS.md") && !prompt_file_path("../AGENTS.md")
+    let note = ""
+    for _ in 0..1024 { note.push("0123456789abcdef") }
+    assert prompt_issue(UiPromptDraft { text: note.clone() }).is_empty()
+    assert prompt_issue(UiPromptDraft { text: "$note." }) == "size"
+    assert prompt_issue(UiPromptDraft { agents: "$note$note$note$note." }) == "size"
+    assert !prompt_record_valid(UiPromptDraft { text: note }, 18)
+}

@@ -6,6 +6,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     let live = engine_live(p.generation)
     let running = p.active && live
     let view = UiState {
+        prompt: prompt_status(p),
         stats_since: p.stats_since,
         stats_today: now / 86_400,
         stats_revision: stats_revision(p),

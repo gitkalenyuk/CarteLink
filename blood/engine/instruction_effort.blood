@@ -1,0 +1,50 @@
+namespace cartelink
+
+// Documented effort levels differ between providers, models and APIs.
+// Restrict the optional preference to known first-party OpenAI routes. An
+// arbitrary compatible endpoint serving a similar model id is not equivalent.
+// https://developers.openai.com/api/docs/guides/reasoning
+priv fn gate_effort_model(model: str, wire: str) -> bool {
+    match model {
+        "gpt-5.2" | "gpt-5.4" | "gpt-5.4-mini" | "gpt-5.5" |
+        "gpt-6-luna" | "gpt-6.1-sol" | "gpt-6.1-terra" | "gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-6.3-astra" => true
+        "gpt-5.3-codex" => wire == "responses"
+        _ => false
+    }
+}
+
+priv fn gate_use_effort(root: std.json.DocNode, target: GateTarget, route: EngineRoute,
+                        wire: str, rule: GateInstructions) -> bool {
+    if rule.reasoning.is_empty() || !gate_instruction_target(rule, target) || target.wire != wire ||
+       (wire != "chat" && wire != "responses") || !gate_effort_model(route.model, wire) ||
+       (route.kind != "api" && route.kind != "compat") || !route.base.eq_ignore_ascii_case("https://api.openai.com/v1") { return false }
+    // Never delete sampling controls to make a local preference fit. Support
+    // for Chat tool calls with nonzero effort varies between model families.
+    for key in ["temperature", "top_p", "logprobs", "top_logprobs", "frequency_penalty", "presence_penalty"] {
+        if gate_supplied(root, key) { return false }
+    }
+    if wire == "chat" {
+        if gate_supplied(root, "tools") || gate_supplied(root, "functions") || gate_supplied(root, "reasoning") { return false }
+        return rule.override_reasoning || root.get("reasoning_effort") is .None
+    }
+    if gate_supplied(root, "reasoning_effort") { return false }
+    if root.get("reasoning") is .Some(reasoning) {
+        if !gate_envelope_valid(reasoning) { return false }
+        if !rule.override_reasoning && reasoning.get("effort") is .Some(_) { return false }
+    }
+    true
+}
+
+// Set only the effort control. Never request hidden reasoning, a summary,
+// additional output fields or a provider-specific "thinking" stream.
+priv fn gate_effort_body(body: str, wire: str, level: str) -> str {
+    if level != "low" && level != "medium" && level != "high" { return "" }
+    let doc = gate_document(body) ?? return ""
+    let root = doc.root()
+    let literal = gate_quote(level)
+    if wire == "chat" { return gate_instruction_field(root, "reasoning_effort", literal) }
+    if wire != "responses" { return "" }
+    let updated = if root.get("reasoning") is .Some(obj) { gate_instruction_field(obj, "effort", literal) }
+                  else { "{\"effort\":$literal}" }
+    gate_instruction_field(root, "reasoning", updated)
+}

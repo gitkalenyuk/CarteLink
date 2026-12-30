@@ -4,6 +4,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
     needs { std.sys.Fs, std.sys.Process, std.sys.Random, Platform, GatewayWin } {
     match cmd {
         "state" => app_ok(""),
+        "prompt-read" | "prompt-file" | "prompt-preview" | "prompt-set" => prompt_command(mut p, cmd, args),
         "agy-revoke" => agy_revoke(mut p, args),
         "tier-preview" | "tier-set" => tier_command(mut p, cmd, args),
         "aliases-preview" | "aliases-set" => alias_command(mut p, cmd, args),
@@ -165,7 +166,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
     }
     let active_before = read.config.active
     let result = app_apply(mut read.config, cmd, args, now, ctx)
-    if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" ||
+    if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" || cmd == "prompt-set" ||
         cmd == "tier-set" || cmd == "aliases-set" || cmd == "api-budget-set" || cmd == "key-limits-set" || cmd == "weight" || cmd == "priority" || cmd == "billing-fallback" || cmd == "billing-resume" ||
         cmd == "edit-key" || cmd == "gitlab" || cmd == "model" || cmd == "policy" || cmd == "identity" || cmd == "reauthorize" ||
        cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "vertex-region-set" ||
@@ -174,6 +175,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
         app_forget_test(mut read.config)
     }
     let persist = cmd != "state" && cmd != "tier-preview" && cmd != "aliases-preview" && cmd != "preview" && cmd != "connect" && cmd != "undo" &&
+        cmd != "prompt-read" && cmd != "prompt-file" && cmd != "prompt-preview" &&
         cmd != "copy-key" && cmd != "grant-copy" && cmd != "pool-copy" && cmd != "manual" && cmd != "portal" &&
         cmd != "api-budget-preview" && cmd != "key-limits-preview" && cmd != "import-preview" && cmd != "vertex-preview" && cmd != "review-edits" && cmd != "accept-edits" &&
         cmd != "vertex-login-preview" && cmd != "vertex-region-preview" &&

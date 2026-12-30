@@ -82,6 +82,7 @@ priv struct Profile {
     key: str = ""
     port: u16 = 8317
     theme: str = "system"
+    prompt: UiPromptDraft = UiPromptDraft {}
     start_on_open: bool = false
     new_scope: str = "shared"
     policy: str = "drain"

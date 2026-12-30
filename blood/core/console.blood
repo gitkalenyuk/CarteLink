@@ -77,6 +77,11 @@ priv fn console_usage() -> str {
     text.push("  default-scope <shared|pools|private> Set access before adding a new API account.\n")
     text.push("  rotate-key confirm   Replaces the shared key after stop. Reconnect your clients.\n")
     text.push("  theme <system|light|dark>\n")
+    text.push("  prompt-read --show-content        Explicitly return the instruction editor JSON in detail.\n")
+    text.push("  prompt-file --show-content        Read one local AGENTS.md (absolute path via stdin) without saving.\n")
+    text.push("  prompt-preview | prompt-set <preview-revision>  Send the same JSON draft on stdin. Use state.prompt.revision.\n")
+    text.push("  Draft fields: revision, enabled, scope (all/openai/anthropic/gemini), mode (prepend/append/replace), text,\n")
+    text.push("  agents, agents_enabled, reasoning (empty/low/medium/high), override_reasoning. An empty disabled draft clears the rule.\n")
     text.push("  test [client]   Sends a real request. Provider usage may be billed.\n")
     text
 }
@@ -85,6 +90,29 @@ priv fn app_cli_args(argv: Vec<str>) -> UiReply
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, Platform, GatewayWin } {
     let cmd = argv[0]
     let args = argv.slice(1, argv.len())
+    if cmd == "prompt-read" || cmd == "prompt-file" {
+        if args.len() != 1 || args[0] != "--show-content" {
+            return app_error("Лише з --show-content. Результат міститиме приватний текст.")
+        }
+        args.clear()
+        if cmd == "prompt-file" {
+            if std.sys.Stdio.is_tty(0) { return app_bad_args() }
+            let bytes = std.sys.Stdio.read_all_bytes(4100) ?? return app_bad_args()
+            defer bytes.zeroize()
+            let path = bytes.to_str() ?? return app_bad_args()
+            args.push(path.trim())
+        }
+    }
+    if cmd == "prompt-preview" || cmd == "prompt-set" {
+        if std.sys.Stdio.is_tty(0) || (cmd == "prompt-preview" && !args.is_empty()) ||
+           (cmd == "prompt-set" && (args.len() != 1 || !api_budget_hex(args[0], 64))) {
+            return app_error("Передайте інструкції лише як JSON через стандартний ввід.")
+        }
+        let bytes = std.sys.Stdio.read_all_bytes(524_288) ?? return app_bad_args()
+        defer bytes.zeroize()
+        let document = bytes.to_str() ?? return app_bad_args()
+        args.insert(0, move document) ?? return app_bad_args()
+    }
     if cmd == "public-models" {
         if args.len() != 1 { return app_bad_args() }
         return app_public_models(args[0], app_preset(args[0]).base)
