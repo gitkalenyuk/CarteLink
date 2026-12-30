@@ -84,6 +84,9 @@ function installPlatforms() {
       const link = apple ? macFile : windowsFile
       hero.setAttribute('href', link.getAttribute('href'))
       hero.querySelector('span').textContent = apple && !universal ? 'Для Mac · Apple Silicon' : link.querySelector('span').textContent
+      get('#mac-note').hidden = !apple
+      if (apple) hero.setAttribute('aria-describedby', 'mac-note')
+      else hero.removeAttribute('aria-describedby')
     }
   }
   for (const button of buttons) button.addEventListener('click', () => choose(button.dataset.system))
@@ -97,9 +100,9 @@ function installPlatforms() {
     guide.scrollIntoView({block:'center'})
   })
   os.hidden = false
-  if (macFile && /mac/i.test(navigator.userAgentData?.platform || navigator.platform) && !navigator.maxTouchPoints) {
-    choose('macos')
-  }
+  // A published Mac ZIP is also reachable when scripts are disabled.
+  // Only fold the second download into the platform picker after startup.
+  if (macFile) choose(/mac/i.test(navigator.userAgentData?.platform || navigator.platform) && !navigator.maxTouchPoints ? 'macos' : 'windows')
 }
 
 // The list remains readable if scripts are disabled. The guide never asks for account data.

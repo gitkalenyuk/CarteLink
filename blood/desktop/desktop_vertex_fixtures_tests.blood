@@ -1,0 +1,27 @@
+namespace cartelink
+
+// Shared by the Windows import tests and the cross-platform region tests.
+// A short DER sequence, intentionally NOT a private key. Unit tests cover
+// parsing, profile and approval logic without embedding credentials. The
+// public action must still reject this fixture at the Windows CNG boundary.
+priv fn vertex_test_document() -> str {
+    r#"{"type":"service_account","project_id":"synthetic-demo-42","private_key_id":"0123456789abcdef0123456789abcdef01234567","private_key":"-----BEGIN PRIVATE KEY-----\nMAMCAQE=\n-----END PRIVATE KEY-----\n","client_email":"synthetic-account@synthetic-demo-42.iam.gserviceaccount.com","client_id":"unused","auth_uri":"https://ignored.invalid","token_uri":"https://oauth2.googleapis.com/token","universe_domain":"googleapis.com","extra":"untrusted metadata"}"#
+}
+
+priv fn desk_vertex_sample() -> Identity {
+    let project = "cartelink-demo-cloud-123456789"
+    let info = identity_source(PendingLogin { kind: "vertex", oauth_project: project.clone() })
+    Identity { oauth_project: project, base: info.base.clone() }
+}
+
+priv fn desk_vertex_fixture() -> UiState {
+    let state = desk_test_connected()
+    let demo = desk_vertex_sample()
+    state.accounts[1].kind = "compat"
+    state.accounts[1].preset = "vertex"
+    state.accounts[1].base = demo.base.clone()
+    state.accounts[1].oauth_kind = "vertex-service"
+    state.accounts[1].enabled = false
+    state.accounts[1].grant = true
+    move state
+}

@@ -1,6 +1,10 @@
 # CarteLink для Mac
 
-Для macOS 15 або новішої основна ціль — **Apple Silicon**. Для Mac з Intel є окрема експериментальна універсальна збірка. З Windows перевірено компіляцію об’єктів Mach-O для обох архітектур. Для готової збірки залишаються компонування з Apple SDK, запуск на macOS і перевірка застосунку. Перевіреної публічної збірки 4.0 для Mac поки немає.
+[Завантажити для Apple Silicon та Intel](https://github.com/gitkalenyuk/CarteLink/releases/download/v4.0.0-alpha.10/CarteLink-macOS-universal.zip) · [Вихідний код](https://github.com/gitkalenyuk/CarteLink/releases/download/v4.0.0-alpha.10/CarteLink-Blood-source-v4.0.0-alpha.10.zip) · [Контрольні суми](https://github.com/gitkalenyuk/CarteLink/releases/download/v4.0.0-alpha.10/SHA256SUMS.txt)
+
+Потрібна macOS 15 або новіша. Розпакуйте архів і перенесіть `CarteLink.app` у «Програми». Відкрийте застосунок і виберіть «Увійти за підпискою» або підключення через API. Офіційні клієнти для входу встановлюються окремо.
+
+Це альфа з локальним технічним підписом. Застосунок не має підпису Developer ID та нотаріального засвідчення Apple. Якщо macOS заблокує запуск, перегляньте [інструкцію Apple](https://support.apple.com/uk-ua/102445). Не вимикайте системний захист.
 
 ## Що входить у порт
 
