@@ -327,8 +327,31 @@ pub struct UiPromptDraft {
     pub override_reasoning: bool = false
 }
 
+@derive(std.Json, Eq)
+pub struct UiQuickSlot {
+    pub account: str = ""
+    pub role: str = ""
+    pub model: str = ""
+    pub ready: bool = false
+    pub issue: str = ""
+}
+
+// quick-preview and quick-set both take the action, its arguments and a
+// revision. Save takes two account/role pairs. First, second, swap, once,
+// off and clear take no other arguments. Confirm the preview revision.
+@derive(std.Json, Eq)
+pub struct UiQuickSwitch {
+    pub first: UiQuickSlot = UiQuickSlot {}
+    pub second: UiQuickSlot = UiQuickSlot {}
+    pub active: u64 = 0
+    pub armed: bool = false
+    pub note: str = ""
+    pub revision: str = ""
+}
+
 @derive(std.Json)
 pub struct UiState {
+    pub quick: UiQuickSwitch = UiQuickSwitch {}
     pub blocked_models: Vec<str> = Vec.new<str>()
     pub blocked_revision: str = ""
     pub prompt: UiPromptStatus = UiPromptStatus {}
