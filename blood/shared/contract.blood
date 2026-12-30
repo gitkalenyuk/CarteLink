@@ -345,7 +345,7 @@ pub struct UiState {
 // profile field, user-visible label, path, error text, ID or URL into this type.
 @derive(std.Json)
 pub struct UiCheck {
-    pub version: str = "4.0.0-alpha.5"
+    pub version: str = "4.0.0-alpha.6"
     pub platform: str = ""
     pub profile: str = "unknown"
     pub server: str = "unknown"

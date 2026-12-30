@@ -72,6 +72,7 @@ try {
     Invoke-CarteNode 'GitLab Duo isolated accounts and token replacement' @('blood/test/gitlab.mjs')
     Invoke-CarteNode 'cloud account endpoint shortcuts' @('blood/test/hosted.mjs')
     Invoke-CarteNode 'local diagnostic report and data minimization' @('blood/test/doctor.mjs')
+    Invoke-CarteNode 'shared API-key budgets across accounts and scopes' @('blood/test/api-budget.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     Invoke-CarteNode 'custom model selectors, scoped keys and supported aliases' @('blood/test/aliases.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     Invoke-CarteNode 'account-specific model roles and v3 aliases' @('blood/test/tiers.mjs','--cli','target/blood/Release/CarteLink-CLI.exe')
     Invoke-CarteNode 'limits for specific accounts and queue keys' @('blood/test/key-limits.mjs')

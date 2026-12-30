@@ -141,7 +141,7 @@ async function evaluate(bundle, browser, base, mode, width, height){
     for (const button of buttons) groups.set(button.offsetTop,(groups.get(button.offsetTop)||0)+1)
     return [...groups.values()]
   })
-  assert.equal(rows.reduce((a,b)=>a+b,0),12)
+  assert.equal(rows.reduce((a,b)=>a+b,0),14)
   assert.ok(Math.min(...rows)>1,'Single screen option stranded on a line at width '+width)
   for (const [id, content] of [
     ['subscription-login', /Підписки.+головного екрана.+Claude Code.+Codex CLI.+OpenCode.+Моїх профілях.+другого акаунта/],
@@ -191,12 +191,17 @@ async function evaluate(bundle, browser, base, mode, width, height){
     if(report.length)issues.push([filename+'-viewer',report])
   }
   await viewer.locator('.prev').click()
+  assert.equal(await viewer.locator('strong').textContent(),'Імпорт із v3')
+  await page.keyboard.press('ArrowLeft')
   assert.equal(await viewer.locator('strong').textContent(),'Статистика')
   await page.keyboard.press('ArrowLeft')
   assert.equal(await viewer.locator('strong').textContent(),'Використання')
   await viewer.locator('.next').click()
   assert.equal(await viewer.locator('strong').textContent(),'Статистика')
   await viewer.locator('.next').click()
+  assert.equal(await viewer.locator('strong').textContent(),'Імпорт із v3')
+  await page.keyboard.press('ArrowRight')
+  assert.equal(await viewer.locator('strong').textContent(),'Діагностика')
   await page.keyboard.press('ArrowRight')
   assert.equal(await viewer.locator('strong').textContent(),'Початок')
   await page.keyboard.press('Escape')
