@@ -17,6 +17,7 @@ priv struct Identity {
     token: str = ""
     grant_id: str = ""
     grant_key: str = ""
+    key_rules: KeyRules = KeyRules {}
     private_only: bool = false
     pools_only: bool = false
     weight: u64 = 1

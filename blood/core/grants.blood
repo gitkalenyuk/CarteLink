@@ -12,6 +12,7 @@ priv fn account_for_grant(p: Profile, model: str, excluded: Vec<str>, now: u64, 
         let a = p.accounts[i]
         if a.grant_id != grant { continue }
         if !a.enabled || a.grant_key.is_empty() || account_wait(a, now) != 0 || excluded.contains(a.id) { break }
+        if !a.key_rules.enabled || key_expired(a.key_rules, now) || !key_model_allowed(a.key_rules, a, model) { break }
         if !route_alias(model) && !tier_matches(a, model) { break }
         return i
     }
@@ -51,6 +52,7 @@ priv fn app_grant_action(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply ne
     if cmd != "grant-revoke" { return app_bad_args() }
     p.accounts[i].grant_key = ""
     p.accounts[i].grant_id = ""
+    p.accounts[i].key_rules = KeyRules {}
     app_ok("Цей ключ більше не приймає нових запитів.")
 }
 

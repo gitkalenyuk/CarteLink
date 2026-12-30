@@ -11,6 +11,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
         "billing-fallback" | "billing-resume" => billing_change(mut p, cmd, args, now),
         "weight" => account_weight(mut p, args),
         "daily-limit" => app_daily_limit(mut p, args, now),
+        "key-limits-preview" | "key-limits-set" => key_limits_command(mut p, cmd, args, now),
         "stats" => stats_change(mut p, args, now),
         "activity" => app_activity_change(mut p, args),
         "login" => login_begin(mut p, args, now),
@@ -156,7 +157,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
     let active_before = read.config.active
     let result = app_apply(mut read.config, cmd, args, now, ctx)
     if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" ||
-        cmd == "tier-set" || cmd == "weight" || cmd == "billing-fallback" || cmd == "billing-resume" ||
+        cmd == "tier-set" || cmd == "key-limits-set" || cmd == "weight" || cmd == "billing-fallback" || cmd == "billing-resume" ||
         cmd == "edit-key" || cmd == "gitlab" || cmd == "model" || cmd == "policy" || cmd == "identity" || cmd == "reauthorize" ||
        cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "rotate-key" || cmd == "stop" || cmd == "scope" ||
        (cmd.starts_with("pool-") && cmd != "pool-copy")) {
@@ -164,7 +165,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
     }
     let persist = cmd != "state" && cmd != "tier-preview" && cmd != "preview" && cmd != "connect" && cmd != "undo" &&
         cmd != "copy-key" && cmd != "grant-copy" && cmd != "pool-copy" && cmd != "manual" && cmd != "portal" &&
-        cmd != "import-preview" && cmd != "vertex-preview" && cmd != "review-edits" && cmd != "accept-edits" &&
+        cmd != "key-limits-preview" && cmd != "import-preview" && cmd != "vertex-preview" && cmd != "review-edits" && cmd != "accept-edits" &&
         (cmd != "resume" || active_before != read.config.active)
     if (stale || (persist && result.ok)) && !save_profile(read.config) {
         result = app_serialize_error()

@@ -62,6 +62,7 @@ priv fn pool_next(p: Profile, slot: u64, want: str, excluded: Vec<str>, now: u64
     let none = p.accounts.len()
     if !queue_open(p, slot) || !pool_enabled(p, slot) { return none }
     let group = p.pools[slot]
+    if !group.key_rules.enabled || key_expired(group.key_rules, now) { return none }
     let count = group.members.len()
     if count == 0 { return none }
     let start = 0u64
@@ -82,6 +83,7 @@ priv fn pool_next(p: Profile, slot: u64, want: str, excluded: Vec<str>, now: u64
         let i = account_index(p, id)
         if i >= none { continue }
         let a = p.accounts[i]
+        if !key_model_allowed(group.key_rules, a, want) { continue }
         if !queue_account(a) || account_wait(a, now) != 0 || (!alias && !tier_matches(a, want)) { continue }
         if anchor.factor == 0 { return i }
         pick = weight_earlier(pick, weight_next(anchor, i, pos, a.weight))

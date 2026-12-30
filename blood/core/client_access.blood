@@ -20,11 +20,16 @@ priv fn app_access(p: Profile, id: str, now: u64) -> AppAccess {
     if a.grant_id.is_empty() || a.grant_key.is_empty() {
         return AppAccess { error: "Спершу створіть окремий ключ для вибраного акаунта." }
     }
+    let issue = key_access_issue(a.key_rules, now)
+    if !issue.is_empty() { return AppAccess { error: issue } }
     if daily_blocked(a.usage, now) {
         return AppAccess { error: "Денний ліміт вичерпано. Зачекайте до 00:00 UTC або виберіть інший акаунт." }
     }
     if account_wait(a, now) > 0 {
         return AppAccess { error: "Цей акаунт на паузі. Зачекайте або виберіть інший." }
+    }
+    if !a.key_rules.models.is_empty() && !key_client_available(p, a.grant_id, now) {
+        return AppAccess { error: "Дозвольте для ключа хоча б одну з вибраних моделей акаунта." }
     }
     AppAccess { key: a.grant_key.clone(), grant: a.grant_id.clone(), account: a.id.clone() }
 }
@@ -98,6 +103,9 @@ priv fn app_access_preview(p: Profile, access: AppAccess, draft: ClientResult) -
     let name = p.accounts[i].name
     let info = draft.detail
     reply.revision = app_confirm_revision(p.accounts[i], draft.revision)
+    if !p.accounts[i].key_rules.version.is_empty() {
+        reply.revision = client_hash("${reply.revision}\n${p.accounts[i].key_rules.version}")
+    }
     reply.detail = "$info\nЛише акаунт «$name». Без перемикання.\nОсновна · ${p.accounts[i].model}${tier_note(p.accounts[i])}"
     move reply
 }

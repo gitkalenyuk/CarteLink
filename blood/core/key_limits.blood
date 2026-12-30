@@ -1,0 +1,165 @@
+namespace cartelink
+
+// Stored on the owner, inside the encrypted profile. Changing a queue's
+// membership or rotating its bearer key leaves its rules and usage intact.
+// The local key ledger records one logical call, not one upstream attempt.
+@derive(std.Json)
+priv struct KeyRules {
+    version: str = ""
+    enabled: bool = true
+    rpm: u64 = 0
+    daily: u64 = 0
+    expires: str = ""
+    models: Vec<str> = Vec.new<str>()
+    samples: Vec<u64> = Vec.new<u64>()
+    day: u64 = 0
+    used: u64 = 0
+}
+
+priv fn key_limits_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0 { return 0 }
+    ns.to_u64() / 1_000_000
+}
+
+// The date is inclusive. Use calendar days, independent of OS locale and
+// DST, with an exclusive boundary at midnight UTC on the following day.
+priv fn key_expiry(date: str) -> u64 {
+    if date.len() != 10 { return 0 }
+    for i in 0..10 {
+        if i == 4 || i == 7 {
+            if date.byte(i) != 45 { return 0 }
+        } else if !std.text.is_ascii_digit(date.byte(i)) { return 0 }
+    }
+    let parts = date.split("-")
+    let year = parts[0].parse_u64() ?? return 0
+    let month = parts[1].parse_u64() ?? return 0
+    let day = parts[2].parse_u64() ?? return 0
+    if year < 1970 || month < 1 || month > 12 || day < 1 { return 0 }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let y = year - 1
+    let days = y * 365 + y / 4 - y / 100 + y / 400 - 719_162
+    for m in 1..13 {
+        let span = if m == 2 { if leap { 29u64 } else { 28u64 } }
+                   else if m == 4 || m == 6 || m == 9 || m == 11 { 30u64 }
+                   else { 31u64 }
+        if m == month {
+            if day > span { return 0 }
+            return (days + day) * 86_400
+        }
+        days += span
+    }
+    0
+}
+
+priv fn key_expired(rules: KeyRules, now: u64) -> bool {
+    !rules.expires.is_empty() && now >= key_expiry(rules.expires)
+}
+
+priv fn key_model_name(model: str) -> bool {
+    model != "-" && model != "0" && app_model_valid(model) && !model.contains(",") &&
+        !model.contains("*") && !app_credential_like(model)
+}
+
+priv fn key_rules_owner_valid(rules: KeyRules, issued: bool, schema: u32) -> bool {
+    if rules.version.is_empty() {
+        return rules.enabled && rules.rpm == 0 && rules.daily == 0 && rules.expires.is_empty() &&
+            rules.models.is_empty() && rules.samples.is_empty() && rules.day == 0 && rules.used == 0
+    }
+    if !issued || schema < 12 || !pool_id_valid(rules.version, "", 32) ||
+       rules.rpm > 10_000 || rules.daily > 1_000_000_000 || rules.used > 1_000_000_000 ||
+       rules.models.len() > 32 || rules.samples.len() > 10_000 ||
+       (rules.rpm == 0 && !rules.samples.is_empty()) || (rules.daily == 0 && (rules.used != 0 || rules.day != 0)) ||
+       (!rules.expires.is_empty() && key_expiry(rules.expires) == 0) { return false }
+    let previous = 0u64
+    for stamp in rules.samples {
+        if stamp < previous || stamp > 253_402_300_800_000 { return false }
+        previous = stamp
+    }
+    let seen = std.Set.new<str>()
+    for model in rules.models {
+        if !key_model_name(model) || seen.contains(model) { return false }
+        seen.insert(model.clone())
+    }
+    true
+}
+
+priv fn key_rules_valid(p: Profile) -> bool {
+    for a in p.accounts {
+        if !key_rules_owner_valid(a.key_rules, !a.grant_id.is_empty() && !a.grant_key.is_empty(), p.schema) { return false }
+    }
+    for group in p.pools {
+        if !key_rules_owner_valid(group.key_rules, !group.grant_id.is_empty() && !group.grant_key.is_empty(), p.schema) { return false }
+    }
+    true
+}
+
+// Samples are ordered by reservation time in UTC milliseconds. A timestamp
+// exactly 60 seconds old no longer occupies a slot, even across a restart.
+priv fn key_first_live(samples: Vec<u64>, now_ms: u64) -> u64 {
+    let first = 0u64
+    let end = samples.len()
+    while first < end {
+        let mid = first + (end - first) / 2
+        if samples[mid] + 60_000 <= now_ms { first = mid + 1 } else { end = mid }
+    }
+    first
+}
+
+priv fn key_used_today(rules: KeyRules, now_ms: u64) -> u64 {
+    if rules.day == now_ms / 86_400_000 { rules.used } else { 0 }
+}
+
+priv fn key_retry_after(rules: KeyRules, now_ms: u64) -> u64 {
+    let delay = 0u64
+    if rules.rpm > 0 && rules.samples.len() >= rules.rpm {
+        // After lowering a limit, several previous calls may have to age out.
+        let free = rules.samples[rules.samples.len() - rules.rpm] + 60_000
+        if free > now_ms { delay = free - now_ms }
+    }
+    if rules.daily > 0 && key_used_today(rules, now_ms) >= rules.daily {
+        delay = std.num.max(delay, 86_400_000 - now_ms % 86_400_000)
+    }
+    (delay + 999) / 1000
+}
+
+priv fn key_count_one(mut rules: KeyRules, now_ms: u64) {
+    if rules.rpm != 0 {
+        let first = key_first_live(rules.samples, now_ms)
+        if first != 0 {
+            let recent = Vec.new<u64>()
+            for i in first..rules.samples.len() { recent.push(rules.samples[i]) }
+            rules.samples = move recent
+        }
+        let count = rules.samples.len()
+        // A backward adjustment of the wall clock must not reorder the ledger.
+        let stamp = if count == 0 { now_ms } else { std.num.max(now_ms, rules.samples[count - 1]) }
+        rules.samples.push(stamp)
+    }
+    if rules.daily != 0 {
+        rules.used = key_used_today(rules, now_ms) + 1
+        rules.day = now_ms / 86_400_000
+    }
+}
+
+priv fn key_revision(id: str, name: str, grant: str, rules: KeyRules) -> str {
+    if grant.is_empty() { return "" }
+    client_hash("key-limits-v1\n$id\n$name\n$grant\n${rules.version}")
+}
+
+priv fn key_snapshot(id: str, name: str, grant: str, rules: KeyRules, now_ms: u64) -> UiKeyLimits {
+    if grant.is_empty() { return UiKeyLimits {} }
+    UiKeyLimits {
+        revision: key_revision(id, name, grant, rules),
+        enabled: rules.enabled, rpm: rules.rpm, daily: rules.daily, expires: rules.expires.clone(),
+        models: rules.models.clone(), expired: key_expired(rules, now_ms / 1000),
+        used_minute: rules.samples.len() - key_first_live(rules.samples, now_ms),
+        used_today: key_used_today(rules, now_ms), retry_after: key_retry_after(rules, now_ms)
+    }
+}
+
+priv fn key_access_issue(rules: KeyRules, now: u64) -> str {
+    if !rules.enabled { return "Окремий ключ вимкнено. Увімкніть його або виберіть інший доступ." }
+    if key_expired(rules, now) { return "Строк дії окремого ключа минув. Змініть дату або виберіть інший доступ." }
+    ""
+}

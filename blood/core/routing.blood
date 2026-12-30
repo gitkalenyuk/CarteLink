@@ -86,7 +86,8 @@ priv fn unavailable_route_for(p: Profile, want: str, now: u64, grant: str, allow
             if !account_shared(a) || (p.policy == "manual" && a.id != p.selected) { continue }
         } else if slot < p.pools.len() {
             if !queue_member(p, slot, i) { continue }
-        } else if a.grant_id != grant || a.grant_key.is_empty() { continue }
+            if !key_model_allowed(p.pools[slot].key_rules, a, want) { continue }
+        } else if a.grant_id != grant || a.grant_key.is_empty() || !key_model_allowed(a.key_rules, a, want) { continue }
         if !gate_provider_kind(a.kind) || !a.managed_auth.is_empty() || !entra_bound(a) ||
            !app_route_issue(p, i, grant, allow).is_empty() { continue }
         if sole && a.id != attempted[0] { sole = false }

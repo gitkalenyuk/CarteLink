@@ -1,0 +1,95 @@
+namespace cartelink
+
+priv fn key_limit_number(text: str, maximum: u64) -> Option<u64> {
+    let n = text.trim()
+    if n.is_empty() || n == "-" { return .Some(0) }
+    if n.len() > 10 { return .None }
+    for i in 0..n.len() {
+        if !std.text.is_ascii_digit(n.byte(i)) { return .None }
+    }
+    let value = n.parse_u64() ?? return .None
+    if value > maximum { return .None }
+    .Some(value)
+}
+
+priv fn key_model_list(p: Profile, text: str) -> Option<Vec<str>> {
+    let models = Vec.new<str>()
+    let trimmed = text.trim()
+    if trimmed.is_empty() || trimmed == "-" || trimmed == "0" { return .Some(move models) }
+    if trimmed.len() > 10_400 { return .None }
+    let values = trimmed.replace("\r\n", "\n").replace("\n", ",")
+    for item in values.split(",") {
+        let model = item.trim()
+        if !key_model_name(model) || models.len() == 32 ||
+           models.contains(model) || app_field_private(p, model) { return .None }
+        models.push(model)
+    }
+    if models.is_empty() { return .None }
+    .Some(move models)
+}
+
+priv fn key_limit_text(limit: u64) -> str {
+    if limit == 0 { "без обмежень" } else { "$limit" }
+}
+
+priv fn key_limit_review(name: str, pool: bool, rules: KeyRules, now: u64) -> str {
+    let owner = if pool { "черги" } else { "акаунта" }
+    let state = if rules.enabled { "увімкнути" } else { "вимкнути" }
+    let minute = key_limit_text(rules.rpm)
+    let day = key_limit_text(rules.daily)
+    let expiry = if rules.expires.is_empty() { "без кінцевої дати" } else { "до ${rules.expires} включно (UTC)" }
+    let models = if rules.models.is_empty() { "усі доступні" } else { std.text.join(rules.models, ", ") }
+    let detail = "Окремий ключ $owner «$name» — $state.\nОстанні 60 с — $minute. Доба UTC — $day.\nДія — $expiry.\nМоделі — $models."
+    if key_expired(rules, now) { detail.push("\nЦя дата вже минула. Запити буде заблоковано.") }
+    detail
+}
+
+// Do not bind a confirmation to transient traffic. A rename, a changed rule,
+// editing a queue or replacing its key must invalidate that confirmation.
+priv fn key_limits_command(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply needs { std.sys.Random } {
+    let preview = cmd == "key-limits-preview"
+    if (!preview && cmd != "key-limits-set") || (args.len() != 7 && !(preview && args.len() == 6)) {
+        return app_bad_args()
+    }
+    let id = args[0]
+    let slot = pool_index(p, id)
+    let pool = slot < p.pools.len()
+    let index = account_index(p, id)
+    if id.is_empty() || (!pool && index == p.accounts.len()) { return app_bad_id() }
+    let name = if pool { p.pools[slot].name.clone() } else { p.accounts[index].name.clone() }
+    let grant = if pool { p.pools[slot].grant_id.clone() } else { p.accounts[index].grant_id.clone() }
+    if !route_grant_unique(p, grant) || (pool && p.pools[slot].grant_key.is_empty()) ||
+       (!pool && p.accounts[index].grant_key.is_empty()) {
+        return app_error("Створіть окремий ключ перед налаштуванням доступу.")
+    }
+    let rules = if pool { p.pools[slot].key_rules.clone() } else { p.accounts[index].key_rules.clone() }
+    let current = key_revision(id, name, grant, rules)
+    let stale = "Ключ або його правила змінилися. Перегляньте й підтвердьте зміни ще раз."
+    if preview && args.len() == 7 && args[6] != current { return app_error(stale) }
+    if args[1] != "on" && args[1] != "off" { return app_bad_args() }
+    rules.enabled = args[1] == "on"
+    rules.rpm = key_limit_number(args[2], 10_000) ?? return app_error("Введіть від 0 до 10 000 запитів за хвилину.")
+    rules.daily = key_limit_number(args[3], 1_000_000_000) ?? return app_error("Введіть від 0 до 1 000 000 000 запитів за добу.")
+    let date = args[4].trim()
+    if date.is_empty() || date == "-" || date == "0" { rules.expires = "" }
+    else if key_expiry(date) == 0 { return app_error("Введіть дійсну дату РРРР-ММ-ДД, починаючи з 1970 року.") }
+    else { rules.expires = date }
+    rules.models = key_model_list(p, args[5]) ??
+        return app_error("Вкажіть до 32 точних назв моделей через кому або з нового рядка, без повторів чи псевдонімів.")
+    let models = std.json.encode(rules.models)
+    let proposal = "${args[1]}\n${rules.rpm}\n${rules.daily}\n${rules.expires}\n$models"
+    let proof = client_hash("key-review-v1\n$current\n$proposal")
+    if preview {
+        return UiReply { ok: true, detail: key_limit_review(name, pool, rules, now), revision: proof }
+    }
+    if args[6] != proof { return app_error(stale) }
+    rules.version = app_nonce(16)
+    if rules.version.is_empty() { return app_serialize_error() }
+    if rules.rpm == 0 { rules.samples = Vec.new<u64>() }
+    if rules.daily == 0 { rules.day = 0; rules.used = 0 }
+    if pool { p.pools[slot].key_rules = move rules }
+    else { p.accounts[index].key_rules = move rules }
+    // Older readers ignore key limits. Never downgrade after a reset/revoke.
+    if p.schema < 12 { p.schema = 12 }
+    app_ok("Правила окремого ключа збережено.")
+}

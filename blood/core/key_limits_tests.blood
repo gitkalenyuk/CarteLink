@@ -1,0 +1,169 @@
+namespace cartelink
+
+test "key expiration is the end of the selected UTC calendar date" {
+    assert key_expiry("1970-01-01") == 86_400
+    assert key_expiry("2000-02-29") == 951_868_800
+    assert key_expiry("2024-02-29") == 1_709_251_200
+    assert key_expiry("9999-12-31") == 253_402_300_800
+    for invalid in ["", "1969-12-31", "2024-2-29", "2026-02-29", "2100-02-29",
+                    "2026-04-31", "2026-12-00", "2026-13-01", "2026/01/01", "2026-01-0a"] {
+        assert key_expiry(invalid) == 0
+    }
+    let rules = KeyRules { expires: "1970-01-01" }
+    assert !key_expired(rules, 86_399) && key_expired(rules, 86_400)
+    assert !key_expired(KeyRules {}, 86_400)
+}
+
+test "local RPM is a rolling sixty seconds to the millisecond and respects a lowered threshold" {
+    let rules = KeyRules { rpm: 3 }
+    key_count_one(mut rules, 1_001)
+    key_count_one(mut rules, 2_500)
+    key_count_one(mut rules, 53_000)
+    assert key_retry_after(rules, 55_000) == 7
+    assert key_retry_after(rules, 61_000) == 1 && key_retry_after(rules, 61_001) == 0
+    assert key_snapshot("a", "fixture", "pin", rules, 61_000).used_minute == 3
+    assert key_snapshot("a", "fixture", "pin", rules, 61_001).used_minute == 2
+    rules.rpm = 2
+    assert key_retry_after(rules, 61_001) == 2 && key_retry_after(rules, 62_499) == 1
+    assert key_retry_after(rules, 62_500) == 0
+    key_count_one(mut rules, 62_500)
+    assert rules.samples.len() == 2 && rules.samples[0] == 53_000 && rules.samples[1] == 62_500
+    assert key_retry_after(rules, 62_500) == 51
+    assert key_retry_after(rules, 122_500) == 0 && key_first_live(rules.samples, 122_500) == 2
+}
+
+test "UTC reset and rolling minute limits release independently" {
+    let rules = KeyRules { rpm: 1, daily: 1 }
+    key_count_one(mut rules, 86_399_750)
+    assert key_retry_after(rules, 86_399_999) == 60
+    assert key_used_today(rules, 86_399_999) == 1
+    assert key_used_today(rules, 86_400_000) == 0 && key_retry_after(rules, 86_400_000) == 60
+    assert key_retry_after(rules, 86_459_750) == 0
+    key_count_one(mut rules, 86_459_750)
+    assert key_used_today(rules, 86_459_750) == 1
+    assert key_retry_after(rules, 86_459_750) == 86_341
+    assert key_retry_after(rules, 172_799_999) == 1 && key_retry_after(rules, 172_800_000) == 0
+}
+
+test "local approval binds the exact nonsecret policy and grant but ignores live traffic" {
+    provide { std.sys.Host, Platform } {
+        let p = route_fixture("manual")
+        p.accounts[0].name = "Альфа"
+        assert !key_limits_command(mut p, "key-limits-preview", "a|on|1|5|-|-".split("|"), 1).ok
+        assert app_grant_action(mut p, "grant-create", "a".split("|")).ok
+        let key = p.accounts[0].grant_key.clone()
+        let pin = p.accounts[0].grant_id.clone()
+        let edit = "a|on|4|8|2028-02-29|same, other".split("|")
+        let plan = key_limits_command(mut p, "key-limits-preview", edit, 1)
+        assert plan.ok && !plan.revision.is_empty() && p.schema == 1
+        assert !plan.detail.contains(key) && !plan.detail.contains(pin) && plan.detail.contains("2028-02-29")
+        assert !key_limits_command(mut p, "key-limits-set", edit, 1).ok
+        edit.push(plan.revision.clone())
+        edit[3] = "9"
+        assert !key_limits_command(mut p, "key-limits-set", edit, 1).ok
+        edit[3] = "8"
+        assert key_limits_command(mut p, "key-limits-set", edit, 1).ok
+        assert p.schema == 12 && pool_profile_valid(p)
+        assert !key_limits_command(mut p, "key-limits-set", edit, 1).ok
+        let change = "a|off|4|8|-|same\nother".split("|")
+        let confirm = key_limits_command(mut p, "key-limits-preview", change, 1)
+        assert confirm.ok
+        change.push(confirm.revision.clone())
+        key_charge(mut p, pin, 0, 1000)
+        assert key_limits_command(mut p, "key-limits-set", change, 1).ok
+        let current = key_snapshot("a", "Альфа", pin, p.accounts[0].key_rules, 1001)
+        assert current.used_minute == 1 && current.used_today == 1 && !current.enabled
+        assert current.models.len() == 2 && current.models[1] == "other"
+        let safe = std.json.encode(current)
+        assert !safe.contains(key) && !safe.contains(pin) && !safe.contains("samples")
+        assert !app_access(p, "a", 1).error.is_empty()
+        assert app_grant_action(mut p, "grant-revoke", "a".split("|")).ok
+        assert p.schema == 12 && pool_profile_valid(p)
+        assert p.accounts[0].key_rules.version.is_empty() && p.accounts[0].key_rules.samples.is_empty()
+        assert app_grant_action(mut p, "grant-create", "a".split("|")).ok
+        assert !key_limits_command(mut p, "key-limits-set", edit, 1).ok
+    }
+}
+
+test "local policies reject invalid inputs, embedded credentials and damaged vault records" {
+    let p = route_fixture("drain")
+    p.accounts[0].grant_id = "one"
+    p.accounts[0].grant_key = "private-fixture-key"
+    assert key_limit_number("10000", 10_000) is .Some(10_000)
+    assert key_limit_number("10001", 10_000) is .None
+    assert key_limit_number("1.0", 10_000) is .None && key_limit_number("-1", 10_000) is .None
+    assert key_limit_number("", 10_000) is .Some(0)
+    for model in ["cartelink-main", "codex-mini", "same,same", "same,*", "private-fixture-key", "fake", "a b", "same,-", "0,same"] {
+        assert key_model_list(p, model) is .None
+    }
+    let rules = KeyRules { enabled: false }
+    assert !key_rules_owner_valid(rules, true, 12)
+    rules.version = "1234567890abcdef1234567890abcdef"
+    assert !key_rules_owner_valid(rules, true, 11) && !key_rules_owner_valid(rules, false, 12)
+    assert key_rules_owner_valid(rules, true, 12)
+    rules.samples.push(3000)
+    assert !key_rules_owner_valid(rules, true, 12)
+    rules.rpm = 1
+    assert key_rules_owner_valid(rules, true, 12)
+    rules.samples.push(1)
+    assert !key_rules_owner_valid(rules, true, 12)
+}
+
+test "restricted queue filters real names and aliases before selection, retry and cooldown reporting" {
+    let p = queue_routing_fixture()
+    p.schema = 12
+    p.pools[0].key_rules = KeyRules { models: "alpha".split("|"), rpm: 1, daily: 2 }
+    p.accounts[0].key_rules = KeyRules { enabled: false }
+    let settings = app_settings(p)
+    key_settings(p, mut settings, 10_000)
+    assert !gate_active_grant(settings, "only-a")
+    let shown = gate_visible_models(settings, "one")
+    assert shown.len() == 4 && shown.contains("alpha") && !shown.contains("beta")
+    assert gate_visible_models(settings, "two").contains("beta")
+    assert key_authorize(p, "one", "beta", 10_000, true).authorization_status == 403
+    assert key_authorize(p, "one", "cartelink-main", 10_000, true).authorization_status == 0
+    let order = pool_forecast(p, 0, 10)
+    assert order.len() == 4 && order[0] == "a" && !order.contains("b")
+    assert account_for_grant(p, "cartelink-main", Vec.new<str>(), 10, "one") == 0
+    assert p.pools[0].cursor.is_empty() && p.accounts[1].requests == 0
+    key_charge(mut p, "one", 0, 10_000)
+    let deny = key_authorize(p, "one", "alpha", 10_100, true)
+    assert deny.authorization_status == 429 && deny.retry_after == 60
+    assert key_authorize(p, "one", "alpha", 10_100, false).authorization_status == 0
+    assert key_authorize(p, "one", "beta", 10_100, false).authorization_status == 403
+    assert key_authorize(p, "two", "alpha", 10_100, true).authorization_status == 0
+    assert key_authorize(p, "", "alpha", 10_100, true).authorization_status == 0
+    assert p.accounts[0].key_rules.used == 0 && p.pools[0].key_rules.used == 1
+    p.accounts[0].cooldown_until = 101
+    p.accounts[1].cooldown_until = 25
+    assert unavailable_route(p, "", 10, "one").retry_after == 91
+    p.pools[0].key_rules.enabled = false
+    assert key_authorize(p, "one", "", 10_100, false).authorization_status == 401
+    assert account_for_grant(p, "", Vec.new<str>(), 10, "one") == p.accounts.len()
+}
+
+test "Antigravity key admission inherits grant suspension, expiry and counters" {
+    let p = queue_routing_fixture()
+    p.schema = 12
+    let rule = KeyRules { rpm: 1, expires: "1970-01-01" }
+    key_count_one(mut rule, 10_000)
+    p.accounts[0].key_rules = move rule
+    let cfg = app_settings(p)
+    cfg.agy_sessions.push(EngineAgySession { key: "session", grant: "only-a", id: "local" })
+    let head = "POST /antigravity/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse HTTP/1.1\r\nHost: 127.0.0.1:8317\r\nContent-Length: 2\r\nX-Goog-Api-Key: session"
+    key_settings(p, mut cfg, 10_000)
+    let delay = 0u64
+    for grant in cfg.grants {
+        if grant.id == "only-a" { delay = grant.retry_after }
+    }
+    assert delay == 60
+    let req = gate_parse_head(head, cfg)
+    assert req.status == 200 && req.grant_id == "only-a"
+    assert key_authorize(p, req.grant_id, "cartelink-main", 10_000, true).authorization_status == 429
+    let expired = cfg.clone()
+    key_settings(p, mut expired, 86_400_000)
+    assert gate_parse_head(head, expired).status == 401
+    p.accounts[0].key_rules.enabled = false
+    key_settings(p, mut cfg, 10_000)
+    assert gate_parse_head(head, cfg).status == 401
+}

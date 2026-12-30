@@ -8,13 +8,14 @@ priv fn app_serialize_error() -> UiReply {
     app_error("Не вдалося зберегти зміни. Перевірте доступ і вільне місце на диску.")
 }
 
-pub fn engine_settings() -> EngineSettings needs { std.sys.Fs, std.sys.Random, Platform } {
+pub fn engine_settings() -> EngineSettings needs { std.sys.Fs, std.sys.Random, std.sys.Clock, Platform } {
     let lock = platform_lock("profile", 8000)
     if lock == 0 { return EngineSettings {} }
     defer platform_unlock(lock)
     let read = read_profile(false)
     if !read.error.is_empty() { return EngineSettings {} }
     let result = app_settings(read.config)
+    key_settings(read.config, mut result, key_limits_ms())
     agy_engine_sessions(read.config, mut result)
     result
 }
@@ -125,7 +126,10 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
             return AppReservation { route: EngineRoute { authorization_status: 401, error: "This local key is no longer active." } }
         }
     }
-    let now = app_now()
+    let now_ms = key_limits_ms()
+    let now = now_ms / 1000
+    let denial = key_authorize(read.config, grant, want, now_ms, attempted.is_empty())
+    if denial.authorization_status != 0 { return AppReservation { route: denial } }
     let i = app_route_candidate(read.config, want, excluded, now, grant, allow)
     let issue = app_route_issue(read.config, i, grant, allow)
     if i == read.config.accounts.len() || (!attempted.is_empty() && !issue.is_empty()) {
@@ -138,6 +142,7 @@ priv fn try_reserve(want: str, excluded: Vec<str>, grant: str, allow: RouteRules
     }
     let route = reserve_grant(mut read.config, i, now, grant)
     if !route.id.is_empty() { route.model = tier_model(read.config.accounts[i], want) }
+    if !route.id.is_empty() && attempted.is_empty() { key_charge(mut read.config, grant, i, now_ms) }
     stats_begin(mut read.config, i, mut route, now)
     if !read.config.activity_id.is_empty() {
         route.activity_id = read.config.activity_id.clone()
@@ -362,7 +367,8 @@ priv fn engine_verify_key(p: Profile, key: str) -> UiReply needs { Platform, Gat
     let report = std.json.Value.parse(health.body) ?? return app_error(failure)
     if app_field(report, "generation") != p.generation { return app_error(failure) }
     let models = http_json("GET", "$url/v1/models", "Authorization: Bearer $key\r\n", "")
-    if models.status != 200 || !models.body.contains("\"cartelink-main\"") {
+    let alternate = key != p.key && (models.body.contains("\"cartelink-fast\"") || models.body.contains("\"cartelink-max\""))
+    if models.status != 200 || (!models.body.contains("\"cartelink-main\"") && !alternate) {
         return app_error("Локальний сервер не підтвердив ключ і список моделей.")
     }
     app_ok("Локальний зв’язок працює. Запит до платної моделі не надсилався.")

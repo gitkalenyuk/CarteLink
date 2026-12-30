@@ -3,6 +3,8 @@ namespace cartelink
 // Shared types used by the native UI, Windows service host and client adapters.
 // Secrets belong to EngineSettings / EngineRoute only. No raw tokens in a UI snapshot.
 pub struct EngineGrant {
+    pub retry_after: u64 = 0
+    pub restricted: bool = false
     pub models: Vec<str> = Vec.new<str>()
     pub id: str = ""
     pub key: str = ""
@@ -125,11 +127,28 @@ pub struct UiDay {
     pub output_tokens: u64 = 0
 }
 
+// A local key's usage is independent of every provider's attempt ledger.
+// Only aggregated counters and a confirmation revision leave the vault.
+@derive(std.Json)
+pub struct UiKeyLimits {
+    pub enabled: bool = true
+    pub rpm: u64 = 0
+    pub daily: u64 = 0
+    pub expires: str = ""
+    pub models: Vec<str> = Vec.new<str>()
+    pub used_minute: u64 = 0
+    pub used_today: u64 = 0
+    pub expired: bool = false
+    pub retry_after: u64 = 0
+    pub revision: str = ""
+}
+
 @derive(std.Json)
 pub struct UiAccount {
     pub fast_model: str = ""
     pub max_model: str = ""
     pub tier_revision: str = ""
+    pub key_limits: UiKeyLimits = UiKeyLimits {}
     pub days: Vec<UiDay> = Vec.new<UiDay>()
     pub rate: ServiceRate = ServiceRate {}
     pub billing_supported: bool = false
@@ -201,6 +220,7 @@ pub struct UiAttempt {
 // A named API rotation. No bearer key or private grant nonce is exported.
 @derive(std.Json)
 pub struct UiPool {
+    pub key_limits: UiKeyLimits = UiKeyLimits {}
     pub id: str = ""
     pub name: str = ""
     pub revision: str = ""

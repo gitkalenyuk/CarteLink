@@ -15,6 +15,7 @@ priv struct Pool {
     members: Vec<str> = Vec.new<str>()
     grant_id: str = ""
     grant_key: str = ""
+    key_rules: KeyRules = KeyRules {}
 }
 
 priv fn pool_index(p: Profile, id: str) -> u64 {

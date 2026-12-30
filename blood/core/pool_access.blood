@@ -5,8 +5,10 @@ priv fn pool_access(p: Profile, id: str, now: u64) -> AppAccess {
     if slot >= p.pools.len() { return AppAccess { error: "Чергу видалено. Виберіть інший спосіб підключення." } }
     let pool = p.pools[slot]
     if pool.paused { return AppAccess { error: "Відновіть чергу або виберіть іншу." } }
+    let issue = key_access_issue(pool.key_rules, now)
+    if !issue.is_empty() { return AppAccess { error: issue } }
     if !pool_enabled(p, slot) { return AppAccess { error: "Додайте або ввімкніть акаунт у цій черзі." } }
-    if pool_next(p, slot, "", Vec.new<str>(), now) >= p.accounts.len() {
+    if !key_client_available(p, pool.grant_id, now) {
         return AppAccess { error: "Акаунти в цій черзі тимчасово недоступні. Дочекайтеся відновлення або виберіть іншу чергу." }
     }
     AppAccess { key: pool.grant_key.clone(), grant: pool.grant_id.clone(), pool_id: pool.id.clone() }
@@ -25,6 +27,7 @@ priv fn pool_review(p: Profile, access: AppAccess, draft: ClientResult) -> UiRep
     let name = pool.name
     let policy = pool.policy
     let signature = client_hash("pool-v1\n$data\n$id\n$version\n$name\n$policy")
+    if !pool.key_rules.version.is_empty() { signature = client_hash("$signature\n${pool.key_rules.version}") }
     let labels = ""
     let payment = false
     for n in 0..pool.members.len() {
@@ -57,11 +60,12 @@ priv fn pool_forecast(p: Profile, slot: u64, now: u64) -> Vec<str> {
     let trial = Profile { schema: p.schema }
     trial.pools.push(Pool { id: pool.id.clone(), policy: pool.policy.clone(), selected: pool.selected.clone(),
         cursor: pool.cursor.clone(), cursor_turn: pool.cursor_turn, members: pool.members.clone(), grant_id: "forecast", grant_key: "forecast" })
+    trial.pools[0].key_rules.models = pool.key_rules.models.clone()
     for id in pool.members {
         let i = account_index(p, id)
         if i >= p.accounts.len() { continue }
         let a = p.accounts[i]
-        trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: queue_account(a),
+        trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: queue_account(a), model: a.model.clone(),
             weight: a.weight, cooldown_until: a.cooldown_until, billing: a.billing, usage: a.usage, status: a.status })
     }
     let none = Vec.new<str>()
@@ -79,7 +83,7 @@ priv fn pool_snapshots(p: Profile, mut view: UiState, now: u64) {
     for slot in 0..p.pools.len() {
         let pool = p.pools[slot]
         let upcoming = pool_forecast(p, slot, now)
-        let ready = !upcoming.is_empty()
+        let ready = !upcoming.is_empty() || (!pool.key_rules.models.is_empty() && key_client_available(p, pool.grant_id, now))
         view.pools.push(UiPool { id: pool.id.clone(), revision: pool.revision.clone(), name: pool.name.clone(),
             policy: pool.policy.clone(), selected: pool.selected.clone(), members: pool.members.clone(),
             paused: pool.paused, enabled: pool_enabled(p, slot), ready, upcoming: move upcoming })

@@ -53,8 +53,10 @@ priv fn gate_visible_models(settings: EngineSettings, grant_id: str) -> Vec<str>
     }
     for grant in settings.grants {
         if grant.id == grant_id && !grant.key.is_empty() {
-            for name in "cartelink-main|cartelink-fast|cartelink-max".split("|") {
-                if !gate_contains_key(name, settings) { models.push(name.clone()) }
+            if !grant.restricted {
+                for name in "cartelink-main|cartelink-fast|cartelink-max".split("|") {
+                    if !gate_contains_key(name, settings) { models.push(name.clone()) }
+                }
             }
             if !grant.model.is_empty() && !models.contains(grant.model) && !gate_contains_key(grant.model, settings) {
                 models.push(grant.model.clone())
@@ -79,7 +81,7 @@ priv fn gate_models(fd: u64, halt: std.sync.Atomic<bool>, path: str, settings: E
     }
     let entries = ""
     let visible = gate_visible_models(settings, grant_id)
-    if !grant_id.is_empty() && visible.len() == 0 {
+    if !grant_id.is_empty() && visible.len() == 0 && !gate_active_grant(settings, grant_id) {
         gate_failure(fd, halt, 401, gate_status_text(401), 0)
         return
     }
@@ -362,7 +364,7 @@ priv fn gate_dispatch(fd: u64, halt: std.sync.Atomic<bool>, req: GateRequest, se
         if route.authorization_status != 0 {
             let message = if gate_contains_key(route.error, settings) { gate_message(route.authorization_status) }
                 else { route.error.clone() }
-            gate_failure(fd, halt, route.authorization_status, message, 0)
+            gate_failure(fd, halt, route.authorization_status, message, route.retry_after)
             return
         }
         if route.rejected {

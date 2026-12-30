@@ -2,7 +2,7 @@ namespace cartelink
 
 priv fn app_clients() -> Vec<str> { "codex|opencode|claude|gemini|qwen|copilot|kimi".split("|") }
 
-priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs { Platform, std.sys.Fs } {
+priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs { Platform, std.sys.Fs, std.sys.Clock } {
     let live = engine_live(p.generation)
     let running = p.active && live
     let view = UiState {
@@ -32,6 +32,16 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     }
     app_queue_snapshot(p, mut view, now)
     pool_snapshots(p, mut view, now)
+    let stamp = key_limits_ms()
+    for i in 0..p.pools.len() {
+        let pool = p.pools[i]
+        let limits = key_snapshot(pool.id, pool.name, pool.grant_id, pool.key_rules, stamp)
+        if !limits.enabled || limits.expired { view.pools[i].ready = false }
+        if !view.pools[i].ready || limits.retry_after != 0 {
+            view.pools[i].upcoming = Vec.new<str>()
+        }
+        view.pools[i].key_limits = move limits
+    }
     let membership = Map.new<str, bool>()
     for group in p.pools {
         for member in group.members { membership.insert(member.clone(), true) }
@@ -42,6 +52,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     for a in p.accounts {
         let active = a.id == p.selected && account_shared(a)
         let card = identity_snapshot(a, active, now)
+        if card.grant { card.key_limits = key_snapshot(a.id, a.name, a.grant_id, a.key_rules, stamp) }
         if p.stats_since != 0 { card.days = stats_visible(a, now) }
         card.scope_revision = account_scope_revision(p, a, membership.contains(a.id))
         if !a.private_only { card.weight_revision = weight_revision(a, card.scope_revision) }
@@ -147,7 +158,7 @@ priv fn app_client_cmd(p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clie
         return app_error("Файл, акаунт або черга змінилися. Перегляньте й підтвердьте зміни ще раз.")
     }
     if !engine_live(p.generation) || !p.active { return app_error("Запустіть сервер і повторіть підключення.") }
-    if account_for_grant(p, "", Vec.new<str>(), now, access.grant) >= p.accounts.len() {
+    if !key_client_available(p, access.grant, now) {
         return app_error("Немає доступного акаунта. Додайте або ввімкніть акаунт.")
     }
     let draft = client_action_for("apply", id, ctx, base, key, preview.revision)

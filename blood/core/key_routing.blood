@@ -1,0 +1,113 @@
+namespace cartelink
+
+// Restrictions always apply to the real model of this particular account.
+// A friendly alias cannot bypass the list, including during queue fallback.
+priv fn key_model_allowed(rules: KeyRules, account: Identity, want: str) -> bool {
+    rules.models.is_empty() || rules.models.contains(tier_model(account, want))
+}
+
+// Connecting a client configures a local key without spending it. Some keys
+// deliberately expose only a non-default tier. Actual probes and Antigravity
+// still require the main tier, as that is the model they request.
+priv fn key_client_available(p: Profile, grant: str, now: u64) -> bool {
+    let none = Vec.new<str>()
+    if account_for_grant(p, "", none, now, grant) < p.accounts.len() { return true }
+    if grant.is_empty() || p.schema < 12 { return false }
+    account_for_grant(p, "cartelink-fast", none, now, grant) < p.accounts.len() ||
+        account_for_grant(p, "cartelink-max", none, now, grant) < p.accounts.len()
+}
+
+priv fn key_model_reachable(p: Profile, slot: u64, index: u64, rules: KeyRules, want: str) -> bool {
+    if rules.models.is_empty() { return true }
+    if !route_alias(want) && !rules.models.contains(want) { return false }
+    if index < p.accounts.len() { return key_model_allowed(rules, p.accounts[index], want) }
+    if slot >= p.pools.len() { return false }
+    for member in p.pools[slot].members {
+        let i = account_index(p, member)
+        if i < p.accounts.len() && queue_account(p.accounts[i]) && key_model_allowed(rules, p.accounts[i], want) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn key_grant_account(p: Profile, grant: str) -> u64 {
+    for i in 0..p.accounts.len() {
+        if p.accounts[i].grant_id == grant && !p.accounts[i].grant_key.is_empty() { return i }
+    }
+    p.accounts.len()
+}
+
+priv fn key_filter_grant(p: Profile, slot: u64, index: u64, rules: KeyRules, mut grant: EngineGrant, now_ms: u64) -> bool {
+    if !rules.enabled || key_expired(rules, now_ms / 1000) { return false }
+    grant.retry_after = key_retry_after(rules, now_ms)
+    if rules.models.is_empty() { return true }
+    let models = Vec.new<str>()
+    for alias in "cartelink-main|cartelink-fast|cartelink-max".split("|") {
+        if key_model_reachable(p, slot, index, rules, alias) { models.push(alias.clone()) }
+    }
+    if rules.models.contains(grant.model) { models.push(grant.model.clone()) }
+    for model in grant.models {
+        if rules.models.contains(model) && !models.contains(model) { models.push(model.clone()) }
+    }
+    grant.restricted = true
+    grant.model = ""
+    grant.models = move models
+    true
+}
+
+// A disabled or expired credential must fail at HTTP admission. Rate-limited
+// credentials can still inspect the filtered model catalog without spending.
+priv fn key_settings(p: Profile, mut settings: EngineSettings, now_ms: u64) {
+    if p.schema < 12 { return }
+    let n = settings.grants.len()
+    while n > 0 {
+        n -= 1
+        let id = settings.grants[n].id.clone()
+        let slot = pool_for_grant(p, id)
+        let keep = if slot < p.pools.len() {
+            key_filter_grant(p, slot, p.accounts.len(), p.pools[slot].key_rules, mut settings.grants[n], now_ms)
+        } else {
+            let i = key_grant_account(p, id)
+            i < p.accounts.len() && key_filter_grant(p, slot, i, p.accounts[i].key_rules, mut settings.grants[n], now_ms)
+        }
+        if !keep { let _ = settings.grants.remove(n) ?? return }
+    }
+}
+
+priv fn key_reservation_issue(p: Profile, slot: u64, index: u64, rules: KeyRules, want: str, now_ms: u64, first: bool) -> EngineRoute {
+    if !rules.enabled || key_expired(rules, now_ms / 1000) {
+        return EngineRoute { authorization_status: 401, error: "This local key is no longer active." }
+    }
+    if !key_model_reachable(p, slot, index, rules, want) {
+        return EngineRoute { authorization_status: 403, error: "This local key cannot use the requested model." }
+    }
+    let delay = key_retry_after(rules, now_ms)
+    if first && delay > 0 {
+        return EngineRoute { authorization_status: 429, retry_after: delay, error: "Local key request limit reached." }
+    }
+    EngineRoute {}
+}
+
+// Called after acquiring the profile lock on every attempt. Only the first
+// actual reservation checks the remaining quota. A fallback must still pass
+// all grant, expiry, model, route and provider-account checks.
+priv fn key_authorize(p: Profile, grant: str, want: str, now_ms: u64, first: bool) -> EngineRoute {
+    if grant.is_empty() || p.schema < 12 { return EngineRoute {} }
+    let slot = pool_for_grant(p, grant)
+    if slot < p.pools.len() {
+        return key_reservation_issue(p, slot, p.accounts.len(), p.pools[slot].key_rules, want, now_ms, first)
+    }
+    let i = key_grant_account(p, grant)
+    if i == p.accounts.len() || !p.accounts[i].enabled {
+        return EngineRoute { authorization_status: 401, error: "This local key is no longer active." }
+    }
+    key_reservation_issue(p, slot, i, p.accounts[i].key_rules, want, now_ms, first)
+}
+
+priv fn key_charge(mut p: Profile, grant: str, i: u64, now_ms: u64) {
+    if grant.is_empty() || p.schema < 12 { return }
+    let slot = pool_for_grant(p, grant)
+    if slot < p.pools.len() { key_count_one(mut p.pools[slot].key_rules, now_ms) }
+    else if i < p.accounts.len() && p.accounts[i].grant_id == grant { key_count_one(mut p.accounts[i].key_rules, now_ms) }
+}
