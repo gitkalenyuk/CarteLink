@@ -77,7 +77,7 @@ priv fn subscription_capture(kind: str, program: SubscriptionProgram, home: str,
     let input = app_pipe(false)
     if input.read == 0 { return SubscriptionCapture {} }
     defer app_close(input.read)
-    let help = action == "help-status"
+    let help = action == "help-status" || action == "help-usage"
     let batch = AppStartup { flags: 256, input: input.read, output: if help { other.write } else { output.write },
         error: if help { output.write } else { other.write } }
     let handle = app_spawn(program.exe, subscription_windows_args(program, kind, action), app_join(home, "Start"), env, batch)

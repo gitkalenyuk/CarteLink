@@ -68,6 +68,7 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "subscription-opencode-open" { "Відкриваю проєкт в OpenCode з Claude Agent…" }
     else if cmd == "subscription-open" { "Відкриваю проєкт у терміналі…" }
     else if cmd == "subscription-status" { "Перевіряю стан входу…" }
+    else if cmd == "subscription-usage" { "Запитую залишок лімітів в Antigravity CLI…" }
     else if cmd == "subscription-logout" { "Завершую сеанс цього профілю…" }
     else if cmd == "subscription-forget" { "Прибираю профіль із CarteLink…" }
     else if cmd == "subscription-rename" { "Зберігаю назву профілю…" }

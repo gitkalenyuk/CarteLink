@@ -19,6 +19,9 @@ try {
     if (!entry.isFile() || (!entry.name.endsWith('.blood') && entry.name !== 'package.lock')) continue
     await copyFile(join(source, entry.name), join(src, entry.name))
   }
+  const controls = join(folder, '../desktop/test')
+  await copyFile(join(controls, 'journey_controls.blood'), join(src, 'journey_controls.blood'))
+  await copyFile(join(controls, 'subscription_journey.blood'), join(src, 'main.blood'))
   const launcher = join(src, 'windows_subscriptions.blood')
   const original = await readFile(launcher, 'utf8')
   const one = 'cwd, env, true)'
@@ -34,6 +37,11 @@ try {
     start
   ].join('\n    ')
   await writeFile(launcher, original.replace(start, () => restrict).replace(one, 'cwd, env, false)'))
+  const codexHost = join(src, 'windows_host.blood')
+  const host = await readFile(codexHost, 'utf8')
+  const needle = 'app_codex_environment(home), console)'
+  assert.equal(host.split(needle).length, 2, 'The Codex test needs a hidden terminal')
+  await writeFile(codexHost, host.replace(needle, 'app_codex_environment(home), false)'))
   const exe = join(work, 'subscription-no-console.exe')
   const options = { cwd: src, windowsHide: true, stdio: 'inherit' }
   execFileSync(compiler, ['check', '--frozen', '--offline'], options)

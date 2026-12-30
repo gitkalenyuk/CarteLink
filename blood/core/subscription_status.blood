@@ -88,12 +88,15 @@ priv fn subscription_store_check(mut p: Profile, id: str, expected: str, binary:
         if !check.note.is_empty() { return app_error(check.note) }
         return app_error("Програма не повернула стан входу. Спробуйте ще раз.")
     }
-    app_ok(check.note)
+    let reply = app_ok(check.note)
+    reply.detail = id.clone()
+    reply.revision = subscription_revision(p.subscriptions[i], binary)
+    reply
 }
 
 // Status checks and logout never hold the global API profile lock while an
 // external program is working. Revalidate the exact entry before publishing.
-priv fn subscription_check(id: str, expected: str, logout: bool) -> UiReply
+priv fn subscription_check(id: str, expected: str, cmd: str) -> UiReply
     needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process } {
     let read = profile_readonly()
     if read.busy { return profile_busy() }
@@ -101,6 +104,9 @@ priv fn subscription_check(id: str, expected: str, logout: bool) -> UiReply
     let i = subscription_index(read.config, id)
     if i == read.config.subscriptions.len() { return app_bad_id() }
     let kind = read.config.subscriptions[i].kind
+    let logout = cmd == "subscription-logout"
+    let usage = cmd == "subscription-usage"
+    if usage && kind != "antigravity" { return app_bad_args() }
     if !subscription_card(kind).can_check || (logout && kind != "claude") { return app_bad_args() }
     let program = subscription_program(kind)
     let binary = subscription_program_revision(kind, program)
@@ -108,8 +114,21 @@ priv fn subscription_check(id: str, expected: str, logout: bool) -> UiReply
     if !initial.ok { return initial }
     let home = subscription_home(id, false)
     if home.is_empty() { return app_error("Перевірте теку окремого профілю.") }
+    if usage && (!read.config.subscriptions[i].verified || read.config.subscriptions[i].checked_binary != binary) {
+        return app_error("Перед переглядом лімітів перевірте вхід в Antigravity CLI.")
+    }
     let check = subscription_inspect(kind, program, home, logout)
-    subscription_finish_check(id, kind, expected, binary, home, check)
+    if !usage { return subscription_finish_check(id, kind, expected, binary, home, check) }
+    let quotas = if check.ok && check.verified { subscription_agy_quota(program, home) } else { Vec.new<UiPlanQuota>() }
+    let status = subscription_finish_check(id, kind, expected, binary, home, check)
+    if !status.ok { return status }
+    if !check.verified { return app_error("Antigravity CLI не підтвердив вхід. Увійдіть у Google.") }
+    if quotas.is_empty() {
+        return app_error("Ліміти недоступні. Оновіть Antigravity CLI або відкрийте /usage у програмі. Деякі плани не показують залишок.")
+    }
+    status.message = "Ліміти оновлено."
+    status.quotas = move quotas
+    status
 }
 
 // Accept the result only if this exact profile, installation and directory

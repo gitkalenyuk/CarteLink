@@ -2,7 +2,7 @@
 // The optional launch variant is built from a disposable copy with the one
 // interactive Windows spawn pinned to CREATE_NO_WINDOW and our own fixture.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { access, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -222,10 +222,41 @@ try {
   assert(!await file(join(root, 'status-called')))
   const untested = card(await state(), agy.id)
   await scenario('agy-in')
+  await no('subscription-usage', ...fields(untested))
+  await no('subscription-usage', ...fields(loggedOut))
   const signed = card((await yes('subscription-status', ...fields(untested))).snapshot, agy.id)
   assert(signed.verified && !signed.plan)
+  const activity = join(root, 'quota-called')
+  assert(!await file(activity))
+  await scenario('agy-in-legacy')
+  await no('subscription-usage', ...fields(signed))
+  assert(!await file(activity))
+  const legacy = card(await state(), agy.id)
+  await scenario('agy-in-error')
+  await no('subscription-usage', ...fields(legacy))
+  assert(await file(activity))
+  await rm(activity)
+  const updated = card(await state(), agy.id)
+  await scenario('agy-in')
+  const quota = await yes('subscription-usage', ...fields(updated))
+  const measured = card(quota.snapshot, agy.id)
+  assert(measured.verified && measured.revision === quota.revision && quota.detail === measured.id)
+  assert.deepEqual(quota.quotas.map(q=>[q.group, q.period, q.remaining, q.below_one]), [
+    ['Gemini', '5 год', 75, false], ['Gemini', 'Тиждень', 0, true], ['Група 2', 'Тиждень', 0, false]
+  ])
+  assert.equal(quota.quotas[0].reset, Date.parse('2027-01-01T04:30:00Z') / 1000)
+  assert(!JSON.stringify(await state()).includes('remaining_fraction'))
+  assert.deepEqual((await yes('state')).quotas, [])
+  assert(await file(activity))
+  await rm(activity)
+  await no('subscription-usage', ...fields(updated))
+  assert(!await file(activity))
   await scenario('agy-out')
-  const signedOut = card((await yes('subscription-status', ...fields(signed))).snapshot, agy.id)
+  await no('subscription-usage', ...fields(measured))
+  assert(!await file(activity))
+  const expiredAgy = card(await state(), agy.id)
+  assert(!expiredAgy.verified)
+  const signedOut = card((await yes('subscription-status', ...fields(expiredAgy))).snapshot, agy.id)
   assert(!signedOut.verified && signedOut.checked > 0)
   const gemini = await add(initial, 'gemini', 'Workspace')
   await no('subscription-status', ...fields(gemini))
@@ -296,6 +327,27 @@ try {
   for (const path of decoys) assert.equal(await readFile(join(root, path), 'utf8'), 'decoy')
   for (const record of view.subscriptions) await yes('subscription-forget', ...fields(record))
   assert.equal((await state()).subscriptions.length, 0)
+  if (launch) {
+    env.CARTELINK_CODEX_EXE = join(tools, 'codex-test-fixture.exe')
+    await copyFile(fixture, env.CARTELINK_CODEX_EXE)
+    await writeFile(join(root, 'scenario.txt'), 'one')
+    for (const kind of kinds) {
+      await scenario(kind === 'antigravity' ? 'agy-in' : 'normal')
+      await rm(handoff, { force: true })
+      const step = spawnSync(exe, ['--journey', kind, folder], {
+        cwd: root, env, windowsHide: true, timeout: 30000, encoding: 'utf8'
+      })
+      assert.equal(step.status, 0, 'Subscription journey ' + kind + ' stopped at ' + step.status)
+      const [program, , cwd] = (await readFile(handoff, 'utf8')).split('\n')
+      assert.equal(program, idName(kind) + '.exe')
+      assert.equal(cwd, folder)
+      const after = await state()
+      assert(!after.subscriptions.length && !after.codex_profiles.length && !after.accounts.length)
+      for (const path of decoys) assert.equal(await readFile(join(root, path), 'utf8'), 'decoy')
+      count.terminals += 2
+      console.log('PASS headless Blood • ' + kind + ' • catalogue → sign-in → project approval → open → remove')
+    }
+  }
   console.log('PASS official CLI profiles • ' + count.checks + ' checks • ' + count.terminals +
     ' hidden fixture launches • 0 real accounts • 0 provider calls • 4 original configurations unchanged')
 } finally {

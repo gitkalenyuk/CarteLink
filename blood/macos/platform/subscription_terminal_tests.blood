@@ -185,6 +185,8 @@ test "macOS subscription capture enforces a single deadline, byte limit and priv
     assert apple_capture_pipe("claude", "logout") is .None
     assert apple_capture_pipe("antigravity", "status") is .None
     assert apple_capture_pipe("antigravity", "help-status") is .Stderr
+    assert apple_capture_pipe("antigravity", "help-usage") is .Stderr
+    assert apple_capture_pipe("antigravity", "usage") is .Stdout
     let data = std.bytes.Bytes.new()
     data.push_str("synthetic private data")
     let code = apple_capture_reply(.Code { code: 1 }, move data, .None)

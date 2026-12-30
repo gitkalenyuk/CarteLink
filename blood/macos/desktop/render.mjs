@@ -85,6 +85,7 @@ function buildFlow(dest, intel) {
   const source = join(scratch, intel ? 'wizard-intel' : 'wizard')
   run(process.execPath, [join(mac, 'stage.mjs'), source, ...(intel ? ['--intel'] : [])])
   copyFileSync(join(mac, '../desktop/test/journey.blood'), join(source, 'main.blood'))
+  copyFileSync(join(mac, '../desktop/test/journey_controls.blood'), join(source, 'journey_controls.blood'))
   copyFileSync(join(here, 'test/journey_macos.blood'), join(source, 'journey_macos.blood'))
   build(source, flow, intel)
   run('/usr/bin/codesign', ['--force', '--sign', '-', '--timestamp=none', '--identifier', 'ua.cartelink.blood.journey', flow])

@@ -66,10 +66,21 @@ fn sub_fixture(args: Vec<str>, exe: str) -> u8
                 else { "Usage: agy login\n  --status   Check authentication" })
             return 0
         }
+        if cmd == "help usage" {
+            std.sys.Stdio.eprintln(if mode == "agy-in-legacy" { "Usage: agy usage [flags]\n  --json-schema" }
+                else { "Usage: agy usage [flags]\n  --json   JSON" })
+            return 0
+        }
+        if cmd == "usage --json" {
+            std.sys.Fs.write_atomic(join(root, "quota-called"), "1") ?? return 77
+            if mode == "agy-in-error" { std.sys.Stdio.eprintln("test-private"); return 1 }
+            std.sys.Stdio.write_out("{\"status\":\"SUCCESS\",\"conversation_id\":\"test-private\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"description\":\"test-private\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.754,\"reset_time\":\"2027-01-01T04:30:00Z\"},{\"window\":\"weekly\",\"remaining_fraction\":0.0004},{\"window\":\"monthly\",\"remaining_fraction\":1.04}]},{\"name\":\"test-private\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0}]}]}}}") ?? return 78
+            return 0
+        }
         if cmd == "login --status" {
             std.sys.Fs.write_atomic(join(root, "status-called"), "1") ?? return 66
             std.sys.Stdio.write_out("test-private-identity") ?? return 67
-            return if mode == "agy-in" { 0 } else { 1 }
+            return if mode.starts_with("agy-in") { 0 } else { 1 }
         }
     } else if name == "opencode.exe" {
         if cmd == "--version" {

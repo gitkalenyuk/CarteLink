@@ -1,0 +1,28 @@
+namespace cartelink
+
+test "subscription Antigravity quota keeps only valid percentages and known fields" {
+    let report = SubscriptionCapture { ok: true, code: 0, output: "{\"status\":\"success\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.91,\"reset_time\":\"2027-01-01T04:30:00Z\"}]}]}}}" }
+    let entries = subscription_quotas(report)
+    assert entries.len() == 1
+    assert entries[0].remaining == 91 && entries[0].period == "5 год" && entries[0].group == "Gemini"
+    assert entries[0].reset == 1798777800 && !entries[0].below_one
+    assert std.text.join(subscription_args("antigravity", "usage"), "/") == "usage/--json"
+    assert subscription_can_capture("antigravity", "usage")
+    assert !subscription_interactive("antigravity", "usage") && !subscription_can_capture("claude", "usage")
+    report.code = 1
+    assert subscription_quotas(report).is_empty()
+    report.code = 0
+    report.output = report.output.replace("success", "failed")
+    assert subscription_quotas(report).is_empty()
+    report.output = "{broken"
+    assert subscription_quotas(report).is_empty()
+    report.output = "{\"status\":\"SUCCESS\",\"conversation_id\":\"test-private\",\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"description\":\"test-private\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.754,\"reset_time\":\"2027-01-01T04:30:00Z\"},{\"window\":\"weekly\",\"remaining_fraction\":0.0004},{\"window\":\"monthly\",\"remaining_fraction\":1.04}]},{\"name\":\"test-private\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0}]}]}}}"
+    let safe = subscription_quotas(report)
+    assert safe.len() == 3 && safe[0].remaining == 75
+    assert safe[1].below_one && !safe[2].below_one
+    assert !std.json.encode(safe).contains("test-private")
+    for value in ["-0.1", "1.1", "true", "\"0.8\"", "null", "{}"] {
+        let row = std.json.Value.parse("{\"window\":\"weekly\",\"remaining_fraction\":$value}") ?? std.json.Value.from_i64(0)
+        assert subscription_bucket(row, "Google") is .None
+    }
+}

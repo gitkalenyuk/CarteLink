@@ -1,0 +1,74 @@
+namespace cartelink
+
+// QA-only entry point. Build outside the release. All clicks and typed
+// input go to the in-memory Blood scene, never the user's desktop.
+priv fn journey_body(s: Desk) -> ui.Id {
+    let page = s.page
+    ui.Id.root().child("app").child("split").child("flow-$page").child("content")
+}
+
+priv fn journey_render(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window) needs { ui.WindowHost } {
+    v.invalidate()
+    if s.art.portal.is_none() {
+        let _ = v.step_with(s, mut win, ui.OutlineText {}, desk_draw)
+        if desk_scroll_controls(mut v, mut s) {
+            let _ = v.step_with(s, mut win, ui.OutlineText {}, desk_draw)
+        }
+        return
+    }
+    let kind = v.step_host_with(s, mut win, desk_draw)
+    let _ = win.present_offscreen(mut v, kind, true)
+    if desk_scroll_controls(mut v, mut s) {
+        let next = v.step_host_with(s, mut win, desk_draw)
+        let _ = win.present_offscreen(mut v, next, true)
+    }
+}
+
+priv fn journey_click(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window, path: str) -> bool needs { ui.WindowHost } {
+    journey_render(mut v, mut s, mut win)
+    let id = if path.starts_with("app/") { ui.Id.root() } else if desk_settings_page(s.page) { desk_scroller(s) } else { journey_body(s) }
+    for part in path.split("/") { id = id.child(part) }
+    let .Some(box) = v.rect_of(id) else { return false }
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    if x < 0.0 || x >= 1120.0 || y < 0.0 || y >= 700.0 { return false }
+    v.input_with(mut s, .Down { x, y }, desk_draw, desk_on)
+    v.input_with(mut s, .Up { x, y }, desk_draw, desk_on)
+    true
+}
+
+priv fn journey_type(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window, path: str, text: str) -> bool needs { ui.WindowHost } {
+    if !journey_click(mut v, mut s, mut win, path) { return false }
+    v.input_with(mut s, .Commit { text: text.clone() }, desk_draw, desk_on)
+    true
+}
+
+priv fn journey_flush(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window,
+    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>, ctx: ClientContext) -> bool
+    needs { ui.WindowHost, std.sys.Clock } {
+    for _i in 0..6 {
+        if s.job.cmd.is_empty() { return !s.problem }
+        if desk_on_window(s.job.cmd) { return false }
+        let pending = desk_submit(mut s, queue, ctx)
+        if pending.is_empty() { return false }
+        let started = std.sys.Clock.now()
+        let drawn = started
+        journey_render(mut v, mut s, mut win)
+        loop {
+            if done.try_recv() is .Ok(delivery) {
+                if !delivery.clipboard.is_empty() { delivery.clipboard.zeroize(); return false }
+                if !desk_accept(mut s, pending, move delivery.reply) { return false }
+                break
+            }
+            let now = std.sys.Clock.now()
+            if now - started > 15_000_000_000 { return false }
+            if s.pulse > 0 && now - drawn >= 25_000_000 {
+                desk_motion_step(mut s)
+                journey_render(mut v, mut s, mut win)
+                drawn = now
+            }
+            std.sys.Clock.sleep(std.time.millis(4))
+        }
+    }
+    false
+}

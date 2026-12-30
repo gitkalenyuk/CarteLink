@@ -1,0 +1,84 @@
+namespace cartelink
+
+// Only fixed labels reach the UI. Do not retain free-form fields, account
+// names, conversation identifiers, provider messages or diagnostic output.
+priv fn subscription_group(raw: str, index: u64) -> str {
+    match raw.trim().ascii_lower_str() {
+        "gemini" | "gemini models" => "Gemini"
+        "claude and gpt models" | "claude & gpt models" | "claude and gpt" => "Claude і GPT"
+        "claude" | "claude models" => "Claude"
+        "gpt" | "gpt models" => "GPT"
+        _ => "Група ${index + 1}"
+    }
+}
+
+priv fn subscription_period(raw: str) -> str {
+    match raw {
+        "5h" => "5 год"
+        "daily" => "Доба"
+        "weekly" => "Тиждень"
+        "monthly" => "Місяць"
+        _ => ""
+    }
+}
+
+priv fn subscription_reset_time(raw: str) -> u64 {
+    if raw.len() > 40 { return 0 }
+    let time = std.time.parse_rfc3339(raw) ?? return 0
+    if time.ns <= 0 { return 0 }
+    time.ns.to_u64() / 1_000_000_000
+}
+
+priv fn subscription_bucket(bucket: std.json.Value, group: str) -> Option<UiPlanQuota> {
+    let period = subscription_period(app_field(bucket, "window"))
+    if period.is_empty() { return .None }
+    let remaining = bucket.get("remaining_fraction") ?? return .None
+    let fraction = remaining.as_f64() ?? return .None
+    if !(fraction >= 0.0 && fraction <= 1.0) { return .None }
+    // Never round up to a full bucket or display a small remainder as zero.
+    let percent = if fraction == 1.0 { 100u64 } else {
+        std.num.min(99u64, (fraction * 100.0 + 0.0000001).to_u64())
+    }
+    .Some(UiPlanQuota { group: group.clone(), period, remaining: percent,
+        below_one: fraction > 0.0 && percent == 0,
+        reset: subscription_reset_time(app_field(bucket, "reset_time")) })
+}
+
+priv fn subscription_quotas(capture: SubscriptionCapture) -> Vec<UiPlanQuota> {
+    let rows = Vec.new<UiPlanQuota>()
+    if !capture.ok || capture.code != 0 || capture.output.len() > 16384 { return rows }
+    let report = std.json.Value.parse(capture.output) ?? return rows
+    if app_field(report, "status").ascii_lower_str() != "success" { return rows }
+    let command = report.get("command") ?? return rows
+    if app_field(command, "name") != "usage" { return rows }
+    let data = command.get("data") ?? return rows
+    let groups = data.get("groups") ?? return rows
+    if !groups.is_array() || groups.len() > 12 { return rows }
+    for i in 0..groups.len() {
+        let group = groups.at(i) ?? continue
+        let label = subscription_group(app_field(group, "name"), i)
+        let buckets = group.get("buckets") ?? continue
+        if !buckets.is_array() || buckets.len() > 12 { continue }
+        for j in 0..buckets.len() {
+            let item = buckets.at(j) ?? continue
+            if subscription_bucket(item, label) is .Some(row) { rows.push(move row) }
+            if rows.len() == 24 { return rows }
+        }
+    }
+    rows
+}
+
+// agy usage is a read-only account query. Do not send an unknown command
+// to versions that might interpret the text as an interactive request.
+priv fn subscription_agy_quota(program: SubscriptionProgram, home: str) -> Vec<UiPlanQuota>
+    needs { Platform, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let help = subscription_capture("antigravity", program, home, "help-usage")
+    if !help.ok || help.code != 0 || !help.output.contains(" usage ") { return Vec.new<UiPlanQuota>() }
+    for line in help.output.split("\n") {
+        let flag = line.trim()
+        if flag == "--json" || flag.starts_with("--json ") || flag.starts_with("--json\t") {
+            return subscription_quotas(subscription_capture("antigravity", program, home, "usage"))
+        }
+    }
+    Vec.new<UiPlanQuota>()
+}

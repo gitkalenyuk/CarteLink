@@ -1,0 +1,35 @@
+namespace cartelink
+
+test "desktop subscription Google quota is manual, bound to one signed-in profile and cleared on change" {
+    let s = desk_sub_signed("antigravity")
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    desk_update(mut s, .SubscriptionAction(.Usage, "sub-1", "v1"))
+    assert s.job.cmd.is_empty()
+    s.state.subscriptions[0].verified = true
+    s.state.subscriptions[0].checked = 1798560222
+    let path = desk_scroller(s).child("quota").child("heading").child("fetch")
+    assert desk_key_enter(mut v, mut s, mut win, path)
+    assert s.job.cmd == "subscription-usage" && s.job.args.len() == 2 && s.job.args[0] == "sub-1"
+    let reply = UiReply { ok: true, snapshot: s.state.clone(), detail: "sub-1", revision: "v2" }
+    reply.snapshot.subscriptions[0].revision = "v2"
+    reply.quotas.push(UiPlanQuota { group: "Gemini", period: "5 год", remaining: 73, reset: 1798777800 })
+    reply.quotas.push(UiPlanQuota { group: "Claude і GPT", period: "Тиждень", below_one: true })
+    assert desk_accept(mut s, "subscription-usage", move reply)
+    assert s.sub.quotas.len() == 2 && s.sub.revision == "v2"
+    assert desk_quota_remaining(s.sub.quotas[0]) == "73%" && desk_quota_remaining(s.sub.quotas[1]) == "<1%"
+    let current = s.state.clone()
+    assert desk_accept(mut s, "state", UiReply { ok: true, snapshot: current.clone() })
+    assert s.sub.quotas.len() == 2 && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, path)
+    assert s.sub.quotas.is_empty() && s.job.cmd == "subscription-usage"
+    let stale = UiReply { ok: true, snapshot: move current, detail: "sub-1", revision: "old" }
+    stale.quotas.push(UiPlanQuota { group: "Gemini", period: "5 год", remaining: 13 })
+    assert desk_accept(mut s, "subscription-usage", move stale)
+    assert s.sub.quotas.is_empty() && s.job.cmd.is_empty()
+    let other = desk_sub_signed("claude")
+    other.state.subscriptions[0].verified = true
+    other.state.subscriptions[0].checked = 1798560222
+    desk_update(mut other, .SubscriptionAction(.Usage, "sub-1", "v1"))
+    assert other.job.cmd.is_empty()
+}

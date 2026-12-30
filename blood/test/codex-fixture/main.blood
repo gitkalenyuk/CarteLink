@@ -33,8 +33,10 @@ pub fn main() -> u8 {
         let group = std.path.parent_in(flavor, home) ?? return 3
         let root = std.path.parent_in(flavor, group) ?? return 3
         let parent = std.path.file_name_in(flavor, root) ?? return 3
+        let journey = parent.starts_with("subscription-tests-") && read_case(join(root, "fixture.txt")) == "disposable" &&
+            exe == join(join(root, "Tools"), "codex-test-fixture.exe")
         if !std.path.is_fully_qualified_win(home) || leaf.len() != 32 || (std.path.file_name_in(flavor, group) ?? "") != "Codex" ||
-            !parent.starts_with("signin-tests-") || read_case(join(home, ".cartelink-codex")) != leaf { return 4 }
+            (!parent.starts_with("signin-tests-") && !journey) || read_case(join(home, ".cartelink-codex")) != leaf { return 4 }
         if !read_case(join(home, "config.toml")).contains("cli_auth_credentials_store = \"keyring\"") { return 5 }
         for key in "OPENAI_API_KEY|CODEX_API_KEY|CARTELINK_HOME|CARTELINK_CODEX_EXE|ANTHROPIC_API_KEY".split("|") {
             if std.sys.Env.var(key).is_some() { return 6 }
@@ -79,6 +81,12 @@ pub fn main() -> u8 {
             }
             std.sys.Fs.write_atomic(marker, "") ?? return 25
             std.sys.Fs.write_atomic(join(home, "logout-done"), "yes") ?? return 26
+            return 0
+        }
+        if action == "--model" && journey && args.len() == 6 && args[5] == "test-model" {
+            let path = std.sys.Fs.resolve(".") ?? return 31
+            let cwd = if path.starts_with("\\\\?\\") { path[4..path.len()].clone() } else { path.clone() }
+            std.sys.Fs.write_atomic(join(root, "handoff.txt"), "codex.exe\n--model test-model\n$cwd\n$home") ?? return 32
             return 0
         }
         if action == "--model" && mode == "hidden-test" && args.len() == 6 {

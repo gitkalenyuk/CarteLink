@@ -316,8 +316,20 @@ pub struct UiBalance {
     pub checked: u64 = 0
 }
 
+// A manual quota query returns only fixed labels, numbers and dates. It
+// never becomes part of the stored profile or automatic state refreshes.
+@derive(std.Json)
+pub struct UiPlanQuota {
+    pub group: str = ""
+    pub period: str = ""
+    pub remaining: u64 = 0
+    pub below_one: bool = false
+    pub reset: u64 = 0
+}
+
 @derive(std.Json)
 pub struct UiReply {
+    pub quotas: Vec<UiPlanQuota> = Vec.new<UiPlanQuota>()
     pub check: UiCheck = UiCheck {}
     pub balance: UiBalance = UiBalance {}
     pub ok: bool = false

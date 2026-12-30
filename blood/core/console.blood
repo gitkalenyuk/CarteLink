@@ -14,6 +14,7 @@ priv fn console_usage() -> str {
     text.push("  subscription-create <kind> <name> <app-revision>  Start sign-in in the official CLI.\n")
     text.push("  subscription-add <kind> <name> <app-revision>     Save a profile without starting the CLI.\n")
     text.push("  subscription-login|subscription-status <id> <revision>  Status is available for Claude and Antigravity.\n")
+    text.push("  subscription-usage <id> <revision>  Ask a verified Antigravity CLI for remaining plan limits.\n")
     text.push("  subscription-open|subscription-preflight <id> <revision> <project-directory>\n")
     text.push("  subscription-opencode-login <claude-id> <revision> <opencode-revision>  Link Claude Agent.\n")
     text.push("  subscription-opencode-open <claude-id> <revision> <opencode-revision> <project-directory>\n")

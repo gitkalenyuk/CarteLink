@@ -29,6 +29,7 @@ priv fn desk_sub_permitted(s: Desk, action: DeskSubAction) -> bool {
     match action {
         .Browse | .Login | .Open => true
         .Status => app.can_check
+        .Usage => app.kind == "antigravity" && app.can_check && a.verified && a.checked != 0
         .Logout => app.kind == "claude" && app.multiple
         _ => false
     }
@@ -99,8 +100,14 @@ priv fn desk_sub_action(mut s: Desk, action: DeskSubAction, id: str, revision: s
         } else { s.sub.name = s.sub.original.clone() }
         return
     }
-    if action != .Login && action != .Status { return }
-    desk_queue(mut s, if action == .Status { "subscription-status" } else { "subscription-login" })
+    let cmd = match action {
+        .Login => "subscription-login"
+        .Status => "subscription-status"
+        .Usage => "subscription-usage"
+        _ => return
+    }
+    s.sub.quotas.clear()
+    desk_queue(mut s, cmd)
     s.job.args.push(id.clone())
     s.job.args.push(revision.clone())
 }
@@ -171,6 +178,10 @@ priv fn desk_sub_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if s.page == .SubscriptionProfile {
         if desk_sub_index(s.state, s.sub.kind, s.sub.id) is .Some(i) {
             if s.state.subscriptions[i].active { s.sub.terminal = cmd.clone() }
+            if cmd == "subscription-usage" && !failed && s.sub.id == reply.detail &&
+               s.sub.revision == reply.revision && desk_sub_permitted(s, .Usage) {
+                s.sub.quotas = move reply.quotas
+            }
         }
     }
     desk_alert(mut s, if msg.is_empty() && failed { "Не вдалося виконати дію. Оновіть дані." } else { msg.clone() }, failed)

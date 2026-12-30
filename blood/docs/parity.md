@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Claude Code | Claude від Anthropic. Кілька профілів, перевірка входу та вихід | Так, зі скасуванням змін |
 | Codex CLI | ChatGPT. Кілька профілів, моделі, ліміти й вибір теки | Так, зі скасуванням змін |
-| Antigravity CLI | Google через `agy`. Один поточний вхід на комп’ютері й перевірка статусу | Немає. У v3 Antigravity був провайдером |
+| Antigravity CLI | Google через `agy`. Один поточний вхід на комп’ютері, перевірка статусу та залишку лімітів сумісного плану | Немає. У v3 Antigravity був провайдером |
 | Gemini CLI | Сумісні робочі акаунти Google. Окремі профілі. Для [особистих планів Google](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) використовуйте Antigravity | Так, зі скасуванням змін |
 | OpenCode | ChatGPT через OpenCode. Claude Agent через перевірений профіль Claude Code й OpenCode 2 | Так, зі скасуванням змін |
 | Kimi Code CLI 2 | Kimi. Окремі профілі | Так, зі скасуванням змін |

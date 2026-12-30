@@ -105,7 +105,9 @@ priv fn desk_sub_details(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
                     if needs_login { .Primary } else { .Normal }, .SubscriptionAction(.Login, a.id.clone(), a.revision.clone()))
             }
         }
-        if app.multiple && app.can_check && a.checked != 0 && a.verified {
+        if desk_sub_permitted(s, .Usage) {
+            desk_agy_quota(s, mut v, p, a, width)
+        } else if app.multiple && app.can_check && a.checked != 0 && a.verified {
             desk_paragraph(mut v, "another", "Для іншого акаунта створіть окремий профіль.", p.muted, 14.5, width - 18.0)
         } else { desk_sub_instruction(mut v, p, app, width) }
     }

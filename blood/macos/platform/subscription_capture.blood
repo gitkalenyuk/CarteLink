@@ -8,7 +8,8 @@ priv enum AppleCapturePipe { None, Stdout, Stderr }
 priv fn apple_capture_pipe(kind: str, action: str) -> AppleCapturePipe {
     if action == "logout" { return .None }
     if kind == "antigravity" {
-        return if action == "help-status" { .Stderr } else { .None }
+        if action == "usage" { return .Stdout }
+        return if action == "help-status" || action == "help-usage" { .Stderr } else { .None }
     }
     .Stdout
 }

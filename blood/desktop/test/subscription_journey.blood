@@ -1,0 +1,146 @@
+namespace cartelink
+
+// Only compiled into the test program by subscription-launch.mjs. The same
+// renderer, messages, worker and sealed profile used on Windows run here
+// with an in-memory scene and disposable command-line client fixtures.
+priv fn sub_journey_wait(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window,
+    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>, ctx: ClientContext) -> bool
+    needs { ui.WindowHost, std.sys.Clock } {
+    for _i in 0..50 {
+        if s.page != .SubscriptionProfile || s.state.subscriptions.len() != 1 { return false }
+        if !s.state.subscriptions[0].active { return true }
+        std.sys.Clock.sleep(std.time.millis(60))
+        if !journey_click(mut v, mut s, mut win, "refresh") || s.job.cmd != "state" { return false }
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return false }
+    }
+    false
+}
+
+// Cover the independently managed ChatGPT flow through the native worker,
+// including the explicit folder approval. Supply the selected folder to the
+// in-memory picker reply instead of opening a desktop dialog in tests.
+priv fn sub_journey_codex(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Window, folder: str, home: str,
+    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>, ctx: ClientContext) -> u8
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
+    if s.page != .CodexProfiles || !s.state.codex_profiles.is_empty() { return 61 }
+    if !journey_click(mut v, mut s, mut win, "first") || s.page != .CodexLogin { return 62 }
+    if !journey_type(mut v, mut s, mut win, "alias/name", " QA") || !s.codex.name.contains("QA") { return 63 }
+    if !journey_click(mut v, mut s, mut win, "actions/login") || s.job.cmd != "login" { return 64 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 65 }
+    for _i in 0..50 {
+        if s.page != .Waiting { break }
+        std.sys.Clock.sleep(std.time.millis(60))
+        s.job.cmd = "state"
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 66 }
+    }
+    if s.page != .CodexProfile || s.state.codex_profiles.len() != 1 || !s.state.codex_profiles[0].enabled { return 67 }
+    if !journey_click(mut v, mut s, mut win, "model/models") || s.page != .CodexModels { return 68 }
+    if !journey_type(mut v, mut s, mut win, "manual/value", "test-model") { return 69 }
+    if !journey_click(mut v, mut s, mut win, "manual/save") || s.job.cmd != "codex-model" { return 70 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .CodexProfile { return 71 }
+    if !journey_click(mut v, mut s, mut win, "actions/browse") || s.job.cmd != "codex-browse" { return 72 }
+    // Match desk_window_job: the picker returns a folder, not a new account snapshot.
+    s.job = DeskJob {}
+    desk_codex_reply(mut s, "codex-browse", folder)
+    if s.page != .CodexLaunch || !s.job.cmd.is_empty() { return 73 }
+    let report = app_join(home, "handoff.txt")
+    if std.sys.Fs.exists(report) ?? true { return 74 }
+    if !journey_click(mut v, mut s, mut win, "actions/open") || s.job.cmd != "codex-open" { return 75 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .CodexProfile { return 76 }
+    for _i in 0..50 {
+        if !s.state.codex_profiles[0].active { break }
+        std.sys.Clock.sleep(std.time.millis(60))
+        s.job.cmd = "state"
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 77 }
+    }
+    let opened = std.sys.Fs.read_text(report) ?? return 78
+    if !opened.contains("\n$folder\n") || !opened.contains("--model test-model") { return 79 }
+    if !journey_click(mut v, mut s, mut win, "actions/logout") || s.page != .CodexLogout { return 80 }
+    if !journey_click(mut v, mut s, mut win, "actions/logout") || s.job.cmd != "codex-logout" { return 81 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || !s.state.codex_profiles.is_empty() ||
+       !s.state.accounts.is_empty() || s.state.running { return 82 }
+    0
+}
+
+priv fn sub_journey(mut win: ui.Window, kind: str, folder: str, home: str, move ctx: ClientContext,
+    queue: std.sync.Channel<DeskRequest>, done: std.sync.Channel<DeskDelivery>) -> u8
+    needs { ui.WindowHost, Platform, std.sys.Clock, std.sys.Fs } {
+    let v = ui.Scene.new<DeskMsg>(1120.0, 700.0)
+    v.prefer(.Instant)
+    let s = Desk {}
+    s.job.cmd = "open-profile"
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .Programs { return 12 }
+    if !s.state.subscriptions.is_empty() || !s.state.accounts.is_empty() || s.state.running { return 13 }
+    if !journey_click(mut v, mut s, mut win, "subscriptions") || s.page != .Subscriptions { return 14 }
+    let at = desk_sub_app(s.state, kind) ?? return 15
+    if !s.state.subscription_apps[at].found { return 16 }
+    let pair = (at / 2) * 2
+    if !journey_click(mut v, mut s, mut win, "pair-$pair/subscription-$kind") { return 17 }
+    if kind == "codex" { return sub_journey_codex(mut v, mut s, mut win, folder, home, queue, done, ctx) }
+    if s.page != .SubscriptionApp { return 17 }
+    if !journey_click(mut v, mut s, mut win, "create") || s.page != .SubscriptionCreate { return 18 }
+    if !journey_type(mut v, mut s, mut win, "name", " QA") || !s.sub.name.contains("QA") { return 19 }
+    if !journey_click(mut v, mut s, mut win, "actions/create") || s.job.cmd != "subscription-create" { return 20 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 21 }
+    if !sub_journey_wait(mut v, mut s, mut win, queue, done, ctx) { return 22 }
+    if s.sub.kind != kind || !s.sub.name.contains("QA") || s.sub.id.is_empty() { return 23 }
+    let report = app_join(home, "handoff.txt")
+    let launched = std.sys.Fs.read_text(report) ?? return 24
+    let exe = subscription_binary_name(kind)
+    if !launched.starts_with("$exe.exe\n") || !launched.contains(app_join(subscription_home(s.sub.id, false), "Start")) { return 25 }
+    if kind == "claude" || kind == "antigravity" {
+        if !journey_click(mut v, mut s, mut win, "status/check") || s.job.cmd != "subscription-status" { return 26 }
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || !s.state.subscriptions[0].verified { return 27 }
+        if kind == "antigravity" {
+            if !journey_click(mut v, mut s, mut win, "quota/heading/fetch") || s.job.cmd != "subscription-usage" { return 28 }
+            if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.sub.quotas.len() != 3 { return 29 }
+        }
+    }
+    if !journey_click(mut v, mut s, mut win, "actions/project") || s.page != .SubscriptionProject { return 30 }
+    if !journey_type(mut v, mut s, mut win, "folder", folder) || s.sub.folder != folder { return 31 }
+    if !journey_click(mut v, mut s, mut win, "actions/next") || s.page != .SubscriptionReview || !s.job.cmd.is_empty() { return 32 }
+    if (std.sys.Fs.read_text(report) ?? "") != launched { return 33 }
+    if !journey_click(mut v, mut s, mut win, "actions/confirm") || s.job.cmd != "subscription-open" { return 34 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 35 }
+    if !sub_journey_wait(mut v, mut s, mut win, queue, done, ctx) { return 36 }
+    let handoff = std.sys.Fs.read_text(report) ?? return 37
+    if !handoff.starts_with("$exe.exe\n") || !handoff.contains("\n$folder\n") { return 38 }
+    if !journey_click(mut v, mut s, mut win, "manage/forget") || s.page != .SubscriptionReview || !s.job.cmd.is_empty() { return 39 }
+    if !journey_click(mut v, mut s, mut win, "actions/confirm") || s.job.cmd != "subscription-forget" { return 40 }
+    if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .SubscriptionApp { return 41 }
+    if !s.state.subscriptions.is_empty() || !s.state.accounts.is_empty() || s.state.running { return 42 }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Platform, GatewayWin, std.tasks.PoolTasks, ui.WindowHost } {
+        let home = app_client_home()
+        if home.is_empty() || app_home() != home || home != platform_env("USERPROFILE") ||
+            (std.sys.Fs.read_text(app_join(home, "fixture.txt")) ?? "") != "disposable" { return 2 }
+        let args = std.os.args()
+        if args.is_empty() { return 3 }
+        if args.len() == 2 && args[0] == "--sign-in" {
+            if platform_env("CARTELINK_CODEX_EXE") != app_join(app_join(home, "Tools"), "codex-test-fixture.exe") { return 6 }
+            return login_worker(args[1])
+        }
+        if args[0] != "--journey" {
+            if args[0] != "state" && args[0] != "theme" && !args[0].starts_with("subscription-") { return 4 }
+            return app_console(args)
+        }
+        if args.len() != 3 || !subscription_kinds().contains(args[1]) || !args[2].starts_with("$home\\") { return 5 }
+        if args[1] == "codex" && platform_env("CARTELINK_CODEX_EXE") != app_join(app_join(home, "Tools"), "codex-test-fixture.exe") { return 7 }
+        let win = ui.Window.headless_with(.Light, .Headless { scale: .Scale1x }, ui.Capabilities.none())
+        let ctx = client_scan_plan(home)
+        let queue = std.sync.Channel.new<DeskRequest>(1)
+        let done = std.sync.Channel.new<DeskDelivery>(1)
+        defer std.sync.Channel.release(move queue)
+        defer std.sync.Channel.release(move done)
+        scope {
+            let service = fork { desk_worker(queue, done) }
+            let status = sub_journey(mut win, args[1], args[2], home, move ctx, queue, done)
+            std.sync.Channel.close(queue)
+            std.tasks.Task.join_ok(move service)
+            status
+        }
+    }
+}

@@ -88,7 +88,7 @@ priv fn subscription_create(args: Vec<str>) -> UiReply
 priv fn subscription_modify(cmd: str, args: Vec<str>) -> UiReply
     needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
     let count: u64 = match cmd {
-        "subscription-forget" | "subscription-login" | "subscription-status" | "subscription-logout" => 2
+        "subscription-forget" | "subscription-login" | "subscription-status" | "subscription-logout" | "subscription-usage" => 2
         "subscription-rename" | "subscription-open" | "subscription-preflight" | "subscription-opencode-login" => 3
         "subscription-opencode-open" => 4
         _ => return app_bad_args()
@@ -98,8 +98,8 @@ priv fn subscription_modify(cmd: str, args: Vec<str>) -> UiReply
     let user = platform_lock("subscription-user.$id", 1000)
     if user == 0 { return app_error("Триває дія з цим профілем. Спробуйте ще раз за мить.") }
     defer platform_unlock(user)
-    if cmd == "subscription-status" || cmd == "subscription-logout" {
-        return subscription_check(id, args[1], cmd == "subscription-logout")
+    if cmd == "subscription-status" || cmd == "subscription-logout" || cmd == "subscription-usage" {
+        return subscription_check(id, args[1], cmd)
     }
     if cmd == "subscription-login" || cmd == "subscription-open" || subscription_claude_link(cmd) {
         return subscription_handoff(cmd, args)

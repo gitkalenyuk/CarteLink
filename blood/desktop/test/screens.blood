@@ -179,6 +179,17 @@ priv fn public_subscriptions(mut win: ui.Window, dark: bool, art: DeskArt) -> bo
     if s.page != .SubscriptionCreate || !public_frame(mut win, mut s, .SubscriptionCreate, "compact-subscription-create") { return false }
     desk_update(mut s, .Tab(.Subscriptions))
     s.state.subscriptions.push(UiSubscription {
+        id:"google", kind:"antigravity", name:"Особистий", revision:"demo-google",
+        checked:1798560222, verified:true
+    })
+    desk_update(mut s, .Subscription("antigravity"))
+    desk_update(mut s, .SubscriptionProfile("antigravity", "google"))
+    s.sub.quotas.push(UiPlanQuota { group:"Gemini", period:"5 год", remaining:74, reset:1798574520 })
+    s.sub.quotas.push(UiPlanQuota { group:"Gemini", period:"Тиждень", remaining:48, reset:1798777800 })
+    s.sub.quotas.push(UiPlanQuota { group:"Claude і GPT", period:"5 год", remaining:5, reset:1798574520 })
+    if s.page != .SubscriptionProfile || !public_frame(mut win, mut s, .SubscriptionProfile, "compact-subscription-quota") { return false }
+    desk_update(mut s, .Tab(.Subscriptions))
+    s.state.subscriptions.push(UiSubscription {
         id:"work-claude", kind:"claude", name:"Робочий", revision:"demo-profile",
         checked:1798560222, plan:"Pro", verified:true
     })

@@ -3,7 +3,7 @@ namespace cartelink
 // Subscription profiles are launched by the official CLI. Never reuse
 // s.account, s.client or a pending API connection to identify a profile.
 @derive(Copy, Eq)
-enum DeskSubAction { Idle, Create, Rename, Login, Status, Browse, Open, Logout, Forget }
+enum DeskSubAction { Idle, Create, Rename, Login, Status, Usage, Browse, Open, Logout, Forget }
 
 struct DeskSubscription {
     kind: str = ""
@@ -15,6 +15,7 @@ struct DeskSubscription {
     folder: str = ""
     agent: str = ""
     terminal: str = ""
+    quotas: Vec<UiPlanQuota> = Vec.new<UiPlanQuota>()
     review: DeskSubAction = .Idle
 }
 
@@ -147,7 +148,9 @@ priv fn desk_sub_new(mut s: Desk, kind: str, revision: str) {
 
 priv fn desk_sub_load(mut s: Desk, a: UiSubscription) {
     let terminal = if a.active && a.id == s.sub.id && a.revision == s.sub.revision { s.sub.terminal.clone() } else { "" }
-    s.sub = DeskSubscription { terminal: move terminal,
+    let quotas = if a.kind == "antigravity" && a.id == s.sub.id && a.revision == s.sub.revision &&
+        a.verified && a.checked != 0 && !a.active { s.sub.quotas.clone() } else { Vec.new<UiPlanQuota>() }
+    s.sub = DeskSubscription { terminal: move terminal, quotas: move quotas,
         kind: a.kind.clone(), via: s.sub.via.clone(), id: a.id.clone(),
         revision: a.revision.clone(), original: a.name.clone(), name: a.name.clone()
     }

@@ -55,7 +55,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not assemble Apple sources.' }
     if ($Journey) {
         Copy-Item -LiteralPath blood/desktop/test/journey.blood -Destination (Join-Path $source 'main.blood') -Force
-        Copy-Item -LiteralPath blood/macos/desktop/test/journey_macos.blood -Destination $source
+        Copy-Item -LiteralPath blood/desktop/test/journey_controls.blood,blood/macos/desktop/test/journey_macos.blood -Destination $source
     }
     Set-Location -LiteralPath $source
     if (!$Offline) {

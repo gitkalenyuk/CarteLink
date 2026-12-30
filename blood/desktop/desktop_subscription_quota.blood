@@ -1,0 +1,56 @@
+namespace cartelink
+
+priv fn desk_quota_remaining(row: UiPlanQuota) -> str {
+    if row.below_one { "<1%" } else { "${row.remaining}%" }
+}
+
+priv fn desk_quota_row(mut v: ui.View<DeskMsg>, p: DeskPaint, row: UiPlanQuota, width: f32, id: u64) {
+    let narrow = width < 545.0
+    let track = desk_max(40.0, width - if narrow { 86.0 } else { 301.0 })
+    let label = "${row.group} · ${row.period}"
+    let reset = if row.reset == 0 { "" } else { "Оновлення ${desk_history_time(row.reset)} UTC" }
+    let amount = desk_quota_remaining(row)
+    let colour = if row.remaining < 10 { p.danger } else { p.link }
+    let background = v.style(ui.Style { bg: .Some(p.soft), radius: 4.0 })
+    let fill = v.style(ui.Style { bg: .Some(colour), radius: 4.0 })
+    v.col("quota-$id", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+        if narrow { desk_line(mut v, "name", label, p.ink, 14.0, ui.FACE_SEMIBOLD, width - 12.0) }
+        v.row("meter", ui.Box { align: .Center, gap: 10.0, w: .Fill }) { mut v =>
+            if !narrow {
+                v.col("name", ui.Box { w: .Fixed(205.0) }) { mut v =>
+                    desk_line(mut v, "label", label, p.ink, 14.0, ui.FACE_SEMIBOLD, 203.0)
+                }
+            }
+            v.row("track", ui.Box { style: background, h: .Fixed(7.0), w: .Fixed(track) }) { mut v =>
+                if row.remaining != 0 || row.below_one {
+                    let part = desk_min(1.0, row.remaining.to_f32() / 100.0)
+                    v.rect("left", ui.Box { style: fill, w: .Fixed(desk_max(3.0, part * track)), h: .Fixed(7.0) })
+                }
+            }
+            desk_label(mut v, "left", amount, colour, 14.0, ui.FACE_SEMIBOLD)
+        }
+        if !reset.is_empty() { desk_line(mut v, "reset", reset, p.muted, 13.0, ui.FACE_REGULAR, width - 8.0) }
+    }
+    v.describe_label("$label. Залишилось $amount. $reset")
+}
+
+priv fn desk_agy_quota(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiSubscription, width: f32) {
+    let style = desk_card(mut v, p, false, false)
+    let has = !s.sub.quotas.is_empty()
+    v.col("quota", ui.Box { style, pad: ui.Insets.xy(12.0, 9.0), gap: 8.0, w: .Fill }) { mut v =>
+        v.row("heading", ui.Box { align: .Center, justify: .SpaceBetween, gap: 8.0, w: .Fill }) { mut v =>
+            let title = if has { "Залишок лімітів" } else { "Ліміти Google" }
+            desk_label(mut v, "title", title, p.ink, 15.0, ui.FACE_SEMIBOLD)
+            desk_button(mut v, p, "fetch", if has { "Оновити ліміти" } else { "Перевірити ліміти" }, .Normal,
+                .SubscriptionAction(.Usage, a.id.clone(), a.revision.clone()))
+            v.describe_label("Запитати залишок лімітів Google через Antigravity CLI без запуску моделі")
+        }
+        if !has {
+            desk_paragraph(mut v, "explain", "Перевірка звертається до Google через agy. Запиту до моделі немає.", p.muted, 14.0, width - 46.0)
+        }
+        for i in 0..s.sub.quotas.len() {
+            desk_quota_row(mut v, p, s.sub.quotas[i], width - 28.0, i)
+        }
+    }
+    desk_paragraph(mut v, "switch", "Для зміни акаунта введіть /logout в agy та увійдіть знову.", p.muted, 14.0, width - 18.0)
+}
