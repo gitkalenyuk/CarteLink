@@ -1,6 +1,6 @@
 # Як увійти й перевірити акаунт
 
-Для входу за підпискою відкрийте **Ще → Підписки**. У каталозі можна вибрати Claude Code, Codex CLI, Antigravity CLI, Gemini CLI, OpenCode та ще п’ять програм. [Порядок входу й виходу](../docs/providers.md#вхід-за-підпискою).
+Для входу за підпискою відкрийте **Підписки** на головному екрані. У каталозі можна вибрати Claude Code, Codex CLI, Antigravity CLI, Gemini CLI, OpenCode та ще сім програм. [Порядок входу й виходу](../docs/providers.md#вхід-за-підпискою).
 
 Для API відкрийте **Ще → Акаунти → Додати акаунт**. Назвіть запис так, щоб його було легко впізнати.
 
@@ -10,7 +10,7 @@
 | [OpenRouter](https://openrouter.ai/docs/guides/overview/auth/oauth) | Акаунт OpenRouter і згода на створення окремого ключа. У браузері можна встановити ліміт витрат. |
 | [Hugging Face](https://huggingface.co/docs/hub/main/en/oauth) | Власний публічний застосунок OAuth без секрету. Додайте адресу повернення `http://127.0.0.1/callback`, дозвіл `inference-api` і введіть Client ID в CarteLink. |
 | [Google Gemini](https://ai.google.dev/gemini-api/docs/oauth) | Проєкт із Gemini API, клієнт OAuth типу [Desktop](https://developers.google.com/identity/protocols/oauth2/native-app), Client ID, Project ID і секрет клієнта, якщо його видано. |
-| [Google Cloud · Vertex AI](https://docs.cloud.google.com/gemini/platform/models/start/openai) | Проєкт Google Cloud із доступом до потрібної моделі та увімкненим білінгом. Потрібні ті самі поля OAuth, що й для Gemini. Використовується глобальний endpoint проєкту з протоколом Chat Completions. |
+| [Google Cloud · Vertex AI](https://docs.cloud.google.com/gemini/platform/models/start/openai) | Проєкт Google Cloud із доступом до потрібної моделі та увімкненим білінгом. Потрібні ті самі поля OAuth, що й для Gemini. Для Chat Completions використовується `global` або вибрана [адреса регіону](https://docs.cloud.google.com/gemini/platform/resources/locations). Перевірте доступність потрібної моделі до надання згоди. |
 | [Azure OpenAI](https://learn.microsoft.com/azure/developer/ai/how-to/switching-endpoints) | Обліковий запис організації в Microsoft Entra ID, зареєстрований застосунок для ПК і доступ до розгортання у публічній хмарі Azure. |
 | [Сервісний акаунт Vertex AI](../docs/clients.md#сервісний-акаунт-google-cloud-для-vertex-ai) | Для організацій, що дозволяють ключі службових акаунтів. Якщо є можливість, виберіть звичайний вхід через Google. Для ручного підключення виберіть локальний JSON того самого проєкту. |
 | Ключ API | Відкрийте **Інші способи → Ключ API**, знайдіть сервіс і звірте базову адресу з його документацією. Введіть ключ і модель, доступну у вашому тарифі. Локальний сервер на цьому комп’ютері може працювати без ключа. |

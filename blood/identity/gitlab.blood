@@ -104,6 +104,9 @@ priv fn gitlab_account(mut p: Profile, args: Vec<str>) -> UiReply needs { std.sy
     account.token = ""
     account.gitlab_headers = ""
     account.expires = 1
+    if !alias_fields_issue(account.aliases, model, account.fast_model, account.max_model).is_empty() {
+        return app_error("Це ім’я вже є у власних назвах. Спершу приберіть його зі списку назв.")
+    }
     if !gitlab_bound(account) {
         return app_error("Вкажіть ідентифікатор моделі з GitLab Duo без посилання або ключа.")
     }

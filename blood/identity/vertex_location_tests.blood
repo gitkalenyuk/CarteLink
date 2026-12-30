@@ -145,6 +145,21 @@ test "Vertex changes require a fresh exact confirmation and preserve access, cou
     assert moved.revision != approved.revision && moved.detail.contains("Vertex AI (global)")
 }
 
+test "Vertex changes never transplant aliases to an unreviewed region or capture them as real IDs" {
+    let p = Profile { schema: 15, key: "synthetic" }
+    p.accounts.push(vertex_qa_oauth())
+    let initial = vertex_edit_revision(p, p.accounts[0])
+    p.accounts[0].aliases = UiModelAliases { main: "google/demo" }
+    assert initial != vertex_edit_revision(p, p.accounts[0])
+    assert !vertex_region_action(mut p, "vertex-region-preview", "ticket|global|google/demo".split("|")).ok
+    let args = "ticket|eu|google/regional".split("|")
+    let preview = vertex_region_action(mut p, "vertex-region-preview", args)
+    assert preview.ok && preview.detail.contains("Власні назви")
+    args.push(preview.revision.clone())
+    assert vertex_region_action(mut p, "vertex-region-set", args).ok
+    assert alias_empty(p.accounts[0].aliases) && p.schema == 15
+}
+
 test "Vertex region changes are unavailable to API keys, unconfigured locations, unsupported aliases and other logins" {
     let p = route_fixture("drain")
     let args = "a|eu|google/qa".split("|")

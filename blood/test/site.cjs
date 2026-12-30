@@ -144,14 +144,14 @@ async function evaluate(bundle, browser, base, mode, width, height){
   assert.equal(rows.reduce((a,b)=>a+b,0),12)
   assert.ok(Math.min(...rows)>1,'Single screen option stranded on a line at width '+width)
   for (const [id, content] of [
-    ['subscription-login', /Ще → Підписки.+Claude Code.+Codex CLI.+OpenCode.+другого профілю/],
+    ['subscription-login', /Підписки.+головного екрана.+Claude Code.+Codex CLI.+OpenCode.+Моїх профілях.+другого акаунта/],
     ['google-cli', /Antigravity CLI .agy.+Gemini CLI/],
     ['opencode-login', /ChatGPT.+OpenCode.+Claude Code.+Claude Agent/],
     ['client-queues', /До ліміту.+По колу/],
     ['account-weights', /Частка запитів.+×2.+×1.+дві з трьох/],
     ['account-access', /Доступ нових акаунтів.+Окремі черги.+Лише окремий ключ/],
     ['daily-totals', /Статистика.+всіх API-акаунтів.+7 або 30 днів.+вимкнено/],
-    ['model-roles', /Моделі для задач.+Haiku.+Sonnet.+Opus.+CarteLink Fast.+CarteLink Max/],
+    ['model-roles', /Моделі для задач.+Haiku.+Sonnet.+Opus.+CarteLink Fast.+CarteLink Max.+Власні назви моделей/],
     ['key-rules', /окремий ключ.+60 секунд.+добу UTC.+дозволені моделі/],
     ['provider-balance', /DeepSeek.+Kimi API.+OpenRouter.+бюджет/]
   ]) {

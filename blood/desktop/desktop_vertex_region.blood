@@ -190,6 +190,7 @@ priv fn desk_region_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
             if !a.fast_model.is_empty() || !a.max_model.is_empty() {
                 desk_paragraph(mut v, "roles", "У новому регіоні всі задачі отримають основну модель.", p.danger, 14.0, width - 18.0)
             }
+            if !alias_empty(a.aliases) { desk_paragraph(mut v, "aliases", "Власні назви моделей буде скинуто.", p.danger, 14.0, width - 18.0) }
             if a.billing_enabled { desk_paragraph(mut v, "pay", "Перехід після відмови оплати буде вимкнено.", p.danger, 14.0, width - 18.0) }
         }
     } else {
