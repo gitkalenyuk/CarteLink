@@ -1,0 +1,199 @@
+namespace cartelink
+
+priv fn desk_prompt_scope(scope: str) -> str {
+    match scope {
+        "openai" => "OpenAI"
+        "anthropic" => "Anthropic"
+        "gemini" => "Gemini"
+        _ => "Усі формати"
+    }
+}
+
+priv fn desk_prompt_mode(mode: str) -> str {
+    match mode {
+        "append" => "У кінці"
+        "replace" => "Замість інструкції"
+        _ => "На початку"
+    }
+}
+
+priv fn desk_prompt_level(reasoning: str) -> str {
+    match reasoning {
+        "low" => "Низький"
+        "medium" => "Середній"
+        "high" => "Високий"
+        _ => "Без змін"
+    }
+}
+
+priv fn desk_prompt_btn(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, label: str,
+                        kind: DeskButton, action: DeskPromptAction) {
+    desk_button(mut v, p, key, label, kind, .PromptAction(action, s.prompt.stamp))
+}
+
+priv fn desk_prompt_choice(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, label: str,
+                           selected: bool, action: DeskPromptAction) {
+    desk_prompt_btn(s, mut v, p, key, label, if selected { .Selected } else { .Normal }, action)
+    v.describe_radio(selected)
+}
+
+priv fn desk_prompt_link(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, key: str,
+                         icon: DeskIcon, title: str, detail: str, action: DeskPromptAction) {
+    let style = desk_card(mut v, p, true, false)
+    v.row(key, ui.Box {
+        h: .Fixed(if v.height() < 588.0 { 53.0 } else { 68.0 }), pad: ui.Insets.xy(12.0, 0.0),
+        align: .Center, gap: 10.0, style
+    }) { mut v =>
+        desk_icon_tile(mut v, "icon", icon, p.link, p.tint, 33.0)
+        v.col("what", ui.Box { gap: 1.0, w: .Fill }) { mut v =>
+            desk_line(mut v, "label", title, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 113.0)
+            desk_line(mut v, "note", detail, p.muted, 13.5, ui.FACE_REGULAR, width - 113.0)
+        }
+        desk_icon(mut v, "next", .Arrow, p.link)
+    }
+    v.on_click(.PromptAction(action, s.prompt.stamp))
+    v.describe_label("$title. $detail")
+}
+
+priv fn desk_prompt_summary(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let d = s.prompt.draft
+    v.row("top", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        desk_title(mut v, p, "Інструкції API", 27.0)
+        v.space()
+        let state = if d.enabled != s.state.prompt.enabled { if d.enabled { "Буде ввімкнено" } else { "Буде вимкнено" } }
+                    else if d.enabled { "Увімкнено" } else { "Вимкнено" }
+        desk_badge(mut v, "state", state,
+                   if d.enabled { p.good } else { p.muted }, if d.enabled { p.good_bg } else { p.soft })
+        desk_prompt_btn(s, mut v, p, "toggle", if d.enabled { "Вимкнути" } else { "Увімкнути" }, .Normal, .Toggle)
+    }
+    desk_paragraph(mut v, "scope", "Лише для запитів через API CarteLink. Підписки без змін.", p.muted, 14.5, width - 18.0)
+    let own = if d.text.is_empty() { "Напишіть, як має відповідати модель" }
+              else { "${desk_count(d.text.len())} байт · Переглянути або змінити" }
+    desk_prompt_link(s, mut v, p, width, "text", .Terminal, "Власний текст", own, .Text)
+    let file = if d.agents.is_empty() { "Вибрати файл або вставити правила проєкту" }
+               else if d.agents_enabled { "${desk_count(d.agents.len())} байт · Додавати після власного тексту" }
+               else { "${desk_count(d.agents.len())} байт · Не додавати до запитів" }
+    desk_prompt_link(s, mut v, p, width, "agents", .Folder, "AGENTS.md", file, .Agents)
+    let rules = "${desk_prompt_scope(d.scope)} · ${desk_prompt_mode(d.mode)}"
+    desk_prompt_link(s, mut v, p, width, "rules", .Switch, "Як застосовувати", rules, .Rules)
+    if desk_prompt_can_reason(d.scope) {
+        let priority = if d.reasoning.is_empty() { "Як у програмі" }
+                       else if d.override_reasoning { "Замість вибору програми" } else { "Якщо програма не вказала" }
+        let note = if d.reasoning.is_empty() { "Як у програмі · Сумісні моделі OpenAI" }
+                   else { "${desk_prompt_level(d.reasoning)} · $priority" }
+        desk_prompt_link(s, mut v, p, width, "reason", .Loop, "Рівень міркування", note, .Reason)
+    }
+    v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        desk_prompt_btn(s, mut v, p, "review", "Переглянути зміни  →", .Primary, .Preview)
+        desk_button(mut v, p, "cancel", "Скасувати", .Quiet, .Back)
+        if s.state.prompt.saved {
+            v.space()
+            desk_prompt_btn(s, mut v, p, "remove", "Видалити", .Danger, .Remove)
+        }
+    }
+}
+
+priv fn desk_prompt_rules(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let d = s.prompt.draft
+    desk_title(mut v, p, "Як застосовувати", 27.0)
+    desk_label(mut v, "type", "Формат запиту від програми", p.ink, 16.0, ui.FACE_SEMIBOLD)
+    v.row("types", ui.Box.row(6.0)) { mut v =>
+        desk_prompt_choice(s, mut v, p, "all", "Усі", d.scope == "all", .All)
+        desk_prompt_choice(s, mut v, p, "openai", "OpenAI", d.scope == "openai", .OpenAI)
+        desk_prompt_choice(s, mut v, p, "anthropic", "Anthropic", d.scope == "anthropic", .Anthropic)
+        desk_prompt_choice(s, mut v, p, "gemini", "Gemini", d.scope == "gemini", .Gemini)
+    }
+    let scope_note = if desk_prompt_can_reason(d.scope) {
+        "Формат визначає програма. Модель і сервіс може вибрати черга."
+    } else { "Для цього формату власний рівень міркування вимкнено." }
+    desk_paragraph(mut v, "note", scope_note, p.muted, 14.0, width - 18.0)
+    desk_label(mut v, "place", "Відносно інструкції програми", p.ink, 16.0, ui.FACE_SEMIBOLD)
+    v.row("order", ui.Box.row(6.0)) { mut v =>
+        desk_prompt_choice(s, mut v, p, "prepend", "На початку", d.mode == "prepend", .Prepend)
+        desk_prompt_choice(s, mut v, p, "append", "У кінці", d.mode == "append", .Append)
+        desk_prompt_choice(s, mut v, p, "replace", "Замість", d.mode == "replace", .Replace)
+    }
+    let note = if d.mode == "replace" {
+        "Замінює системну інструкцію програми. У Chat зміниться лише перше повідомлення system. Правила developer й історія збережуться."
+    } else if d.mode == "append" { "Спочатку інструкція програми, потім ваш текст і AGENTS.md." }
+      else { "Спочатку ваш текст і AGENTS.md, потім інструкція програми." }
+    desk_paragraph(mut v, "order-note", note, if d.mode == "replace" { p.danger } else { p.muted }, 14.0, width - 18.0)
+    desk_button(mut v, p, "done", "До інструкцій", .Normal, .Back)
+}
+
+priv fn desk_prompt_reason(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let d = s.prompt.draft
+    desk_title(mut v, p, "Рівень міркування", 27.0)
+    desk_paragraph(mut v, "scope",
+        "Лише для сумісних запитів і моделей на api.openai.com. Вищий рівень може збільшити час відповіді та вартість.",
+        p.muted, 15.0, width - 18.0)
+    v.row("levels", ui.Box.row(5.0)) { mut v =>
+        desk_prompt_choice(s, mut v, p, "default", "Без змін", d.reasoning.is_empty(), .Default)
+        desk_prompt_choice(s, mut v, p, "low", "Низький", d.reasoning == "low", .Low)
+        desk_prompt_choice(s, mut v, p, "medium", "Середній", d.reasoning == "medium", .Medium)
+        desk_prompt_choice(s, mut v, p, "high", "Високий", d.reasoning == "high", .High)
+    }
+    if !d.reasoning.is_empty() {
+        let note = if d.override_reasoning { "Рівень CarteLink замінить значення, яке вказала програма." }
+                   else { "CarteLink додасть рівень лише тоді, коли програма не передала свій." }
+        desk_paragraph(mut v, "priority", note, p.ink, 15.0, width - 18.0)
+        let toggle = if d.override_reasoning { "Залишити вибір програми" } else { "Замінювати вибір програми" }
+        desk_prompt_btn(s, mut v, p, "override", toggle, .Normal, .Override)
+    }
+    desk_button(mut v, p, "done", "До інструкцій", .Normal, .Back)
+}
+
+priv fn desk_prompt_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let d = s.prompt.draft
+    let erase = s.prompt.remove
+    let title = if erase { "Видалити інструкції?" } else if d.enabled { "Застосувати до API?" } else { "Зберегти вимкненими?" }
+    desk_title(mut v, p, title, 26.0)
+    if erase {
+        desk_paragraph(mut v, "remove", "З профілю CarteLink буде видалено власний текст, копію AGENTS.md й параметри міркування. Оригінал файла та API-акаунти залишаться. Скасувати видалення не можна.",
+            p.ink, 15.0, width - 16.0)
+    } else {
+        let style = desk_card(mut v, p, false, false)
+        v.col("plan", ui.Box { style, pad: ui.Insets.all(12.0), gap: 5.0 }) { mut v =>
+            desk_label(mut v, "scope", "${desk_prompt_scope(d.scope)} · ${desk_prompt_mode(d.mode)}", p.ink, 16.0, ui.FACE_SEMIBOLD)
+            let file = if d.agents.is_empty() { "немає" } else if d.agents_enabled { "${desk_count(d.agents.len())} байт" }
+                       else { "зберегти без надсилання" }
+            desk_paragraph(mut v, "text", "Власний текст · ${desk_count(d.text.len())} байт\nAGENTS.md · $file", p.muted, 14.0, width - 42.0)
+            if !d.reasoning.is_empty() {
+                let when = if d.override_reasoning { "замінити вибір програми" } else { "якщо програма не вказала" }
+                desk_paragraph(mut v, "reason", "Міркування OpenAI · ${desk_prompt_level(d.reasoning)} · $when", p.ink, 14.0, width - 42.0)
+            }
+        }
+        if d.enabled && d.mode == "replace" && (!d.text.trim().is_empty() || d.agents_enabled) {
+            desk_paragraph(mut v, "replace", "Системну інструкцію програми буде замінено. У Chat це лише перше повідомлення system.", p.danger, 14.0, width - 18.0)
+        }
+        let note = if !d.enabled { "Правило буде вимкнено для всіх API-акаунтів. CarteLink збереже чернетку на цьому комп’ютері." }
+        else if d.text.trim().is_empty() && !d.agents_enabled { "Зміниться лише рівень міркування для сумісних запитів до OpenAI. Це може збільшити вартість." }
+        else { "Текст отримають сервіси API, зокрема інші учасники черги. Модель може повторити його у відповіді. Додаткові токени можуть збільшити вартість." }
+        desk_paragraph(mut v, "warning", note, p.ink, 14.5, width - 18.0)
+    }
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_prompt_btn(s, mut v, p, "confirm", if erase { "Видалити назавжди" } else { "Зберегти" },
+                        if erase { .Danger } else { .Primary }, .Confirm)
+        desk_button(mut v, p, "cancel", "Назад", .Normal, .Back)
+    }
+}
+
+priv fn desk_prompt_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    match s.page {
+        .Prompt => desk_prompt_summary(s, mut v, p, width)
+        .PromptEditor => desk_prompt_pad_view(s, mut v, p, width)
+        .PromptReader => desk_prompt_reader(s, mut v, p, width)
+        .PromptRules => desk_prompt_rules(s, mut v, p, width)
+        .PromptReason => desk_prompt_reason(s, mut v, p, width)
+        .PromptReview => desk_prompt_review(s, mut v, p, width)
+        .PromptDiscard => {
+            desk_title(mut v, p, "Вийти без збереження?", 26.0)
+            desk_paragraph(mut v, "note", "Чинні інструкції залишаться без змін. Усі незбережені правки зникнуть.", p.ink, 15.0, width - 18.0)
+            v.row("actions", ui.Box.row(8.0)) { mut v =>
+                desk_button(mut v, p, "stay", "Продовжити редагування", .Normal, .Back)
+                desk_prompt_btn(s, mut v, p, "discard", "Відкинути зміни", .Danger, .Discard)
+            }
+        }
+        _ => ()
+    }
+}

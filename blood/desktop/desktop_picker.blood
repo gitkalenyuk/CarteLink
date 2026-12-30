@@ -77,6 +77,10 @@ priv fn desk_pick_subscription_program() -> str needs { Platform } {
     desk_pick_file("Виберіть офіційний файл програми CLI", desk_subscription_filter()).unwrap_or("")
 }
 
+priv fn desk_prompt_picker() -> Option<str> needs { Platform } {
+    desk_pick_file("Виберіть файл AGENTS.md", desk_file_filter("Інструкції проєкту (AGENTS.md)", "AGENTS.md"))
+}
+
 priv fn desk_open_config(mut s: Desk, vertex: bool) needs { Platform } {
     if vertex {
         if s.page != .VertexFile || !desk_vertex_target_ok(s) { return }

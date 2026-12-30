@@ -1131,9 +1131,62 @@ priv fn public_daily(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.
     0
 }
 
+// Synthetic content only. Never invoke a worker, clipboard or file picker.
+priv fn public_instructions(dark: bool, small: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let prefix = if small { "compact-instructions" } else { "instructions" }
+    let win = ui.Window.open(if small { 738.0 } else { 1120.0 }, if small { 488.0 } else { 700.0 },
+                             "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+    if !win.is_open() { return 61 }
+    defer win.close()
+    let art = desk_assets(mut win)
+    defer desk_release(mut win, art)
+    let s = public_wizard(dark, art)
+    s.setup = false
+    public_accounts(mut s)
+    let version = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    s.state.prompt = UiPromptStatus { revision: version.clone() }
+    s.prompt.draft = UiPromptDraft { revision: version.clone() }
+    if !public_frame(mut win, mut s, .Prompt, "$prefix-empty") { return 63 }
+    s.prompt.draft.text = "Відповідай українською.\nСпочатку коротко опиши результат.\nНаводь приклади, коли це доречно.\nУникай складної термінології."
+    s.prompt.draft.agents = "# Правила проєкту\n\nЗберігай стиль коду в поточному файлі.\nТести зберігай поруч із реалізацією.\nНе публікуй чернетки без попереднього погодження."
+    s.prompt.draft.agents_enabled = true
+    s.prompt.draft.enabled = true
+    s.prompt.draft.reasoning = "medium"
+    s.state.prompt.saved = true
+    s.state.prompt.enabled = true
+    if !public_frame(mut win, mut s, .Accounts, "$prefix-access") { return 64 }
+    if !public_frame(mut win, mut s, .Prompt, prefix) { return 65 }
+    desk_prompt_edit(mut s, false)
+    if !public_frame(mut win, mut s, .PromptEditor, "$prefix-text") { return 66 }
+    desk_back(mut s)
+    desk_prompt_edit(mut s, true)
+    if !public_frame(mut win, mut s, .PromptEditor, "$prefix-agents") { return 67 }
+    desk_prompt_pad_action(mut s, .ReadText)
+    if s.page != .PromptReader || !public_frame(mut win, mut s, .PromptReader, "$prefix-reader") { return 68 }
+    desk_back(mut s)
+    desk_back(mut s)
+    s.prompt.draft.mode = "replace"
+    s.prompt.draft.override_reasoning = true
+    if !public_frame(mut win, mut s, .PromptRules, "$prefix-order") { return 69 }
+    if !public_frame(mut win, mut s, .PromptReason, "$prefix-reason") { return 70 }
+    if !public_frame(mut win, mut s, .PromptReview, "$prefix-review") { return 71 }
+    s.prompt.remove = true
+    if !public_frame(mut win, mut s, .PromptReview, "$prefix-remove") { return 72 }
+    0
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, Platform, ui.WindowHost } {
         let args = std.os.args()
+        if args.contains("--instructions") {
+            for dark in [false, true] {
+                for small in [false, true] {
+                    let result = public_instructions(dark, small)
+                    if result != 0 { return result }
+                }
+            }
+            return 0
+        }
         if args.contains("--profiles") {
             let first = public_daily(false)
             if first != 0 { return first }

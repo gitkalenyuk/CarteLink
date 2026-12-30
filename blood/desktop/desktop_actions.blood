@@ -204,6 +204,7 @@ fn desk_save_key(mut s: Desk) {
 
 fn desk_run(mut s: Desk, cmd: str) {
     // Only explicit, revision-bound controls can submit these operations.
+    if cmd.starts_with("prompt-") || (desk_prompt_page(s.page) && cmd != "state") { return }
     if cmd.starts_with("subscription-") || cmd.starts_with("agy-") || cmd.starts_with("tier-") || cmd.starts_with("aliases-") ||
        ((desk_sub_page(s.page) || desk_agy_page(s.page) || desk_tier_page(s.page)) && cmd != "state") { return }
     if cmd == "review-edits" || cmd == "accept-edits" { return }
@@ -290,6 +291,9 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
     // pending operation until the host delivers its result.
     if s.job.cmd != "" { return }
     match move msg {
+        .PromptAction(action, stamp) => desk_prompt_action(mut s, action, stamp)
+        .PromptField(stamp, row, change) => desk_prompt_field(mut s, stamp, row, move change)
+        .PromptLine(stamp, row, key) => desk_prompt_key(mut s, stamp, row, key)
         .Go(page) => {
             if page == .Change { s.model_for = ""; s.model_client = ""; s.model_pool_revision = "" }
             desk_go(mut s, page)
@@ -297,13 +301,14 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .Topic(topic) => { s.topic = topic; desk_go(mut s, .HelpDetail) }
         .Scroll(down) => s.page_scroll = .Some(down)
         .Tab(page) => {
+            if desk_prompt_page(page) || desk_prompt_leaving(mut s, page) { return }
             if s.page != page {
                 desk_home(mut s)
                 desk_go(mut s, page)
             }
         }
         .Back => desk_back(mut s)
-        .Home => desk_home(mut s)
+        .Home => { if !desk_prompt_leaving(mut s, .Home) { desk_home(mut s) } }
         .Programs => {
             s.all_apps = false
             desk_go(mut s, .Programs)
@@ -656,6 +661,10 @@ fn desk_finished_login(mut s: Desk) {
 }
 
 fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd.starts_with("prompt-") {
+        desk_prompt_reply(mut s, cmd, move reply)
+        return
+    }
     if cmd == "vertex-login-preview" || cmd == "vertex-region-preview" || cmd == "vertex-region-set" {
         desk_region_reply(mut s, cmd, move reply)
         return
@@ -729,6 +738,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     // Busy and unreadable profiles do not contain a complete snapshot.
     // Keep progress while suppressing any previously healthy status.
     if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() {
+        if desk_prompt_page(s.page) { desk_prompt_stale(mut s) }
         if s.page == .TierReview || s.page == .AliasReview || s.page == .KeyLimitReview { desk_back(mut s) }
         if desk_agy_confirmation(s.page) { desk_back(mut s) }
         if s.page == .VertexReview || s.page == .StatsConfirm || s.page == .EditReview ||
@@ -748,6 +758,10 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if s.page == .Stats || s.page == .StatsConfirm { desk_stats_normalize(mut s) }
     if !s.state.recording { s.logging_choice = "" }
     if cmd == "state" {
+        if desk_prompt_page(s.page) && (!reply.ok || !desk_prompt_current(s)) {
+            desk_prompt_stale(mut s)
+            return
+        }
         if s.page == .VertexLocation && (!reply.ok || !desk_region_current(s)) {
             s.vertex_region = DeskVertexRegion {}
             desk_back(mut s)

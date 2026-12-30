@@ -1,0 +1,297 @@
+namespace cartelink
+
+// Blood's desktop TextField is single-line. Keep one UTF-8 document and
+// project four editable rows at a time. This bounds both edit history and
+// the number of focusable controls even for a 64 KiB file of blank lines.
+@derive(Copy, Eq)
+enum DeskPromptKey { Enter, Back, Delete, Up, Down, Paste }
+
+struct DeskPromptPad {
+    agents: bool = false
+    include: bool = false
+    dirty: bool = false
+    text: str = ""
+    starts: Vec<u64> = Vec.new<u64>()
+    fields: Vec<ui.TextField> = Vec.new<ui.TextField>()
+    first: u64 = 0
+    focus: Option<u64> = .None
+    paste_line: Option<u64> = .None
+    chunks: Vec<u64> = Vec.new<u64>()
+    chunk: u64 = 0
+    reader_start: bool = false
+}
+
+priv fn desk_prompt_limit(agents: bool) -> u64 { if agents { 65_536 } else { 16_384 } }
+
+priv fn desk_prompt_offsets(data: [u8]) -> Vec<u64> {
+    let offsets = Vec.new<u64>()
+    offsets.push(0)
+    for i in 0..data.len() {
+        if data[i] == 10 { offsets.push(i + 1) }
+    }
+    move offsets
+}
+
+priv fn desk_prompt_line_end(pad: DeskPromptPad, i: u64) -> u64 {
+    if i + 1 < pad.starts.len() { pad.starts[i + 1] - 1 } else { pad.text.len() }
+}
+
+priv fn desk_prompt_rows(mut pad: DeskPromptPad, line: u64, caret: u64, focus: bool) {
+    if line >= pad.starts.len() { return }
+    pad.first = line - line % 4
+    pad.fields.clear()
+    pad.focus = .None
+    for i in pad.first..pad.starts.len() {
+        if pad.fields.len() == 4 { break }
+        let from = pad.starts[i]
+        let end = desk_prompt_line_end(pad, i)
+        let f = ui.TextField { value: pad.text[from..end].clone() }
+        if i == line && focus {
+            f.select(caret, caret)
+            pad.focus = .Some(i - pad.first)
+        }
+        pad.fields.push(move f)
+    }
+}
+
+priv fn desk_prompt_pad(agents: bool, include: bool, value: str) -> DeskPromptPad {
+    let pad = DeskPromptPad { agents, include, text: value.replace("\r\n", "\n").replace("\r", "\n") }
+    pad.starts = desk_prompt_offsets(pad.text)
+    desk_prompt_rows(mut pad, 0, 0, false)
+    move pad
+}
+
+priv fn desk_prompt_edit(mut s: Desk, agents: bool) {
+    let d = s.prompt.draft
+    s.prompt.pad = desk_prompt_pad(agents, d.agents_enabled, if agents { d.agents.clone() } else { d.text.clone() })
+    desk_prompt_navigate(mut s, .PromptEditor)
+}
+
+priv fn desk_prompt_focus(mut scene: ui.Scene<DeskMsg>, mut s: Desk, id: ui.Id) -> bool {
+    if s.page == .PromptReader {
+        if !s.prompt.pad.reader_start { return false }
+        s.prompt.pad.reader_start = false
+        let offset = scene.scroll_of(id)
+        if offset <= 1.0 { return false }
+        let .Some(box) = scene.rect_of(id) else { return false }
+        scene.input_with(mut s, .Wheel {
+            x: box.x + 1.0, y: box.y + box.h * 0.5, dy: -offset
+        }, desk_draw, desk_on)
+        return true
+    }
+    let .Some(row) = s.prompt.pad.focus else { return false }
+    s.prompt.pad.focus = .None
+    let field = id.child("lines").child("line-$row").child("text")
+    if scene.rect_of(field) is .None { return false }
+    scene.input_with(mut s, .Focus { id: field }, desk_draw, desk_on)
+    true
+}
+
+priv fn desk_prompt_fits(mut s: Desk, length: u64) -> bool {
+    if length <= desk_prompt_limit(s.prompt.pad.agents) { return true }
+    desk_alert(mut s, if s.prompt.pad.agents { "AGENTS.md має вміщатися у 64 КіБ. Текст не змінено." }
+                      else { "Власний текст має вміщатися у 16 КіБ. Текст не змінено." }, true)
+    false
+}
+
+priv fn desk_prompt_replace(mut pad: DeskPromptPad, from: u64, end: u64, value: str) {
+    let next = pad.text[0..from].clone()
+    next.push(value)
+    next.push(pad.text[end..pad.text.len()])
+    pad.text = move next
+    pad.starts = desk_prompt_offsets(pad.text)
+    pad.dirty = true
+}
+
+priv fn desk_prompt_input(s: Desk, picker: bool) -> bool {
+    s.page == .PromptEditor && desk_prompt_current(s) && (if picker {
+        s.prompt.pad.agents && s.prompt.request == "prompt-pick"
+    } else { s.prompt.request == "prompt-paste" })
+}
+
+priv fn desk_prompt_picked(mut s: Desk, move result: Option<str>) {
+    if !desk_prompt_input(s, true) { return }
+    s.prompt.request = ""
+    let .Some(path) = move result else {
+        desk_alert(mut s, "Не вдалося вибрати файл. Спробуйте ще раз або вставте текст.", true)
+        return
+    }
+    if path.is_empty() { return }
+    if !path.replace("\\", "/").ends_with("/AGENTS.md") {
+        desk_alert(mut s, "Виберіть файл з назвою AGENTS.md.", true)
+        return
+    }
+    desk_prompt_request(mut s, "prompt-file")
+    s.job.args.push(move path)
+}
+
+priv fn desk_prompt_import(mut s: Desk, move text: str) {
+    if s.page != .PromptEditor || !s.prompt.pad.agents { return }
+    if text.trim().is_empty() {
+        desk_alert(mut s, "Файл AGENTS.md порожній. Вміст чернетки збережено.", true)
+        return
+    }
+    if !desk_prompt_fits(mut s, text.len()) || desk_bad_paste(mut s, text) { return }
+    s.prompt.pad = desk_prompt_pad(true, true, text)
+    s.prompt.pad.dirty = true
+    s.prompt.stamp += 1
+    desk_alert(mut s, "Перевірте копію перед збереженням. Оригінал не зміниться.", false)
+}
+
+priv fn desk_prompt_insert(mut s: Desk, from: u64, end: u64, value: str) {
+    if end > s.prompt.pad.text.len() || from > end { return }
+    let size = s.prompt.pad.text.len() - (end - from) + value.len()
+    if !desk_prompt_fits(mut s, size) { return }
+    desk_prompt_replace(mut s.prompt.pad, from, end, value)
+    let caret = from + value.len()
+    let row = 0u64
+    while row + 1 < s.prompt.pad.starts.len() && s.prompt.pad.starts[row + 1] <= caret { row += 1 }
+    let local = caret - s.prompt.pad.starts[row]
+    desk_prompt_rows(mut s.prompt.pad, row, local, true)
+    s.prompt.stamp += 1
+    desk_alert(mut s, "", false)
+}
+
+// An explicit paste command or a paste chord on the active row is the only
+// trigger for a clipboard read. Preserve line breaks instead of flattening them.
+priv fn desk_prompt_clipboard(mut s: Desk, move value: str) {
+    if !desk_prompt_input(s, false) { return }
+    s.prompt.request = ""
+    let target = std.mem.replace(mut s.prompt.pad.paste_line, .None)
+    if value.is_empty() { desk_alert(mut s, "У буфері немає тексту.", true); return }
+    if value.len() > 131_072 { desk_alert(mut s, desk_prompt_issue("size", ""), true); return }
+    let clean = value.replace("\r\n", "\n").replace("\r", "\n")
+    if !desk_prompt_fits(mut s, clean.len()) || desk_bad_paste(mut s, clean) { return }
+    if target is .Some(row) {
+        if row >= s.prompt.pad.fields.len() { return }
+        let offset = s.prompt.pad.starts[s.prompt.pad.first + row]
+        let sel = s.prompt.pad.fields[row].selection
+        let lo = if sel.anchor < sel.caret { sel.anchor } else { sel.caret }
+        let hi = if sel.anchor > sel.caret { sel.anchor } else { sel.caret }
+        desk_prompt_insert(mut s, offset + lo, offset + hi, clean)
+    } else {
+        let n = s.prompt.pad.text.len()
+        let next = if n == 0 || s.prompt.pad.text.ends_with("\n") { clean.clone() } else { "\n$clean" }
+        desk_prompt_insert(mut s, n, n, next)
+    }
+}
+
+priv fn desk_prompt_field(mut s: Desk, stamp: u64, row: u64, move change: ui.FieldChange) {
+    if s.page != .PromptEditor || stamp != s.prompt.stamp || !desk_prompt_current(s) ||
+        row >= s.prompt.pad.fields.len() || !s.prompt.request.is_empty() { return }
+    let field = s.prompt.pad.fields[row].clone()
+    if field.apply_change(change) is .Changed {
+        let line = s.prompt.pad.first + row
+        let from = s.prompt.pad.starts[line]
+        let end = desk_prompt_line_end(s.prompt.pad, line)
+        let size = s.prompt.pad.text.len() - (end - from) + field.value.len()
+        if !desk_prompt_fits(mut s, size) || desk_bad_paste(mut s, field.value) { return }
+        desk_prompt_replace(mut s.prompt.pad, from, end, field.value)
+        desk_alert(mut s, "", false)
+    }
+    s.prompt.pad.fields[row] = move field
+}
+
+priv fn desk_prompt_key(mut s: Desk, stamp: u64, row: u64, key: DeskPromptKey) {
+    if s.page != .PromptEditor || stamp != s.prompt.stamp || !desk_prompt_current(s) ||
+        row >= s.prompt.pad.fields.len() || !s.prompt.request.is_empty() { return }
+    let line = s.prompt.pad.first + row
+    let from = s.prompt.pad.starts[line]
+    let end = desk_prompt_line_end(s.prompt.pad, line)
+    let sel = s.prompt.pad.fields[row].selection
+    let lo = if sel.anchor < sel.caret { sel.anchor } else { sel.caret }
+    let hi = if sel.anchor > sel.caret { sel.anchor } else { sel.caret }
+    match key {
+        .Enter => desk_prompt_insert(mut s, from + lo, from + hi, "\n")
+        .Back => if lo == hi && lo == 0 && from > 0 { desk_prompt_insert(mut s, from - 1, from, "") }
+        .Delete => if lo == hi && from + hi == end && end < s.prompt.pad.text.len() {
+            desk_prompt_insert(mut s, end, end + 1, "")
+        }
+        .Paste => { s.prompt.pad.paste_line = .Some(row); desk_prompt_request(mut s, "prompt-paste") }
+        .Up | .Down => {
+            if (key == .Up && line == 0) || (key == .Down && line + 1 >= s.prompt.pad.starts.len()) { return }
+            let dest = if key == .Up { line - 1 } else { line + 1 }
+            let first = s.prompt.pad.first
+            if dest >= first && dest < first + s.prompt.pad.fields.len() {
+                s.prompt.pad.fields[dest - first].select(sel.caret, sel.caret)
+                s.prompt.pad.focus = .Some(dest - first)
+            } else { desk_prompt_rows(mut s.prompt.pad, dest, sel.caret, true) }
+            s.prompt.stamp += 1
+        }
+    }
+}
+
+// Keep even a file with many empty lines bounded per frame. Never split a
+// UTF-8 scalar or drop whitespace from the underlying document.
+priv fn desk_prompt_chunks(bytes: [u8]) -> Vec<u64> {
+    let pages = Vec.new<u64>()
+    pages.push(0)
+    let line = 0u64
+    let start = 0u64
+    for i in 0..bytes.len() {
+        if i > start && (line >= 20 || i - start >= 960) && (bytes[i] & 192) != 128 {
+            pages.push(i)
+            line = 0
+            start = i
+        }
+        if bytes[i] == 10 { line += 1 }
+    }
+    pages.push(bytes.len())
+    move pages
+}
+
+priv fn desk_prompt_pad_action(mut s: Desk, action: DeskPromptAction) {
+    if s.page == .PromptReader {
+        if action == .Next && s.prompt.pad.chunk + 2 < s.prompt.pad.chunks.len() { s.prompt.pad.chunk += 1 }
+        else if action == .Previous && s.prompt.pad.chunk > 0 { s.prompt.pad.chunk -= 1 }
+        else { return }
+        s.prompt.pad.reader_start = true
+        s.prompt.stamp += 1
+        return
+    }
+    if s.page != .PromptEditor { return }
+    let agents = s.prompt.pad.agents
+    match action {
+        .Done => {
+            let text = s.prompt.pad.text
+            if desk_bad_paste(mut s, text) { return }
+            if agents {
+                let include = s.prompt.pad.include && !text.trim().is_empty()
+                if s.prompt.pad.dirty { s.prompt.draft.agents = s.prompt.pad.text.clone() }
+                s.prompt.draft.agents_enabled = include
+            } else if s.prompt.pad.dirty { s.prompt.draft.text = s.prompt.pad.text.clone() }
+            s.prompt.edited = s.prompt.edited || s.prompt.pad.dirty
+            desk_prompt_back(mut s)
+        }
+        .Include => if agents {
+            s.prompt.pad.include = !s.prompt.pad.include
+            s.prompt.stamp += 1
+        }
+        .ReadText => if !s.prompt.pad.text.is_empty() {
+            s.prompt.pad.chunks = desk_prompt_chunks(s.prompt.pad.text)
+            s.prompt.pad.chunk = 0
+            s.prompt.pad.reader_start = true
+            desk_prompt_navigate(mut s, .PromptReader)
+        }
+        .Previous | .Next => {
+            let start = s.prompt.pad.first
+            if action == .Next && start + 4 >= s.prompt.pad.starts.len() { return }
+            if action == .Previous && start < 4 { return }
+            desk_prompt_rows(mut s.prompt.pad, if action == .Next { start + 4 } else { start - 4 }, 0, true)
+            s.prompt.stamp += 1
+        }
+        .Clear => {
+            s.prompt.pad = desk_prompt_pad(agents, false, "")
+            s.prompt.pad.dirty = true
+            s.prompt.stamp += 1
+            desk_alert(mut s, "", false)
+        }
+        .Pick => if agents { desk_prompt_request(mut s, "prompt-pick") }
+        .Paste => { s.prompt.pad.paste_line = .None; desk_prompt_request(mut s, "prompt-paste") }
+        .AddLine => {
+            let end = s.prompt.pad.text.len()
+            desk_prompt_insert(mut s, end, end, "\n")
+        }
+        _ => ()
+    }
+}

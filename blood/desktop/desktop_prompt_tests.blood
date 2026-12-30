@@ -1,0 +1,350 @@
+namespace cartelink
+
+// All data, including file names, clipboard results and approvals, is inert.
+// The tests stop at the job boundary. No file, clipboard or service is used.
+priv fn desk_prompt_test_revision() -> str {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+
+priv fn desk_prompt_ticket() -> str {
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
+
+priv fn desk_prompt_case(text: str) -> Desk {
+    let s = Desk { page: .Accounts, state: desk_test_connected() }
+    s.state.prompt = UiPromptStatus {
+        revision: desk_prompt_test_revision(), text_size: text.len(), saved: !text.is_empty()
+    }
+    move s
+}
+
+priv fn desk_pr(mut s: Desk, a: DeskPromptAction) {
+    let stamp = s.prompt.stamp
+    desk_update(mut s, .PromptAction(a, stamp))
+}
+
+priv fn desk_prompt_fixture(text: str) -> Desk {
+    let s = desk_prompt_case(text)
+    desk_pr(mut s, .Read)
+    let reply = UiReply { ok:true, snapshot:s.state.clone(),
+        detail:std.json.encode(UiPromptDraft { revision:desk_prompt_test_revision(), text:text.clone() })
+    }
+    let _ = desk_accept(mut s, "prompt-read", move reply)
+    move s
+}
+
+priv fn desk_prompt_preview_fixture(mut s: Desk) {
+    let reply = UiReply { ok:true, snapshot:s.state.clone(), revision:desk_prompt_ticket(), detail:"Огляд" }
+    let _ = desk_accept(mut s, "prompt-preview", move reply)
+}
+
+test "desktop instructions explicit open, multiline keyboard paste and review require two separate actions" {
+    let s = desk_prompt_case("")
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_key_frame(mut v, mut s, mut win)
+    for cmd in ["prompt-read","prompt-file","prompt-paste","prompt-pick","prompt-preview","prompt-set"] {
+        desk_update(mut s, .Run(cmd.clone()))
+        assert s.job.cmd.is_empty()
+    }
+    desk_update(mut s, .Go(.Prompt))
+    assert s.page == .Accounts && s.prompt.draft.text.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("extras").child("prompt"))
+    assert s.job.cmd == "prompt-read" && !desk_on_window(s.job.cmd) && s.job.args.is_empty()
+    let response = UiReply { ok:true, snapshot:s.state.clone(),
+        detail:std.json.encode(UiPromptDraft { revision:desk_prompt_test_revision() })
+    }
+    assert desk_accept(mut s, "prompt-read", move response)
+    assert s.page == .Prompt && !s.prompt.draft.enabled && !desk_prompt_dirty(s)
+    let start = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, start.child("text"))
+    assert s.page == .PromptEditor && s.job.cmd.is_empty()
+    let body = desk_scroller(s)
+    let lines = body.child("lines")
+    assert desk_key_tab(mut v, mut s, mut win, lines.child("line-0").child("text"))
+    v.input_with(mut s, .Commit { text:"Пояснюй українською." }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    v.input_with(mut s, .Key { key:.Enter }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.prompt.pad.text == "Пояснюй українською.\n" && v.focused() == lines.child("line-1").child("text")
+    v.input_with(mut s, .Key { key:.Char { ch:118 }, mods:ui.Mods { ctrl:true } }, desk_draw, desk_on)
+    assert s.job.cmd == "prompt-paste" && desk_on_window(s.job.cmd)
+    s.job = DeskJob {}
+    desk_prompt_clipboard(mut s, "Додай приклад.\r\n\r\nПідсумуй.")
+    let expected = "Пояснюй українською.\nДодай приклад.\n\nПідсумуй."
+    assert s.prompt.pad.text == expected && s.prompt.draft.text.is_empty()
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.focused() == lines.child("line-3").child("text")
+    assert desk_key_enter(mut v, mut s, mut win, body.child("actions").child("done"))
+    assert s.page == .Prompt && s.prompt.draft.text == expected && s.prompt.pad.text.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, start.child("top").child("toggle"))
+    assert s.prompt.draft.enabled && !s.state.prompt.enabled && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, start.child("actions").child("review"))
+    assert s.job.cmd == "prompt-preview" && !desk_on_window(s.job.cmd)
+    assert s.job.args.len() == 1 && s.job.args[0] == std.json.encode(s.prompt.draft)
+    desk_prompt_preview_fixture(mut s)
+    assert s.page == .PromptReview && s.job.cmd.is_empty() && s.prompt.approval == desk_prompt_ticket()
+    let stale = s.prompt.stamp
+    desk_update(mut s, .Back)
+    assert s.prompt.approval.is_empty() && s.prompt.draft.text == expected
+    desk_pr(mut s, .Preview)
+    desk_prompt_preview_fixture(mut s)
+    desk_update(mut s, .PromptAction(.Confirm, stale))
+    assert s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("confirm"))
+    assert s.job.cmd == "prompt-set" && s.job.args.len() == 2 && s.job.args[1] == desk_prompt_ticket()
+    assert s.job.args[0] == std.json.encode(s.prompt.draft) && s.prompt.approval.is_empty()
+    let saved = s.state.clone()
+    saved.prompt = UiPromptStatus { saved:true, enabled:true, revision:desk_prompt_ticket(), text_size:expected.len() }
+    assert desk_accept(mut s, "prompt-set", UiReply { ok:true, message:expected.clone(), snapshot:move saved })
+    assert s.page == .Accounts && s.state.prompt.enabled && s.prompt.draft.text.is_empty()
+    assert !s.notice.contains(expected) && s.job.args.is_empty() && !s.problem
+}
+
+test "desktop instructions AGENTS file selection reads one explicit file into an editable copy" {
+    let s = desk_prompt_fixture("Основний текст")
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("agents"))
+    let body = desk_scroller(s)
+    assert s.page == .PromptEditor && s.prompt.pad.agents && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, body.child("top").child("file"))
+    assert s.job.cmd == "prompt-pick" && desk_on_window(s.job.cmd) && s.job.args.is_empty()
+    s.job = DeskJob {}
+    desk_prompt_picked(mut s, .Some(""))
+    assert s.page == .PromptEditor && s.job.cmd.is_empty() && !s.prompt.pad.dirty
+    desk_pr(mut s, .Pick)
+    s.job = DeskJob {}
+    desk_prompt_picked(mut s, .Some("/example/NOT-AGENTS.md"))
+    assert s.job.cmd.is_empty() && s.problem
+    let name = if std.os.macos() { "/Users/example/Проєкт/AGENTS.md" } else { "C:\\Приклад\\Проєкт\\AGENTS.md" }
+    desk_pr(mut s, .Pick)
+    s.job = DeskJob {}
+    desk_prompt_picked(mut s, .Some(name.clone()))
+    assert s.job.cmd == "prompt-file" && !desk_on_window(s.job.cmd) && s.job.args.len() == 1 && s.job.args[0] == name
+    let sample = "# Правила\n\n\tЗберігай стиль.\nДодавай тести.\n\nНе публікуй чернетку.\n"
+    let read = UiReply { ok:true, snapshot:s.state.clone(), detail:sample.clone(), message:sample.clone() }
+    assert desk_accept(mut s, "prompt-file", move read)
+    assert s.page == .PromptEditor && s.prompt.pad.text == sample && s.prompt.pad.include
+    assert s.prompt.draft.agents.is_empty() && s.job.args.is_empty() && !s.notice.contains("стиль")
+    assert desk_key_enter(mut v, mut s, mut win, body.child("pages").child("next"))
+    assert s.prompt.pad.first == 4 && s.prompt.pad.fields.len() == 3
+    assert desk_key_enter(mut v, mut s, mut win, body.child("tools").child("read"))
+    assert s.page == .PromptReader && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert desk_key_enter(mut v, mut s, mut win, body.child("tools").child("include"))
+    assert !s.prompt.pad.include
+    assert desk_key_enter(mut v, mut s, mut win, body.child("actions").child("done"))
+    assert !s.prompt.draft.agents_enabled && s.prompt.draft.agents == sample && !s.prompt.draft.enabled
+    desk_pr(mut s, .Preview)
+    assert s.job.cmd == "prompt-preview" && s.job.args.len() == 1 && !s.job.args[0].contains(name)
+    desk_prompt_preview_fixture(mut s)
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Back)
+    assert s.page == .PromptDiscard && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.prompt.draft.agents == sample
+    desk_update(mut s, .Tab(.Policy))
+    assert s.page == .PromptDiscard
+    desk_pr(mut s, .Discard)
+    assert s.page == .Policy && s.prompt.draft.agents.is_empty() && s.prompt.draft.text.is_empty()
+    assert s.job.cmd.is_empty() && s.state.prompt.saved && !s.state.prompt.enabled
+}
+
+test "desktop instructions inbound format, placement and explicit reasoning stay separate from subscriptions" {
+    let s = desk_prompt_fixture("Основний текст")
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let start = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, start.child("reason"))
+    let reasoning = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, reasoning.child("levels").child("high"))
+    assert s.prompt.draft.reasoning == "high" && !s.prompt.draft.override_reasoning
+    assert desk_key_enter(mut v, mut s, mut win, reasoning.child("override"))
+    assert s.prompt.draft.override_reasoning
+    assert desk_key_enter(mut v, mut s, mut win, reasoning.child("done"))
+    assert desk_key_enter(mut v, mut s, mut win, start.child("rules"))
+    let body = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, body.child("order").child("append"))
+    assert s.prompt.draft.mode == "append"
+    assert desk_key_enter(mut v, mut s, mut win, body.child("order").child("replace"))
+    assert desk_key_enter(mut v, mut s, mut win, body.child("types").child("openai"))
+    assert s.prompt.draft.scope == "openai" && s.prompt.draft.reasoning == "high"
+    assert desk_key_enter(mut v, mut s, mut win, body.child("types").child("anthropic"))
+    assert s.prompt.draft.reasoning.is_empty() && !s.prompt.draft.override_reasoning
+    assert desk_key_enter(mut v, mut s, mut win, body.child("types").child("gemini"))
+    assert desk_key_enter(mut v, mut s, mut win, body.child("done"))
+    assert v.rect_of(start.child("reason")) is .None
+    desk_pr(mut s, .Reason)
+    assert s.page == .Prompt && s.prompt.draft.scope == "gemini" && s.prompt.draft.mode == "replace"
+    desk_pr(mut s, .Toggle)
+    desk_pr(mut s, .Preview)
+    assert s.job.cmd == "prompt-preview" && !s.state.prompt.enabled && s.state.prompt.scope == "all"
+    desk_prompt_preview_fixture(mut s)
+    assert s.page == .PromptReview && s.job.cmd.is_empty()
+    let stale = s.prompt.stamp
+    let other = s.state.clone()
+    other.prompt.revision = desk_prompt_ticket()
+    desk_reply(mut s, "state", UiReply { ok:true, snapshot:move other })
+    assert s.page == .Accounts && s.prompt.draft.text.is_empty() && s.problem
+    desk_update(mut s, .PromptAction(.Confirm, stale))
+    assert s.job.cmd.is_empty() && desk_active_id(s.state) == "one"
+}
+
+test "desktop instructions empty, disabled, remove and untrusted responses never silently apply changes" {
+    let s = desk_prompt_fixture("")
+    desk_pr(mut s, .Toggle)
+    desk_pr(mut s, .Preview)
+    assert s.job.cmd.is_empty() && s.problem
+    desk_pr(mut s, .Remove)
+    assert s.job.cmd.is_empty()
+    desk_pr(mut s, .Reason)
+    desk_pr(mut s, .Medium)
+    desk_update(mut s, .Back)
+    desk_pr(mut s, .Preview)
+    assert s.job.cmd == "prompt-preview"
+    let bad = "private wording that must not appear in an alert"
+    let failure = UiReply { message:bad.clone(), detail:bad.clone(), snapshot:s.state.clone() }
+    assert desk_accept(mut s, "prompt-preview", move failure)
+    assert s.page == .Prompt && s.problem && !s.notice.contains(bad) && s.prompt.approval.is_empty()
+    desk_pr(mut s, .Preview)
+    let malformed = UiReply { ok:true, snapshot:s.state.clone(), revision:"not-a-ticket", detail:bad.clone() }
+    assert desk_accept(mut s, "prompt-preview", move malformed)
+    assert s.page == .Prompt && s.problem && !s.notice.contains(bad)
+    let saved = desk_prompt_fixture(bad)
+    desk_pr(mut saved, .Preview)
+    assert saved.job.args[0] == std.json.encode(saved.prompt.draft) && !saved.prompt.remove
+    desk_prompt_preview_fixture(mut saved)
+    desk_update(mut saved, .Back)
+    desk_pr(mut saved, .Remove)
+    let clear = std.json.encode(UiPromptDraft { revision:desk_prompt_test_revision() })
+    assert saved.job.cmd == "prompt-preview" && saved.job.args[0] == clear && !clear.contains(bad)
+    desk_prompt_preview_fixture(mut saved)
+    assert saved.page == .PromptReview && saved.prompt.remove && saved.job.cmd.is_empty()
+    desk_update(mut saved, .Back)
+    assert saved.prompt.draft.text == bad && !saved.prompt.remove
+    desk_pr(mut saved, .Remove)
+    desk_prompt_preview_fixture(mut saved)
+    desk_pr(mut saved, .Confirm)
+    assert saved.job.cmd == "prompt-set" && saved.job.args[0] == clear && saved.job.args[1] == desk_prompt_ticket()
+    let declined = UiReply { snapshot:saved.state.clone(), detail:"settings", message:bad.clone() }
+    assert desk_accept(mut saved, "prompt-set", move declined)
+    desk_pr(mut saved, .Confirm)
+    assert saved.job.cmd.is_empty() && saved.page == .Prompt && saved.problem && !saved.notice.contains(bad)
+    assert saved.prompt.approval.is_empty() && saved.prompt.draft.text == bad
+    desk_pr(mut saved, .Remove)
+    desk_prompt_preview_fixture(mut saved)
+    desk_pr(mut saved, .Confirm)
+    let done = saved.state.clone()
+    done.prompt = UiPromptStatus { revision:desk_prompt_ticket() }
+    assert desk_accept(mut saved, "prompt-set", UiReply { ok:true, snapshot:move done, message:bad.clone() })
+    assert saved.page == .Accounts && !saved.state.prompt.saved && !saved.notice.contains(bad)
+    assert saved.prompt.draft.text.is_empty() && saved.job.args.is_empty()
+}
+
+test "desktop instructions paste at the caret respects both bounds and keeps the document on rejected input" {
+    let s = desk_prompt_fixture("A🐈Z")
+    desk_pr(mut s, .Text)
+    s.prompt.pad.fields[0].select(1,5)
+    let stamp = s.prompt.stamp
+    desk_update(mut s, .PromptLine(stamp, 0, .Paste))
+    assert s.job.cmd == "prompt-paste" && s.job.args.is_empty()
+    s.job = DeskJob {}
+    desk_prompt_clipboard(mut s, "Б\r\nВ")
+    assert s.prompt.pad.text == "AБ\nВZ" && s.prompt.pad.fields[1].selection.caret == 2
+    desk_update(mut s, .PromptLine(stamp, 0, .Delete))
+    assert s.prompt.pad.text == "AБ\nВZ"
+    s.prompt.pad.fields[1].select(0,0)
+    let next = s.prompt.stamp
+    desk_update(mut s, .PromptLine(next, 1, .Back))
+    assert s.prompt.pad.text == "AБВZ" && s.prompt.pad.fields.len() == 1
+    let big = ""
+    for _i in 0..4096 { big.push("1234567890123456") }
+    assert big.len() == 65536
+    desk_pr(mut s, .Paste)
+    s.job = DeskJob {}
+    desk_prompt_clipboard(mut s, big.clone())
+    assert s.problem && s.prompt.pad.text == "AБВZ"
+    desk_update(mut s, .Back)
+    assert s.prompt.draft.text == "A🐈Z" && s.prompt.pad.text.is_empty()
+    desk_pr(mut s, .Agents)
+    desk_prompt_import(mut s, big.clone())
+    assert s.prompt.pad.text.len() == 65536 && s.prompt.pad.fields.len() == 1
+    desk_pr(mut s, .AddLine)
+    assert s.problem && s.prompt.pad.text == big
+    desk_pr(mut s, .ReadText)
+    assert s.page == .PromptReader && s.prompt.pad.chunks.len() > 60
+    desk_pr(mut s, .Next)
+    assert s.prompt.pad.chunk == 1
+    desk_pr(mut s, .Previous)
+    assert s.prompt.pad.chunk == 0
+    desk_update(mut s, .Back)
+    desk_pr(mut s, .Clear)
+    assert s.prompt.pad.text.is_empty() && !s.prompt.pad.include && s.prompt.pad.fields.len() == 1
+    let line = ""
+    for _i in 0..26 { line.push("🐈\n") }
+    let split = desk_prompt_chunks(line)
+    assert split.len() > 2
+    let all = ""
+    for i in 1..split.len() { all.push(line[split[i - 1]..split[i]]) }
+    assert all == line
+}
+
+test "desktop instructions reject malformed metadata, preserve exclusions and never echo a protected paste" {
+    let input = "local-protected-test-value"
+    let broken = desk_prompt_case("")
+    desk_pr(mut broken, .Read)
+    let altered = broken.state.clone()
+    altered.prompt.mode = input.clone()
+    let value = std.json.encode(UiPromptDraft { revision:desk_prompt_test_revision(), mode:input.clone() })
+    assert desk_accept(mut broken, "prompt-read", UiReply { ok:true, snapshot:move altered, detail:move value })
+    assert broken.page == .Accounts && broken.problem && !broken.notice.contains(input)
+    assert broken.prompt.request.is_empty() && broken.prompt.draft.revision.is_empty()
+
+    let s = desk_prompt_case("")
+    let original = "Лише для локальної копії"
+    s.state.prompt.saved = true
+    s.state.prompt.agents_size = original.len()
+    desk_pr(mut s, .Read)
+    let payload = std.json.encode(UiPromptDraft { revision:desk_prompt_test_revision(), agents:original.clone() })
+    let valid = UiReply { ok:true, snapshot:s.state.clone(), detail:move payload }
+    assert desk_accept(mut s, "prompt-read", move valid)
+    desk_pr(mut s, .Agents)
+    assert !desk_prompt_dirty(s) && !s.prompt.pad.include
+    desk_pr(mut s, .Include)
+    assert desk_prompt_dirty(s) && s.prompt.pad.include && !s.prompt.draft.agents_enabled
+    desk_update(mut s, .Home)
+    assert s.page == .PromptDiscard
+    desk_update(mut s, .Back)
+    assert s.page == .PromptEditor && s.prompt.pad.include
+    s.key = input.clone()
+    desk_pr(mut s, .Paste)
+    s.job = DeskJob {}
+    desk_prompt_clipboard(mut s, "prefix $input")
+    assert s.problem && !s.notice.contains(input) && s.prompt.pad.text == original
+    desk_prompt_import(mut s, " \r\n ")
+    assert s.problem && s.prompt.pad.text == original
+    desk_update(mut s, .Back)
+    assert !desk_prompt_dirty(s) && !s.prompt.draft.agents_enabled && s.prompt.draft.agents == original
+    desk_update(mut s, .Back)
+    assert s.page == .Accounts && s.prompt.draft.agents.is_empty() && s.job.cmd.is_empty()
+}
+
+test "desktop instructions reading a large AGENTS copy starts every new page at its first line" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let s = desk_prompt_fixture("")
+    desk_pr(mut s, .Agents)
+    let page = ""
+    for i in 1..62 { page.push("Правило на рядку $i\n") }
+    desk_prompt_import(mut s, move page)
+    desk_pr(mut s, .ReadText)
+    let list = desk_scroller(s)
+    desk_key_frame(mut v, mut s, mut win)
+    desk_update(mut s, .Scroll(true))
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.scroll_of(list) > 1.0 && s.prompt.pad.chunk == 0
+    desk_pr(mut s, .Next)
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.scroll_of(list) <= 1.0 && s.prompt.pad.chunk == 1
+}

@@ -1,0 +1,299 @@
+namespace cartelink
+
+// Only an explicit open reads the text. Ordinary state snapshots carry
+// lengths and a revision. Buttons contain a local generation, never a draft.
+@derive(Copy, Eq)
+enum DeskPromptAction {
+    Read, Toggle, Text, Agents, Rules, Reason, Preview, Remove, Confirm, Discard,
+    All, OpenAI, Anthropic, Gemini, Prepend, Append, Replace,
+    Default, Low, Medium, High, Override,
+    Include, Pick, Paste, Clear, Done, ReadText, Previous, Next, AddLine
+}
+
+struct DeskPrompt {
+    stamp: u64 = 0
+    draft: UiPromptDraft = UiPromptDraft {}
+    pad: DeskPromptPad = DeskPromptPad {}
+    leave: DeskPage = .Accounts
+    request: str = ""
+    approval: str = ""
+    remove: bool = false
+    edited: bool = false
+}
+
+priv fn desk_prompt_page(page: DeskPage) -> bool {
+    match page {
+        .Prompt | .PromptEditor | .PromptReader | .PromptRules | .PromptReason | .PromptReview | .PromptDiscard => true
+        _ => false
+    }
+}
+
+priv fn desk_prompt_reset(mut s: Desk) {
+    s.prompt = DeskPrompt { stamp: s.prompt.stamp + 1 }
+}
+
+priv fn desk_prompt_navigate(mut s: Desk, to: DeskPage) {
+    s.prompt.stamp += 1
+    s.back.push(s.page)
+    s.page = to
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_prompt_token(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for c in std.text.chars(value) {
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn desk_prompt_current(s: Desk) -> bool {
+    !s.sync_failed && !s.prompt.draft.revision.is_empty() && s.prompt.draft.revision == s.state.prompt.revision
+}
+
+priv fn desk_prompt_dirty(s: Desk) -> bool {
+    let a = s.state.prompt
+    let d = s.prompt.draft
+    s.prompt.edited || s.prompt.pad.dirty || (s.prompt.pad.agents && s.prompt.pad.include != d.agents_enabled) ||
+        d.enabled != a.enabled || d.scope != a.scope ||
+        d.mode != a.mode || d.agents_enabled != a.agents_enabled || d.reasoning != a.reasoning ||
+        d.override_reasoning != a.override_reasoning
+}
+
+// Drop all text and any unconsumed confirmation when leaving the editor.
+priv fn desk_prompt_close(mut s: Desk) {
+    while desk_prompt_page(s.page) { s.page = s.back.pop() ?? .Accounts }
+    desk_prompt_reset(mut s)
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_prompt_stale(mut s: Desk) {
+    desk_prompt_close(mut s)
+    desk_alert(mut s, "Інструкції змінилися. Відкрийте їх заново перед збереженням.", true)
+}
+
+priv fn desk_prompt_leaving(mut s: Desk, target: DeskPage) -> bool {
+    if !desk_prompt_page(s.page) { return false }
+    if s.page == .PromptDiscard { return true }
+    if !desk_prompt_dirty(s) { return false }
+    s.prompt.leave = target
+    desk_prompt_navigate(mut s, .PromptDiscard)
+    true
+}
+
+priv fn desk_prompt_back(mut s: Desk) {
+    if s.page == .Prompt {
+        if !desk_prompt_leaving(mut s, .Accounts) { desk_prompt_close(mut s) }
+        return
+    }
+    if s.page == .PromptEditor { s.prompt.pad = DeskPromptPad {} }
+    if s.page == .PromptReview { s.prompt.approval = ""; s.prompt.remove = false }
+    s.prompt.stamp += 1
+    s.page = s.back.pop() ?? .Accounts
+    if !desk_prompt_page(s.page) { desk_prompt_reset(mut s) }
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_prompt_can_reason(scope: str) -> bool { scope == "all" || scope == "openai" }
+
+priv fn desk_prompt_options(mut s: Desk, action: DeskPromptAction) {
+    if s.page == .PromptRules {
+        match action {
+            .All => s.prompt.draft.scope = "all"
+            .OpenAI => s.prompt.draft.scope = "openai"
+            .Anthropic => s.prompt.draft.scope = "anthropic"
+            .Gemini => s.prompt.draft.scope = "gemini"
+            .Prepend => s.prompt.draft.mode = "prepend"
+            .Append => s.prompt.draft.mode = "append"
+            .Replace => s.prompt.draft.mode = "replace"
+            _ => return
+        }
+        if !desk_prompt_can_reason(s.prompt.draft.scope) {
+            s.prompt.draft.reasoning = ""
+            s.prompt.draft.override_reasoning = false
+        }
+    } else if s.page == .PromptReason && desk_prompt_can_reason(s.prompt.draft.scope) {
+        match action {
+            .Default => { s.prompt.draft.reasoning = ""; s.prompt.draft.override_reasoning = false }
+            .Low => s.prompt.draft.reasoning = "low"
+            .Medium => s.prompt.draft.reasoning = "medium"
+            .High => s.prompt.draft.reasoning = "high"
+            .Override => {
+                if s.prompt.draft.reasoning.is_empty() { return }
+                s.prompt.draft.override_reasoning = !s.prompt.draft.override_reasoning
+            }
+            _ => return
+        }
+    } else { return }
+    s.prompt.stamp += 1
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_prompt_request(mut s: Desk, cmd: str) {
+    desk_queue(mut s, cmd)
+    s.prompt.request = cmd.clone()
+    s.prompt.stamp += 1
+}
+
+priv fn desk_prompt_submit(mut s: Desk, remove: bool, save: bool) {
+    if !desk_prompt_current(s) || (remove && !s.state.prompt.saved) { return }
+    if save {
+        if s.page != .PromptReview || !desk_prompt_token(s.prompt.approval) || remove != s.prompt.remove { return }
+    } else if s.page != .Prompt { return }
+    let d = s.prompt.draft
+    if !remove {
+        let own = !d.text.trim().is_empty()
+        let file = !d.agents.trim().is_empty()
+        if !own && !file && d.reasoning.is_empty() {
+            let note = if s.state.prompt.saved { "Для повного очищення виберіть «Видалити»." }
+                       else { "Додайте текст, AGENTS.md або налаштуйте міркування." }
+            desk_alert(mut s, note, true)
+            return
+        }
+        if d.enabled && !own && !d.agents_enabled && d.reasoning.is_empty() {
+            desk_alert(mut s, "Дозвольте додавати AGENTS.md або введіть власний текст.", true)
+            return
+        }
+    }
+    let body = if remove { std.json.encode(UiPromptDraft { revision: d.revision.clone() }) }
+               else { std.json.encode(d) }
+    s.prompt.remove = remove
+    desk_prompt_request(mut s, if save { "prompt-set" } else { "prompt-preview" })
+    s.job.args.push(move body)
+    if save {
+        s.job.args.push(std.mem.replace(mut s.prompt.approval, ""))
+    }
+}
+
+priv fn desk_prompt_action(mut s: Desk, action: DeskPromptAction, stamp: u64) {
+    if stamp != s.prompt.stamp || !s.job.cmd.is_empty() { return }
+    if action == .Read {
+        if s.page != .Accounts { return }
+        if s.sync_failed {
+            desk_alert(mut s, "Оновіть дані, щоб відкрити інструкції API.", true)
+            return
+        }
+        desk_prompt_reset(mut s)
+        desk_prompt_request(mut s, "prompt-read")
+        return
+    }
+    if !desk_prompt_page(s.page) { return }
+    if !desk_prompt_current(s) { desk_prompt_stale(mut s); return }
+    if s.page == .PromptDiscard && action == .Discard {
+        let target = s.prompt.leave
+        desk_prompt_close(mut s)
+        if target != .Accounts {
+            desk_home(mut s)
+            if target != .Home { desk_go(mut s, target) }
+        }
+        return
+    }
+    if s.page == .PromptReview && action == .Confirm {
+        let remove = s.prompt.remove
+        desk_prompt_submit(mut s, remove, true)
+        return
+    }
+    if s.page == .PromptEditor || s.page == .PromptReader {
+        desk_prompt_pad_action(mut s, action)
+        return
+    }
+    if s.page != .Prompt { desk_prompt_options(mut s, action); return }
+    match action {
+        .Toggle => { s.prompt.draft.enabled = !s.prompt.draft.enabled; s.prompt.stamp += 1; desk_alert(mut s, "", false) }
+        .Rules => desk_prompt_navigate(mut s, .PromptRules)
+        .Reason => if desk_prompt_can_reason(s.prompt.draft.scope) { desk_prompt_navigate(mut s, .PromptReason) }
+        .Text | .Agents => desk_prompt_edit(mut s, action == .Agents)
+        .Preview | .Remove => desk_prompt_submit(mut s, action == .Remove, false)
+        _ => ()
+    }
+}
+
+priv fn desk_prompt_issue(code: str, cmd: str) -> str {
+    match code {
+        "secret" => "Текст схожий на секретний ключ. Вилучіть його перед збереженням."
+        "file" => "Виберіть локальний AGENTS.md у UTF-8 до 64 КіБ без посилань."
+        "size" => "Скоротіть текст до 16 КіБ, а AGENTS.md до 64 КіБ."
+        "empty" => "Додайте інструкцію або виберіть рівень міркування."
+        "settings" => "Перевірте формат запиту й налаштування міркування."
+        _ => if cmd == "prompt-file" { "Не вдалося прочитати AGENTS.md. Перевірте файл." }
+             else if cmd == "prompt-read" { "Не вдалося прочитати інструкції. Оновіть дані." }
+             else { "Не вдалося підтвердити зміни. Повторіть перегляд." }
+    }
+}
+
+priv fn desk_prompt_matches(d: UiPromptDraft, a: UiPromptStatus) -> bool {
+    if !desk_prompt_can_reason(d.scope) && d.scope != "anthropic" && d.scope != "gemini" { return false }
+    if d.mode != "prepend" && d.mode != "append" && d.mode != "replace" { return false }
+    if d.reasoning.is_empty() {
+        if d.override_reasoning { return false }
+    } else if !desk_prompt_can_reason(d.scope) || (d.reasoning != "low" && d.reasoning != "medium" && d.reasoning != "high") { return false }
+    d.revision == a.revision && desk_prompt_token(a.revision) && d.text.len() == a.text_size &&
+        d.agents.len() == a.agents_size && d.text.len() <= 16_384 && d.agents.len() <= 65_536 &&
+        d.enabled == a.enabled && d.mode == a.mode && d.scope == a.scope && d.reasoning == a.reasoning &&
+        d.agents_enabled == a.agents_enabled && d.override_reasoning == a.override_reasoning
+}
+
+// Never expose a raw detail, error payload, folder name or decoded JSON in
+// status, accessibility announcements, history, notifications or diagnostics.
+priv fn desk_prompt_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd != s.prompt.request || cmd.is_empty() { return }
+    s.prompt.request = ""
+    if (cmd == "prompt-read" && s.page != .Accounts) || (cmd == "prompt-file" && s.page != .PromptEditor) ||
+       (cmd == "prompt-preview" && s.page != .Prompt) || (cmd == "prompt-set" && s.page != .PromptReview) { return }
+    let valid = desk_prompt_token(reply.snapshot.prompt.revision)
+    if valid {
+        s.state = move reply.snapshot
+        s.sync_failed = false
+    }
+    if cmd == "prompt-read" {
+        if reply.ok && valid && reply.detail.len() <= 512_000 {
+            let draft = try { std.json.decode<UiPromptDraft>(reply.detail)? } catch {
+                std.json.Bad { .. } => {
+                    desk_prompt_reset(mut s)
+                    desk_alert(mut s, desk_prompt_issue("", cmd), true)
+                    return
+                }
+            }
+            if desk_prompt_matches(draft, s.state.prompt) {
+                s.prompt.draft = move draft
+                desk_prompt_navigate(mut s, .Prompt)
+                return
+            }
+        }
+        desk_prompt_reset(mut s)
+        desk_alert(mut s, desk_prompt_issue("", cmd), true)
+        return
+    }
+    if cmd == "prompt-set" && reply.ok {
+        let changed = valid && s.state.prompt.revision != s.prompt.draft.revision
+        let remove = s.prompt.remove
+        let ok = changed && s.state.prompt.saved != remove
+        desk_prompt_close(mut s)
+        if !ok { desk_alert(mut s, "Оновіть дані й перевірте збережені інструкції.", true) }
+        else if remove { desk_alert(mut s, "Інструкції API видалено.", false) }
+        else if s.state.prompt.enabled { desk_alert(mut s, "Інструкції API увімкнено.", false) }
+        else { desk_alert(mut s, "Інструкції збережено. Вони залишаються вимкненими.", false) }
+        return
+    }
+    if !desk_prompt_current(s) || (!reply.ok && reply.detail == "stale") {
+        desk_prompt_stale(mut s)
+        return
+    }
+    if !reply.ok || !valid {
+        if s.page == .PromptReview { desk_prompt_back(mut s) }
+        s.prompt.remove = false
+        desk_alert(mut s, desk_prompt_issue(reply.detail, cmd), true)
+        return
+    }
+    if cmd == "prompt-file" {
+        desk_prompt_import(mut s, move reply.detail)
+    } else if cmd == "prompt-preview" {
+        if !desk_prompt_token(reply.revision) || reply.detail.is_empty() {
+            s.prompt.remove = false
+            desk_alert(mut s, "Підтвердження не отримано. Повторіть перегляд.", true)
+            return
+        }
+        s.prompt.approval = move reply.revision
+        desk_prompt_navigate(mut s, .PromptReview)
+    }
+}

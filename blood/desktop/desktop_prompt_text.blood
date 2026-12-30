@@ -1,0 +1,125 @@
+namespace cartelink
+
+priv fn desk_prompt_field_view(mut v: ui.View<DeskMsg>, p: DeskPaint, pad: DeskPromptPad, row: u64,
+                               stamp: u64, style: ui.FieldSpec) {
+    let n = pad.first + row + 1
+    let field = pad.fields[row]
+    let hint = if n > 1 { "" } else if pad.agents { "Вставте або напишіть правила проєкту" }
+               else { "Наприклад, відповідай стисло українською" }
+    v.row("line-$row", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+        desk_label(mut v, "number", "$n", p.muted, 13.0, ui.FACE_REGULAR)
+        v.text_field("text", hint, field, style) { move change => .PromptField(stamp, row, move change) }
+        v.describe_label("Рядок $n")
+        v.on_key(.Enter, ui.Mods {}, .PromptLine(stamp, row, .Enter))
+        v.on_key(.Char { ch: 118 }, ui.Mods { ctrl: true }, .PromptLine(stamp, row, .Paste))
+        v.on_key(.Char { ch: 118 }, ui.Mods { cmd: true }, .PromptLine(stamp, row, .Paste))
+        if n > 1 {
+            v.on_key(.Up, ui.Mods {}, .PromptLine(stamp, row, .Up))
+            if field.selection.is_empty() && field.selection.caret == 0 {
+                v.on_key(.Backspace, ui.Mods {}, .PromptLine(stamp, row, .Back))
+            }
+        }
+        if n < pad.starts.len() {
+            v.on_key(.Down, ui.Mods {}, .PromptLine(stamp, row, .Down))
+            if field.selection.is_empty() && field.selection.caret == field.value.len() {
+                v.on_key(.Delete, ui.Mods {}, .PromptLine(stamp, row, .Delete))
+            }
+        }
+    }
+}
+
+priv fn desk_prompt_pages(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, page: u64, count: u64) {
+    if page > 1 { desk_prompt_btn(s, mut v, p, "prev", "← Раніше", .Link, .Previous) }
+    desk_label(mut v, "at", "$page / $count", p.muted, 13.5, ui.FACE_SEMIBOLD)
+    if page < count { desk_prompt_btn(s, mut v, p, "next", "Далі →", .Link, .Next) }
+}
+
+priv fn desk_prompt_pad_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let pad = s.prompt.pad
+    let compact = v.height() < 588.0
+    v.row("top", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+        desk_title(mut v, p, if pad.agents { "AGENTS.md" } else { "Власний текст" }, 26.0)
+        v.space()
+        if pad.agents {
+            desk_prompt_btn(s, mut v, p, "file", if pad.text.is_empty() { "Вибрати файл…" } else { "Інший файл…" }, .Normal, .Pick)
+        }
+        desk_prompt_btn(s, mut v, p, "paste", if pad.text.is_empty() { "Вставити" } else { "Вставити в кінець" }, .Link, .Paste)
+    }
+    let note = if pad.agents { "Одна копія для всіх проєктів. Файл на диску не зміниться." }
+               else { "Не вставляйте секрети. Натисніть Enter для нового рядка." }
+    desk_paragraph(mut v, "note", note, p.muted, 14.0, width - 18.0)
+    v.row("tools", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        if pad.agents {
+            let toggle = if pad.include { "Додавати · Так" } else { "Додавати · Ні" }
+            desk_prompt_btn(s, mut v, p, "include", toggle, .Link, .Include)
+            v.describe_label(if pad.include { "Не додавати AGENTS.md до запитів" } else { "Додавати AGENTS.md до запитів" })
+        }
+        let max = desk_prompt_limit(pad.agents)
+        desk_label(mut v, "size", "${desk_count(pad.text.len())} / ${desk_count(max)} байт", p.muted, 13.0, ui.FACE_REGULAR)
+        v.space()
+        if !pad.text.is_empty() { desk_prompt_btn(s, mut v, p, "read", "Прочитати", .Link, .ReadText) }
+    }
+    let spec = desk_field_style(mut v, p)
+    spec.h = .Fixed(if compact { 34.0 } else { 41.0 })
+    v.col("lines", ui.Box { gap: 3.0 }) { mut v =>
+        for i in 0..pad.fields.len() {
+            desk_prompt_field_view(mut v, p, pad, i, s.prompt.stamp, spec)
+        }
+    }
+    v.row("pages", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+        desk_prompt_btn(s, mut v, p, "more", "+ Рядок", .Link, .AddLine)
+        if pad.starts.len() <= 4 {
+            desk_label(mut v, "hint", "Enter", p.muted, 13.0, ui.FACE_REGULAR)
+        } else {
+            desk_prompt_pages(s, mut v, p, pad.first / 4 + 1, (pad.starts.len() + 3) / 4)
+        }
+        v.space()
+        if !pad.text.is_empty() { desk_prompt_btn(s, mut v, p, "clear", "Очистити", .Quiet, .Clear) }
+    }
+    v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        desk_prompt_btn(s, mut v, p, "done", "Зберегти в чернетці", .Primary, .Done)
+        desk_button(mut v, p, "cancel", "Скасувати", .Quiet, .Back)
+    }
+}
+
+priv fn desk_prompt_reader(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let pad = s.prompt.pad
+    if pad.chunk + 1 >= pad.chunks.len() { return }
+    let page = pad.chunk + 1
+    let count = pad.chunks.len() - 1
+    v.row("top", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
+        desk_button(mut v, p, "close", "← До редактора", .Normal, .Back)
+        v.space()
+        if count > 1 { desk_prompt_pages(s, mut v, p, page, count) }
+        else { desk_label(mut v, "title", if pad.agents { "AGENTS.md" } else { "Власний текст" }, p.muted, 14.0, ui.FACE_SEMIBOLD) }
+    }
+    let value = pad.text[pad.chunks[pad.chunk]..pad.chunks[page]].clone()
+    let card = desk_card(mut v, p, false, false)
+    let font = ui.Font { size_pt: 15.0 }
+    let style = v.style(ui.Style { color: .Some(p.ink), font })
+    v.col("page-$page", ui.Box { style: card, pad: ui.Insets.all(13.0), gap: 3.0 }) { mut v =>
+        for paragraph in value.split("\n") {
+            let text = paragraph.replace("\t", "    ")
+            if text.is_empty() { v.label_styled(" ", style); continue }
+            let start = 0u64
+            while start < text.len() {
+                let at = start
+                let space = start
+                while at < text.len() {
+                    let end = std.text.next_grapheme(text, at)
+                    if at > start && v.measure_text(text[start..end], font) > width - 45.0 { break }
+                    if text[at..end] == " " { space = end }
+                    at = end
+                }
+                if at < text.len() && space > start { at = space }
+                v.label_styled(text[start..at], style)
+                start = at
+            }
+        }
+    }
+    if count > 1 {
+        v.row("bottom", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
+            desk_prompt_pages(s, mut v, p, page, count)
+        }
+    }
+}

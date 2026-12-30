@@ -110,6 +110,7 @@ priv fn desk_scroll_controls(mut scene: ui.Scene<DeskMsg>, mut s: Desk) -> bool 
     // x + 1 stays in the parent's padding when the list is nested.
     let (id, parent_up) = desk_scroll_target(scene, s)
     let offset = scene.scroll_of(id)
+    if (s.page == .PromptEditor || s.page == .PromptReader) && desk_prompt_focus(mut scene, mut s, id) { return true }
     let extent = if scene.scroll_range_of(id) is .Some(range) { range.most } else { 0.0 }
     let up = offset > 1.0 && extent > 1.0
     let down = offset + 1.0 < extent
@@ -140,7 +141,11 @@ fn desk_perform(mut window: ui.Window, mut s: Desk, passive: bool)
     let job = std.mem.replace(mut s.job, DeskJob {})
     let dark = s.state.dark
     let previous_notice = s.notice.clone()
-    if job.cmd == "pick-config" || job.cmd == "pick-vertex" {
+    if job.cmd == "prompt-pick" {
+        if job.args.is_empty() && desk_prompt_input(s, true) { desk_prompt_picked(mut s, desk_prompt_picker()) }
+    } else if job.cmd == "prompt-paste" {
+        if job.args.is_empty() && desk_prompt_input(s, false) { desk_prompt_clipboard(mut s, window.clipboard_read() ?? "") }
+    } else if job.cmd == "pick-config" || job.cmd == "pick-vertex" {
         desk_open_config(mut s, job.cmd == "pick-vertex")
     } else if job.cmd == "portal" {
         // The allowlist is fixed. Opening a public help page does not need

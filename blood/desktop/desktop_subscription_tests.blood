@@ -386,7 +386,7 @@ test "desktop subscription programme search includes missing linked and subscrip
     assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("subscription"))
     assert s.page == .SubscriptionApp && s.sub.kind == "gemini"
     desk_update(mut s, .Tab(.Accounts))
-    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("subscriptions"))
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("extras").child("subscriptions"))
     assert s.page == .Subscriptions
     s.state.subscription_apps.push(UiSubscriptionApp { kind: "example", title: "Приклад", service:"Тест" })
     desk_update(mut s, .SubscriptionFind("ПРИКЛАД"))

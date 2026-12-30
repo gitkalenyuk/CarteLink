@@ -3,7 +3,7 @@ namespace cartelink
 // All panels run from the main window's event loop. AppKit returns a
 // decoded POSIX path, never a shell command or a file:// URL.
 @derive(Copy)
-priv enum MacPanel { Project, Configuration, Vertex, Program }
+priv enum MacPanel { Project, Configuration, Vertex, Program, Instructions }
 
 priv fn codex_path_ok(path: str) -> bool {
     if path.len() < 2 || path.len() > 4096 || !path.starts_with("/") || path.contains("//") ||
@@ -27,6 +27,10 @@ priv fn mac_panel_options(panel: MacPanel) -> ui.desktop.OpenFileOptions {
         .Vertex => ui.desktop.OpenFileOptions {
             title: .Some("Виберіть JSON сервісного акаунта Google Cloud"), prompt: .Some("Вибрати JSON"),
             allowed_extensions: ["json"], allows_multiple: false
+        }
+        .Instructions => ui.desktop.OpenFileOptions {
+            title: .Some("Виберіть файл AGENTS.md"), prompt: .Some("Вибрати файл"),
+            can_choose_files: true, can_choose_directories: false, allowed_extensions: ["md"], allows_multiple: false
         }
         .Program => ui.desktop.OpenFileOptions {
             title: .Some("Виберіть офіційний файл програми CLI"), prompt: .Some("Вибрати файл"),
@@ -70,6 +74,20 @@ priv fn mac_select(panel: MacPanel) -> UiReply needs { Platform } {
 
 priv fn codex_folder() -> UiReply needs { Platform } {
     mac_select(.Project)
+}
+
+priv fn desk_prompt_picker() -> Option<str> needs { Platform } {
+    let reply = mac_select(.Instructions)
+    if !reply.ok { return .None }
+    .Some(move reply.detail)
+}
+
+test "desktop macOS instruction picker selects one Markdown file without opening it" {
+    let options = mac_panel_options(.Instructions)
+    assert options.can_choose_files && !options.can_choose_directories && !options.allows_multiple
+    assert options.allowed_extensions.len() == 1 && options.allowed_extensions[0] == "md"
+    ui.desktop.validate_open_options(options)?
+    assert mac_panel_result(1, "").detail.is_empty()
 }
 
 // macOS CLI launchers commonly have no extension. The worker checks the

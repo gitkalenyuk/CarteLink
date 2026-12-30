@@ -12,6 +12,7 @@ enum DeskPage {
     Agy, AgyRoutes, AgyGrant, AgyReview, AgySessions, AgyRevoke,
     Tiers, TierModels, TierReview, Aliases, AliasReview,
     Priority, VertexLocation,
+    Prompt, PromptEditor, PromptReader, PromptRules, PromptReason, PromptReview, PromptDiscard,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, ApiBudget, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
@@ -93,6 +94,7 @@ struct Desk {
     program_query: str = ""
     usage: DeskUsage = DeskUsage {}
     api_budget: DeskApiBudget = DeskApiBudget {}
+    prompt: DeskPrompt = DeskPrompt {}
     billing: DeskBillingTarget = DeskBillingTarget {}
     weight: DeskWeight = DeskWeight {}
     priority: DeskPriority = DeskPriority {}
@@ -128,6 +130,9 @@ struct Desk {
 }
 
 enum DeskMsg {
+    PromptAction(DeskPromptAction, u64)
+    PromptField(u64, u64, ui.FieldChange)
+    PromptLine(u64, u64, DeskPromptKey)
     Go(DeskPage)
     Topic(DeskTopic)
     Scroll(bool)
@@ -440,6 +445,7 @@ priv fn desk_has_accounts_for_resume(state: UiState) -> bool {
 }
 
 fn desk_home(mut s: Desk) {
+    desk_prompt_reset(mut s)
     s.edits = DeskEdits {}
     s.stats = DeskStats {}
     s.weight = DeskWeight {}
@@ -494,6 +500,7 @@ fn desk_home(mut s: Desk) {
 }
 
 fn desk_go(mut s: Desk, to: DeskPage) {
+    if desk_prompt_page(to) || (desk_prompt_page(s.page) && to != .Notice) { return }
     if s.page == to || !desk_access_open(s, to) { return }
     if desk_agy_page(to) && !desk_agy_enter(mut s, to) { return }
     if desk_tier_page(to) && !desk_tier_enter(mut s, to) { return }
@@ -560,6 +567,10 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 }
 
 fn desk_back(mut s: Desk) {
+    if desk_prompt_page(s.page) {
+        desk_prompt_back(mut s)
+        return
+    }
     if s.page == .VertexLocation && s.vertex_region.directory { s.vertex_region.directory = false; return }
     if (s.page == .VertexLocation || s.page == .AuthFields) && !s.vertex_region.approval.is_empty() {
         s.vertex_region.approval = ""
