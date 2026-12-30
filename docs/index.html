@@ -71,16 +71,31 @@
     </section>
     <section class="partners wrap" aria-label="Програми, які можна підключити до CarteLink">
       <ul>
-        <li><img class="ink-icon" src="assets/icons/openai.svg" alt="">Codex CLI</li>
-        <li><img class="ink-icon" src="assets/icons/opencode-icon.svg" alt="">OpenCode</li>
-        <li><img src="assets/icons/claude-code.svg" alt="">Claude Code</li>
-        <li><img src="assets/icons/gemini.svg" alt="">Gemini CLI</li>
-        <li><img src="assets/icons/google-icon.svg" alt="">Antigravity CLI</li>
-        <li><img src="assets/icons/qwen-icon.svg" alt="">Qwen Code</li>
-        <li><img class="ink-icon" src="assets/icons/github-copilot.svg" alt="">Copilot CLI</li>
-        <li><img class="ink-icon" src="assets/icons/moonshot-ai-icon.svg" alt="">Kimi Code</li>
+        <li data-guide="codex"><img class="ink-icon" src="assets/icons/openai.svg" alt="">Codex CLI</li>
+        <li data-guide="opencode"><img class="ink-icon" src="assets/icons/opencode-icon.svg" alt="">OpenCode</li>
+        <li data-guide="claude"><img src="assets/icons/claude-code.svg" alt="">Claude Code</li>
+        <li data-guide="gemini"><img src="assets/icons/gemini.svg" alt="">Gemini CLI</li>
+        <li data-guide="antigravity"><img src="assets/icons/google-icon.svg" alt="">Antigravity CLI</li>
+        <li data-guide="qwen"><img src="assets/icons/qwen-icon.svg" alt="">Qwen Code</li>
+        <li data-guide="copilot"><img class="ink-icon" src="assets/icons/github-copilot.svg" alt="">Copilot CLI</li>
+        <li data-guide="kimi"><img class="ink-icon" src="assets/icons/moonshot-ai-icon.svg" alt="">Kimi Code</li>
         <li><a href="#other-programs">Інші програми <span aria-hidden="true">→</span></a></li>
       </ul>
+    </section>
+    <section class="app-guide wrap" id="app-guide" aria-labelledby="guide-title" hidden>
+      <div class="guide-head">
+        <h2 tabindex="-1" id="guide-title"></h2>
+        <div class="guide-modes" role="group" aria-label="Спосіб підключення">
+          <button type="button" data-guide-mode="subscription" aria-pressed="false">Підписка</button>
+          <button type="button" data-guide-mode="api" aria-pressed="false">Ключ API</button>
+        </div>
+        <button class="icon-btn guide-close" type="button" aria-label="Закрити інструкцію"><svg class="icon" aria-hidden="true"><use href="#dismiss"/></svg></button>
+      </div>
+      <ol aria-live="polite" aria-atomic="true"></ol>
+      <div class="guide-foot">
+        <p></p>
+        <a href="#steps" id="guide-screen"><span></span> <span aria-hidden="true">→</span></a>
+      </div>
     </section>
     <section class="board wrap section" id="demo" aria-labelledby="switch-title">
       <div class="switch-copy">
@@ -200,6 +215,8 @@
         <details><summary>Що буде, коли закінчиться ліміт?</summary><p>У двох автоматичних режимах CarteLink ставить акаунт на паузу після відповіді про ліміт. Якщо відповідь моделі ще не почалася, запит може перейти до наступного доступного акаунта. У ручному режимі треба вибрати інший акаунт самостійно. Якщо сервіс відхилив оплату з кодом 402, запит зупиниться. У «Використанні» можна окремо дозволити перемикання після такої відмови. Наступний акаунт отримає той самий запит і може витратити кошти.</p></details>
         <details><summary>Чи можу я сам обмежити кількість запитів?</summary><p>Так. Відкрийте акаунт і виберіть «Використання». Вкажіть кількість спроб за добу. Повторні запити та перевірка моделі враховуються. Лічильник починається з нуля о 00:00 UTC. Тут також видно кількість токенів, якщо її повідомляє провайдер. Вартість запитів залежить від тарифу.</p></details>
         <details id="migration-v3"><summary>Як перенести акаунти з CarteLink 3?</summary><p>Відкрийте «Ще → Акаунти → Імпорт із версії 3». Виберіть власну ZIP-копію або файл JSON чи YAML. Перевірте кількість нових записів і вирішіть, чи додавати сумісні назви моделей. Акаунти API з’являться вимкненими. Перед увімкненням звірте адресу й модель. Для підписок увійдіть заново в офіційні програми.</p></details>
+        <details id="api-instructions"><summary>Як додавати свої правила до запитів?</summary><p>Відкрийте «Ще → Акаунти → Інструкції API». Введіть власний текст, виберіть довірений файл <code>AGENTS.md</code> або натисніть «Перенести з версії 3…». Перенесені інструкції спочатку вимкнені. Перечитайте їх, виберіть формат запиту, натисніть «Увімкнути» та перегляньте зміни перед збереженням. Уникайте секретів і приватних даних. Текст можуть отримати всі сервіси вибраної черги, а додаткові токени можуть коштувати грошей.</p></details>
+        <details id="api-blocked"><summary>Як вимкнути модель для всіх програм?</summary><p>Виберіть «Ще → Акаунти → Вимкнені моделі» і натисніть «+ Додати». Укажіть точну назву моделі в API сервісу. Також можна імпортувати список із версії 3. Перегляньте зміни та підтвердьте їх. Правило діє для всіх черг і ключів CarteLink. Воно не впливає на програми, які ви запускаєте з підпискою.</p></details>
         <details id="model-roles"><summary>Як вибрати різні моделі для різних задач?</summary><p>Відкрийте «Ще → Акаунти», виберіть акаунт API й натисніть «Моделі для задач». У Claude Code за підключення через API запити Haiku підуть до швидкої моделі, Sonnet до основної, Opus до потужної. В OpenCode можна вибрати CarteLink Fast або CarteLink Max. Якщо поле порожнє, діє основна модель цього акаунта. Через «Власні назви моделей» можна зберегти звичні імена чи префікси для кожної ролі.</p></details>
         <details id="key-rules"><summary>Як обмежити доступ однієї програми?</summary><p>Створіть окремий ключ акаунта або черги й підключіть через нього програму. Відкрийте «Обмеження ключа», задайте кількість запитів за останні 60 секунд або за добу UTC, строк дії та дозволені моделі. Ці правила спільні для всіх програм з цим ключем.</p></details>
         <details id="provider-balance"><summary>Де перевірити залишок коштів?</summary><p>У картці акаунта відкрийте «Використання». Для DeepSeek і Kimi API натисніть «Перевірити баланс». Для OpenRouter натисніть «Перевірити бюджет», щоб побачити залишок за чинним лімітом або витрати ключа за день. Ці дані можуть відрізнятися від загального балансу акаунта. Перевірка не запускає модель.</p></details>
@@ -207,13 +224,13 @@
         <details id="account-weights"><summary>Як частіше використовувати один із ключів?</summary><p>Виберіть «По колу». У картці акаунта відкрийте «Використання → Частка запитів». Якщо для двох акаунтів установити ×2 та ×1, перший отримає дві з трьох спроб, поки обидва доступні. Частка діє в усіх чергах цього акаунта з режимом «По колу». Сума витрат залежить від моделі й довжини запитів.</p></details>
         <details id="client-queues"><summary>Чи можуть Codex і OpenCode перемикатися по-різному?</summary><p>Так. У «Ще → Перемикання → Окремі черги» виберіть для Codex два акаунти й режим «До ліміту». Для OpenCode створіть іншу чергу з режимом «По колу». У кожній натисніть «Підключити програму» й підтвердьте зміни. Якщо один акаунт є в обох чергах, його денний ліміт спільний.</p></details>
         <details id="account-access"><summary>Як розділити робочі й особисті запити?</summary><p>Перед додаванням робочих акаунтів відкрийте «Ще → Перемикання → Доступ нових акаунтів» і виберіть «Окремі черги». Додайте їх до робочої черги. Програми зі спільним ключем не матимуть до них доступу. Якщо акаунт уже додано, виберіть «Доступ» у його картці. Для закріплення за одним акаунтом є режим «Лише окремий ключ».</p></details>
-        <details id="opencode-login"><summary>Як користуватися ChatGPT або Claude в OpenCode?</summary><p>Для ChatGPT відкрийте «Підписки → OpenCode» і ввійдіть через OpenCode. Профіль Codex для цього не потрібен. Для Claude спершу підтвердьте вхід у профілі Claude Code, далі виберіть «Відкрити в OpenCode». Для цього потрібен OpenCode 2 з підтримкою Claude Agent. <a href="https://opencode.ai/docs/providers/">Інструкції OpenCode</a>.</p></details>
+        <details id="opencode-login"><summary>Як користуватися ChatGPT або Claude в OpenCode?</summary><p>Відкрийте «Підписки → OpenCode → Вхід у ChatGPT». Профіль Codex для цього не потрібен. Для інших входів натисніть «Інший сервіс…» і виберіть провайдера у своїй версії OpenCode. Для Claude спершу підтвердьте вхід у профілі Claude Code, далі виберіть «Відкрити в OpenCode». Для цього потрібен OpenCode 2 з підтримкою Claude Agent. <a href="https://opencode.ai/docs/providers/">Інструкції OpenCode</a>.</p></details>
         <details id="diagnostics"><summary>Що перевірити, якщо немає відповіді?</summary><p>Відкрийте «Допомога → Діагностика». Ви побачите, чи працює сервер на вашому комп’ютері, чи є доступний акаунт і яка програма потребує уваги. Перевірка не витрачає ліміти моделі. Для підтримки можна скопіювати звіт без імен, адрес і ключів.</p></details>
         <details><summary>Чи можу я повернути попередні налаштування?</summary><p>Так. Перед підключенням можна побачити зміни. Кнопка «Скасувати зміни» відновлює попередній стан. Якщо Codex CLI додав проєкт або ви змінили інші параметри OpenCode, виберіть «Переглянути правки». Якщо підключення не зачеплено, можна зберегти правки й від’єднати програму окремо.</p></details>
         <details><summary id="other-programs">Чи підтримується моя програма?</summary>
-          <p>У «Підписках» можна запустити Claude Code, Codex CLI, Antigravity CLI, Gemini CLI, OpenCode, Kimi Code CLI, GitHub Copilot CLI, Kiro CLI, Devin CLI, Grok Build, Command Code та CodeBuddy Code. Доступ залежить від версії програми й вашого плану.</p>
+          <p>У «Підписках» можна запустити Claude Code, Codex CLI, Antigravity CLI, Gemini CLI, OpenCode, Kimi Code CLI, GitHub Copilot CLI, Kiro CLI, Devin CLI, Grok Build, Command Code, CodeBuddy Code, Muse Code та Cursor Agent. Доступ залежить від версії програми й вашого плану.</p>
           <p>Для API CarteLink налаштовує Codex CLI, OpenCode, Claude Code, Gemini CLI, Qwen Code, GitHub Copilot CLI та Kimi Code CLI 2. У Copilot CLI після перезапуску виберіть CarteLink через <code>/model</code>. Для Kimi Code у Windows потрібен Git Bash.</p>
-          <p>Для іншої програми з підтримкою OpenAI API відкрийте у CarteLink «Ще → Програми → Підключити вручну». Скопіюйте локальну адресу та ключ CarteLink. У полі моделі вкажіть <code>cartelink-main</code>.</p>
+          <p>Для Mira та інших програм з підтримкою OpenAI API відкрийте у CarteLink «Ще → Програми → Підключити вручну». Скопіюйте локальну адресу та ключ CarteLink. У полі моделі вкажіть <code>cartelink-main</code>.</p>
         </details>
         <details><summary>Чи є версія для macOS?</summary><p id="mac-status">Готуємо CarteLink 4 для Mac з Apple Silicon і macOS 15 або новішою. Публічної збірки 4.0 для Mac поки немає. <a data-for-mac href="#install">Як зібрати з коду</a>.</p></details>
       </div>

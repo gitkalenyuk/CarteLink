@@ -68,6 +68,61 @@ async function evaluate(bundle, browser, base, mode, width, height){
     })
   })
   assert(bounds, 'Program list overflow at ' + width)
+  const steps = page.locator('#app-guide')
+  assert(await steps.isHidden())
+  assert.equal(await partners.locator('button[data-guide]').count(),8)
+  const guides = [
+    ['claude', /Anthropic.+перевірити вхід/is], ['codex', /ChatGPT/],
+    ['opencode', /Інший сервіс.+Claude Agent/s], ['gemini', /Google Cloud.+\/quit/s],
+    ['antigravity', /Я вже ввійшов.+\/logout/s], ['copilot', /\/login.+\/user switch/s],
+    ['kimi', /CLI 2.+Git Bash/s], ['qwen', null]
+  ]
+  const full = bundle || [320,390,1440].includes(width)
+  for(const [client,pattern] of full ? guides : guides.slice(0,1)){
+    const button = partners.locator('[data-guide="'+client+'"]')
+    await button.focus()
+    await page.keyboard.press('Enter')
+    assert.equal(await button.getAttribute('aria-expanded'),'true')
+    assert.equal(await partners.locator('[aria-expanded=true]').count(),1)
+    assert(await steps.locator('h2').evaluate(el=>el === document.activeElement))
+    assert.ok((await steps.locator('h2').textContent()).includes(await button.textContent()))
+    assert.equal(await steps.locator('li').count(),3)
+    const api = steps.locator('[data-guide-mode=api]')
+    if(pattern){
+      assert.match(await steps.innerText(),pattern)
+      if(client === 'claude' && [1440,390].includes(width)){
+        await steps.screenshot({path:join(output,filename+'-guide.png')})
+        await page.evaluate(fs.readFileSync(deps.resolve('axe-core/axe.min.js'),'utf8'))
+        const report=await page.evaluate(async ()=>(await window.axe.run(document.querySelector('#app-guide'),
+          {runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa']}})).violations.map(v=>[v.id,v.nodes.map(n=>n.target)]))
+        if(report.length)issues.push([filename+'-guide',report])
+        await steps.locator('a').click()
+        assert.equal(await page.locator('[data-screen=subscriptions]').getAttribute('aria-pressed'),'true')
+      }
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), 'Subscription guide overflow')
+      await api.click()
+    } else {
+      assert(await api.isHidden())
+      assert.match(await steps.innerText(),/Qwen Code доступне підключення через API/)
+    }
+    assert.equal(await api.getAttribute('aria-pressed'),'true')
+    assert.match(await steps.innerText(), client === 'antigravity' ? /відкличте доступ у «Сеансах»/ : /Переглянути файли й акаунти.+Скасувати зміни/s)
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth), 'API guide overflow')
+    if(full && ['claude','antigravity'].includes(client)){
+      await steps.locator('a').click()
+      const wanted = client === 'claude' ? 'preview' : 'first'
+      assert.equal(await page.locator('[data-screen='+wanted+']').getAttribute('aria-pressed'),'true')
+      await steps.locator('.guide-close').click()
+    } else await page.keyboard.press('Escape')
+    assert(await steps.isHidden())
+    assert.equal(await button.getAttribute('aria-expanded'),'false')
+    assert(await button.evaluate(el=>el===document.activeElement))
+  }
+  await partners.locator('[data-guide=opencode]').click()
+  await partners.locator('[data-guide=claude]').click()
+  assert.equal(await partners.locator('[aria-expanded=true]').count(),1)
+  await partners.locator('[data-guide=claude]').click()
+  assert(await steps.isHidden())
   await partners.locator('a').click()
   const guide = page.locator('details:has(#other-programs)')
   assert(await guide.evaluate(el => el.open && document.activeElement === el.querySelector('summary')))
@@ -147,13 +202,15 @@ async function evaluate(bundle, browser, base, mode, width, height){
     ['subscription-login', /Підписки.+головного екрана.+Claude Code.+Codex CLI.+OpenCode.+Моїх профілях.+другого акаунта/],
     ['google-cli', /Antigravity CLI .agy.+Gemini CLI/],
     ['other-logins', /Підписках.+Meta.+Muse Code.+\/login.+Cursor Agent.+WorkBuddy Code CLI.+CodeBuddy Code/],
-    ['opencode-login', /ChatGPT.+OpenCode.+Claude Code.+Claude Agent/],
+    ['opencode-login', /ChatGPT.+Інший сервіс.+OpenCode.+Claude Code.+Claude Agent/],
     ['client-queues', /До ліміту.+По колу/],
     ['account-weights', /Частка запитів.+×2.+×1.+дві з трьох/],
     ['account-access', /Доступ нових акаунтів.+Окремі черги.+Лише окремий ключ/],
     ['daily-totals', /Статистика.+всіх API-акаунтів.+7 або 30 днів.+вимкнено/],
     ['migration-v3', /Імпорт із версії 3.+ZIP.+JSON.+YAML.+вимкненими/],
     ['model-roles', /Моделі для задач.+Haiku.+Sonnet.+Opus.+CarteLink Fast.+CarteLink Max.+Власні назви моделей/],
+    ['api-instructions', /Інструкції API.+AGENTS.md.+Перенести з версії 3.+спочатку вимкнені/],
+    ['api-blocked', /Вимкнені моделі.+точну назву.+всіх черг і ключів/],
     ['key-rules', /окремий ключ.+60 секунд.+добу UTC.+дозволені моделі/],
     ['provider-balance', /DeepSeek.+Kimi API.+OpenRouter.+бюджет/]
   ]) {

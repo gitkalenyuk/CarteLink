@@ -102,6 +102,127 @@ function installPlatforms() {
   }
 }
 
+// The list remains readable if scripts are disabled. The guide never asks for account data.
+function installProgramGuides() {
+  const panel = get('#app-guide')
+  const title = get('#guide-title')
+  const modes = all('[data-guide-mode]')
+  const screen = get('#guide-screen')
+  const accounts = {
+    codex: [
+      'Назвіть профіль і ввійдіть через ChatGPT у вікні Codex. Ключ OpenAI API для цього не потрібен.',
+      'У «Моїх профілях» виберіть цей акаунт і теку проєкту. Підтвердьте запуск Codex CLI.'
+    ],
+    opencode: [
+      'Натисніть «Вхід у ChatGPT» або «Інший сервіс…». Виберіть провайдера й завершіть вхід в OpenCode.',
+      'Для Claude спершу перевірте вхід у профілі Claude Code. Натисніть «Відкрити в OpenCode». Потрібен OpenCode 2 з Claude Agent.'
+    ],
+    claude: [
+      'Назвіть профіль та ввійдіть у свій акаунт Anthropic за підпискою Claude. Завершіть вхід у браузері.',
+      'У CarteLink натисніть «Перевірити вхід». Виберіть теку проєкту й підтвердьте запуск Claude Code.'
+    ],
+    gemini: [
+      'Для робочого акаунта вкажіть ID проєкту Google Cloud і ввійдіть у Google через Gemini CLI.',
+      'Після входу завершіть сеанс командою /quit. Відкрийте проєкт зі збереженого профілю.'
+    ],
+    antigravity: [
+      'Для особистого плану Google AI увійдіть через agy. Якщо вже користуєтеся програмою, виберіть «Я вже ввійшов».',
+      'Натисніть «Перевірити вхід». Виберіть теку проєкту й підтвердьте запуск Antigravity CLI.'
+    ],
+    copilot: [
+      'Виконайте вказівки GitHub Copilot CLI. Підтвердьте код пристрою на сторінці GitHub у браузері.',
+      'Поверніться в CarteLink і відкрийте проєкт. Щоб додати акаунт GitHub, у Copilot CLI виконайте /login.'
+    ],
+    kimi: [
+      'Для Windows установіть Kimi Code CLI 2 і Git Bash. Назвіть профіль, запустіть вхід і підтвердьте код у браузері.',
+      'Відкрийте «Мої профілі», виберіть потрібний вхід Kimi й теку проєкту. Підтвердьте запуск.'
+    ]
+  }
+  const notes = {
+    gemini: 'Якщо у вас особистий Google AI Pro або Ultra, виберіть Antigravity CLI.',
+    antigravity: 'Програма використовує один поточний вхід. Для зміни акаунта виконайте /logout в agy.',
+    copilot: 'Команда /user list покаже акаунти GitHub, а /user switch дасть вибрати інший.'
+  }
+  const names = {copilot:'GitHub Copilot CLI',kimi:'Kimi Code CLI'}
+  let selected
+  function draw(mode) {
+    const id = selected.dataset.guide
+    const name = names[id] || selected.textContent.trim()
+    const subscription = mode === 'subscription'
+    const temporary = id === 'antigravity'
+    title.textContent = name
+    get('.guide-modes').hidden = !accounts[id]
+    modes.forEach(b => b.setAttribute('aria-pressed',String(b.dataset.guideMode === mode)))
+    let steps, note, slide
+    if (subscription) {
+      steps = ['У CarteLink натисніть «Увійти за підпискою». Якщо вже маєте профілі, відкрийте «Підписки → + Додати». Виберіть ' + name + '.', ...accounts[id]]
+      note = notes[id] || 'Для другого акаунта натисніть «+ Додати» в «Моїх профілях». Профіль підписки вибираєте ви.'
+      slide = 'subscriptions'
+    } else if (temporary) {
+      steps = [
+        'Виберіть «Antigravity CLI · API» у списку програм. Додайте акаунт API, якщо ще не маєте жодного.',
+        'Виберіть акаунт або чергу та вкажіть теку проєкту. Перевірте, які моделі отримають запити.',
+        'Натисніть «Відкрити термінал». Щоб завершити роботу, закрийте agy або відкличте доступ у «Сеансах».'
+      ]
+      note = 'Це окремий сеанс. Налаштування входу в Google зберігаються.'
+      slide = 'first'
+    } else {
+      const after = id === 'copilot' ? 'Перезапустіть клієнт і виберіть CarteLink через /model.' : 'Перезапустіть клієнт і відкрийте новий діалог.'
+      steps = [
+        'На старті або в «Ще → Програми» виберіть ' + name + (id === 'kimi' ? ' 2. У Windows потрібен Git Bash.' : '.'),
+        'Додайте акаунт із доступом до API або виберіть чергу. Натисніть «Переглянути файли й акаунти».',
+        'Звірте зміни та підтвердьте підключення. ' + after
+      ]
+      note = (id === 'qwen' ? 'Для Qwen Code доступне підключення через API. ' : '') +
+        'CarteLink збереже копію файлів. Щоб повернути їх, відкрийте картку програми й натисніть «Скасувати зміни».'
+      slide = 'preview'
+    }
+    get('#app-guide ol').replaceChildren(...steps.map(step => {
+      const item = document.createElement('li')
+      item.textContent = step
+      return item
+    }))
+    get('.guide-foot p').textContent = note
+    screen.dataset.slide = slide
+    screen.querySelector('span').textContent = {subscriptions:'Показати підписки',preview:'Показати зміни',first:'Показати стартовий екран'}[slide]
+  }
+  function close() {
+    panel.hidden = true
+    selected.setAttribute('aria-expanded','false')
+    selected.focus()
+    selected = null
+  }
+  for (const row of all('.partners [data-guide]')) {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = 'program-link'
+    b.dataset.guide = row.dataset.guide
+    delete row.dataset.guide
+    b.setAttribute('aria-expanded','false')
+    b.setAttribute('aria-controls',panel.id)
+    b.append(...row.childNodes)
+    row.append(b)
+    b.addEventListener('click', () => {
+      if (selected === b) return close()
+      if (selected) selected.setAttribute('aria-expanded','false')
+      selected = b
+      b.setAttribute('aria-expanded','true')
+      draw(accounts[b.dataset.guide] ? 'subscription' : 'api')
+      panel.hidden = false
+      title.focus({preventScroll:true})
+      panel.scrollIntoView({block:panel.offsetHeight > innerHeight - 36 ? 'start' : 'nearest'})
+    })
+  }
+  modes.forEach(b => b.addEventListener('click', () => draw(b.dataset.guideMode)))
+  get('.guide-close').addEventListener('click',close)
+  for (const area of [panel,get('.partners')]) {
+    area.addEventListener('keydown', e => {
+      if (selected && e.key === 'Escape') close()
+    })
+  }
+  screen.addEventListener('click', () => get('[data-screen="' + screen.dataset.slide + '"]').click())
+}
+
 function installShowcase() {
   const system = matchMedia('(prefers-color-scheme: dark)')
   let preference = 'system'
@@ -322,3 +443,4 @@ installNavigation()
 installPlatforms()
 installShowcase()
 installSwitchboard()
+installProgramGuides()
