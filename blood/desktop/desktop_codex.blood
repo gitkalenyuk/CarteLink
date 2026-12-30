@@ -12,6 +12,7 @@ struct DeskCodex {
     reviewed_id: str = ""
     reviewed_name: str = ""
     reviewed_model: str = ""
+    reviewed_binary: str = ""
     reviewed_enabled: bool = false
 }
 
@@ -42,6 +43,7 @@ priv fn desk_codex_clear_review(mut s: Desk) {
     s.codex.reviewed_id = ""
     s.codex.reviewed_name = ""
     s.codex.reviewed_model = ""
+    s.codex.reviewed_binary = ""
     s.codex.reviewed_enabled = false
 }
 
@@ -80,6 +82,11 @@ priv fn desk_codex_valid_model(value: str) -> bool {
     true
 }
 
+priv fn desk_codex_binary(state: UiState) -> str {
+    let .Some(i) = desk_sub_app(state, "codex") else { return "" }
+    state.subscription_apps[i].revision.clone()
+}
+
 priv fn desk_codex_review_ok(s: Desk, opening: bool) -> bool {
     if s.sync_failed || s.codex.reviewed_id != s.codex.id { return false }
     let .Some(i) = desk_codex_id(s.state, s.codex.id) else { return false }
@@ -87,7 +94,8 @@ priv fn desk_codex_review_ok(s: Desk, opening: bool) -> bool {
     if a.active || a.enabled != s.codex.reviewed_enabled ||
        a.name != s.codex.reviewed_name || a.model != s.codex.reviewed_model { return false }
     if opening {
-        return a.enabled && desk_sub_detected(s.state, "codex") && desk_codex_folder(s.codex.folder)
+        return a.enabled && desk_sub_detected(s.state, "codex") && desk_codex_folder(s.codex.folder) &&
+            desk_codex_binary(s.state) == s.codex.reviewed_binary
     }
     !s.state.signing_in
 }
@@ -118,6 +126,7 @@ priv fn desk_codex_transition(mut s: Desk, to: DeskPage) -> bool {
             s.codex.reviewed_id = a.id.clone()
             s.codex.reviewed_name = a.name.clone()
             s.codex.reviewed_model = a.model.clone()
+            s.codex.reviewed_binary = desk_codex_binary(s.state)
             s.codex.reviewed_enabled = a.enabled
         }
     }
@@ -180,6 +189,7 @@ priv fn desk_codex_command(mut s: Desk, cmd: str) {
         s.job.args.push(s.codex.folder.clone())
         s.job.args.push(s.codex.reviewed_model.clone())
         s.job.args.push(s.codex.reviewed_name.clone())
+        if !s.codex.reviewed_binary.is_empty() { s.job.args.push(s.codex.reviewed_binary.clone()) }
         return
     }
     if cmd == "codex-logout" {

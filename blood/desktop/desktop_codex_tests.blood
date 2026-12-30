@@ -27,6 +27,23 @@ priv fn desk_codex_pick_fixture(mut s: Desk, folder: str) {
     desk_reply(mut s, "codex-browse", move reply)
 }
 
+test "desktop Codex launch confirms the reviewed application as well as account and model" {
+    let s = desk_codex_selected()
+    s.state.subscription_apps.clear()
+    s.state.subscription_apps.push(UiSubscriptionApp { kind:"codex", found:true, revision:"release-1" })
+    let folder = if std.os.macos() { "/Users/test/project" } else { "C:\\Test\\Project" }
+    desk_codex_pick_fixture(mut s, folder)
+    assert s.page == .CodexLaunch && s.codex.reviewed_binary == "release-1"
+    s.state.subscription_apps[0].revision = "release-2"
+    desk_update(mut s, .Run("codex-open"))
+    assert s.job.cmd.is_empty() && !desk_codex_review_ok(s, true)
+    desk_back(mut s)
+    assert s.codex.reviewed_binary.is_empty()
+    desk_codex_pick_fixture(mut s, folder)
+    desk_update(mut s, .Run("codex-open"))
+    assert s.job.cmd == "codex-open" && s.job.args.len() == 5 && s.job.args[4] == "release-2"
+}
+
 test "desktop manual Codex and API wizard choices remain separate" {
     let s = Desk { state: desk_test_state() }
     s.state.presets.push(UiPreset { id: "openai", name: "OpenAI", base: "https://example.invalid/v1", model: "example" })

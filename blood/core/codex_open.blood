@@ -2,7 +2,7 @@ namespace cartelink
 
 priv fn codex_approval(p: Profile, cmd: str, args: Vec<str>) -> UiReply needs { Platform } {
     let logout = cmd == "codex-logout"
-    if (logout && args.len() != 1) || (!logout && (args.len() < 2 || args.len() > 4)) { return app_bad_args() }
+    if (logout && args.len() != 1) || (!logout && (args.len() < 2 || args.len() > 5)) { return app_bad_args() }
     let i = codex_index(p, args[0])
     if i == p.codex_profiles.len() || !codex_id_ok(args[0]) { return app_bad_id() }
     let space = p.codex_profiles[i]
@@ -31,7 +31,10 @@ priv fn codex_manage(cmd: str, args: Vec<str>) -> UiReply
     let logout = cmd == "codex-logout"
     let selected = p.codex_profiles[codex_index(p, id)]
     let home = codex_home(id, false)
-    let exe = app_codex_binary(p)
+    let program = subscription_program(p, "codex")
+    let exe = program.exe
+    let binary = subscription_program_revision("codex", program)
+    if args.len() == 5 && (binary.is_empty() || args[4] != binary) { return subscription_stale() }
     // An uninitialized entry migrated from an early build has no keyring.
     let uninitialized = !selected.signed_in && !app_exists(codex_location(app_home(), id))
     if !logout || !uninitialized {
@@ -48,6 +51,7 @@ priv fn codex_manage(cmd: str, args: Vec<str>) -> UiReply
         if !codex_matches(selected.match_id, codex_identify(exe, home)) {
             return app_error("Codex не підтвердив цей профіль. Увійдіть у нього повторно.")
         }
+        if binary.is_empty() || subscription_program_revision("codex", program) != binary { return subscription_stale() }
         if cmd == "codex-check" { return app_ok("Профіль Codex і теку перевірено.") }
     }
 
@@ -69,6 +73,6 @@ priv fn codex_manage(cmd: str, args: Vec<str>) -> UiReply
     let fresh = codex_approval(read.config, cmd, args)
     if !fresh.ok { return fresh }
     if read.config.codex_profiles[i].match_id != selected.match_id { return app_bad_id() }
-    if app_codex_binary(read.config) != exe { return subscription_stale() }
+    if subscription_program_revision("codex", subscription_program(read.config, "codex")) != binary { return subscription_stale() }
     codex_launch(mut read.config, i, exe, args[1], home, true)
 }

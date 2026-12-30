@@ -83,6 +83,12 @@ try {
     assert.equal((await run(...args)).ok,false,args[0])
   }
   assert.ok((await run('codex-check',id,clients)).ok)
+  const approvedCli=one.subscription_apps.find(app=>app.kind==='codex').revision
+  assert.ok(approvedCli)
+  assert.ok((await run('codex-check',id,clients,'','Домашній',approvedCli)).ok)
+  for(const stale of ['', 'changed-release', approvedCli + '1']) {
+    assert.equal((await run('codex-check',id,clients,'','Домашній',stale)).ok,false)
+  }
   const two=await signIn('two','Другий')
   assert.ok(two.login_ok,two.login_note)
   assert.equal(two.codex_profiles.length,2)
