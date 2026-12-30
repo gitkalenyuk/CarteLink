@@ -55,10 +55,11 @@ priv fn sub_journey_codex(mut v: ui.Scene<DeskMsg>, mut s: Desk, mut win: ui.Win
     }
     let opened = std.sys.Fs.read_text(report) ?? return 78
     if !opened.contains("\n$folder\n") || !opened.contains("--model test-model") { return 79 }
+    if s.daily_folder != folder { return 83 }
     if !journey_click(mut v, mut s, mut win, "actions/logout") || s.page != .CodexLogout { return 80 }
     if !journey_click(mut v, mut s, mut win, "actions/logout") || s.job.cmd != "codex-logout" { return 81 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || !s.state.codex_profiles.is_empty() ||
-       !s.state.accounts.is_empty() || s.state.running { return 82 }
+       !s.state.accounts.is_empty() || s.state.running || !s.daily_folder.is_empty() { return 82 }
     0
 }
 
@@ -100,18 +101,26 @@ priv fn sub_journey(mut win: ui.Window, kind: str, folder: str, home: str, move 
         }
     }
     if !journey_click(mut v, mut s, mut win, "actions/project") || s.page != .SubscriptionProject { return 30 }
-    if !journey_type(mut v, mut s, mut win, "folder", folder) || s.sub.folder != folder { return 31 }
-    if !journey_click(mut v, mut s, mut win, "actions/next") || s.page != .SubscriptionReview || !s.job.cmd.is_empty() { return 32 }
+    if kind == "claude" || kind == "antigravity" || kind == "gemini" {
+        desk_sub_picked(mut s, folder)
+        if s.page != .SubscriptionReview || !s.job.cmd.is_empty() || !s.sub.from_picker { return 53 }
+    } else {
+        if !journey_type(mut v, mut s, mut win, "folder", folder) || s.sub.folder != folder { return 31 }
+        if !journey_click(mut v, mut s, mut win, "actions/next") || s.page != .SubscriptionReview || !s.job.cmd.is_empty() { return 32 }
+    }
+    if !s.daily_folder.is_empty() { return 54 }
     if (std.sys.Fs.read_text(report) ?? "") != launched { return 33 }
     if !journey_click(mut v, mut s, mut win, "actions/confirm") || s.job.cmd != "subscription-open" { return 34 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) { return 35 }
     if !sub_journey_wait(mut v, mut s, mut win, queue, done, ctx) { return 36 }
+    let remember = kind == "claude" || kind == "antigravity" || kind == "gemini"
+    if (remember && s.daily_folder != folder) || (!remember && !s.daily_folder.is_empty()) { return 55 }
     let handoff = std.sys.Fs.read_text(report) ?? return 37
     if !handoff.starts_with("$exe.exe\n") || !handoff.contains("\n$folder\n") { return 38 }
     if !journey_click(mut v, mut s, mut win, "manage/forget") || s.page != .SubscriptionReview || !s.job.cmd.is_empty() { return 39 }
     if !journey_click(mut v, mut s, mut win, "actions/confirm") || s.job.cmd != "subscription-forget" { return 40 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .SubscriptionApp { return 41 }
-    if !s.state.subscriptions.is_empty() || !s.state.accounts.is_empty() || s.state.running { return 42 }
+    if !s.state.subscriptions.is_empty() || !s.state.accounts.is_empty() || s.state.running || !s.daily_folder.is_empty() { return 42 }
     if desk_sub_system(s.state.subscription_apps[at]) {
         if !journey_click(mut v, mut s, mut win, "existing") || s.job.cmd != "subscription-add" { return 45 }
         if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .SubscriptionProfile { return 46 }

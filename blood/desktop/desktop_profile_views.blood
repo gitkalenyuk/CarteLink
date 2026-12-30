@@ -1,7 +1,7 @@
 namespace cartelink
 
 priv fn desk_profile_card(mut v: ui.View<DeskMsg>, p: DeskPaint, item: DeskDailyProfile,
-                          width: f32, synced: bool) {
+                          width: f32, synced: bool, generation: u64) {
     let compact = v.height() < 588.0
     let row = desk_card(mut v, p, false, false)
     let target = v.style(ui.Style { hover_bg: .Some(p.soft), pressed_bg: .Some(p.tint), radius: 14.0 })
@@ -30,10 +30,31 @@ priv fn desk_profile_card(mut v: ui.View<DeskMsg>, p: DeskPaint, item: DeskDaily
             v.on_click(.Run("state"))
             v.describe_label("$title. Оновити список програм")
         }
-        if folder {
+        if folder && generation != 0 {
+            desk_button(mut v, p, "review", "Відкрити…", .Selected, .ProfileReview(item.clone(), generation))
+            v.describe_label("Перевірити вибір теки й профілю · $title")
+        } else if folder {
             desk_button(mut v, p, "folder", "Вибрати теку…", .Selected, .ProfilePick(item.clone(), true))
             v.describe_label("Вибрати теку проєкту · $title")
         }
+    }
+}
+
+priv fn desk_daily_bar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let path = s.daily_folder
+    let label = std.path.file_name_in(std.path.host_flavor(), path) ?? "Вибрана тека"
+    let title = if app_name_valid(label) { label.clone() } else { "Вибрана тека" }
+    v.row("project", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+        v.col("summary", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            desk_line(mut v, "name", title, p.ink, 15.0, ui.FACE_SEMIBOLD, width - 226.0)
+            desk_line(mut v, "scope", "Тека до закриття CarteLink", p.muted, 13.0, ui.FACE_REGULAR, width - 226.0)
+        }
+        if !s.sync_failed {
+            desk_button(mut v, p, "change", "Змінити…", .Normal, .ProfileFolder(s.daily_generation, true))
+            v.describe_label("Вибрати іншу теку проєкту до закриття CarteLink")
+        }
+        desk_button(mut v, p, "forget", "Забути", .Link, .ProfileFolder(s.daily_generation, false))
+        v.describe_label("Прибрати теку з цього вікна. Файли залишаться на місці")
     }
 }
 
@@ -57,7 +78,10 @@ priv fn desk_profiles(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32
             v.describe_label("Додати профіль. Усі програми за підпискою")
         }
     }
-    if v.height() >= 565.0 {
+    let generation = if desk_daily_has_folder(s) { s.daily_generation } else { 0u64 }
+    if generation != 0 {
+        desk_daily_bar(s, mut v, p, width)
+    } else if v.height() >= 565.0 {
         desk_paragraph(mut v, "intro", "Виберіть профіль або теку проєкту. Перед запуском програми ви зможете перевірити вибір.", p.muted, 15.0, width - 18.0)
     }
     v.row("find", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
@@ -73,5 +97,5 @@ priv fn desk_profiles(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32
     if visible.is_empty() {
         desk_paragraph(mut v, "none", "Немає збігів. Введіть іншу назву або очистьте пошук.", p.muted, 15.0, width - 18.0)
     }
-    for i in visible { desk_profile_card(mut v, p, items[i], width, !s.sync_failed) }
+    for i in visible { desk_profile_card(mut v, p, items[i], width, !s.sync_failed, generation) }
 }

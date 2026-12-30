@@ -95,6 +95,58 @@ priv fn desk_profile_match(item: DeskDailyProfile, query: str) -> bool {
     true
 }
 
+// Remember only the most recent folder selected in a native picker. It
+// never becomes a profile field, a diagnostic entry or an authorization.
+// An action carries a generation counter and must still pass through the
+// selected client's own confirmation screen with the full path.
+priv fn desk_daily_memory(mut s: Desk, folder: str) {
+    if !folder.is_empty() && !desk_sub_folder(folder) { return }
+    s.daily_folder = folder.clone()
+    s.daily_generation = s.daily_generation + 1
+}
+
+priv fn desk_daily_prune(mut s: Desk) {
+    if !s.daily_folder.is_empty() && desk_profile_count(s.state) == 0 { desk_daily_memory(mut s, "") }
+}
+
+priv fn desk_daily_has_folder(s: Desk) -> bool {
+    s.daily_generation != 0 && !s.daily_folder.is_empty() && desk_sub_folder(s.daily_folder)
+}
+
+priv fn desk_daily_select(mut s: Desk, generation: u64, change: bool) {
+    if s.page != .Subscriptions || generation != s.daily_generation || !desk_daily_has_folder(s) { return }
+    if !change {
+        desk_daily_memory(mut s, "")
+        desk_alert(mut s, "Теку більше не пропонуватимемо. Файли залишилися на місці.", false)
+        return
+    }
+    if !s.sync_failed { desk_queue(mut s, "subscription-browse") }
+}
+
+priv fn desk_daily_picked(mut s: Desk, folder: str) {
+    if s.page != .Subscriptions || s.sync_failed || folder.is_empty() || !desk_daily_has_folder(s) { return }
+    if !desk_sub_folder(folder) {
+        desk_alert(mut s, "Виберіть іншу теку проєкту.", true)
+        return
+    }
+    desk_daily_memory(mut s, folder)
+}
+
+priv fn desk_daily_review(mut s: Desk, item: DeskDailyProfile, generation: u64) {
+    if s.page != .Subscriptions || s.sync_failed || !item.browse || generation != s.daily_generation ||
+       !desk_daily_has_folder(s) { return }
+    desk_profile_pick(mut s, item, false)
+    let selected = s.daily_folder.clone()
+    if item.kind == "codex" {
+        if s.page == .CodexProfile && s.codex.id == item.id { desk_codex_reply(mut s, "codex-browse", selected) }
+        return
+    }
+    if s.page == .SubscriptionProfile && s.sub.id == item.id && s.sub.kind == item.kind {
+        desk_go(mut s, .SubscriptionProject)
+        desk_sub_picked(mut s, selected)
+    }
+}
+
 priv fn desk_profile_pick(mut s: Desk, item: DeskDailyProfile, browse: bool) {
     if s.page != .Subscriptions || !item.known || (browse && !item.browse) { return }
     if s.sync_failed {

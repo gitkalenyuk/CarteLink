@@ -1377,6 +1377,85 @@ test "desktop daily search accepts Ukrainian and service names, then returns fro
     assert s.page == .Programs && s.job.cmd == ""
 }
 
+test "desktop daily reuses one chosen folder across clients after success and confirms the whole path every time" {
+    let s = desk_daily_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let id = desk_scroller(s)
+    let path = desk_sub_test_path()
+    let claude = id.child("profile-claude-same")
+    let codex = id.child("profile-codex-same")
+    assert !desk_daily_has_folder(s)
+    assert desk_key_enter(mut v, mut s, mut win, claude.child("folder"))
+    assert desk_accept(mut s, "subscription-browse", UiReply { ok:true, detail:path.clone() })
+    assert s.page == .SubscriptionReview && s.sub.from_picker && !desk_daily_has_folder(s)
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("confirm"))
+    let launched = s.state.clone()
+    assert desk_accept(mut s, "subscription-open", UiReply { ok:true, detail:"same", snapshot:move launched })
+    assert desk_daily_has_folder(s) && s.daily_folder == path && !s.sub.from_picker
+    assert !std.json.encode(s.state).contains("Демо")
+    desk_update(mut s, .Back)
+    let generation = s.daily_generation
+    assert desk_key_enter(mut v, mut s, mut win, codex.child("review"))
+    assert s.page == .CodexLaunch && s.codex.folder == path && s.codex.id == "same" && s.job.cmd.is_empty()
+    desk_update(mut s, .Run("codex-open"))
+    assert s.job.cmd == "codex-open" && s.job.args[1] == path
+    let snapshot = s.state.clone()
+    assert desk_accept(mut s, "codex-open", UiReply { ok:true, snapshot:move snapshot })
+    assert s.daily_folder == path && s.daily_generation != generation
+    desk_update(mut s, .Back)
+    let after = s.daily_generation
+    assert s.page == .Subscriptions
+    let item = desk_daily_items(s.state)[1].clone()
+    desk_update(mut s, .ProfileReview(item.clone(), generation))
+    desk_update(mut s, .ProfileFolder(generation, false))
+    assert s.page == .Subscriptions && s.job.cmd.is_empty() && s.daily_generation == after
+    assert desk_key_enter(mut v, mut s, mut win, claude.child("review"))
+    assert s.page == .SubscriptionReview && s.sub.id == "same" && s.sub.folder == path && s.job.cmd.is_empty()
+    for _ in 0..3 { desk_update(mut s, .Back) }
+    assert s.page == .Subscriptions && s.sub.id.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, id.child("project").child("change"))
+    assert s.job.cmd == "subscription-browse"
+    assert desk_accept(mut s, "subscription-browse", UiReply { ok:true, detail:"" })
+    assert s.daily_folder == path && s.daily_generation == after
+    desk_update(mut s, .ProfileFolder(after, true))
+    assert desk_accept(mut s, "subscription-browse", UiReply { ok:true, detail:"../project" })
+    assert s.daily_folder == path && s.daily_generation == after
+    desk_update(mut s, .ProfileFolder(after, true))
+    assert desk_accept(mut s, "subscription-browse", UiReply { ok:true, detail:"$path-2" })
+    assert s.daily_folder == "$path-2" && s.daily_generation != after
+    desk_update(mut s, .ProfileReview(item.clone(), after))
+    assert s.page == .Subscriptions && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, id.child("project").child("forget"))
+    assert s.page == .Subscriptions && !desk_daily_has_folder(s) && s.daily_folder.is_empty() && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, codex.child("folder"))
+    assert s.job.cmd == "codex-browse"
+}
+
+test "desktop daily folder rejects stale accounts and never carries an unconfirmed manual path" {
+    let s = desk_daily_fixture()
+    let path = desk_sub_test_path()
+    desk_daily_memory(mut s, path)
+    let item = desk_daily_items(s.state)[1].clone()
+    let gen = s.daily_generation
+    s.state.subscriptions[0].revision = "other"
+    desk_update(mut s, .ProfileReview(item.clone(), gen))
+    assert s.page == .Subscriptions && s.job.cmd.is_empty()
+    let fresh = desk_daily_items(s.state)[1].clone()
+    desk_update(mut s, .ProfileReview(fresh.clone(), gen))
+    assert s.page == .SubscriptionReview && s.sub.from_picker
+    desk_update(mut s, .Back)
+    desk_sub_path(mut s, "same", "$path-manual")
+    assert !s.sub.from_picker
+    desk_sub_action(mut s, .Open, "same", "other")
+    assert s.page == .SubscriptionReview
+    let target = desk_sub_target(s)
+    desk_sub_confirm(mut s, .Open, target)
+    let state = s.state.clone()
+    assert desk_accept(mut s, "subscription-open", UiReply { ok:true, detail:"same", snapshot:move state })
+    assert s.daily_folder == path && s.daily_generation == gen
+}
+
 test "desktop daily direct project shortcut only chooses the requested store and waits for review" {
     let s = desk_daily_fixture()
     let v = desk_key_scene()

@@ -15,6 +15,7 @@ struct DeskSubscription {
     saved_project: str = ""
     name: str = ""
     folder: str = ""
+    from_picker: bool = false
     agent: str = ""
     terminal: str = ""
     quotas: Vec<UiPlanQuota> = Vec.new<UiPlanQuota>()
@@ -124,7 +125,7 @@ priv fn desk_sub_back(mut s: Desk) -> bool {
     if s.page == .ToolReview { desk_tool_reset(mut s) }
     if s.page == .ToolFile { s.tool = DeskTool {} }
     if s.page == .SubscriptionReview { s.sub.review = .Idle }
-    else if s.page == .SubscriptionProject { s.sub.folder = "" }
+    else if s.page == .SubscriptionProject { s.sub.folder = ""; s.sub.from_picker = false }
     else if s.page == .SubscriptionAgent { s.sub.agent = "" }
     else if s.page == .SubscriptionCreate || s.page == .SubscriptionProfile {
         if desk_profile_parent(s) { s.sub = DeskSubscription {} }

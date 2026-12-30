@@ -296,6 +296,10 @@ priv fn desk_codex_reply(mut s: Desk, cmd: str, detail: str) {
     } else if cmd == "codex-rename" {
         if desk_codex_id(s.state, s.codex.id) is .Some(i) { s.codex.name = s.state.codex_profiles[i].name.clone() }
     } else if (cmd == "codex-open" && s.page == .CodexLaunch) || (cmd == "codex-model" && s.page == .CodexModels) {
+        if cmd == "codex-open" {
+            let path = s.codex.folder.clone()
+            desk_daily_memory(mut s, path)
+        }
         desk_back(mut s)
     }
 }

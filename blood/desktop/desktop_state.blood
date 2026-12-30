@@ -88,6 +88,8 @@ struct Desk {
     agy: DeskAgy = DeskAgy {}
     subscription_query: str = ""
     profile_query: str = ""
+    daily_folder: str = ""
+    daily_generation: u64 = 0
     program_query: str = ""
     usage: DeskUsage = DeskUsage {}
     api_budget: DeskApiBudget = DeskApiBudget {}
@@ -171,6 +173,8 @@ enum DeskMsg {
     Subscription(str)
     SubscriptionFind(str)
     ProfilePick(DeskDailyProfile, bool)
+    ProfileReview(DeskDailyProfile, u64)
+    ProfileFolder(u64, bool)
     SubscriptionNew(str, str)
     SubscriptionProfile(str, str)
     SubscriptionName(str, str)

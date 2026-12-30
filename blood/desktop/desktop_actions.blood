@@ -416,6 +416,8 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             s.subscription_query = move value
         }
         .ProfilePick(item, browse) => desk_profile_pick(mut s, item, browse)
+        .ProfileReview(item, generation) => desk_daily_review(mut s, item, generation)
+        .ProfileFolder(generation, change) => desk_daily_select(mut s, generation, change)
         .Subscription(kind) => desk_sub_choose(mut s, kind)
         .SubscriptionNew(kind, revision) => desk_sub_new(mut s, kind, revision)
         .SubscriptionProfile(kind, id) => desk_sub_profile(mut s, kind, id)
@@ -741,6 +743,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if s.sync_failed { s.notice = ""; s.problem = false; s.sync_failed = false }
     s.added = desk_added_account(s, cmd, reply.snapshot)
     s.state = move reply.snapshot
+    desk_daily_prune(mut s)
     desk_balance_sync(mut s)
     if s.page == .Stats || s.page == .StatsConfirm { desk_stats_normalize(mut s) }
     if !s.state.recording { s.logging_choice = "" }

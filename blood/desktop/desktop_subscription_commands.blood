@@ -49,6 +49,7 @@ priv fn desk_sub_cloud(mut s: Desk, id: str, move value: str) {
 
 priv fn desk_sub_path(mut s: Desk, id: str, move path: str) {
     if s.page != .SubscriptionProject || s.sub.id != id { return }
+    s.sub.from_picker = false
     if desk_bad_paste(mut s, path) { s.sub.folder = ""; return }
     s.sub.folder = move path
 }
@@ -61,6 +62,7 @@ priv fn desk_sub_picked(mut s: Desk, folder: str) {
         return
     }
     s.sub.folder = folder.clone()
+    s.sub.from_picker = true
     s.sub.review = .Open
     desk_go(mut s, .SubscriptionReview)
 }
@@ -157,7 +159,8 @@ priv fn desk_sub_confirm(mut s: Desk, action: DeskSubAction, target: DeskSubTarg
 
 priv fn desk_sub_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if cmd == "subscription-browse" {
-        if reply.ok { desk_sub_picked(mut s, reply.detail) }
+        if reply.ok && s.page == .Subscriptions { desk_daily_picked(mut s, reply.detail) }
+        else if reply.ok { desk_sub_picked(mut s, reply.detail) }
         else { desk_alert(mut s, "Не вдалося вибрати теку. Вкажіть шлях вручну.", true) }
         return
     }
@@ -171,9 +174,16 @@ priv fn desk_sub_reply(mut s: Desk, cmd: str, move reply: UiReply) {
         desk_alert(mut s, if msg.is_empty() { "Не вдалося прочитати профіль. Оновіть дані." } else { msg.clone() }, true)
         return
     }
+    if reply.ok && (cmd == "subscription-open" || cmd == "subscription-opencode-open") &&
+       s.page == .SubscriptionReview && s.sub.review == .Open && s.sub.from_picker &&
+       s.sub.id == reply.detail && desk_sub_index(reply.snapshot, s.sub.kind, reply.detail) is .Some(_) {
+        let path = s.sub.folder.clone()
+        desk_daily_memory(mut s, path)
+    }
     let before = desk_sub_count(s.state, s.sub.kind)
     let known = desk_sub_index(s.state, s.sub.kind, reply.detail) is .Some(_)
     s.state = move reply.snapshot
+    desk_daily_prune(mut s)
     s.sync_failed = false
     let failed = !reply.ok
     if cmd == "subscription-add" && s.page == .SubscriptionApp {
