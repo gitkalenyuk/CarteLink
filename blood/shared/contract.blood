@@ -200,6 +200,33 @@ pub struct UiPool {
     pub paused: bool = false
 }
 
+// Official command-line programs manage their own logins. A detected
+// executable and a running terminal say nothing about the user's account.
+@derive(std.Json)
+pub struct UiSubscriptionApp {
+    pub kind: str = ""
+    pub title: str = ""
+    pub service: str = ""
+    pub hint: str = ""
+    pub instruction: str = ""
+    pub found: bool = false
+    pub multiple: bool = false
+    pub can_check: bool = false
+    pub revision: str = ""
+}
+
+@derive(std.Json)
+pub struct UiSubscription {
+    pub id: str = ""
+    pub kind: str = ""
+    pub name: str = ""
+    pub revision: str = ""
+    pub active: bool = false
+    pub checked: u64 = 0
+    pub verified: bool = false
+    pub plan: str = ""
+}
+
 @derive(std.Json)
 pub struct UiState {
     pub pools: Vec<UiPool> = Vec.new<UiPool>()
@@ -222,6 +249,8 @@ pub struct UiState {
     // Official Codex sessions, kept entirely separate from all API routing.
     pub codex_profiles: Vec<UiAccount> = Vec.new<UiAccount>()
     pub codex_profile_id: str = ""
+    pub subscription_apps: Vec<UiSubscriptionApp> = Vec.new<UiSubscriptionApp>()
+    pub subscriptions: Vec<UiSubscription> = Vec.new<UiSubscription>()
     pub clients: Vec<ClientInfo> = Vec.new<ClientInfo>()
     pub presets: Vec<UiPreset> = Vec.new<UiPreset>()
     pub theme: str = "system"
