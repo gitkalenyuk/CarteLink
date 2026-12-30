@@ -1,6 +1,6 @@
 namespace cartelink
 
-// Both filters are ephemeral window state. Account numbers and click targets
+// Filters are ephemeral window state. Account numbers and click targets
 // always come from the original snapshot, never from a position in the result.
 struct DeskFindRows {
     total: u64 = 0
@@ -46,12 +46,20 @@ priv fn desk_find_rows(s: Desk) -> DeskFindRows {
 }
 
 priv fn desk_find_active(s: Desk) -> bool {
+    if s.page == .Subscriptions { return !s.profile_query.is_empty() }
     (s.page == .Accounts && !s.account_query.is_empty()) || (s.page == .PoolEdit && !s.pool.query.is_empty())
 }
 
 priv fn desk_find_available(s: Desk) -> bool {
+    if s.page == .Subscriptions { return desk_profile_count(s.state) > 0 }
     if s.page == .Accounts { return !s.account_query.is_empty() || s.state.accounts.len() >= 5 }
     s.page == .PoolEdit && desk_pool_editable(s) && (!s.pool.query.is_empty() || desk_pool_options(s.state) >= 5)
+}
+
+priv fn desk_find_set(mut s: Desk, move value: str) {
+    if s.page == .Subscriptions { s.profile_query = move value }
+    else if s.page == .PoolEdit { s.pool.query = move value }
+    else if s.page == .Accounts { s.account_query = move value }
 }
 
 priv fn desk_find_keys(s: Desk, mut v: ui.View<DeskMsg>) {

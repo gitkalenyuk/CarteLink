@@ -410,10 +410,11 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         }
         .Portal(id) => { desk_queue(mut s, "portal"); s.job.args.push(move id) }
         .SubscriptionFind(value) => {
-            if s.page != .Subscriptions { return }
+            if s.page != .Subscriptions && s.page != .SubscriptionCatalog { return }
             if desk_bad_paste(mut s, value) { s.subscription_query = ""; return }
             s.subscription_query = move value
         }
+        .ProfilePick(item, browse) => desk_profile_pick(mut s, item, browse)
         .Subscription(kind) => desk_sub_choose(mut s, kind)
         .SubscriptionNew(kind, revision) => desk_sub_new(mut s, kind, revision)
         .SubscriptionProfile(kind, id) => desk_sub_profile(mut s, kind, id)
@@ -546,19 +547,16 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .Find(page, value) => {
             if page != s.page || !desk_find_available(s) { return }
             if desk_bad_paste(mut s, value) {
-                if page == .PoolEdit { s.pool.query = "" } else { s.account_query = "" }
+                desk_find_set(mut s, "")
                 return
             }
             if value.len() > 320 || !app_plain(value, true, false) { return }
-            if page == .PoolEdit { s.pool.query = move value } else { s.account_query = move value }
+            desk_find_set(mut s, move value)
         }
         .FindFocus(page, clear) => {
             if page != s.page || !desk_find_available(s) { return }
             s.find_step = .Reveal(page)
-            if clear {
-                if page == .PoolEdit { s.pool.query = "" }
-                if page == .Accounts { s.account_query = "" }
-            }
+            if clear { desk_find_set(mut s, "") }
         }
         .Search(value) => {
             if s.page == .AgyRoutes {

@@ -37,11 +37,23 @@ fn desk_header(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
             desk_new_access(s, mut v, p)
         } else if desk_settings_page(s.page) {
             if v.height() < 355.0 { desk_back_button(mut v, p) }
-            desk_button(mut v, p, "close", "Готово", .Normal, .Home)
+            let daily = !desk_has_clients(s.state) && desk_profile_count(s.state) > 0
+            let first = daily && s.page == .Subscriptions
+            let return_list = daily && !first && (desk_sub_page(s.page) || desk_codex_page(s.page))
+            desk_button(mut v, p, "close", if first { "Налаштувати API" } else { "Готово" }, .Normal,
+                if return_list { .Tab(.Subscriptions) } else { .Home })
         } else if s.page != .Waiting && s.page != .Key && s.page != .KeyModels && s.page != .AuthFields && s.page != .GitLab && s.page != .GitLabToken && s.page != .Notice &&
                   s.page != .VertexFile && s.page != .VertexReview && s.page != .CodexLogin &&
                   s.page != .CodexLaunch && s.page != .CodexLogout {
-            desk_top_action(mut v, p, "theme", .Screen, desk_theme_label(s.state.theme), .Go(.Theme))
+            if s.page == .Home {
+                let count = desk_profile_count(s.state)
+                let label = if count == 0 { "Підписки" } else { "Підписки · $count" }
+                desk_button(mut v, p, "subscriptions", label, .Selected, .Go(.Subscriptions))
+                v.describe_label(if count == 0 { "Підписки · каталог програм" } else { "Мої профілі підписок · $count" })
+            }
+            if s.page != .Home || v.width() >= 640.0 {
+                desk_top_action(mut v, p, "theme", .Screen, desk_theme_label(s.state.theme), .Go(.Theme))
+            }
             let style = v.style(ui.Style { bg: .Some(p.rule) })
             v.rect("divider", ui.Box { w: .Fixed(1.0), h: .Fixed(17.0), style })
             desk_top_action(mut v, p, "help", .Help, "Допомога", .Go(.Help))
@@ -249,7 +261,7 @@ fn desk_sidebar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, w: f32) {
         else if s.page == .Stats || s.page == .StatsConfirm {
             if s.stats.owner.is_empty() { DeskPage.Activity } else { DeskPage.Usage }
         } else { s.page }
-        let subscriptions = !s.state.subscription_apps.is_empty()
+        let subscriptions = !s.state.subscription_apps.is_empty() || desk_profile_count(s.state) > 0
         let h = desk_nav_height(v.width(), v.height(), subscriptions)
         desk_nav_item(mut v, p, h, current, "accounts", .Key, "Акаунти", .Accounts)
         if subscriptions { desk_nav_item(mut v, p, h, current, "subscriptions", .Account, "Підписки", .Subscriptions) }

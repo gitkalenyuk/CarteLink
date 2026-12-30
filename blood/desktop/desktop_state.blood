@@ -6,7 +6,7 @@ namespace cartelink
 enum DeskPage {
     Programs, Login, Providers, Authorization, AuthFields, GitLab, GitLabToken, VertexFile, VertexReview, Key, KeyModels, Waiting, Preview, Changes, Ready,
     CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
-    Subscriptions, SubscriptionApp, SubscriptionCreate, SubscriptionProfile, SubscriptionAgent, SubscriptionProject, SubscriptionReview,
+    Subscriptions, SubscriptionCatalog, SubscriptionApp, SubscriptionCreate, SubscriptionProfile, SubscriptionAgent, SubscriptionProject, SubscriptionReview,
     ToolFile, ToolReview,
     KeyLimits, KeyAllow, KeyLimitReview,
     Agy, AgyRoutes, AgyGrant, AgyReview, AgySessions, AgyRevoke,
@@ -87,6 +87,7 @@ struct Desk {
     tool: DeskTool = DeskTool {}
     agy: DeskAgy = DeskAgy {}
     subscription_query: str = ""
+    profile_query: str = ""
     program_query: str = ""
     usage: DeskUsage = DeskUsage {}
     billing: DeskBillingTarget = DeskBillingTarget {}
@@ -168,6 +169,7 @@ enum DeskMsg {
     Account(str)
     Subscription(str)
     SubscriptionFind(str)
+    ProfilePick(DeskDailyProfile, bool)
     SubscriptionNew(str, str)
     SubscriptionProfile(str, str)
     SubscriptionName(str, str)
@@ -413,10 +415,8 @@ fn desk_begin(mut s: Desk, move state: UiState) {
         s.page = .Waiting
     } else if desk_has_clients(s.state) {
         s.page = .Home
-    } else if !s.state.subscriptions.is_empty() && !s.state.subscription_apps.is_empty() {
+    } else if desk_profile_count(s.state) > 0 {
         s.page = .Subscriptions
-    } else if !s.state.codex_profiles.is_empty() {
-        s.page = .CodexProfiles
     }
     if s.state.start_on_open && !s.state.signing_in && desk_stopped(s) && desk_has_accounts_for_resume(s.state) {
         desk_queue(mut s, "resume")
@@ -450,6 +450,7 @@ fn desk_home(mut s: Desk) {
     s.tool = DeskTool {}
     s.agy = DeskAgy {}
     s.subscription_query = ""
+    s.profile_query = ""
     s.program_query = ""
     s.vertex = DeskVertex {}
     s.vertex_region = DeskVertexRegion {}
@@ -538,6 +539,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if s.page == .Client && s.edits.saved && to != .Notice { s.edits = DeskEdits {} }
     s.back.push(s.page)
     s.page = to
+    if to == .SubscriptionCatalog { s.subscription_query = "" }
     if to == .Accounts { s.account_query = "" }
     if to == .Activity { s.logging_choice = "" }
     if to == .Change { desk_model_reset(mut s) }
@@ -559,7 +561,9 @@ fn desk_back(mut s: Desk) {
     if desk_sub_back(mut s) { return }
     if desk_agy_page(s.page) { desk_agy_back(mut s) }
     if desk_tier_page(s.page) { desk_tier_back(mut s) }
-    if s.page == .Subscriptions { s.subscription_query = "" }
+    if s.page == .Subscriptions || s.page == .SubscriptionCatalog { s.subscription_query = "" }
+    if s.page == .Subscriptions { s.profile_query = "" }
+    if s.page == .CodexProfile && desk_profile_parent(s) { s.codex = DeskCodex {} }
     if s.page == .EditReview || s.page == .Client { s.edits = DeskEdits {} }
     if s.page == .Accounts { s.account_query = "" }
     if s.page == .PoolEdit { s.pool.query = "" }
@@ -601,6 +605,11 @@ fn desk_back(mut s: Desk) {
     if s.page == .VertexReview { desk_vertex_clear_file(mut s) }
     if s.page == .VertexFile { s.vertex = DeskVertex {}; s.renew = false }
     if s.back.is_empty() { desk_home(mut s) } else { s.page = s.back.pop() ?? .Programs }
+    // Both pages would otherwise show the same catalogue after the last removal.
+    if (s.page == .Subscriptions || s.page == .SubscriptionCatalog) && desk_profile_count(s.state) == 0 {
+        s.profile_query = ""
+        if s.page == .SubscriptionCatalog && desk_profile_parent(s) { s.page = s.back.pop() ?? .Subscriptions }
+    }
     if s.page == .Agy || s.page == .AgyRoutes { s.agy.adding = false }
     if s.page == .Pool || s.page == .PoolApps {
         s.client = s.pool.origin.clone()

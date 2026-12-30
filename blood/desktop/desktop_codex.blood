@@ -132,7 +132,7 @@ priv fn desk_codex_new(mut s: Desk) {
 }
 
 priv fn desk_codex_choose(mut s: Desk, id: str) {
-    if s.page != .CodexProfiles { return }
+    if s.page != .CodexProfiles && s.page != .Subscriptions { return }
     let .Some(i) = desk_codex_id(s.state, id) else { return }
     let a = s.state.codex_profiles[i]
     s.codex = DeskCodex { id: a.id.clone(), name: a.name.clone() }
@@ -212,8 +212,9 @@ priv fn desk_codex_signed_in(mut s: Desk) {
     let id = s.state.codex_profile_id.clone()
     let expected = s.codex.id.clone()
     let note = s.state.login_note.clone()
+    let daily = s.back.contains(.Subscriptions)
     desk_home(mut s)
-    s.page = .CodexProfiles
+    s.page = if daily && desk_profile_count(s.state) > 0 { .Subscriptions } else { .CodexProfiles }
     if (!expected.is_empty() && expected != id) || desk_codex_id(s.state, id) is .None {
         desk_alert(mut s, "Перевірте профіль Codex у списку.", true)
         return
@@ -230,7 +231,14 @@ priv fn desk_codex_poll(mut s: Desk, limits: bool, discovering: bool) -> bool {
             return true
         }
     }
-    let .Some(i) = desk_codex_id(s.state, s.codex.id) else { return false }
+    let .Some(i) = desk_codex_id(s.state, s.codex.id) else {
+        if s.page == .CodexProfile && desk_profile_parent(s) {
+            desk_back(mut s)
+            desk_alert(mut s, "Профілю Codex уже немає. Виберіть інший.", true)
+            return true
+        }
+        return false
+    }
     let a = s.state.codex_profiles[i]
     if s.page == .CodexModels && (a.model != s.codex.saved || !a.enabled) {
         desk_back(mut s)
@@ -268,6 +276,11 @@ priv fn desk_codex_reply(mut s: Desk, cmd: str, detail: str) {
             desk_alert(mut s, "Стан профілю змінився. Перегляньте його ще раз.", true)
         }
     } else if cmd == "codex-logout" {
+        if s.page == .CodexLogout && s.back.len() >= 2 && s.back[s.back.len() - 2] == .Subscriptions {
+            desk_back(mut s)
+            desk_back(mut s)
+            return
+        }
         desk_home(mut s)
         s.page = .CodexProfiles
     } else if cmd == "codex-rename" {

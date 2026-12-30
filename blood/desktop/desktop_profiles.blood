@@ -1,0 +1,123 @@
+namespace cartelink
+
+// Both profile stores have their own launch flow. The list shares display
+// data and a selection guard only. No configuration path or project folder
+// travels with the button, and a refresh cannot retarget it by row number.
+@derive(Eq)
+struct DeskDailyProfile {
+    kind: str = ""
+    id: str = ""
+    name: str = ""
+    title: str = ""
+    service: str = ""
+    revision: str = ""
+    application: str = ""
+    note: str = ""
+    known: bool = false
+    browse: bool = false
+    attention: bool = false
+}
+
+priv fn desk_profile_count(state: UiState) -> u64 {
+    let count = 0u64
+    for a in state.codex_profiles {
+        if a.kind == "codex" && !a.id.is_empty() { count += 1 }
+    }
+    for a in state.subscriptions {
+        if !a.id.is_empty() && !a.kind.is_empty() && a.kind != "codex" { count += 1 }
+    }
+    count
+}
+
+priv fn desk_profile_parent(s: Desk) -> bool {
+    !s.back.is_empty() && s.back[s.back.len() - 1] == .Subscriptions
+}
+
+priv fn desk_profile_note(app: UiSubscriptionApp, a: UiSubscription) -> str {
+    if a.active { return "Термінал відкрито" }
+    if !app.found { return "Програму не знайдено" }
+    if !app.can_check || a.checked == 0 { return desk_sub_state(app, a) }
+    let stamp = desk_history_time(a.checked)
+    if stamp.len() < 10 { return desk_sub_state(app, a) }
+    let day = "${stamp[8..10]}.${stamp[5..7]}.${stamp[0..4]}"
+    if !a.verified { return "Вхід не підтверджено · $day" }
+    if a.plan.is_empty() || app_credential_like(a.plan) { return "Вхід підтверджено · $day" }
+    "Вхід підтверджено · $day · ${a.plan}"
+}
+
+priv fn desk_daily_items(state: UiState) -> Vec<DeskDailyProfile> {
+    let items = Vec.new<DeskDailyProfile>()
+    let found = desk_sub_detected(state, "codex")
+    let application = if desk_sub_app(state, "codex") is .Some(i) {
+        state.subscription_apps[i].revision.clone()
+    } else { "" }
+    for a in state.codex_profiles {
+        if a.kind != "codex" || a.id.is_empty() { continue }
+        let note = if a.active { "Термінал відкрито" }
+                   else if !found { "Програму не знайдено" }
+                   else if !a.enabled { "ChatGPT · потрібен вхід" }
+                   else if a.model.is_empty() { "Профіль ChatGPT" }
+                   else { "ChatGPT · ${a.model}" }
+        items.push(DeskDailyProfile {
+            kind: "codex", id: a.id.clone(), name: a.name.clone(), title: "Codex CLI", service: "ChatGPT",
+            application: application.clone(), revision: a.model.clone(), note: move note,
+            known: true, browse: found && a.enabled && !a.active, attention: !a.active && (!found || !a.enabled)
+        })
+    }
+    for a in state.subscriptions {
+        if a.id.is_empty() || a.kind.is_empty() || a.kind == "codex" { continue }
+        let .Some(i) = desk_sub_app(state, a.kind) else {
+            items.push(DeskDailyProfile {
+                kind: a.kind.clone(), id: a.id.clone(), name: a.name.clone(), title: a.kind.clone(),
+                note: "Оновіть список програм", attention: true
+            })
+            continue
+        }
+        let app = state.subscription_apps[i]
+        items.push(DeskDailyProfile {
+            kind: a.kind.clone(), id: a.id.clone(), name: a.name.clone(),
+            title: app.title.clone(), service: app.service.clone(),
+            application: app.revision.clone(), revision: a.revision.clone(),
+            note: desk_profile_note(app, a), known: true,
+            browse: app.found && !a.active && !a.revision.is_empty(),
+            attention: !a.active && (!app.found || (app.can_check && a.checked != 0 && !a.verified))
+        })
+    }
+    move items
+}
+
+priv fn desk_profile_match(item: DeskDailyProfile, query: str) -> bool {
+    if query.is_empty() { return true }
+    let terms = std.text.lower("${item.name} ${item.title} ${item.service} ${item.kind} ${desk_sub_terms(item.kind)}")
+    for word in std.text.split_whitespace(query) {
+        if !terms.contains(word) { return false }
+    }
+    true
+}
+
+priv fn desk_profile_pick(mut s: Desk, item: DeskDailyProfile, browse: bool) {
+    if s.page != .Subscriptions || !item.known || (browse && !item.browse) { return }
+    if s.sync_failed {
+        desk_alert(mut s, "Оновіть список і виберіть профіль ще раз.", true)
+        return
+    }
+    if !desk_profile_match(item, std.text.lower(s.profile_query.trim())) { return }
+    if !desk_daily_items(s.state).contains(item) {
+        desk_alert(mut s, "Профіль змінився. Виберіть його ще раз.", true)
+        return
+    }
+    if item.kind == "codex" {
+        desk_codex_choose(mut s, item.id)
+        if browse { desk_codex_command(mut s, "codex-browse") }
+        return
+    }
+    let .Some(i) = desk_sub_index(s.state, item.kind, item.id) else { return }
+    let a = s.state.subscriptions[i].clone()
+    s.sub = DeskSubscription {}
+    desk_sub_load(mut s, a)
+    desk_go(mut s, .SubscriptionProfile)
+    if browse && s.page == .SubscriptionProfile {
+        desk_go(mut s, .SubscriptionProject)
+        desk_sub_action(mut s, .Browse, item.id, item.revision)
+    }
+}

@@ -1236,3 +1236,247 @@ test "desktop subscription agy isolated key works with no shared accounts and ol
     desk_update(mut s, .Home)
     assert s.agy.owner.is_empty() && s.agy.folder.is_empty() && s.agy.plan.detail.is_empty()
 }
+
+// The stores intentionally share a display name and an ID. The row target
+// must include the program and survive typing, scrolling, and a refresh.
+priv fn desk_daily_fixture() -> Desk {
+    let demo = desk_sub_fixture()
+    let view = demo.state.clone()
+    view.codex_profiles.push(UiAccount {
+        kind: "codex", id: "same", name: "Особистий", model: "example-mini", enabled: true
+    })
+    view.subscriptions.push(UiSubscription {
+        kind: "claude", id: "same", name: "Особистий", revision: "c1", checked: 1798560222, verified: true, plan: "Max"
+    })
+    view.subscriptions.push(UiSubscription {
+        kind: "antigravity", id: "work", name: "Студія", revision: "a1", active: true
+    })
+    view.subscriptions.push(UiSubscription {
+        kind: "gemini", id: "absent", name: "Дім", revision: "g1"
+    })
+    view.subscriptions.push(UiSubscription {
+        kind: "opencode", id: "another", name: "Робочий", revision: "o1"
+    })
+    let s = Desk {}
+    desk_begin(mut s, move view)
+    move s
+}
+
+test "desktop daily profiles keep empty first run, one programme and both API homes distinct" {
+    let empty = desk_sub_fixture()
+    let s = Desk {}
+    desk_begin(mut s, empty.state.clone())
+    assert s.page == .Programs && desk_profile_count(s.state) == 0 && s.job.cmd.is_empty()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    let top = ui.Id.root().child("app").child("top")
+    let profiles = top.child("subscriptions")
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(profiles) is .None
+    assert v.rect_of(desk_test_body(.Programs).child("subscriptions")) is .Some(_)
+    let view = desk_test_connected()
+    view.subscription_apps = s.state.subscription_apps.clone()
+    desk_begin(mut s, view.clone())
+    assert s.page == .Home && desk_key_enter(mut v, mut s, mut win, profiles)
+    assert s.page == .Subscriptions && v.rect_of(desk_scroller(s).child("pair-0")) is .Some(_)
+    desk_update(mut s, .Back)
+    assert s.page == .Home
+    let stored = desk_daily_fixture()
+    view.codex_profiles = stored.state.codex_profiles.clone()
+    view.subscriptions = stored.state.subscriptions.clone()
+    view.clients[0].account_id = "two"
+    view.accounts[1].grant = true
+    desk_begin(mut s, move view)
+    assert s.page == .Home && desk_key_enter(mut v, mut s, mut win, profiles)
+    assert s.page == .Subscriptions && desk_profile_count(s.state) == 5 && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, top.child("close"))
+    assert s.page == .Home && s.state.clients[0].account_id == "two" && desk_active_id(s.state) == "one"
+    let only = stored.state.clone()
+    only.codex_profiles.clear()
+    let archived = Desk {}
+    desk_begin(mut archived, move only)
+    assert archived.page == .Subscriptions && desk_profile_count(archived.state) == 4 && archived.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut archived, mut win, top.child("close"))
+    assert archived.page == .Programs && archived.job.cmd.is_empty()
+}
+
+test "desktop daily search accepts Ukrainian and service names, then returns from the add catalogue with the filter" {
+    let s = desk_daily_fixture()
+    assert s.page == .Subscriptions && s.job.cmd.is_empty() && s.back.is_empty()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let id = desk_scroller(s)
+    let field = id.child("find").child("query")
+    let last = id.child("profile-opencode-another").child("details")
+    assert desk_key_tab(mut v, mut s, mut win, last)
+    v.input_with(mut s, .Key { key: .Char { ch: 102 }, mods: ui.Mods { ctrl: true } }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.focused() == field
+    v.input_with(mut s, .Commit { text: "РОБОЧИЙ чат гпт" }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.profile_query == "РОБОЧИЙ чат гпт" && s.account_query.is_empty()
+    assert v.rect_of(last) is .Some(_) && v.rect_of(id.child("profile-codex-same")) is .None
+    assert desk_key_enter(mut v, mut s, mut win, id.child("top").child("add"))
+    assert s.page == .SubscriptionCatalog && s.subscription_query == "" && s.job.cmd.is_empty()
+    let catalog = desk_scroller(s)
+    assert desk_key_enter(mut v, mut s, mut win, catalog.child("pair-0").child("subscription-claude"))
+    assert s.page == .SubscriptionApp && s.sub.kind == "claude"
+    desk_update(mut s, .Back)
+    assert desk_key_enter(mut v, mut s, mut win, catalog.child("top").child("profiles"))
+    assert s.page == .Subscriptions && s.profile_query == "РОБОЧИЙ чат гпт"
+    assert desk_key_enter(mut v, mut s, mut win, id.child("find").child("clear"))
+    assert s.profile_query.is_empty() && v.focused() == field
+    v.input_with(mut s, .Commit { text: "Немає такого" }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(id.child("none")) is .Some(_) && v.rect_of(last) is .None
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.page == .Subscriptions && s.profile_query == "" && s.job.cmd == ""
+    v.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Programs && s.job.cmd == ""
+}
+
+test "desktop daily direct project shortcut only chooses the requested store and waits for review" {
+    let s = desk_daily_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let id = desk_scroller(s)
+    let path = desk_sub_test_path()
+    let claude = id.child("profile-claude-same")
+    let codex = id.child("profile-codex-same")
+    assert desk_key_enter(mut v, mut s, mut win, claude.child("folder"))
+    assert s.page == .SubscriptionProject && s.job.cmd == "subscription-browse" && s.job.args.is_empty()
+    assert s.sub.kind == "claude" && s.sub.id == "same" && s.codex.id.is_empty()
+    assert desk_accept(mut s, "subscription-browse", UiReply { ok:true, detail:path.clone() })
+    assert s.page == .SubscriptionReview && s.sub.folder == path && s.job.cmd.is_empty()
+    let actions = desk_scroller(s).child("actions")
+    assert desk_key_enter(mut v, mut s, mut win, actions.child("confirm"))
+    assert s.job.cmd == "subscription-open" && s.job.args.len() == 3 && s.job.args[0] == "same"
+    assert s.job.args[1] == "c1" && s.job.args[2] == path
+    let launched = s.state.clone()
+    launched.subscriptions[0].active = true
+    assert desk_accept(mut s, "subscription-open", UiReply { ok:true, snapshot:move launched })
+    assert s.page == .SubscriptionProfile && s.sub.folder.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .Subscriptions && s.sub.id.is_empty() && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, codex.child("folder"))
+    assert s.page == .CodexProfile && s.job.cmd == "codex-browse" && s.job.args.is_empty()
+    assert s.codex.id == "same" && s.sub.id.is_empty()
+    let view = s.state.clone()
+    assert desk_accept(mut s, "codex-browse", UiReply { ok:true, detail:path.clone(), snapshot:move view })
+    assert s.page == .CodexLaunch && s.codex.folder == path && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .CodexProfile && s.codex.folder.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .Subscriptions && s.codex.id.is_empty() && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, claude.child("details"))
+    assert s.page == .SubscriptionProfile && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, ui.Id.root().child("app").child("top").child("close"))
+    assert s.page == .Subscriptions && s.sub.id.is_empty() && s.job.cmd.is_empty()
+}
+
+test "desktop daily never substitutes a stale or hidden profile and never treats an open terminal as sign in" {
+    let s = desk_daily_fixture()
+    let items = desk_daily_items(s.state)
+    assert items.len() == 5 && items[0].kind == "codex" && items[1].kind == "claude"
+    assert items[1].note.contains("29.12.2026") && items[1].note.contains("Max")
+    assert items[2].note == "Термінал відкрито" && !items[2].browse
+    assert !items[3].browse && items[3].attention && items[3].known
+    assert items[4].browse && items[4].note.contains("Входом керує")
+    assert desk_profile_match(items[0], "гпт особистий") && !desk_profile_match(items[1], "гпт особистий")
+    desk_update(mut s, .ProfilePick(items[2].clone(), true))
+    desk_update(mut s, .ProfilePick(items[3].clone(), true))
+    desk_update(mut s, .Find(.Subscriptions, "Студія"))
+    desk_update(mut s, .ProfilePick(items[0].clone(), true))
+    desk_update(mut s, .ProfilePick(items[1].clone(), false))
+    assert s.page == .Subscriptions && s.job.cmd.is_empty()
+    s.key = "protected-example"
+    desk_update(mut s, .Find(.Subscriptions, "protected-example"))
+    assert s.profile_query.is_empty() && s.problem
+    s.key = ""
+    s.state.codex_profiles[0].model = "updated-model"
+    s.state.subscriptions[0].revision = "c2"
+    s.state.subscriptions[0].verified = false
+    s.state.subscriptions[1].active = false
+    assert desk_daily_items(s.state)[1].note.contains("не підтверджено")
+    assert desk_daily_items(s.state)[2].note.contains("не перевіряли")
+    desk_update(mut s, .ProfilePick(items[0].clone(), true))
+    desk_update(mut s, .ProfilePick(items[1].clone(), true))
+    assert s.page == .Subscriptions && s.job.cmd.is_empty() && s.problem
+    if desk_sub_app(s.state, "opencode") is .Some(i) { s.state.subscription_apps[i].revision = "new-app" }
+    desk_update(mut s, .ProfilePick(items[4].clone(), true))
+    assert s.page == .Subscriptions && s.job.cmd.is_empty()
+    desk_update(mut s, .ProfilePick(items[3].clone(), false))
+    assert s.page == .SubscriptionProfile && s.sub.id == "absent" && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    desk_update(mut s, .ProfilePick(items[0].clone(), false))
+    assert s.page == .Subscriptions && s.codex.id.is_empty() && s.sub.id.is_empty()
+}
+
+test "desktop daily sign in, removal and a disappearing Codex profile return to the correct store" {
+    let s = desk_daily_fixture()
+    let item = desk_daily_items(s.state)[0].clone()
+    desk_update(mut s, .ProfilePick(item.clone(), false))
+    desk_update(mut s, .Go(.CodexLogin))
+    assert s.page == .CodexLogin
+    s.state.codex_profile_id = item.id.clone()
+    desk_codex_signed_in(mut s)
+    assert s.page == .CodexProfile && desk_profile_parent(s) && s.codex.id == item.id
+    desk_update(mut s, .Go(.CodexLogout))
+    assert s.page == .CodexLogout && s.job.cmd.is_empty()
+    desk_update(mut s, .Run("codex-logout"))
+    assert s.job.cmd == "codex-logout" && s.job.args[0] == item.id
+    let after = s.state.clone()
+    after.codex_profiles.clear()
+    assert desk_accept(mut s, "codex-logout", UiReply { ok:true, snapshot:move after })
+    assert s.page == .Subscriptions && s.codex.id.is_empty() && desk_profile_count(s.state) == 4
+    assert s.state.subscriptions[0].id == item.id
+    let elsewhere = desk_daily_fixture()
+    desk_update(mut elsewhere, .ProfilePick(move item, false))
+    let fresh = elsewhere.state.clone()
+    fresh.codex_profiles.clear()
+    desk_reply(mut elsewhere, "state", UiReply { ok:true, snapshot:move fresh })
+    assert elsewhere.page == .Subscriptions && elsewhere.codex.id.is_empty() && elsewhere.problem
+    assert elsewhere.job.cmd.is_empty() && elsewhere.sub.id.is_empty()
+}
+
+test "desktop daily adding from a filtered list reveals the saved profile and removing the last profile restores one catalogue" {
+    let s = desk_daily_fixture()
+    desk_update(mut s, .Find(.Subscriptions, "Студія"))
+    desk_update(mut s, .Go(.SubscriptionCatalog))
+    desk_update(mut s, .Subscription("claude"))
+    desk_update(mut s, .SubscriptionNew("claude", "app-test"))
+    desk_update(mut s, .SubscriptionName("", "Новий"))
+    desk_update(mut s, .SubscriptionAction(.Create, "claude", "app-test"))
+    assert s.job.cmd == "subscription-create"
+    let created = s.state.clone()
+    created.subscriptions.push(UiSubscription { id:"added", name:"Новий", kind:"claude", revision:"c2" })
+    assert desk_accept(mut s, "subscription-create", UiReply { ok:true, detail:"added", snapshot:move created })
+    assert s.page == .SubscriptionProfile && s.sub.id == "added" && s.profile_query.is_empty()
+    desk_update(mut s, .Back)
+    desk_update(mut s, .Back)
+    assert s.page == .SubscriptionCatalog
+    desk_update(mut s, .Back)
+    assert s.page == .Subscriptions && desk_profile_count(s.state) == 6
+    s.state.codex_profiles.clear()
+    s.state.subscriptions.clear()
+    s.state.subscriptions.push(UiSubscription { id:"only", name:"Робочий", kind:"claude", revision:"c3" })
+    desk_update(mut s, .Find(.Subscriptions, "Робочий"))
+    desk_update(mut s, .Go(.SubscriptionCatalog))
+    desk_update(mut s, .Subscription("claude"))
+    desk_update(mut s, .SubscriptionProfile("claude", "only"))
+    desk_update(mut s, .SubscriptionAction(.Forget, "only", "c3"))
+    assert s.page == .SubscriptionReview && s.job.cmd.is_empty()
+    let target = desk_sub_target(s)
+    desk_update(mut s, .SubscriptionConfirm(.Forget, move target))
+    assert s.job.cmd == "subscription-forget" && s.job.args[0] == "only"
+    let removed = s.state.clone()
+    removed.subscriptions.clear()
+    assert desk_accept(mut s, "subscription-forget", UiReply { ok:true, snapshot:move removed })
+    assert s.page == .SubscriptionApp
+    desk_update(mut s, .Back)
+    assert s.page == .Subscriptions && s.profile_query.is_empty() && s.back.is_empty()
+    desk_update(mut s, .Back)
+    assert s.page == .Programs && s.job.cmd.is_empty()
+}

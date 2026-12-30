@@ -189,14 +189,18 @@ priv fn desk_sub_cell(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
 
 priv fn desk_sub_catalog(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     v.row("top", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
-        desk_title(mut v, p, "Підписки", 30.0)
+        if s.page == .SubscriptionCatalog {
+            desk_button(mut v, p, "profiles", "←  Мої профілі", .Link, .Back)
+        } else { desk_title(mut v, p, "Підписки", 30.0) }
         if s.state.subscription_apps.len() > 8 || !s.subscription_query.is_empty() {
             let field = desk_field_style(mut v, p)
             v.field("filter", "Програма або сервіс", s.subscription_query, field) { move value => .SubscriptionFind(move value) }
             v.describe_label("Пошук підписок")
         }
     }
-    if v.height() >= 520.0 {
+    if s.page == .SubscriptionCatalog && (v.height() >= 520.0 || s.state.subscription_apps.len() <= 8) {
+        desk_title(mut v, p, "Додати профіль", 25.0)
+    } else if v.height() >= 520.0 {
         desk_paragraph(mut v, "intro", "Виберіть програму, у якій хочете ввійти в акаунт.", p.muted, 15.0, width - 18.0)
     }
     if s.state.subscription_apps.is_empty() {

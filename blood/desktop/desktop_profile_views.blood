@@ -1,0 +1,77 @@
+namespace cartelink
+
+priv fn desk_profile_card(mut v: ui.View<DeskMsg>, p: DeskPaint, item: DeskDailyProfile,
+                          width: f32, synced: bool) {
+    let compact = v.height() < 588.0
+    let row = desk_card(mut v, p, false, false)
+    let target = v.style(ui.Style { hover_bg: .Some(p.soft), pressed_bg: .Some(p.tint), radius: 14.0 })
+    let folder = item.browse && synced
+    let room = width - if folder { 234.0 } else { 107.0 }
+    let title = "${item.title} · ${item.name}"
+    v.row("profile-${item.kind}-${item.id}", ui.Box {
+        h: .Fixed(if compact { 60.0 } else { 71.0 }), pad: ui.Insets.xy(8.0, 4.0),
+        align: .Center, gap: 6.0, style: row
+    }) { mut v =>
+        v.row("details", ui.Box {
+            h: .Fill, w: .Fill, gap: 9.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: target
+        }) { mut v =>
+            desk_icon_tile(mut v, "icon", .Account, p.link, p.tint, 33.0)
+            v.col("summary", ui.Box { gap: 2.0, w: .Fill }) { mut v =>
+                desk_line(mut v, "title", title, p.ink, 16.0, ui.FACE_SEMIBOLD, room)
+                desk_line(mut v, "note", item.note, if item.attention { p.link } else { p.muted },
+                          13.5, ui.FACE_REGULAR, room)
+            }
+            desk_icon(mut v, "next", .Arrow, p.link)
+        }
+        if item.known && synced {
+            v.on_click(.ProfilePick(item.clone(), false))
+            v.describe_label("$title. ${item.note}. Відкрити профіль")
+        } else {
+            v.on_click(.Run("state"))
+            v.describe_label("$title. Оновити список програм")
+        }
+        if folder {
+            desk_button(mut v, p, "folder", "Вибрати теку…", .Selected, .ProfilePick(item.clone(), true))
+            v.describe_label("Вибрати теку проєкту · $title")
+        }
+    }
+}
+
+priv fn desk_profiles(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let query = std.text.lower(s.profile_query.trim())
+    let items = desk_daily_items(s.state)
+    let visible = Vec.new<u64>()
+    for i in 0..items.len() {
+        if desk_profile_match(items[i], query) { visible.push(i) }
+    }
+    v.row("top", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+        desk_title(mut v, p, "Мої профілі", 28.0)
+        desk_badge(mut v, "count", if query.is_empty() { "${items.len()}" } else {
+            "${visible.len()} із ${items.len()}"
+        }, p.muted, p.soft)
+        v.space()
+        if s.state.subscription_apps.is_empty() {
+            desk_button(mut v, p, "add", "Профілі Codex", .Normal, .Go(.CodexProfiles))
+        } else {
+            desk_button(mut v, p, "add", "+ Додати", .Primary, .Go(.SubscriptionCatalog))
+            v.describe_label("Додати профіль. Усі програми за підпискою")
+        }
+    }
+    if v.height() >= 565.0 {
+        desk_paragraph(mut v, "intro", "Виберіть профіль або теку проєкту. Перед запуском програми ви зможете перевірити вибір.", p.muted, 15.0, width - 18.0)
+    }
+    v.row("find", ui.Box { align: .Center, gap: 7.0 }) { mut v =>
+        let field = desk_field_style(mut v, p)
+        v.field("query", "Ім’я, програма чи сервіс", s.profile_query, field) { move value => .Find(.Subscriptions, move value) }
+        v.describe_label("Пошук за іменем профілю, програмою або сервісом")
+        if !s.profile_query.is_empty() {
+            desk_button(mut v, p, "clear", "Очистити", .Link, .FindFocus(.Subscriptions, true))
+        } else {
+            desk_label(mut v, "shortcut", if std.os.macos() { "Cmd+F" } else { "Ctrl+F" }, p.muted, 13.0, ui.FACE_SEMIBOLD)
+        }
+    }
+    if visible.is_empty() {
+        desk_paragraph(mut v, "none", "Немає збігів. Введіть іншу назву або очистьте пошук.", p.muted, 15.0, width - 18.0)
+    }
+    for i in visible { desk_profile_card(mut v, p, items[i], width, !s.sync_failed) }
+}

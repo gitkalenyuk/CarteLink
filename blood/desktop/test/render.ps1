@@ -3,12 +3,15 @@
 param(
     [switch]$Offline,
     [switch]$Compact,
+    [switch]$Profiles,
     [switch]$Motion,
     [switch]$Journey,
     [string]$OutputPath
 )
 $ErrorActionPreference = 'Stop'
-if (($Motion -and $Compact) -or ($Journey -and ($Motion -or $Compact))) { throw 'Use -Motion, -Journey and -Compact in separate runs.' }
+if (@($Motion, $Journey, $Compact, $Profiles).Where({ $_.IsPresent }).Count -gt 1) {
+    throw 'Use -Motion, -Journey, -Compact and -Profiles in separate runs.'
+}
 if (-not $IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
     throw 'The renderer requires Windows x64 and PowerShell 7.'
 }
@@ -27,7 +30,7 @@ if (!(Test-Path -LiteralPath $compiler -PathType Leaf) -or !(Test-Path -LiteralP
     throw 'Run pwsh -File blood/toolchain.ps1 first.'
 }
 if (!$OutputPath) {
-    $folder = if ($Motion) { 'screens-motion' } elseif ($Compact) { 'screens-compact' } else { 'screens' }
+    $folder = if ($Motion) { 'screens-motion' } elseif ($Compact) { 'screens-compact' } elseif ($Profiles) { 'screens-profiles' } else { 'screens' }
     $OutputPath = Join-Path $stage $folder
 }
 $OutputPath = [IO.Path]::GetFullPath($OutputPath)
@@ -76,11 +79,11 @@ try {
     }
     Push-Location -LiteralPath $work
     try {
-        if ($Motion) { & $program --motion } elseif ($Compact) { & $program --compact } else { & $program }
+        if ($Motion) { & $program --motion } elseif ($Compact) { & $program --compact } elseif ($Profiles) { & $program --profiles } else { & $program }
         if ($LASTEXITCODE -ne 0) { throw "Native rendering failed with code $LASTEXITCODE." }
     } finally { Pop-Location }
     $images = Get-ChildItem -LiteralPath $work -File -Filter '*.png'
-    $expectedCount = if ($Motion) { 162 } elseif ($Compact) { 354 } else { 24 }
+    $expectedCount = if ($Motion) { 162 } elseif ($Compact) { 354 } elseif ($Profiles) { 18 } else { 24 }
     if ($images.Count -ne $expectedCount) { throw "Expected $expectedCount images, got $($images.Count)." }
     if ($Motion) { & (Join-Path $PSScriptRoot 'motion-review.ps1') -Source $work -OutputPath $OutputPath }
     foreach ($file in $images) { Copy-Item -LiteralPath $file.FullName -Destination $OutputPath -Force }

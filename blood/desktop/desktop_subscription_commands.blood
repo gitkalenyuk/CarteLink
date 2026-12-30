@@ -168,6 +168,8 @@ priv fn desk_sub_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if cmd == "subscription-create" && s.page == .SubscriptionCreate {
         let kind = s.sub.kind.clone()
         if !known && desk_sub_index(s.state, kind, reply.detail) is .Some(_) {
+            // A filter from before Add must not hide the newly saved profile.
+            s.profile_query = ""
             desk_back(mut s)
             desk_sub_profile(mut s, kind, reply.detail)
         } else if !failed || !desk_sub_permitted(s, .Create) || desk_sub_count(s.state, kind) != before {

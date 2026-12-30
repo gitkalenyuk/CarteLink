@@ -23,7 +23,7 @@ struct DeskSubscription {
 
 priv fn desk_sub_page(page: DeskPage) -> bool {
     match page {
-        .Subscriptions | .SubscriptionApp | .SubscriptionCreate | .SubscriptionProfile |
+        .Subscriptions | .SubscriptionCatalog | .SubscriptionApp | .SubscriptionCreate | .SubscriptionProfile |
         .SubscriptionProject | .SubscriptionAgent | .SubscriptionReview | .ToolFile | .ToolReview => true
         _ => false
     }
@@ -86,6 +86,7 @@ priv fn desk_sub_new_ok(state: UiState, app: UiSubscriptionApp) -> bool {
 priv fn desk_sub_allowed(s: Desk, to: DeskPage) -> bool {
     if desk_tool_page(to) { return desk_tool_allowed(s, to) }
     if !desk_sub_page(to) || to == .Subscriptions { return true }
+    if to == .SubscriptionCatalog { return s.page == .Subscriptions && desk_profile_count(s.state) > 0 }
     let .Some(i) = desk_sub_app(s.state, s.sub.kind) else { return false }
     let app = s.state.subscription_apps[i]
     if app.kind == "codex" { return false }
@@ -95,7 +96,7 @@ priv fn desk_sub_allowed(s: Desk, to: DeskPage) -> bool {
             s.sub.id.is_empty() && s.sub.revision == app.revision
     }
     if desk_sub_index(s.state, app.kind, s.sub.id) is .None { return false }
-    if to == .SubscriptionProfile { return s.page == .SubscriptionApp }
+    if to == .SubscriptionProfile { return s.page == .SubscriptionApp || s.page == .Subscriptions }
     if to == .SubscriptionAgent {
         return s.page == .SubscriptionProfile && !s.sub.agent.is_empty() && desk_sub_agent_revision(s) == s.sub.agent
     }
@@ -115,7 +116,8 @@ priv fn desk_sub_back(mut s: Desk) -> bool {
     else if s.page == .SubscriptionProject { s.sub.folder = "" }
     else if s.page == .SubscriptionAgent { s.sub.agent = "" }
     else if s.page == .SubscriptionCreate || s.page == .SubscriptionProfile {
-        s.sub = DeskSubscription { kind: s.sub.kind.clone(), via: s.sub.via.clone() }
+        if desk_profile_parent(s) { s.sub = DeskSubscription {} }
+        else { s.sub = DeskSubscription { kind: s.sub.kind.clone(), via: s.sub.via.clone() } }
     } else if s.page == .SubscriptionApp {
         if !s.sub.via.is_empty() {
             s.sub = DeskSubscription { kind: s.sub.via.clone() }
@@ -134,7 +136,7 @@ priv fn desk_sub_choose(mut s: Desk, kind: str) {
         }
         return
     }
-    if s.page != .Programs && s.page != .Login && s.page != .Subscriptions &&
+    if s.page != .Programs && s.page != .Login && s.page != .Subscriptions && s.page != .SubscriptionCatalog &&
        s.page != .Clients && s.page != .Client && s.page != .Providers && s.page != .Manual { return }
     if kind == "codex" { desk_go(mut s, .CodexProfiles); return }
     s.sub = DeskSubscription { kind: kind.clone() }

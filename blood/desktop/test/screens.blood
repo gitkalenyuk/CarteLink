@@ -1047,9 +1047,81 @@ priv fn public_motion(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys
     0
 }
 
+// A separate synthetic daily-use set keeps the usual compact suite and
+// public first-run screenshots independent of saved sign-ins.
+priv fn public_daily(dark: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let win = ui.Window.open(738.0, 488.0, "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+    if !win.is_open() { return 61 }
+    defer win.close()
+    let art = desk_assets(mut win)
+    defer desk_release(mut win, art)
+    if art.portal.is_none() || art.account.is_none() || art.backup.is_none() || art.ready.is_none() { return 62 }
+    let demo = public_wizard(dark, art)
+    demo.setup = false
+    demo.state.clients[2].found = true
+    public_subscription_apps(mut demo, true)
+    let s = Desk { art }
+    demo.state.codex_profiles.push(UiAccount {
+        kind: "codex", id: "codex-demo", name: "Особистий", model: "gpt-6.2-sol", enabled: true
+    })
+    demo.state.subscriptions.push(UiSubscription {
+        kind: "claude", id: "office", name: "Робочий", revision: "example-1",
+        verified: true, checked: 1798560222, plan: "Max"
+    })
+    demo.state.subscriptions.push(UiSubscription {
+        kind: "antigravity", id: "google", name: "Студія", revision: "example-2", active: true
+    })
+    demo.state.subscriptions.push(UiSubscription {
+        kind: "opencode", id: "side", name: "Особистий", revision: "example-3"
+    })
+    demo.state.subscriptions.push(UiSubscription {
+        kind: "gemini", id: "lab", name: "Лабораторія", revision: "example-4"
+    })
+    desk_begin(mut s, demo.state.clone())
+    if s.page != .Subscriptions || !public_frame(mut win, mut s, .Subscriptions, "compact-profiles") { return 63 }
+    desk_update(mut s, .Find(.Subscriptions, "Особистий"))
+    if !public_frame(mut win, mut s, .Subscriptions, "compact-profiles-search") { return 64 }
+    desk_update(mut s, .Find(.Subscriptions, "Приклад"))
+    if !public_frame(mut win, mut s, .Subscriptions, "compact-profiles-empty") { return 65 }
+    desk_update(mut s, .Find(.Subscriptions, ""))
+    desk_update(mut s, .Go(.SubscriptionCatalog))
+    if s.page != .SubscriptionCatalog || !public_frame(mut win, mut s, .SubscriptionCatalog, "compact-profiles-add") { return 66 }
+    desk_update(mut s, .Back)
+    let items = desk_daily_items(s.state)
+    if items.len() != 5 { return 67 }
+    desk_update(mut s, .ProfilePick(items[0].clone(), false))
+    if s.page != .CodexProfile || !public_frame(mut win, mut s, .CodexProfile, "compact-profiles-codex") { return 68 }
+    desk_update(mut s, .Back)
+    desk_update(mut s, .ProfilePick(items[1].clone(), false))
+    if s.page != .SubscriptionProfile || !public_frame(mut win, mut s, .SubscriptionProfile, "compact-profiles-claude") { return 69 }
+    desk_update(mut s, .Back)
+    public_accounts(mut demo)
+    demo.state.running = true
+    demo.state.clients[0].connected = true
+    demo.state.clients[0].backup = true
+    demo.state.accounts[0].requests = 1
+    demo.state.accounts[0].status = 200
+    let home = Desk { art }
+    desk_begin(mut home, demo.state.clone())
+    if home.page != .Home || !public_frame(mut win, mut home, .Home, "compact-profiles-home") { return 70 }
+    home.state.clients[0].account_id = "work"
+    home.state.accounts[1].grant = true
+    if !public_frame(mut win, mut home, .Home, "compact-profiles-routed") { return 71 }
+    home.state.clients[0].account_id = ""
+    home.state.subscriptions.clear()
+    home.state.codex_profiles.clear()
+    if !public_frame(mut win, mut home, .Home, "compact-profiles-bare") { return 72 }
+    0
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, Platform, ui.WindowHost } {
         let args = std.os.args()
+        if args.contains("--profiles") {
+            let first = public_daily(false)
+            if first != 0 { return first }
+            return public_daily(true)
+        }
         if args.contains("--motion") {
             let first = public_motion(false)
             if first != 0 { return first }

@@ -306,7 +306,7 @@ test "desktop Codex reauthentication and restored login never trigger API setup"
     only.codex_profiles.push(UiAccount { id: "p1", kind: "codex", name: "Приклад", enabled: true })
     let start = Desk {}
     desk_begin(mut start, move only)
-    assert start.page == .CodexProfiles && !desk_any_enabled(start.state)
+    assert start.page == .Subscriptions && desk_profile_count(start.state) == 1 && !desk_any_enabled(start.state)
 }
 
 test "desktop API journey keeps the same Other methods path for Codex CLI and OpenCode" {

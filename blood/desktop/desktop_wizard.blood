@@ -77,7 +77,7 @@ fn desk_programs(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let found = 0u64
     for c in s.state.clients { if c.found { found = found + 1 } }
     if desk_agy_found(s.state) { found += 1 }
-    let subscriptions = !s.state.subscription_apps.is_empty()
+    let subscriptions = !s.state.subscription_apps.is_empty() || desk_profile_count(s.state) > 0
     let short = m.compact || found > 2 || s.all_apps
     if !subscriptions || s.all_apps { desk_steps(mut v, p, 1) }
     if !short && !subscriptions { v.spacer("air", .Fixed(1.0), .Fixed(6.0)) }
@@ -88,7 +88,10 @@ fn desk_programs(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         }
     } else if subscriptions {
         desk_title(mut v, p, "Як підключитися?", if short { 30.0 } else { 40.0 })
-        desk_sub_entry(mut v, p, m.column)
+        if desk_profile_count(s.state) > 0 {
+            desk_sub_card(mut v, p, "subscriptions", "Мої профілі", "Підписки · вибрати профіль або додати новий",
+                m.column, "", true, .Go(.Subscriptions))
+        } else { desk_sub_entry(mut v, p, m.column) }
     } else if found == 0 { desk_title(mut v, p, "З чого почати?", if short { 30.0 } else { 41.0 }) }
     else if short { desk_title(mut v, p, "Виберіть програму", 30.0) }
     else {
