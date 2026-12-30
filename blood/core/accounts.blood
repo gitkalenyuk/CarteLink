@@ -175,6 +175,12 @@ priv fn app_key_change(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply ne
         } else if !alias_fields_issue(p.accounts[index].aliases, draft.model, p.accounts[index].fast_model, p.accounts[index].max_model).is_empty() {
             return app_error("Це ім’я вже є у власних назвах. Спершу приберіть його зі списку назв.")
         }
+        // Keep account usage intact. An unrelated key must not inherit today's
+        // spend when its own provider budget is enabled for the first time.
+        if p.accounts[index].token != draft.token ||
+            api_budget_origin(p.accounts[index].base) != api_budget_origin(draft.base) {
+            p.accounts[index].api_before = p.accounts[index].usage.attempts
+        }
         p.accounts[index].name = draft.name
         p.accounts[index].base = draft.base
         p.accounts[index].model = draft.model
@@ -233,6 +239,7 @@ priv fn app_account_action(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
             if !account_shared(p.accounts[i]) { return app_error("Акаунт поза спільною чергою. Поверніть його до спільної черги для вибору.") }
             if !p.accounts[i].enabled { return app_error("Спершу ввімкніть цей акаунт.") }
             if daily_blocked(p.accounts[i].usage, now) { return app_error("Денний ліміт вичерпано. Змініть його у «Використанні» або виберіть інший акаунт.") }
+            if api_budget_blocked(p, p.accounts[i], now) { return app_error("Спільний ліміт API-ключа вичерпано. Змініть його у «Використанні» або виберіть інший ключ.") }
             if account_wait(p.accounts[i], now) > 0 { return app_error("Цей акаунт ще на паузі. Виберіть інший.") }
             app_activate(mut p, args[0])
             app_ok("Акаунт вибрано.")

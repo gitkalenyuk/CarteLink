@@ -1,0 +1,216 @@
+namespace cartelink
+
+priv fn api_budget_fixture(policy: str) -> Profile {
+    let p = route_fixture(policy)
+    p.key = "local-test-profile"
+    for i in 0..p.accounts.len() {
+        p.accounts[i].token = "synthetic-provider-only"
+        p.accounts[i].name = "Account $i"
+        p.accounts[i].model = "model-$i"
+        p.accounts[i].base = "https://service.invalid/v1"
+    }
+    p.accounts[1].base = "https://SERVICE.invalid:443/deployments/two"
+    p.accounts[1].kind = "compat"
+    p.accounts[2].base = "https://service.invalid:8443/v1"
+    move p
+}
+
+priv fn api_budget_test_set(mut p: Profile, id: str, limit: u64, now: u64) -> bool needs { std.sys.Random } {
+    let fields = "$id|$limit".split("|")
+    let plan = api_budget_command(mut p, "api-budget-preview", fields, now)
+    if !plan.ok { return false }
+    fields.push(plan.revision.clone())
+    api_budget_command(mut p, "api-budget-set", fields, now).ok
+}
+
+test "provider budget groups one origin across models without key or token fingerprints in public state" {
+    provide { std.sys.Host } {
+        let p = api_budget_fixture("drain")
+        let same = p.accounts[0].token.clone()
+        let other = "other-synthetic-key"
+        p.accounts.push(Identity { id: "d", kind: "api", token: other.clone(), base: p.accounts[0].base.clone() })
+        let before = std.json.encode(p)
+        let cards = api_budget_cards(p, 100)
+        assert cards[0].members == 2 && cards[1].members == 2 && cards[2].members == 1 && cards[3].members == 1
+        assert !cards[0].tracked && cards[0].revision != cards[1].revision && cards[0].limit == 0
+        assert api_budget_origin("http://LOCALHOST/v1") == "http://127.0.0.1:80"
+        let plan = api_budget_command(mut p, "api-budget-preview", "a|30".split("|"), 100)
+        assert plan.ok && plan.detail.contains("https://service.invalid:443") && plan.detail.contains("· 2.")
+        assert !std.json.encode(plan).contains(same) && !std.json.encode(plan).contains(client_hash(same))
+        assert before == std.json.encode(p) && p.schema == 1
+        assert api_budget_test_set(mut p, "b", 30, 100)
+        assert p.schema == 16 && pool_profile_valid(p)
+        let public = std.json.encode(api_budget_cards(p, 100))
+        let tag = p.api_budgets[0].tag.clone()
+        assert !public.contains(tag) && !public.contains(p.api_budget_salt) && !public.contains(same) && !public.contains(other)
+        assert !public.contains(client_hash(same)) && !public.contains(p.api_budgets[0].version)
+        assert api_budget_index(p, p.accounts[2]) == 1 && api_budget_index(p, p.accounts[3]) == 1
+        let separate = api_budget_fixture("drain")
+        assert api_budget_test_set(mut separate, "a", 30, 100) && separate.api_budgets[0].tag != tag
+        p.key = "rotated-local-master"
+        assert api_budget_index(p, p.accounts[0]) == 0 && api_budget_cards(p, 100)[0].limit == 30
+    }
+}
+
+test "provider budgets exclude OAuth, expiring, managed and unauthenticated providers and reject malformed amounts" {
+    provide { std.sys.Host } {
+        let p = api_budget_fixture("drain")
+        for raw in ["", "-", "+1", "-1", "1.5", "1e2", "1 000", "1000001", "18446744073709551616"] {
+            assert !api_budget_command(mut p, "api-budget-preview", "a|$raw".split("|"), 5).ok
+        }
+        p.accounts[0].oauth_kind = "vertex"
+        p.accounts[1].token = ""
+        p.accounts[2].managed_auth = "managed"
+        for id in ["a", "b", "c"] {
+            assert !api_budget_test_set(mut p, id, 100, 5)
+        }
+        p.accounts[0].oauth_kind = ""
+        p.accounts[0].expires = 10
+        assert !api_budget_test_set(mut p, "a", 100, 5)
+        assert api_budget_cards(p, 5)[0].revision.is_empty() && p.api_budgets.is_empty() && p.schema == 1
+    }
+}
+
+test "provider budget preview covers attempts, disabled and private members, stale edits and midnight" {
+    provide { std.sys.Host } {
+        let p = api_budget_fixture("drain")
+        assert reserve_route(mut p, 0, 100).id == "a"
+        assert reserve_route(mut p, 1, 100).id == "b"
+        p.accounts[1].private_only = true
+        p.accounts[1].enabled = false
+        let cards = api_budget_cards(p, 100)
+        assert cards[0].used == 2 && cards[0].members == 2
+        let args = "a|5".split("|")
+        args.push(cards[0].revision.clone())
+        let plan = api_budget_command(mut p, "api-budget-preview", args, 100)
+        assert plan.ok && !api_budget_command(mut p, "api-budget-set", args, 100).ok
+        args[2] = plan.revision.clone()
+        args[1] = "6"
+        assert !api_budget_command(mut p, "api-budget-set", args, 100).ok
+        args[1] = "5"
+        args[0] = "b"
+        assert !api_budget_command(mut p, "api-budget-set", args, 100).ok
+        args[0] = "a"
+        p.accounts[1].enabled = true
+        assert !api_budget_command(mut p, "api-budget-set", args, 100).ok
+        p.accounts[1].enabled = false
+        assert !api_budget_command(mut p, "api-budget-set", args, 86_400).ok
+        assert reserve_route(mut p, 0, 100).id == "a"
+        assert !api_budget_command(mut p, "api-budget-set", args, 100).ok
+        assert api_budget_test_set(mut p, "b", 3, 100)
+        assert api_budget_cards(p, 100)[0].blocked && p.selected == "c"
+        assert !app_account_action(mut p, "choose", "a".split("|"), 100).ok
+        assert !daily_blocked(p.accounts[0].usage, 100)
+        assert api_budget_test_set(mut p, "a", 0, 100)
+        assert p.schema == 16 && reserve_route(mut p, 0, 100).id == "a"
+        assert api_budget_test_set(mut p, "a", 4, 100)
+        assert api_budget_cards(p, 100)[0].used == 4 && reserve_route(mut p, 0, 86_399).limited
+        assert unavailable_route(p, "model-0", 86_399, "").retry_after == 1
+        assert api_budget_cards(p, 86_400)[0].used == 0 && reserve_route(mut p, 0, 86_400).id == "a"
+        assert api_budget_cards(p, 86_400)[1].used == 1
+        assert api_budget_test_set(mut p, "b", 0, 86_400)
+        assert api_budget_prune(mut p, 172_800) && p.api_budgets.is_empty() && p.schema == 16
+    }
+}
+
+test "pinned and named routes share provider reservations but keep per-account and client usage separate" {
+    provide { std.sys.Host } {
+        let p = api_budget_fixture("drain")
+        p.accounts[0].grant_id = "pin"
+        p.accounts[0].grant_key = "private"
+        p.pools.push(Pool { id: "group", policy: "round-robin", members: "b|a".split("|"),
+            grant_id: "pool", grant_key: "group-key", selected: "b" })
+        assert app_daily_limit(mut p, "a|1".split("|"), 100).ok
+        assert api_budget_test_set(mut p, "a", 2, 100)
+        assert reserve_grant(mut p, 0, 100, "pin").id == "a"
+        assert daily_blocked(p.accounts[0].usage, 100) && !api_budget_blocked(p, p.accounts[0], 100)
+        assert reserve_grant(mut p, 0, 100, "pool").limited
+        let original = std.json.encode(p)
+        let predicted = UiState {}
+        app_queue_snapshot(p, mut predicted, 100)
+        assert predicted.upcoming.len() == 4 && predicted.upcoming[0] == "b" && predicted.upcoming[1] == "c"
+        assert predicted.fallback == "c"
+        let group = pool_forecast(p, 0, 100)
+        assert group.len() == 1 && group[0] == "b"
+        assert std.json.encode(p) == original
+        assert reserve_grant(mut p, 1, 100, "pool").id == "b"
+        assert daily_used(p.accounts[1].usage, 100) == 1 && !daily_blocked(p.accounts[1].usage, 100)
+        assert api_budget_cards(p, 100)[0].used == 2 && p.selected == "c"
+        assert account_for_grant(p, "model-1", Vec.new<str>(), 100, "pool") == 3
+        assert reserve_grant(mut p, 1, 100, "pool").limited && reserve_grant(mut p, 0, 100, "pin").limited
+        assert unavailable_route(p, "", 100, "pool").retry_after == 86_300
+        assert pool_forecast(p, 0, 100).is_empty()
+        assert app_daily_limit(mut p, "a|0".split("|"), 100).ok
+        assert account_for_grant(p, "model-0", Vec.new<str>(), 100, "pin") == 3
+        assert reserve_route(mut p, 2, 100).id == "c" && p.api_budgets[0].used == 2
+        p.policy = "manual"
+        p.selected = "b"
+        assert next_route(p, "", Vec.new<str>(), 100) == 3
+        assert next_route(p, "", Vec.new<str>(), 86_400) == 1
+    }
+}
+
+test "key changes, deletion and replacement never transfer or erase an active provider ledger" {
+    provide { std.sys.Host } {
+        let p = api_budget_fixture("round-robin")
+        assert api_budget_test_set(mut p, "a", 1, 10)
+        assert reserve_route(mut p, 1, 10).id == "b"
+        let revised = p.accounts[0].token.clone()
+        p.accounts[0].token = "changed-key"
+        p.accounts[0].revision += 1
+        assert reserve_route(mut p, 0, 10).id == "a"
+        assert p.api_budgets[0].used == 1 && api_budget_cards(p, 10)[0].limit == 0
+        assert app_account_action(mut p, "delete", "b".split("|"), 10).ok
+        assert !api_budget_prune(mut p, 10) && p.api_budgets.len() == 1
+        account_insert(mut p, Identity { id: "new", base: "https://service.invalid/other-route", token: revised, kind: "api", model: "new" })
+        assert reserve_route(mut p, 2, 10).limited
+        assert api_budget_cards(p, 10)[2].used == 1 && p.accounts[2].requests == 0
+        assert api_budget_prune(mut p, 86_400) && p.api_budgets.len() == 1
+        assert reserve_route(mut p, 2, 86_400).id == "new"
+        assert app_account_action(mut p, "delete", "new".split("|"), 86_401).ok
+        assert api_budget_prune(mut p, 172_800) && p.api_budgets.is_empty() && p.schema == 16
+    }
+}
+
+test "switching to a new key excludes earlier attempts without resetting the record count" {
+    provide { std.sys.Host } {
+        let p = api_budget_fixture("manual")
+        assert reserve_route(mut p, 0, 100).id == "a"
+        let edit = "a|Account A|https://service.invalid/v1|model-0|new-synthetic-key|custom".split("|")
+        assert app_key_change(mut p, edit, true).ok
+        assert p.schema == 1 && p.api_budgets.is_empty()
+        assert p.accounts[0].api_before == 1 && api_budget_cards(p, 100)[0].used == 0
+        assert reserve_route(mut p, 0, 100).id == "a"
+        edit[2] = "https://SERVICE.invalid:443/other/v1"
+        edit[3] = "model-extra"
+        assert app_key_change(mut p, edit, true).ok
+        assert api_budget_cards(p, 100)[0].used == 1 && daily_used(p.accounts[0].usage, 100) == 2
+        assert api_budget_test_set(mut p, "a", 1, 100) && reserve_route(mut p, 0, 100).limited
+        assert reserve_route(mut p, 0, 86_400).id == "a"
+        assert p.accounts[0].api_before == 0 && p.accounts[0].requests == 3
+    }
+}
+
+test "damaged and downgraded provider budgets fail closed" {
+    provide { std.sys.Host } {
+        let p = api_budget_fixture("drain")
+        assert api_budget_test_set(mut p, "a", 1_000_000, 10) && pool_profile_valid(p)
+        p.accounts[0].api_before = 1
+        assert !pool_profile_valid(p)
+        p.accounts[0].api_before = 0
+        p.schema = 15
+        assert !pool_profile_valid(p)
+        p.schema = 16
+        let duplicate = p.api_budgets[0].clone()
+        p.api_budgets.push(duplicate)
+        assert !pool_profile_valid(p)
+        let _ = p.api_budgets.pop()?
+        p.api_budgets[0].limit = 1_000_001
+        assert !pool_profile_valid(p)
+        p.api_budgets[0].limit = 5
+        p.api_budgets[0].tag = "fake-api-key"
+        assert !pool_profile_valid(p)
+        p.api_budget_salt = ""
+        assert !pool_profile_valid(p)
+    }
+}

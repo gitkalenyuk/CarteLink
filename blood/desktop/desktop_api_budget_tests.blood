@@ -1,0 +1,123 @@
+namespace cartelink
+
+priv fn desk_budget_fixture() -> Desk {
+    let s = Desk { page: .Accounts, state: desk_test_connected() }
+    s.state.accounts[1].api_budget = UiApiBudget { members: 2, used: 7, revision: "member-state" }
+    desk_update(mut s, .Account("two"))
+    desk_update(mut s, .Go(.Usage))
+    move s
+}
+
+priv fn desk_budget_preview_fixture(s: Desk, value: u64) -> UiReply {
+    let a = s.state.accounts[1]
+    UiReply { ok: true, snapshot: s.state.clone(), revision: api_budget_approval(a.api_budget, value),
+        detail: api_budget_review(a.api_budget, a.base, value) }
+}
+
+test "desktop provider limits never change without review or submit the daily account draft" {
+    let s = desk_budget_fixture()
+    desk_update(mut s, .DailyLimit("110"))
+    desk_update(mut s, .Run("api-budget-set"))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .Go(.ApiBudget))
+    assert s.page == .ApiBudget && s.api_budget.value == "0" && s.api_budget.id == "two"
+    for invalid in ["", "-1", "+1", "two", "1000001", "1.5"] {
+        desk_update(mut s, .ApiBudgetInput("member-state", invalid.clone()))
+        let bad = s.api_budget.clone()
+        desk_update(mut s, .ApiBudgetSubmit(bad))
+        assert s.job.cmd.is_empty() && s.problem
+    }
+    desk_update(mut s, .ApiBudgetInput("member-state", "9"))
+    let draft = s.api_budget.clone()
+    desk_update(mut s, .ApiBudgetSubmit(draft.clone()))
+    assert s.job.cmd == "api-budget-preview" && s.job.args[0] == "two" && s.job.args[1] == "9"
+    assert s.job.args[2] == "member-state" && s.state.accounts[1].api_budget.limit == 0
+    s.job = DeskJob {}
+    let reply = desk_budget_preview_fixture(s, 9)
+    desk_reply(mut s, "api-budget-preview", move reply)
+    assert !s.api_budget.approval.is_empty() && s.page == .ApiBudget && s.job.cmd.is_empty()
+    desk_update(mut s, .ApiBudgetInput("member-state", "0"))
+    desk_update(mut s, .ApiBudgetSubmit(draft))
+    assert s.job.cmd.is_empty() && s.api_budget.value == "9"
+    let confirm = s.api_budget.clone()
+    desk_update(mut s, .ApiBudgetSubmit(confirm))
+    assert s.job.cmd == "api-budget-set" && s.job.args[0] == "two" && s.job.args[1] == "9"
+    assert s.job.args[2] == api_budget_approval(s.state.accounts[1].api_budget, 9)
+    s.job = DeskJob {}
+    let next = s.state.clone()
+    next.accounts[1].api_budget = UiApiBudget { members: 2, used: 7, limit: 9, tracked: true, revision: "new-rule" }
+    desk_reply(mut s, "api-budget-set", UiReply { ok: true, snapshot: move next })
+    assert s.page == .Usage && !s.problem && s.api_budget.id.is_empty()
+    assert s.usage.value == "110" && s.state.accounts[1].daily_limit == 0
+}
+
+test "desktop provider limits reject unverified reviews and stale attempts and disable absent controls" {
+    let s = desk_budget_fixture()
+    s.state.accounts[1].api_budget = UiApiBudget {}
+    desk_update(mut s, .Go(.ApiBudget))
+    assert s.page == .Usage
+    for stale in ["count", "revision", "summary", "missing"] {
+        let d = desk_budget_fixture()
+        desk_update(mut d, .Go(.ApiBudget))
+        desk_update(mut d, .ApiBudgetInput("member-state", "11"))
+        let draft = d.api_budget.clone()
+        desk_update(mut d, .ApiBudgetSubmit(draft))
+        d.job = DeskJob {}
+        let reply = desk_budget_preview_fixture(d, 11)
+        if stale == "summary" { reply.detail = "other scope" }
+        if stale == "missing" { reply.snapshot.accounts.clear() }
+        desk_reply(mut d, "api-budget-preview", move reply)
+        let old = d.api_budget.clone()
+        if stale == "count" || stale == "revision" {
+            let update = d.state.clone()
+            if stale == "count" { update.accounts[1].api_budget.used += 1 }
+            else { update.accounts[1].api_budget.revision = "changed" }
+            desk_reply(mut d, "state", UiReply { ok: true, snapshot: move update })
+        }
+        desk_update(mut d, .ApiBudgetSubmit(old))
+        assert d.page == .Usage && d.problem && d.job.cmd.is_empty()
+    }
+}
+
+test "desktop provider budget opens by keyboard in a compact account and cancel never applies" {
+    let s = desk_budget_fixture()
+    let scene = ui.Scene.new<DeskMsg>(738.0, 488.0)
+    scene.prefer(.Instant)
+    let surface = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    let target = desk_scroller(s).child("api-budget").child("open")
+    assert desk_test_tab_enter(mut scene, mut s, target)
+    assert s.page == .ApiBudget && s.job.cmd.is_empty()
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    let page = desk_scroller(s)
+    assert scene.rect_of(page.child("editor").child("limit")) is .Some(_)
+    desk_update(mut s, .ApiBudgetInput("member-state", "3"))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    assert desk_test_tab_enter(mut scene, mut s, page.child("actions").child("apply"))
+    assert s.job.cmd == "api-budget-preview"
+    s.job = DeskJob {}
+    let reply = desk_budget_preview_fixture(s, 3)
+    desk_reply(mut s, "api-budget-preview", move reply)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut surface, ui.OutlineText {}, desk_draw)
+    assert scene.rect_of(page.child("summary")) is .Some(_)
+    scene.input_with(mut s, .Key { key: .Escape }, desk_draw, desk_on)
+    assert s.page == .Usage && s.job.cmd.is_empty() && s.api_budget.approval.is_empty()
+}
+
+test "desktop provider budget explains a paused key separately from the account cap" {
+    let s = desk_budget_fixture()
+    s.state.accounts[1].api_budget = UiApiBudget { members: 2, used: 7, limit: 7, tracked: true, blocked: true, revision: "limit" }
+    s.state.accounts[1].cooldown = 480
+    let a = s.state.accounts[1]
+    assert desk_account_note(a, "drain") == "Ліміт API-ключа"
+    assert desk_pool_member_note(a, false) == "Ліміт API-ключа"
+    assert !a.daily_blocked && a.daily_limit == 0
+    desk_update(mut s, .Go(.ApiBudget))
+    assert s.api_budget.value == "7" && s.usage.value == "0"
+    desk_update(mut s, .ApiBudgetInput("limit", "0"))
+    let draft = s.api_budget.clone()
+    desk_update(mut s, .ApiBudgetSubmit(draft))
+    assert s.job.cmd == "api-budget-preview" && s.job.args[1] == "0"
+}

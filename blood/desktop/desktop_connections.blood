@@ -154,8 +154,10 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
     let issue = !split && desk_upstream_issue(s.state)
     let local = s.state.running && active is .Some(_) && s.state.error == "" && linked
     let online = !split && desk_verified(s.state)
-    let exhausted = if active is .Some(i) { !split && s.state.accounts[i].daily_blocked } else { false }
-    let status = if online { "Модель відповіла" } else if local && exhausted { "Денний ліміт вичерпано" }
+    let key_spent = if active is .Some(i) { !split && s.state.accounts[i].api_budget.blocked } else { false }
+    let exhausted = if active is .Some(i) { !split && (s.state.accounts[i].daily_blocked || key_spent) } else { false }
+    let status = if online { "Модель відповіла" } else if local && key_spent { "Ліміт API-ключа вичерпано" }
+                 else if local && exhausted { "Денний ліміт вичерпано" }
                  else if local && issue { "Останній запит не вдався" }
                  else if local { "Підключено локально" } else if s.state.starting { "Запуск" }
                  else if s.state.stopping { "Зупинка" }
@@ -287,7 +289,7 @@ fn desk_switch_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskS
                     h: .Fixed(52.0), style, align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0)
                 }) { mut v =>
                     desk_icon(mut v, "active", if a.active { .Check } else { .Circle }, if a.active { p.good } else { p.muted })
-                    let room = if a.daily_blocked { m.column - 254.0 } else { m.column - 214.0 }
+                    let room = if a.daily_blocked || a.api_budget.blocked { m.column - 254.0 } else { m.column - 214.0 }
                     desk_line(mut v, "name", a.name, if ready { p.ink } else { p.muted }, 15.5, ui.FACE_SEMIBOLD, room)
                     v.space()
                     let color = if a.status >= 400 || !ready || !a.error.is_empty() { p.danger }

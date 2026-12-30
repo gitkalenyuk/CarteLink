@@ -12,6 +12,9 @@ priv fn app_queue_snapshot(p: Profile, mut view: UiState, now: u64) {
             private_only: a.private_only, pools_only: a.pools_only, cooldown_until: a.cooldown_until,
             weight: a.weight, priority: a.priority, usage: a.usage, billing: a.billing, status: a.status })
     }
+    let allowances = api_budget_forecast(p, trial, now)
+    let initial = trial.accounts.len()
+    api_budget_step(mut trial, mut allowances, initial, now)
     let none = Vec.new<str>()
     for n in 0..4 {
         let i = next_route(trial, "", none, now)
@@ -21,6 +24,7 @@ priv fn app_queue_snapshot(p: Profile, mut view: UiState, now: u64) {
         }
         let pick = reserve_route(mut trial, i, now)
         if !pick.error.is_empty() || pick.id.is_empty() { break }
+        api_budget_step(mut trial, mut allowances, i, now)
         view.upcoming.push(pick.id.clone())
         if n == 0 && p.policy != "manual" {
             let omit = Vec.new<str>()

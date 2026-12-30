@@ -89,16 +89,16 @@ priv fn desk_test_limited(s: Desk) -> bool {
         let blocked = false
         for a in s.state.accounts {
             if !a.enabled || !desk_pool_member(a) || !pool.members.contains(a.id) { continue }
-            if !a.daily_blocked { return false }
+            if !a.daily_blocked && !a.api_budget.blocked { return false }
             blocked = true
         }
         return blocked
     }
     let .Some(i) = desk_client_owner(s.state, client) else { return false }
-    if !s.state.accounts[i].daily_blocked { return false }
+    if !s.state.accounts[i].daily_blocked && !s.state.accounts[i].api_budget.blocked { return false }
     if !client.account_id.is_empty() || s.state.policy == "manual" { return true }
     for a in s.state.accounts {
-        if a.enabled && desk_shared_account(a) && !a.daily_blocked { return false }
+        if a.enabled && desk_shared_account(a) && !a.daily_blocked && !a.api_budget.blocked { return false }
     }
     true
 }
@@ -117,7 +117,7 @@ priv fn desk_daily_summary(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, 
         v.row("summary", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
             let badge = desk_daily_remaining(a)
             let available = width - 63.0 - v.measure_text(badge, ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD })
-            let title = "Спроб сьогодні — ${count}"
+            let title = if a.api_budget.limit != 0 { "Спроб акаунта за добу · $count" } else { "Спроб сьогодні — ${count}" }
             let font = ui.Font { size_pt: 16.0, face: ui.FACE_SEMIBOLD }
             let label = if v.measure_text(title, font) > available { "Спроб — ${count}" } else { title.clone() }
             let size = if v.measure_text(label, font) > available { 13.0 } else { 16.0 }
@@ -156,7 +156,8 @@ priv fn desk_daily_edit(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAcc
     }
     let field = desk_field_style(mut v, p)
     v.row("editor", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-        desk_label(mut v, "title", "Ліміт на добу", p.ink, 15.0, ui.FACE_SEMIBOLD)
+        let label = if a.api_budget.limit != 0 { "Ліміт акаунта" } else { "Ліміт на добу" }
+        desk_label(mut v, "title", label, p.ink, 15.0, ui.FACE_SEMIBOLD)
         v.field("limit", "0", s.usage.value, field) { move value => .DailyLimit(move value) }
         v.describe_label("Денний ліміт спроб. Нуль вимикає ліміт.")
         desk_button(mut v, p, "save", "Зберегти", .Primary, .Run("daily-limit"))
@@ -239,6 +240,7 @@ fn desk_usage(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     desk_balance_view(s, mut v, p, a, width)
     desk_daily_summary(mut v, p, a, width)
     desk_daily_edit(s, mut v, p, a, width)
+    desk_budget_link(s, mut v, p, a)
     desk_weight_link(s, mut v, p, a)
     desk_billing_link(s, mut v, p, a)
     if a.enabled && !s.sync_failed { desk_rate_view(mut v, p, a.rate, width) }

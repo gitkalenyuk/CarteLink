@@ -13,7 +13,7 @@ enum DeskPage {
     Tiers, TierModels, TierReview, Aliases, AliasReview,
     Priority, VertexLocation,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
-    Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
+    Home, Change, Models, PickAccount, Accounts, Account, Usage, ApiBudget, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
 }
 
@@ -90,6 +90,7 @@ struct Desk {
     profile_query: str = ""
     program_query: str = ""
     usage: DeskUsage = DeskUsage {}
+    api_budget: DeskApiBudget = DeskApiBudget {}
     billing: DeskBillingTarget = DeskBillingTarget {}
     weight: DeskWeight = DeskWeight {}
     priority: DeskPriority = DeskPriority {}
@@ -205,6 +206,8 @@ enum DeskMsg {
     PickModel(str)
     Port(str)
     DailyLimit(str)
+    ApiBudgetInput(str, str)
+    ApiBudgetSubmit(DeskApiBudget)
     KeyEnable(bool)
     KeyRule(DeskRuleField, str)
     KeySelect(str)
@@ -402,6 +405,7 @@ fn desk_account_note(a: UiAccount, policy: str) -> str {
     if a.pools_only { return "Окремі черги" }
     if !a.enabled { return "Вимкнено" }
     if a.daily_blocked { return "Денний ліміт вичерпано" }
+    if a.api_budget.blocked { return "Ліміт API-ключа" }
     if a.cooldown >= 60 { return "Пауза · ${(a.cooldown - 1) / 60 + 1} хв" }
     if a.cooldown > 0 { return "Пауза · ${a.cooldown} с" }
     if a.error != "" || a.status >= 400 { return "Потрібна увага" }
@@ -500,6 +504,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if s.page == .KeyModels && to != .Notice { return }
     if !desk_sub_allowed(s, to) || !desk_codex_transition(mut s, to) { return }
     if to == .Usage && (s.page != .Account || !desk_usage_reset(mut s)) { return }
+    if to == .ApiBudget && !desk_budget_start(mut s) { return }
     if to == .Billing && !desk_billing_open(mut s) { return }
     if desk_issued_page(to) && !desk_issued_enter(mut s, to) { return }
     if to == .Weight && !desk_weight_start(mut s) { return }
@@ -568,6 +573,7 @@ fn desk_back(mut s: Desk) {
     if s.page == .Accounts { s.account_query = "" }
     if s.page == .PoolEdit { s.pool.query = "" }
     if s.page == .Billing { s.billing = DeskBillingTarget {} }
+    if s.page == .ApiBudget { s.api_budget = DeskApiBudget {} }
     if desk_issued_page(s.page) { desk_issued_back(mut s) }
     if s.page == .Weight { s.weight = DeskWeight {} }
     if s.page == .Priority { s.priority = DeskPriority {} }

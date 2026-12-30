@@ -4,7 +4,7 @@ fn desk_settings_page(page: DeskPage) -> bool {
     if desk_sub_page(page) || desk_agy_page(page) || desk_tier_page(page) { return true }
     match page {
         .KeyLimits | .KeyAllow | .KeyLimitReview => true
-        .CodexProfiles | .CodexProfile | .CodexModels | .Pools | .Pool | .PoolEdit | .PoolApps | .Priority | .VertexLocation => true
+        .CodexProfiles | .CodexProfile | .CodexModels | .Pools | .Pool | .PoolEdit | .PoolApps | .Priority | .VertexLocation | .ApiBudget => true
         .Accounts | .Account | .Usage | .Billing | .Weight | .Stats | .StatsConfirm | .Grant | .Access | .DefaultAccess | .Clients | .Client | .EditReview | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
         _ => false
     }
@@ -98,6 +98,8 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "codex-logout" { "Завершую сеанс цього профілю…" }
     else if cmd == "balance" { "Отримую дані від сервісу…" }
     else if cmd == "daily-limit" { "Зберігаю денний ліміт…" }
+    else if cmd == "api-budget-preview" { "Перевіряю спільний ліміт…" }
+    else if cmd == "api-budget-set" { "Зберігаю спільний ліміт…" }
     else if cmd == "weight" { "Зберігаю частку запитів…" }
     else if cmd == "priority" { "Зберігаю пріоритет акаунта…" }
     else if cmd == "tier-preview" { "Перевіряю вибрані моделі…" }
@@ -228,7 +230,7 @@ priv fn desk_nav_height(width: f32, height: f32, subscriptions: bool) -> f32 {
 fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, h: f32, current: DeskPage, key: str,
                  icon: DeskIcon, title: str, to: DeskPage) {
     let chosen = current == to || (desk_sub_page(current) && to == .Subscriptions) || ((current == .Account || current == .Usage || current == .Billing || current == .Weight || current == .Grant || current == .Access || desk_tier_page(current)) && to == .Accounts) ||
-                 (current == .Priority && to == .Accounts) ||
+                 ((current == .Priority || current == .ApiBudget) && to == .Accounts) ||
                  ((current == .CodexProfile || current == .CodexModels) && to == .CodexProfiles) ||
                  ((current == .Activity || current == .Pools || current == .Pool || current == .PoolEdit || current == .PoolApps || current == .DefaultAccess) && to == .Policy) ||
                  ((current == .HelpDetail || desk_doctor_page(current)) && to == .Help) ||

@@ -44,6 +44,7 @@ priv fn desk_doctor_blocked(s: Desk) -> DeskCheckAdvice {
             let a = s.state.accounts[index]
             let note = if !a.enabled { "Для $name вибрано вимкнений акаунт. Відкрийте його, щоб увімкнути." }
                        else if a.daily_blocked { "$name використовує акаунт, що вичерпав денний ліміт спроб." }
+                       else if a.api_budget.blocked { "$name використовує API-ключ зі спільним лімітом, вичерпаним до 00:00 UTC." }
                        else { "Акаунт для $name на паузі. Перевірте, коли він стане доступним." }
             return DeskCheckAdvice { title: "Акаунт недоступний", note, tone: .Problem,
                 action: "До акаунта", next: .Account(target.clone()) }

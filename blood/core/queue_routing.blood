@@ -73,7 +73,7 @@ priv fn pool_next(p: Profile, slot: u64, want: str, excluded: Vec<str>, now: u64
         if i >= none { continue }
         let a = p.accounts[i]
         if !key_model_allowed(group.key_rules, a, want) { continue }
-        if !queue_account(a) || account_wait(a, now) != 0 || !tier_supports(a, want) { continue }
+        if !queue_account(a) || account_delay(p, a, now) != 0 || !tier_supports(a, want) { continue }
         candidates.push(WeightSlot { index: i, position: pos })
     }
     priority_pick(p, slot, candidates)

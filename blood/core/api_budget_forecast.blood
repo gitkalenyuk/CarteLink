@@ -1,0 +1,42 @@
+namespace cartelink
+
+// Queue forecasts operate on copies that deliberately omit credentials. Resolve
+// the common allowances once in the real profile and copy only positions/counts.
+priv struct ApiBudgetTrial {
+    members: Vec<u64> = Vec.new<u64>()
+    left: u64 = 0
+}
+
+priv fn api_budget_forecast(p: Profile, trial: Profile, now: u64) -> Vec<ApiBudgetTrial> {
+    let rules = Vec.new<ApiBudgetTrial>()
+    if p.api_budgets.is_empty() { return rules }
+    for rule in p.api_budgets {
+        let spent = api_budget_used(rule, now)
+        let left = if spent >= rule.limit { 0u64 } else { rule.limit - spent }
+        rules.push(ApiBudgetTrial { left })
+    }
+    for i in 0..trial.accounts.len() {
+        let j = account_index(p, trial.accounts[i].id)
+        if j >= p.accounts.len() { continue }
+        let k = api_budget_index(p, p.accounts[j])
+        if k < rules.len() && p.api_budgets[k].limit != 0 { rules[k].members.push(i) }
+    }
+    move rules
+}
+
+// The sentinel accounts.len() applies already-exhausted budgets before pick #1.
+priv fn api_budget_step(mut trial: Profile, mut rules: Vec<ApiBudgetTrial>, reserved: u64, now: u64) {
+    for k in 0..rules.len() {
+        if reserved < trial.accounts.len() {
+            if !rules[k].members.contains(reserved) || rules[k].left == 0 { continue }
+            rules[k].left -= 1
+        }
+        if rules[k].left != 0 { continue }
+        for i in rules[k].members {
+            // Simulate the pause just for this prediction. The authoritative
+            // account and key ledgers are never touched here.
+            let reset = now + daily_reset(now)
+            trial.accounts[i].cooldown_until = std.num.max(trial.accounts[i].cooldown_until, reset)
+        }
+    }
+}

@@ -50,13 +50,22 @@ priv fn usage_result(data: UsageLedger, status: u64, usage: EngineUsage) -> Usag
 }
 
 priv fn advance_spent(mut p: Profile, i: u64, now: u64) {
-    if p.policy != "drain" || p.selected != p.accounts[i].id || !daily_blocked(p.accounts[i].usage, now) { return }
+    if p.policy != "drain" { return }
+    // A pin or a named queue may spend the last attempt for another record
+    // that happens to be the selected member of the shared queue.
+    if p.selected != p.accounts[i].id || !daily_blocked(p.accounts[i].usage, now) {
+        if p.api_budgets.is_empty() { return }
+        let selected = account_index(p, p.selected)
+        if selected >= p.accounts.len() || !api_budget_blocked(p, p.accounts[selected], now) { return }
+    }
     let next = next_route(p, "", Vec.new<str>(), now)
     if next < p.accounts.len() { p.selected = p.accounts[next].id.clone() }
 }
 
 priv fn count_reservation(mut p: Profile, i: u64, now: u64) {
+    api_budget_charge(mut p, i, now)
     let used = daily_used(p.accounts[i].usage, now)
+    if p.accounts[i].usage.day != now / 86_400 { p.accounts[i].api_before = 0 }
     p.accounts[i].usage.day = now / 86_400
     p.accounts[i].usage.attempts = usage_plus(used, 1)
     p.accounts[i].requests = usage_plus(p.accounts[i].requests, 1)

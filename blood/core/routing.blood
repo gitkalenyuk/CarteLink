@@ -49,7 +49,7 @@ priv fn next_route(p: Profile, want: str, exclude: Vec<str>, now: u64) -> u64 {
     for index in 0..count {
         if p.policy == "manual" && index != selected { continue }
         let a = p.accounts[index]
-        if !a.enabled || !account_shared(a) || account_wait(a, now) != 0 || exclude.contains(a.id) { continue }
+        if !a.enabled || !account_shared(a) || account_delay(p, a, now) != 0 || exclude.contains(a.id) { continue }
         if !tier_supports(a, want) { continue }
         candidates.push(WeightSlot { index, position: index })
     }
@@ -84,7 +84,7 @@ priv fn unavailable_route_for(p: Profile, want: str, now: u64, grant: str, allow
         if !gate_provider_kind(a.kind) || !a.managed_auth.is_empty() || !entra_bound(a) || !vertex_bound(a) ||
            !app_route_issue(p, i, grant, allow).is_empty() { continue }
         if sole && a.id != attempted[0] { sole = false }
-        let remaining = account_wait(a, now)
+        let remaining = account_delay(p, a, now)
         if remaining == 0 {
             // Its pause expired during the other attempts. Do not retry
             // the same identity here or make the client wait for a later one.
@@ -93,7 +93,7 @@ priv fn unavailable_route_for(p: Profile, want: str, now: u64, grant: str, allow
         }
         if delay == 0 || remaining < delay {
             delay = remaining
-            limited = a.status == 429 || (daily_blocked(a.usage, now) && remaining == daily_reset(now))
+            limited = a.status == 429 || ((daily_blocked(a.usage, now) || api_budget_blocked(p, a, now)) && remaining == daily_reset(now))
         }
     }
     // A single eligible provider's exact Retry-After (including absence)
@@ -123,10 +123,11 @@ priv fn reserve_for(mut p: Profile, index: u64, now: u64, scoped: bool) -> Engin
     if gitlab_marked(p.accounts[index]) && !gitlab_delegated(p.accounts[index], now) {
         return EngineRoute { error: "GitLab Duo access is unavailable." }
     }
-    let wait = account_wait(p.accounts[index], now)
+    let wait = account_delay(p, p.accounts[index], now)
     if wait != 0 {
         return EngineRoute { error: "Account temporarily unavailable.", retry_after: wait,
-            limited: p.accounts[index].status == 429 || daily_blocked(p.accounts[index].usage, now) }
+            limited: p.accounts[index].status == 429 || daily_blocked(p.accounts[index].usage, now) ||
+                api_budget_blocked(p, p.accounts[index], now) }
     }
     let id = p.accounts[index].id.clone()
     if !scoped {

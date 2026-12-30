@@ -71,12 +71,16 @@ priv fn pool_forecast(p: Profile, slot: u64, now: u64) -> Vec<str> {
         trial.accounts.push(Identity { id: a.id.clone(), kind: a.kind.clone(), enabled: queue_account(a), model: a.model.clone(),
             weight: a.weight, priority: a.priority, cooldown_until: a.cooldown_until, billing: a.billing, usage: a.usage, status: a.status })
     }
+    let allowances = api_budget_forecast(p, trial, now)
+    let initial = trial.accounts.len()
+    api_budget_step(mut trial, mut allowances, initial, now)
     let none = Vec.new<str>()
     for _ in 0..4 {
         let i = pool_next(trial, 0, "", none, now)
         if i >= trial.accounts.len() { break }
         let pick = reserve_grant(mut trial, i, now, "forecast")
         if !pick.error.is_empty() || pick.id.is_empty() { break }
+        api_budget_step(mut trial, mut allowances, i, now)
         result.push(pick.id.clone())
     }
     move result

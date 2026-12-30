@@ -208,6 +208,7 @@ fn desk_run(mut s: Desk, cmd: str) {
        ((desk_sub_page(s.page) || desk_agy_page(s.page) || desk_tier_page(s.page)) && cmd != "state") { return }
     if cmd == "review-edits" || cmd == "accept-edits" { return }
     if cmd.starts_with("key-limits-") || (desk_issued_page(s.page) && cmd != "state") { return }
+    if cmd.starts_with("api-budget-") || (s.page == .ApiBudget && cmd != "state") { return }
     if cmd == "priority" || (s.page == .Priority && cmd != "state") { return }
     if cmd.starts_with("vertex-region-") || cmd == "vertex-login-preview" || (s.page == .VertexLocation && cmd != "state") { return }
     if cmd == "stats" || cmd == "weight" || cmd == "balance" || cmd == "scope" || cmd == "default-scope" ||
@@ -527,6 +528,8 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .StatsToggle => desk_stats_toggle(mut s)
         .StatsReview(target) => desk_stats_review(mut s, target)
         .StatsApply(target) => desk_stats_apply(mut s, target)
+        .ApiBudgetInput(revision, value) => desk_budget_input(mut s, revision, move value)
+        .ApiBudgetSubmit(target) => desk_budget_submit(mut s, target)
         .DailyLimit(value) => {
             if s.page == .Usage && s.usage.owner == s.account {
                 if desk_bad_paste(mut s, value) { s.usage.value = ""; return }
@@ -673,6 +676,10 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     }
     if cmd.starts_with("subscription-") { desk_sub_reply(mut s, cmd, move reply); return }
     if cmd == "balance" { desk_balance_reply(mut s, move reply); return }
+    if cmd == "api-budget-preview" || cmd == "api-budget-set" {
+        desk_budget_reply(mut s, cmd, move reply)
+        return
+    }
     if cmd == "key-limits-preview" || cmd == "key-limits-set" {
         desk_issued_reply(mut s, cmd, move reply)
         return
@@ -777,6 +784,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
             desk_back(mut s)
             desk_alert(mut s, "Налаштування статистики змінилися. Перегляньте їх ще раз.", true)
         } else if (s.page == .Billing && !desk_billing_current(s)) ||
+                  (s.page == .ApiBudget && !desk_budget_current(s)) ||
                   (s.page == .Priority && !desk_priority_current(s)) ||
                   (s.page == .Weight && !desk_weight_current(s)) {
             desk_back(mut s)

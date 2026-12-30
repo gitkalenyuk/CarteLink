@@ -1,0 +1,153 @@
+namespace cartelink
+
+// This editor has no API-key field. Only a public account reference, review
+// version, proposed count and approved count are needed by the worker.
+@derive(Eq)
+struct DeskApiBudget {
+    id: str = ""
+    revision: str = ""
+    value: str = ""
+    approval: str = ""
+    pending: bool = false
+}
+
+priv fn desk_budget_start(mut s: Desk) -> bool {
+    if s.page != .Usage || s.sync_failed || s.usage.owner != s.account { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    let card = s.state.accounts[i].api_budget
+    if card.revision.is_empty() || card.members == 0 { return false }
+    s.api_budget = DeskApiBudget { id: s.account.clone(), revision: card.revision.clone(), value: "${card.limit}" }
+    true
+}
+
+priv fn desk_budget_current(s: Desk) -> bool {
+    let draft = s.api_budget
+    if s.sync_failed || draft.id != s.account || draft.revision.is_empty() { return false }
+    let .Some(i) = desk_account_id(s.state, draft.id) else { return false }
+    let card = s.state.accounts[i].api_budget
+    if card.members == 0 || card.revision != draft.revision { return false }
+    if draft.approval.is_empty() { return true }
+    let .Some(n) = desk_daily_value(draft.value) else { return false }
+    draft.approval == api_budget_approval(card, n)
+}
+
+priv fn desk_budget_input(mut s: Desk, revision: str, move value: str) {
+    if s.page != .ApiBudget || revision != s.api_budget.revision || !desk_budget_current(s) ||
+        s.api_budget.pending || !s.api_budget.approval.is_empty() { return }
+    if desk_bad_paste(mut s, value) { s.api_budget.value = ""; return }
+    s.api_budget.value = move value
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_budget_submit(mut s: Desk, draft: DeskApiBudget) {
+    if s.page != .ApiBudget || draft != s.api_budget || draft.pending || !s.job.cmd.is_empty() || !desk_budget_current(s) { return }
+    let .Some(i) = desk_account_id(s.state, draft.id) else { return }
+    let .Some(n) = desk_daily_value(draft.value) else {
+        desk_alert(mut s, "Введіть ціле число від 0 до 1 000 000.", true)
+        return
+    }
+    if n == s.state.accounts[i].api_budget.limit { return }
+    let save = !draft.approval.is_empty()
+    desk_queue(mut s, if save { "api-budget-set" } else { "api-budget-preview" })
+    s.job.args.push(draft.id.clone())
+    s.job.args.push("$n")
+    s.job.args.push(if save { draft.approval.clone() } else { draft.revision.clone() })
+    s.api_budget.pending = true
+}
+
+priv fn desk_budget_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    let save = cmd == "api-budget-set"
+    if s.page != .ApiBudget || !s.api_budget.pending || save == s.api_budget.approval.is_empty() { return }
+    s.api_budget.pending = false
+    let missing = reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() && reply.snapshot.accounts.is_empty()
+    s.sync_failed = missing
+    if !missing { s.state = move reply.snapshot }
+    let draft = s.api_budget
+    let target = desk_account_id(s.state, draft.id)
+    let number = desk_daily_value(draft.value)
+    if !reply.ok || missing || target is .None || number is .None || s.account != draft.id {
+        s.api_budget.approval = ""
+        if !desk_budget_current(s) { desk_back(mut s) }
+        desk_alert(mut s, "Не вдалося підтвердити спільний ліміт. Оновіть дані та перегляньте їх ще раз.", true)
+        return
+    }
+    let i = target ?? return
+    let n = number ?? return
+    let a = s.state.accounts[i]
+    let card = a.api_budget
+    if save {
+        let saved = card.limit == n && card.revision != draft.revision && !card.revision.is_empty()
+        desk_back(mut s)
+        if saved { desk_alert(mut s, if n == 0 { "Спільний ліміт вимкнено." } else { "Спільний ліміт збережено." }, false) }
+        else { desk_alert(mut s, "Перевірте спільний ліміт API-ключа.", true) }
+        return
+    }
+    if !desk_budget_current(s) || n == card.limit || reply.revision != api_budget_approval(card, n) ||
+       reply.detail.is_empty() || reply.detail != api_budget_review(card, a.base, n) {
+        desk_back(mut s)
+        desk_alert(mut s, "Дані змінилися. Перегляньте їх ще раз.", true)
+        return
+    }
+    s.api_budget.approval = move reply.revision
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_budget_link(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount) {
+    let card = a.api_budget
+    if s.sync_failed || card.revision.is_empty() || card.members == 0 { return }
+    let count = if card.limit == 0 { "Без обмеження" } else { "${desk_count(card.used)} із ${desk_count(card.limit)}" }
+    v.col("api-budget", ui.Box { gap: 2.0 }) { mut v =>
+        desk_button(mut v, p, "open", "Спільний ліміт API-ключа  →", .Link, .Go(.ApiBudget))
+        let status = "Акаунтів · ${card.members}     $count"
+        desk_label(mut v, "summary", status, if card.blocked { p.danger } else { p.muted }, 14.0, ui.FACE_REGULAR)
+    }
+}
+
+priv fn desk_budget_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_budget_current(s) {
+        desk_title(mut v, p, "Дані змінилися", 25.0)
+        desk_paragraph(mut v, "stale", "Поверніться до використання й перевірте ліміт ще раз.", p.muted, 15.0, width - 18.0)
+        desk_back_button(mut v, p)
+        return
+    }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return }
+    let a = s.state.accounts[i]
+    let card = a.api_budget
+    let draft = s.api_budget
+    let review = !draft.approval.is_empty()
+    let parsed = desk_daily_value(draft.value)
+    let changed = if parsed is .Some(n) { n != card.limit } else { false }
+    desk_title(mut v, p, if review { "Змінити спільний ліміт?" } else { "Спільний ліміт API-ключа" }, 25.0)
+    desk_line(mut v, "account", a.name, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 18.0)
+    if review {
+        let n = parsed ?? return
+        let text = api_budget_review(card, a.base, n)
+        desk_paragraph(mut v, "summary", text, p.ink, 15.0, width - 18.0)
+    } else {
+        let origin = api_budget_origin(a.base)
+        desk_paragraph(mut v, "server", origin, p.muted, 14.0, width - 18.0)
+        let used = desk_count(card.used)
+        let count = if card.limit > 0 { "$used із ${desk_count(card.limit)}" } else { "$used спроб" }
+        desk_label(mut v, "members", "Акаунтів · ${card.members}     Сьогодні · $count",
+            if card.blocked { p.danger } else { p.link }, 15.0, ui.FACE_SEMIBOLD)
+        desk_paragraph(mut v, "rule", "Один ліміт для всіх записів з цим API-ключем на тому самому сервері. Зміна моделі або черги не починає відлік заново.",
+            p.muted, 14.5, width - 18.0)
+        let field = desk_field_style(mut v, p)
+        let revision = draft.revision.clone()
+        v.row("editor", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            desk_label(mut v, "label", "Спроб на добу", p.ink, 15.0, ui.FACE_SEMIBOLD)
+            v.field("limit", "0", draft.value, field) { move value => .ApiBudgetInput(revision.clone(), move value) }
+            v.describe_label("Спільна кількість спроб на добу. Нуль вимикає обмеження.")
+        }
+        let hint = if parsed is .None { "Введіть ціле число від 0 до 1 000 000." }
+                   else { "0 вимикає спільний ліміт. Лічильник обнуляється о 00:00 UTC." }
+        desk_paragraph(mut v, "hint", hint, if parsed is .None { p.danger } else { p.muted }, 14.0, width - 18.0)
+    }
+    v.row("actions", ui.Box.row(10.0)) { mut v =>
+        if changed {
+            desk_button(mut v, p, "apply", if review { "Підтвердити" } else { "Переглянути зміни" },
+                .Primary, .ApiBudgetSubmit(draft.clone()))
+        }
+        desk_button(mut v, p, "cancel", if review { "Скасувати" } else { "Назад" }, .Normal, .Back)
+    }
+}

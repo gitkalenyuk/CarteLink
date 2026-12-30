@@ -10,20 +10,21 @@ priv fn account_scope_valid(scope: str) -> bool {
     scope == "private" || scope == "pools" || scope == "shared"
 }
 
-priv fn profile_latest_schema() -> u32 { 15 }
+priv fn profile_latest_schema() -> u32 { 16 }
 
 // Schema 3 is sticky. A reader unaware of pools_only would mistake a hidden
 // account for a shared one. Never downgrade after deleting a pool or changing
 // the default back. Old readers must stop before considering credentials.
 priv fn account_scopes_valid(p: Profile) -> bool {
     if p.schema < 1 || p.schema > profile_latest_schema() || !account_scope_valid(p.new_scope) || !stats_valid(p) || !subscriptions_valid(p) { return false }
-    if !agy_sessions_valid(p) || !key_rules_valid(p) { return false }
+    if !agy_sessions_valid(p) || !key_rules_valid(p) || !api_budgets_valid(p) { return false }
     if !vertex_login_valid(p.login, p.schema) { return false }
     if p.schema < 3 && p.new_scope != "shared" { return false }
     if !weight_cursor_valid(p, p.cursor, p.cursor_turn, p.policy) { return false }
     if !priority_positions_valid(p, p.positions, p.policy, p.pools.len()) { return false }
     for a in p.accounts {
         if !vertex_bound(a) || (!a.vertex_location.is_empty() && p.schema < 14) { return false }
+        if a.api_before > a.usage.attempts { return false }
         if !tier_valid(a, p.schema) { return false }
         if a.priority < -1000 || a.priority > 1000 || ((p.schema < 13 || a.private_only) && a.priority != 0) { return false }
         if a.weight < 1 || a.weight > 10 || ((p.schema < 5 || a.private_only) && a.weight != 1) { return false }

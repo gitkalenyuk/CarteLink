@@ -13,6 +13,7 @@ priv fn app_apply(mut p: Profile, cmd: str, args: Vec<str>, now: u64, ctx: Clien
         "weight" => account_weight(mut p, args),
         "priority" => account_priority(mut p, args),
         "daily-limit" => app_daily_limit(mut p, args, now),
+        "api-budget-preview" | "api-budget-set" => api_budget_command(mut p, cmd, args, now),
         "key-limits-preview" | "key-limits-set" => key_limits_command(mut p, cmd, args, now),
         "stats" => stats_change(mut p, args, now),
         "activity" => app_activity_change(mut p, args),
@@ -165,7 +166,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
     let active_before = read.config.active
     let result = app_apply(mut read.config, cmd, args, now, ctx)
     if result.ok && (cmd == "choose" || cmd == "delete" || cmd == "toggle" || cmd == "add-key" || cmd == "daily-limit" ||
-        cmd == "tier-set" || cmd == "aliases-set" || cmd == "key-limits-set" || cmd == "weight" || cmd == "priority" || cmd == "billing-fallback" || cmd == "billing-resume" ||
+        cmd == "tier-set" || cmd == "aliases-set" || cmd == "api-budget-set" || cmd == "key-limits-set" || cmd == "weight" || cmd == "priority" || cmd == "billing-fallback" || cmd == "billing-resume" ||
         cmd == "edit-key" || cmd == "gitlab" || cmd == "model" || cmd == "policy" || cmd == "identity" || cmd == "reauthorize" ||
        cmd == "model-for" || cmd == "grant-revoke" || cmd == "vertex-add" || cmd == "vertex-region-set" ||
        cmd == "rotate-key" || cmd == "stop" || cmd == "scope" ||
@@ -174,7 +175,7 @@ priv fn app_locked_checked(cmd: str, args: Vec<str>, check: AppApproval, ctx: Cl
     }
     let persist = cmd != "state" && cmd != "tier-preview" && cmd != "aliases-preview" && cmd != "preview" && cmd != "connect" && cmd != "undo" &&
         cmd != "copy-key" && cmd != "grant-copy" && cmd != "pool-copy" && cmd != "manual" && cmd != "portal" &&
-        cmd != "key-limits-preview" && cmd != "import-preview" && cmd != "vertex-preview" && cmd != "review-edits" && cmd != "accept-edits" &&
+        cmd != "api-budget-preview" && cmd != "key-limits-preview" && cmd != "import-preview" && cmd != "vertex-preview" && cmd != "review-edits" && cmd != "accept-edits" &&
         cmd != "vertex-login-preview" && cmd != "vertex-region-preview" &&
         (cmd != "resume" || active_before != read.config.active)
     if (stale || (persist && result.ok)) && !save_profile(read.config) {

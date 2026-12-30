@@ -49,9 +49,15 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     subscription_snapshot(p, mut view, ctx)
     agy_snapshot(p, mut view)
     for a in p.codex_profiles { view.codex_profiles.push(codex_record(p, a, now)) }
+    let budgets = api_budget_cards(p, now)
     for a in p.accounts {
         let active = a.id == p.selected && account_shared(a)
         let card = identity_snapshot(a, active, now)
+        card.api_budget = budgets[view.accounts.len()].clone()
+        if card.api_budget.blocked {
+            card.cooldown = std.num.max(card.cooldown, card.daily_reset)
+            if a.enabled && !card.daily_blocked { card.error = "Спільний ліміт API-ключа вичерпано" }
+        }
         if card.grant { card.key_limits = key_snapshot(a.id, a.name, a.grant_id, a.key_rules, stamp, card.tier_revision) }
         if p.stats_since != 0 { card.days = stats_visible(a, now) }
         card.scope_revision = account_scope_revision(p, a, membership.contains(a.id))
@@ -92,6 +98,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
 
 priv fn app_state_expired(mut p: Profile, now: u64) -> bool needs { Platform } {
     let changed = stats_prune(mut p, now)
+    if api_budget_prune(mut p, now) { changed = true }
     if !p.login.id.is_empty() && p.login.started + 330 < now {
         p.login = PendingLogin { note: "Час входу сплив. Спробуйте ще раз." }
         changed = true

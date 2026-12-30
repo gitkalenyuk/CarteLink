@@ -37,6 +37,9 @@ priv struct Identity {
     enabled: bool = true
     cooldown_until: u64 = 0
     usage: UsageLedger = UsageLedger {}
+    // Account attempts made before the present static credential was installed.
+    // Only the initial shared-budget estimate subtracts this offset.
+    api_before: u64 = 0
     days: Vec<UiDay> = Vec.new<UiDay>()
     rate: ServiceRate = ServiceRate {}
     billing: BillingRule = BillingRule {}
@@ -91,6 +94,8 @@ priv struct Profile {
     activity_id: str = ""
     recent: Vec<UiAttempt> = Vec.new<UiAttempt>()
     accounts: Vec<Identity> = Vec.new<Identity>()
+    api_budget_salt: str = ""
+    api_budgets: Vec<ApiBudget> = Vec.new<ApiBudget>()
     pools: Vec<Pool> = Vec.new<Pool>()
     codex_profiles: Vec<CodexSpace> = Vec.new<CodexSpace>()
     subscriptions: Vec<SubscriptionSpace> = Vec.new<SubscriptionSpace>()

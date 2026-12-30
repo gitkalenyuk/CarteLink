@@ -587,6 +587,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .Account => desk_account(s, mut v, p, width)
             .Usage => desk_usage(s, mut v, p, width)
             .Billing => desk_billing_review(s, mut v, p, width)
+            .ApiBudget => desk_budget_view(s, mut v, p, width)
             .Weight => desk_weight_view(s, mut v, p, width)
             .Priority => desk_priority_view(s, mut v, p, width)
             .VertexLocation => desk_region_view(s, mut v, p, width)

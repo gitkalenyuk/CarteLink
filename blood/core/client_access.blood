@@ -25,6 +25,9 @@ priv fn app_access(p: Profile, id: str, now: u64) -> AppAccess {
     if daily_blocked(a.usage, now) {
         return AppAccess { error: "Денний ліміт вичерпано. Зачекайте до 00:00 UTC або виберіть інший акаунт." }
     }
+    if api_budget_blocked(p, a, now) {
+        return AppAccess { error: "Спільний ліміт API-ключа вичерпано. Зачекайте до 00:00 UTC або виберіть інший ключ." }
+    }
     if account_wait(a, now) > 0 {
         return AppAccess { error: "Цей акаунт на паузі. Зачекайте або виберіть інший." }
     }

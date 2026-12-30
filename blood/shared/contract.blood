@@ -150,8 +150,20 @@ pub struct UiModelAliases {
     pub maximum: str = ""
 }
 
+// Only counts and a public review revision, never the API credential or its tag.
+@derive(std.Json, Eq)
+pub struct UiApiBudget {
+    pub members: u64 = 0
+    pub limit: u64 = 0
+    pub used: u64 = 0
+    pub blocked: bool = false
+    pub tracked: bool = false
+    pub revision: str = ""
+}
+
 @derive(std.Json)
 pub struct UiAccount {
+    pub api_budget: UiApiBudget = UiApiBudget {}
     pub aliases: UiModelAliases = UiModelAliases {}
     pub fast_model: str = ""
     pub max_model: str = ""

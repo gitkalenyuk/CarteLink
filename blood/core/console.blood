@@ -59,6 +59,8 @@ priv fn console_usage() -> str {
     text.push("  billing-fallback <id> <on|off> [revision]  Opt in per account to automatic fallback after HTTP 402.\n")
     text.push("  billing-resume <id> [revision]  Clear only the local 15-minute payment pause.\n")
     text.push("  daily-limit <id> <0..1000000>  Daily attempts per account. Resets at 00:00 UTC. Set 0 to disable.\n")
+    text.push("  api-budget-preview <id> <0..1000000> [api_budget.revision]  Daily attempts for one static key and API origin.\n")
+    text.push("  api-budget-set <id> <0..1000000> <preview-revision>  Includes all models and retries. 0 disables the shared limit.\n")
     text.push("  discover [expected-id] | limits <codex-id> | model <model> [expected-id] | port <port>\n")
     text.push("  discover-for <account-id> | model-for <account-id> <model>\n")
     text.push("  grant-create <id> | grant-copy <id> | grant-revoke <id>\n")

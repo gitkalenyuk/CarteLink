@@ -1,0 +1,125 @@
+namespace cartelink
+
+// One optional day ledger per static provider credential and service origin.
+// Its salted tag stays in the sealed profile. Account ids, request models,
+// routing policies, local grants and the local master key can change separately.
+@derive(std.Json)
+priv struct ApiBudget {
+    tag: str = ""
+    version: str = ""
+    day: u64 = 0
+    used: u64 = 0
+    limit: u64 = 0
+}
+
+priv fn api_budget_hex(value: str, size: u64) -> bool {
+    if value.len() != size { return false }
+    for i in 0..size {
+        let c = value.byte(i)
+        if !std.text.is_ascii_digit(c) && (c < 97 || c > 102) { return false }
+    }
+    true
+}
+
+priv fn api_budgets_valid(p: Profile) -> bool {
+    if p.api_budget_salt.is_empty() { return p.api_budgets.is_empty() }
+    if p.schema < 16 || !api_budget_hex(p.api_budget_salt, 64) { return false }
+    let seen = Map.new<str, bool>()
+    for rule in p.api_budgets {
+        if rule.limit > 1_000_000 || rule.used > 9_007_199_254_740_991 ||
+           !api_budget_hex(rule.tag, 64) || !api_budget_hex(rule.version, 32) || seen.contains(rule.tag) { return false }
+        seen.insert(rule.tag.clone(), true)
+    }
+    true
+}
+
+// Paths include model/deployment ids and API versions for some services.
+// Resolve the default port explicitly and fold local loopback synonyms.
+priv fn api_budget_origin(base: str) -> str {
+    let parts = std.url.parse(base) ?? return ""
+    if parts.host.is_empty() || !parts.userinfo.is_empty() ||
+       (parts.scheme != "https" && !(parts.scheme == "http" && app_local_host(parts.host))) { return "" }
+    let host = if app_local_host(parts.host) { "127.0.0.1" } else { parts.host.ascii_lower_str() }
+    let port = parts.port ?? if parts.scheme == "https" { 443 } else { 80 }
+    "${parts.scheme}://$host:$port"
+}
+
+priv fn api_budget_tag(salt: str, a: Identity) -> str {
+    if a.token.is_empty() || !a.oauth_kind.is_empty() || !a.managed_auth.is_empty() ||
+       !gate_provider_kind(a.kind) || gitlab_marked(a) || a.expires != 0 { return "" }
+    let origin = api_budget_origin(a.base)
+    if origin.is_empty() { return "" }
+    client_hash("provider-day-v1\n$salt\n$origin\n${a.token}")
+}
+
+priv fn api_budget_index(p: Profile, a: Identity) -> u64 {
+    let count = p.api_budgets.len()
+    if count == 0 { return count }
+    let tag = api_budget_tag(p.api_budget_salt, a)
+    if !tag.is_empty() {
+        for j in 0..count {
+            if p.api_budgets[j].tag == tag { return j }
+        }
+    }
+    count
+}
+
+priv fn api_budget_used(rule: ApiBudget, now: u64) -> u64 {
+    if rule.day == now / 86_400 { rule.used } else { 0 }
+}
+
+priv fn api_budget_blocked(p: Profile, a: Identity, now: u64) -> bool {
+    let j = api_budget_index(p, a)
+    if j >= p.api_budgets.len() { return false }
+    let rule = p.api_budgets[j]
+    rule.limit > 0 && api_budget_used(rule, now) >= rule.limit
+}
+
+priv fn account_delay(p: Profile, a: Identity, now: u64) -> u64 {
+    let wait = account_wait(a, now)
+    if api_budget_blocked(p, a, now) { std.num.max(wait, daily_reset(now)) } else { wait }
+}
+
+// Under the same exclusive transaction as the account reservation, before
+// any request leaves the machine. A retry sent upstream is a second attempt.
+priv fn api_budget_charge(mut p: Profile, i: u64, now: u64) {
+    let j = api_budget_index(p, p.accounts[i])
+    if j >= p.api_budgets.len() { return }
+    let rule = p.api_budgets[j]
+    if rule.limit == 0 && rule.day != now / 86_400 { return }
+    let used = api_budget_used(rule, now)
+    p.api_budgets[j].day = now / 86_400
+    p.api_budgets[j].used = usage_plus(used, 1)
+}
+
+// Removing a record or disabling a rule must not reset today's consumption.
+// After a UTC rollover drop orphaned and explicitly disabled entries. A new
+// copy of a key still in use always inherits its active rule, even on import.
+priv fn api_budget_prune(mut p: Profile, now: u64) -> bool {
+    if p.api_budgets.is_empty() { return false }
+    let day = now / 86_400
+    let stale = for rule in p.api_budgets {
+        if rule.day < day { break true }
+    } else { false }
+    if !stale { return false }
+    let live = Map.new<str, bool>()
+    for a in p.accounts {
+        let tag = api_budget_tag(p.api_budget_salt, a)
+        if !tag.is_empty() { live.insert(move tag, true) }
+    }
+    let j = p.api_budgets.len()
+    let changed = false
+    while j > 0 {
+        j -= 1
+        let rule = p.api_budgets[j]
+        if rule.day >= day { continue }
+        if rule.limit == 0 || !live.contains(rule.tag) {
+            let _ = p.api_budgets.remove(j) ?? return changed
+        } else {
+            p.api_budgets[j].day = day
+            p.api_budgets[j].used = 0
+        }
+        changed = true
+    }
+    changed
+}

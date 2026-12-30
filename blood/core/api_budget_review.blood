@@ -1,0 +1,120 @@
+namespace cartelink
+
+// Make a single pass over the accounts to group matching records. The group
+// key and map never leave this function. Public revisions depend only on
+// account metadata, the day and an independent random settings version.
+priv fn api_budget_cards(p: Profile, now: u64) -> Vec<UiApiBudget> {
+    let groups = Vec.new<UiApiBudget>()
+    let positions = Vec.new<u64>()
+    let indices = Map.new<str, u64>()
+    let day = now / 86_400
+    groups.push(UiApiBudget {})
+    let salt = if p.api_budget_salt.is_empty() { p.key } else { p.api_budget_salt }
+    for a in p.accounts {
+        let tag = api_budget_tag(salt, a)
+        if tag.is_empty() { positions.push(0); continue }
+        let j = indices.get(tag) ?? groups.len()
+        if j == groups.len() {
+            indices.insert(tag.clone(), j)
+            let group = UiApiBudget { revision: client_hash("api-budget-v1\n$day") }
+            for rule in p.api_budgets {
+                if rule.tag != tag { continue }
+                if rule.limit != 0 || rule.day == day {
+                    group.limit = rule.limit
+                    group.used = api_budget_used(rule, now)
+                    group.tracked = true
+                    group.revision = client_hash("${group.revision}\n${rule.version}\n${rule.limit}")
+                }
+                break
+            }
+            groups.push(move group)
+        }
+        let stamp = "${a.id}\n${a.revision}\n${a.name}\n${a.base}\n${a.model}\n${a.enabled}"
+        groups[j].revision = client_hash("${groups[j].revision}\n$stamp")
+        groups[j].members += 1
+        if !groups[j].tracked {
+            // Before opting in there is no provider-key history. Use the
+            // existing UTC counters of the records currently holding the key.
+            let max_exact = 9_007_199_254_740_991u64
+            let attempts = daily_used(a.usage, now)
+            let count = attempts - std.num.min(attempts, a.api_before)
+            groups[j].used = std.num.min(max_exact, groups[j].used + std.num.min(max_exact, count))
+        }
+        positions.push(j)
+    }
+    let cards = Vec.new<UiApiBudget>()
+    for i in 0..positions.len() {
+        let card = groups[positions[i]].clone()
+        if card.members != 0 {
+            card.revision = client_hash("${card.revision}\nowner\n${p.accounts[i].id}")
+            card.blocked = card.limit != 0 && card.used >= card.limit
+        }
+        cards.push(move card)
+    }
+    move cards
+}
+
+priv fn api_budget_review(card: UiApiBudget, base: str, limit: u64) -> str {
+    let origin = api_budget_origin(base)
+    if origin.is_empty() || card.revision.is_empty() || card.members == 0 { return "" }
+    let previous = if card.limit == 0 { "без обмеження" } else { "${card.limit}" }
+    let current = if limit == 0 { "без обмеження" } else { "$limit" }
+    let note = "$origin\nАкаунтів з одним API-ключем · ${card.members}. Сьогодні · ${card.used} спроб."
+    note.push("\nСпільний ліміт на добу · $previous → $current.")
+    if !card.tracked {
+        note.push("\nПочаткове число беремо з лічильників цих записів за добу. У старих записах можливі спроби попереднього ключа.")
+    }
+    if limit > 0 && card.used >= limit { note.push("\nНові запити з цим ключем зупиняться до 00:00 UTC.") }
+    if limit == 0 {
+        note.push("\nВимкнення спільної межі збереже лічильник до кінця доби.")
+    } else {
+        note.push("\nДіє в цьому профілі для всіх моделей і черг, зокрема для нових записів із цим ключем на тому самому сервері.")
+        note.push("\nКожна спроба, включно з повторами й тестами моделі, враховується окремо. Нова доба о 00:00 UTC.")
+        note.push("\nПісля видалення останнього запису ліміт зберігається до кінця доби.")
+    }
+    note.push("\nЛіміти акаунтів і локальних ключів не зміняться.")
+    move note
+}
+
+priv fn api_budget_approval(card: UiApiBudget, limit: u64) -> str {
+    client_hash("api-budget-confirm-v1\n${card.revision}\n${card.used}\n$limit")
+}
+
+priv fn api_budget_command(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -> UiReply needs { std.sys.Random } {
+    let apply = cmd == "api-budget-set"
+    if (!apply && cmd != "api-budget-preview") || args.len() < 2 || args.len() > 3 || (apply && args.len() != 3) {
+        return app_bad_args()
+    }
+    let i = account_index(p, args[0])
+    if i >= p.accounts.len() { return app_bad_id() }
+    let raw = args[1].trim()
+    let invalid = "Введіть ціле число від 1 до 1 000 000 або 0, щоб вимкнути спільний ліміт."
+    if raw.is_empty() || raw == "-" || raw.len() > 7 { return app_error(invalid) }
+    let limit = key_limit_number(raw, 1_000_000) ?? return app_error(invalid)
+    let cards = api_budget_cards(p, now)
+    let card = cards[i]
+    if card.revision.is_empty() { return app_error("Виберіть акаунт зі статичним ключем API.") }
+    let approval = api_budget_approval(card, limit)
+    if args.len() == 3 && args[2] != (if apply { approval } else { card.revision }) {
+        return app_error("Акаунти, ліміт або кількість спроб змінилися. Перегляньте дані ще раз.")
+    }
+    if limit == card.limit { return app_error("Це налаштування вже діє.") }
+    if !apply {
+        let detail = api_budget_review(card, p.accounts[i].base, limit)
+        if detail.is_empty() { return app_bad_args() }
+        return UiReply { ok: true, revision: approval, detail, message: "Перевірте спільний ліміт API-ключа." }
+    }
+    let salt = if p.api_budget_salt.is_empty() { app_nonce(32) } else { p.api_budget_salt.clone() }
+    let version = app_nonce(16)
+    let tag = api_budget_tag(salt, p.accounts[i])
+    if salt.len() != 64 || version.len() != 32 || tag.is_empty() { return app_error("Не вдалося створити спільний ліміт.") }
+    let j = api_budget_index(p, p.accounts[i])
+    let rule = ApiBudget { tag, version, limit, day: now / 86_400, used: card.used }
+    if j >= p.api_budgets.len() { p.api_budgets.push(move rule) }
+    else { p.api_budgets[j] = move rule }
+    p.api_budget_salt = salt
+    if p.schema < 16 { p.schema = 16 }
+    if limit == 0 { return app_ok("Спільний ліміт API-ключа вимкнено.") }
+    advance_spent(mut p, i, now)
+    app_ok("Спільний ліміт API-ключа збережено.")
+}

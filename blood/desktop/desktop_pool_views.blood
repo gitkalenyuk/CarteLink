@@ -92,6 +92,7 @@ priv fn desk_pools(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
 priv fn desk_pool_member_note(a: UiAccount, next: bool) -> str {
     if !a.enabled { return "Вимкнено" }
     if a.daily_blocked { return "Денний ліміт" }
+    if a.api_budget.blocked { return "Ліміт API-ключа" }
     if a.cooldown > 0 { return "Пауза · ${desk_until(a.cooldown)}" }
     if next { return "Наступний" }
     if a.status >= 400 || !a.error.is_empty() { return "Потребує уваги" }
