@@ -206,6 +206,7 @@ fn desk_save_key(mut s: Desk) {
 
 fn desk_run(mut s: Desk, cmd: str) {
     // Only explicit, revision-bound controls can submit these operations.
+    if cmd.starts_with("client-open") { return }
     if cmd.starts_with("blocked-") || (desk_block_page(s.page) && cmd != "state") { return }
     if cmd.starts_with("quick-") || (desk_quick_page(s.page) && cmd != "state") { return }
     if cmd.starts_with("prompt-") || (desk_prompt_page(s.page) && cmd != "state") { return }
@@ -294,7 +295,10 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
     // Multiple pointer/key events can arrive in the same frame. Keep the first
     // pending operation until the host delivers its result.
     if s.job.cmd != "" { return }
+    if desk_project_page(s.page) && !desk_project_event(msg) { return }
     match move msg {
+        .ProjectAction(action, stamp, client) => desk_project_action(mut s,action,stamp,client)
+        .ProjectPath(stamp, value) => desk_project_input(mut s,stamp,move value)
         .QuickAction(stamp, revision, action) => desk_quick_action(mut s, stamp, revision, action)
         .QuickChoice(stamp, slot) => desk_quick_choose(mut s, stamp, slot)
         .PromptAction(action, stamp) => desk_prompt_action(mut s, action, stamp)
@@ -311,6 +315,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .Topic(topic) => { s.topic = topic; desk_go(mut s, .HelpDetail) }
         .Scroll(down) => s.page_scroll = .Some(down)
         .Tab(page) => {
+            if desk_project_page(page) { return }
             if desk_quick_page(page) || desk_quick_exit(mut s, page) { return }
             if desk_block_page(page) || desk_block_exit(mut s, page) { return }
             if desk_prompt_page(page) || desk_prompt_leaving(mut s, page) { return }
@@ -678,6 +683,7 @@ fn desk_finished_login(mut s: Desk) {
 }
 
 fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd.starts_with("client-open") { desk_project_reply(mut s,cmd,move reply); return }
     if cmd.starts_with("quick-") { desk_quick_reply(mut s,cmd,move reply); return }
     if cmd.starts_with("blocked-") {
         desk_block_reply(mut s, cmd, move reply)
@@ -760,6 +766,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     // Busy and unreadable profiles do not contain a complete snapshot.
     // Keep progress while suppressing any previously healthy status.
     if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() {
+        if desk_project_page(s.page) { desk_project_finish(mut s) }
         if desk_quick_page(s.page) { desk_quick_close(mut s) }
         if desk_prompt_page(s.page) { desk_prompt_stale(mut s) }
         if desk_block_page(s.page) { desk_block_stale(mut s) }
@@ -782,6 +789,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if s.page == .Stats || s.page == .StatsConfirm { desk_stats_normalize(mut s) }
     if !s.state.recording { s.logging_choice = "" }
     if cmd == "state" {
+        if desk_project_page(s.page) && desk_project_sync(mut s,reply.ok) { return }
         if desk_quick_page(s.page) && (!reply.ok || !desk_quick_current(s)) {
             desk_quick_changed(mut s, reply.ok && s.page == .Quick)
             return

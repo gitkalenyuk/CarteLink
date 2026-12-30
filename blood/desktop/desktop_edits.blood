@@ -99,7 +99,14 @@ priv fn desk_edits_client_title(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, 
             p.muted, 14.5, width - 18.0)
         return
     }
-    desk_title(mut v, p, name, 30.0)
+    if desk_project_allowed(s,c.id) {
+        v.row("launch",ui.Box { align:.Center, gap:9.0 }) { mut v =>
+            desk_title(mut v,p,name,if width < 525.0 { 25.0 } else { 30.0 })
+            if width >= 432.0 { desk_badge(mut v,"api","API",p.link,p.tint) }
+            v.space()
+            desk_project_offer(s,mut v,p)
+        }
+    } else { desk_title(mut v, p, name, 30.0) }
     if desk_edits_recent(s, c) {
         v.row("updated", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
             desk_label(mut v, "saved", "Резервну копію оновлено", p.good, 15.0, ui.FACE_SEMIBOLD)

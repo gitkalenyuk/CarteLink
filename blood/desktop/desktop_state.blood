@@ -15,6 +15,7 @@ enum DeskPage {
     Prompt, PromptEditor, PromptReader, PromptRules, PromptReason, PromptReview, PromptDiscard,
     Blocked, BlockAdd, BlockReview, BlockDiscard,
     Quick, QuickEdit, QuickPick, QuickReview, QuickDiscard,
+    Project, ProjectReview,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, ApiBudget, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
@@ -99,6 +100,7 @@ struct Desk {
     prompt: DeskPrompt = DeskPrompt {}
     blocked: DeskBlock = DeskBlock {}
     quick: DeskQuick = DeskQuick {}
+    project: DeskProject = DeskProject {}
     billing: DeskBillingTarget = DeskBillingTarget {}
     weight: DeskWeight = DeskWeight {}
     priority: DeskPriority = DeskPriority {}
@@ -134,6 +136,8 @@ struct Desk {
 }
 
 enum DeskMsg {
+    ProjectAction(DeskProjectAction, u64, str)
+    ProjectPath(u64, str)
     QuickAction(u64, str, str)
     QuickChoice(u64, UiQuickSlot)
     Panel(str, str)
@@ -459,6 +463,7 @@ priv fn desk_has_accounts_for_resume(state: UiState) -> bool {
 }
 
 fn desk_home(mut s: Desk) {
+    desk_project_reset(mut s)
     desk_quick_reset(mut s)
     desk_block_reset(mut s)
     desk_prompt_reset(mut s)
@@ -516,6 +521,7 @@ fn desk_home(mut s: Desk) {
 }
 
 fn desk_go(mut s: Desk, to: DeskPage) {
+    if desk_project_page(to) || (desk_project_page(s.page) && to != .Notice) { return }
     if desk_quick_page(to) || (desk_quick_page(s.page) && to != .Notice) { return }
     if desk_block_page(to) || (desk_block_page(s.page) && to != .Notice) { return }
     if desk_prompt_page(to) || (desk_prompt_page(s.page) && to != .Notice) { return }
@@ -585,6 +591,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 }
 
 fn desk_back(mut s: Desk) {
+    if desk_project_page(s.page) { desk_project_back(mut s); return }
     if desk_quick_page(s.page) { desk_quick_back(mut s); return }
     if desk_block_page(s.page) { desk_block_back(mut s); return }
     if desk_prompt_page(s.page) {
@@ -646,6 +653,7 @@ fn desk_back(mut s: Desk) {
     if s.page == .VertexReview { desk_vertex_clear_file(mut s) }
     if s.page == .VertexFile { s.vertex = DeskVertex {}; s.renew = false }
     if s.back.is_empty() { desk_home(mut s) } else { s.page = s.back.pop() ?? .Programs }
+    if desk_project_page(s.page) && desk_project_sync(mut s,!s.sync_failed) { return }
     // Both pages would otherwise show the same catalogue after the last removal.
     if (s.page == .Subscriptions || s.page == .SubscriptionCatalog) && desk_profile_count(s.state) == 0 {
         s.profile_query = ""

@@ -4,7 +4,7 @@ namespace cartelink
 // the window thread. Only owned, bounded messages cross this boundary.
 priv fn desk_on_window(cmd: str) -> bool {
     match cmd {
-        "blocked-pick" | "quick-window" => true,
+        "blocked-pick" | "quick-window" | "client-open-browse" => true,
         "pick-config" | "pick-vertex" | "prompt-pick" | "prompt-v3-pick" | "prompt-paste" | "subscription-tool-browse" | "codex-browse" | "subscription-browse" |
         "agy-browse" | "paste" | "copy-url" | "copy-report" | "portal" => true,
         _ => false
@@ -25,6 +25,7 @@ priv fn desk_scan_command(cmd: str) -> bool {
     // the same fresh descriptor in its reply so retries cannot loop on a
     // cached revision after an update or uninstall.
     cmd == "open-profile" || cmd == "doctor" || cmd == "state" ||
+        cmd == "client-open-preview" || cmd == "client-open" ||
         cmd == "agy-preview" || cmd == "agy-open" || cmd == "agy-revoke" ||
         cmd == "login" || cmd == "codex-open" || cmd == "limits" || cmd == "codex-models" ||
         (cmd.starts_with("subscription-") && !desk_on_window(cmd))
@@ -72,6 +73,10 @@ priv fn desk_submit(mut s: Desk, requests: std.sync.Channel<DeskRequest>, ctx: C
     let job = std.mem.replace(mut s.job, DeskJob {})
     let cmd = job.cmd.clone()
     if requests.try_send(DeskRequest { job: move job, clients: ctx.clone() }) is .Err(_) {
+        if cmd == "client-open-preview" || cmd == "client-open" {
+            desk_project_reply(mut s,cmd,UiReply {})
+            return ""
+        }
         if cmd.starts_with("quick-") {
             desk_quick_reply(mut s, cmd, UiReply {})
             return ""
@@ -106,7 +111,7 @@ test "desktop worker rejects window operations and joins on shutdown" {
         defer std.sync.Channel.release(move done)
         scope {
             let service = fork { desk_worker(queue, done) }
-            for cmd in ["pick-config", "pick-vertex", "prompt-pick", "prompt-v3-pick", "prompt-paste", "codex-browse", "subscription-browse", "subscription-tool-browse", "agy-browse", "copy-report", "paste", "copy-url", "portal"] {
+            for cmd in ["pick-config", "pick-vertex", "prompt-pick", "prompt-v3-pick", "prompt-paste", "codex-browse", "subscription-browse", "subscription-tool-browse", "agy-browse", "client-open-browse", "copy-report", "paste", "copy-url", "portal"] {
                 assert desk_on_window(cmd)
                 assert queue.try_send(DeskRequest { job: DeskJob { cmd: cmd.clone() }, clients: ClientContext {} }) is .Ok(_)
                 let delivery = done.recv() ?? DeskDelivery { reply: UiReply { ok: true } }

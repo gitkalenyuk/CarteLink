@@ -1,0 +1,136 @@
+namespace cartelink
+
+priv fn desk_project_msg(s: Desk, action: DeskProjectAction) -> DeskMsg {
+    .ProjectAction(action,s.project.stamp,s.client.clone())
+}
+
+priv fn desk_project_offer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    desk_button(mut v,p,"project","Відкрити проєкт…",.Primary,desk_project_msg(s,.Select))
+    v.describe_label("Вибрати теку для запуску ${desk_client_title(s.client)} через API")
+}
+
+priv fn desk_project_entry(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    desk_title(mut v,p,"Виберіть проєкт",28.0)
+    desk_paragraph(mut v,"explain",
+        "${desk_client_title(s.client)} відкриється в окремому терміналі через API. Спершу перевірте шлях і доступ до моделей.",
+        p.muted,15.0,width - 18.0)
+    let filled = !s.project.folder.trim().is_empty()
+    v.row("choose",ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_field_title(mut v,p,"label","Локальна тека проєкту")
+        desk_button(mut v,p,"browse","Вибрати теку…",if filled { .Normal } else { .Primary },desk_project_msg(s,.Browse))
+    }
+    let field = desk_field_style(mut v,p)
+    let stamp = s.project.stamp
+    v.field("folder","Або введіть повний шлях вручну",s.project.folder,field) { move value =>
+        .ProjectPath(stamp,move value)
+    }
+    v.describe_label("Повний шлях до локальної теки проєкту")
+    if filled { v.on_key(.Enter,ui.Mods {},desk_project_msg(s,.Review)) }
+    desk_paragraph(mut v,"trust","Відкривайте лише довірені проєкти. Програма зможе читати файли в цій теці.",
+        p.muted,14.5,width - 18.0)
+    v.row("actions",ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        if filled { desk_button(mut v,p,"review","Переглянути запуск  →",.Primary,desk_project_msg(s,.Review)) }
+        desk_button(mut v,p,"cancel","Скасувати",.Normal,desk_project_msg(s,.Cancel))
+    }
+}
+
+// Preserve exact path spelling (including repeated spaces) and line breaks.
+// Split words only when a single path component is wider than the viewport.
+priv fn desk_project_detail(mut v: ui.View<DeskMsg>, p: DeskPaint, detail: str, width: f32) {
+    let font = ui.Font { size_pt: 15.0 }
+    let standard = v.style(ui.Style { color: .Some(p.ink), font })
+    let emphasis = v.style(ui.Style { color: .Some(p.link), font })
+    let card = desk_card(mut v,p,false,false)
+    v.col("review",ui.Box { style: card, gap: 5.0, pad: ui.Insets.xy(14.0,12.0) }) { mut v =>
+        let room = width - 52.0
+        // The title and final trust/billing warning frame all destinations.
+        // Do not match the wording of translated descriptions.
+        let rows = detail.split("\n")
+        for i in 0..rows.len() {
+            let source = rows[i]
+            let style = if i == 0 || i + 1 == rows.len() { emphasis } else { standard }
+            if source.is_empty() { v.label_styled(" ",style); continue }
+            if source.len() <= 512 && v.measure_text(source,font) <= room {
+                v.label_styled(source,style)
+                continue
+            }
+            let edges = Vec.new<u64>()
+            let at = 0u64
+            edges.push(at)
+            while at < source.len() {
+                at = std.text.next_grapheme(source,at)
+                edges.push(at)
+            }
+            let start = 0u64
+            while start + 1 < edges.len() {
+                let fit = start + 1
+                let high = if edges.len() > start + 256 { start + 256 } else { edges.len() }
+                while fit + 1 < high {
+                    let middle = fit + (high - fit) / 2
+                    if v.measure_text(source[edges[start]..edges[middle]],font) <= room { fit = middle }
+                    else { high = middle }
+                }
+                if fit + 1 < edges.len() {
+                    let split = fit
+                    while split > start && source.byte(edges[split-1]) != 32 { split -= 1 }
+                    if split > start { fit = split }
+                }
+                v.label_styled(source[edges[start]..edges[fit]],style)
+                start = fit
+            }
+        }
+    }
+    v.describe_label(detail)
+}
+
+priv fn desk_project_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if s.page == .Project { desk_project_entry(s,mut v,p,width); return }
+    v.row("head",ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_title(mut v,p,"Перевірте запуск",if width < 525.0 { 24.0 } else { 28.0 })
+        desk_badge(mut v,"client","Термінал · API",p.link,p.tint)
+    }
+    desk_project_detail(mut v,p,s.project.detail,width)
+    v.row("actions",ui.Box { h: .Fixed(42.0), align: .Center, gap: 9.0 }) { mut v =>
+        if s.project.reviewed && !s.project.revision.is_empty() {
+            desk_button(mut v,p,"open","Відкрити проєкт",.Primary,desk_project_msg(s,.Open))
+        }
+        desk_button(mut v,p,"change","Змінити теку",.Normal,.Back)
+        desk_button(mut v,p,"cancel","Скасувати",.Link,desk_project_msg(s,.Cancel))
+    }
+}
+
+// The confirmation is not in the focus order until the entire description
+// has passed through the viewport. A restored offset or a single large wheel
+// jump cannot skip a section. Preserve overlap for keyboard and mouse users.
+priv fn desk_project_scroll(mut scene: ui.Scene<DeskMsg>, mut s: Desk, id: ui.Id, offset: f32, extent: f32) -> bool {
+    let .Some(view) = scene.rect_of(id) else { return false }
+    if view.h < 1.0 || view.w < 1.0 || !s.project.request.is_empty() { return false }
+    let changed = s.project.width != view.w
+    if changed {
+        s.project.frontier = 0.0
+        s.project.width = view.w
+        s.project.reviewed = false
+        s.project.stamp += 1
+    }
+    if !s.project.reviewed && offset > s.project.frontier + 1.0 {
+        let target = desk_max(0.0,s.project.frontier - desk_min(35.0,view.h * 0.25))
+        scene.input_with(mut s,.Wheel {
+            x: view.x + 1.0, y: view.y + view.h * 0.5, dy: target - offset
+        },desk_draw,desk_on)
+        scene.invalidate()
+        return true
+    }
+    s.project.frontier = desk_max(s.project.frontier,offset + view.h)
+    let done = !s.project.reviewed && offset + 1.0 >= extent
+    if done {
+        s.project.reviewed = true
+        s.project.stamp += 1
+    }
+    if changed || done {
+        s.can_scroll_up = offset > 1.0
+        s.can_scroll_down = offset + 1.0 < extent
+        scene.invalidate()
+        return true
+    }
+    false
+}

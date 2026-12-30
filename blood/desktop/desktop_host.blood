@@ -61,7 +61,7 @@ priv fn desk_reveal_focus(mut scene: ui.Scene<DeskMsg>, mut s: Desk, id: ui.Id, 
     // through the header so Tab can reach the confirmation at the end.
     if up && box.y + box.h <= view.y && !desk_agy_confirmation(s.page) &&
        s.page != .TierReview && s.page != .AliasReview && s.page != .KeyLimitReview &&
-       s.page != .BlockReview && s.page != .QuickReview {
+       s.page != .BlockReview && s.page != .QuickReview && s.page != .ProjectReview {
         if scene.rect_of(ui.Id.root().child("app").child("top")) is .Some(header) {
             if box.y < header.y + header.h {
                 scene.input_with(mut s, .Wheel {
@@ -113,6 +113,7 @@ priv fn desk_scroll_controls(mut scene: ui.Scene<DeskMsg>, mut s: Desk) -> bool 
     let offset = scene.scroll_of(id)
     if (s.page == .PromptEditor || s.page == .PromptReader) && desk_prompt_focus(mut scene, mut s, id) { return true }
     let extent = if scene.scroll_range_of(id) is .Some(range) { range.most } else { 0.0 }
+    if s.page == .ProjectReview && desk_project_scroll(mut scene,mut s,id,offset,extent) { return true }
     let up = offset > 1.0 && extent > 1.0
     let down = offset + 1.0 < extent
     if !(s.find_step is .Idle) && desk_find_focus(mut scene, mut s, id) { return true }
@@ -165,6 +166,10 @@ fn desk_perform(mut window: ui.Window, mut s: Desk, passive: bool)
             let path = desk_pick_subscription_program()
             desk_tool_picked(mut s, move path)
         }
+    } else if job.cmd == "client-open-browse" {
+        let reply = if job.args.is_empty() && desk_project_picking(s) && platform_can_browse() { codex_folder() }
+                    else { app_bad_args() }
+        desk_project_reply(mut s,job.cmd,move reply)
     } else if job.cmd == "agy-browse" && s.page == .Agy && s.agy.pending == .Browse {
         let reply = if job.args.is_empty() && platform_can_browse() { codex_folder() } else { app_bad_args() }
         desk_agy_reply(mut s, job.cmd, move reply)

@@ -1,0 +1,208 @@
+namespace cartelink
+
+// A connected API client keeps its usual settings. This one-shot approval
+// and its directory only live in the window, never in the saved connection.
+@derive(Copy, Eq)
+enum DeskProjectAction { Select, Browse, Review, Open, Cancel }
+
+struct DeskProject {
+    stamp: u64 = 0
+    client: str = ""
+    folder: str = ""
+    request: str = ""
+    source: str = ""
+    revision: str = ""
+    detail: str = ""
+    width: f32 = 0.0
+    frontier: f32 = 0.0
+    reviewed: bool = false
+}
+
+priv fn desk_project_page(page: DeskPage) -> bool {
+    page == .Project || page == .ProjectReview
+}
+
+// Ignore events left over from the previous screen, including account and
+// client choices. Changing a sidebar section still closes the whole review.
+priv fn desk_project_event(msg: DeskMsg) -> bool {
+    match msg {
+        .ProjectAction(_,_,_) | .ProjectPath(_,_) | .Back | .Home | .Tab(_) | .Scroll(_) => true,
+        .Go(page) => page == .Notice,
+        .Run(cmd) => cmd == "state",
+        _ => false
+    }
+}
+
+priv fn desk_project_allowed(s: Desk, id: str) -> bool {
+    if id != s.client || !client_known(id) || s.sync_failed ||
+        !s.state.running || s.state.starting || s.state.stopping { return false }
+    let .Some(i) = desk_client_id(s.state,id) else { return false }
+    let c = s.state.clients[i]
+    // A configured installation may be outside the usual search path.
+    c.connected && !c.stale_route && !c.edited
+}
+
+priv fn desk_project_path(value: str) -> bool {
+    desk_sub_folder(value) && (std.os.macos() || std.text.is_ascii_alpha(value.byte(0)))
+}
+
+// This catches changes already visible in a passive snapshot. The backend
+// additionally revalidates the actual files and the approval token on launch.
+priv fn desk_project_source(s: Desk) -> str {
+    let .Some(i) = desk_client_id(s.state,s.project.client) else { return "" }
+    let c = s.state.clients[i]
+    let owner = client_target(c)
+    let stamp = "${c.id}\n${c.path}\n${s.project.folder}\n${owner}\n${s.state.port}\n${s.state.blocked_revision}\n${s.state.prompt.revision}"
+    if owner.is_empty() { stamp.push("\n${s.state.quick.revision}") }
+    if desk_sub_app(s.state,c.id) is .Some(j) {
+        let app = s.state.subscription_apps[j]
+        stamp.push("\n${app.binding}\n${app.location}")
+    }
+    stamp.push("\n${desk_agy_audience(s.state,owner)}")
+    move stamp
+}
+
+priv fn desk_project_reset(mut s: Desk) {
+    s.project = DeskProject { stamp: s.project.stamp + 1 }
+}
+
+priv fn desk_project_finish(mut s: Desk) {
+    while desk_project_page(s.page) { s.page = s.back.pop() ?? .Clients }
+    desk_project_reset(mut s)
+    desk_alert(mut s,"",false)
+}
+
+priv fn desk_project_back(mut s: Desk) {
+    if s.page == .ProjectReview {
+        s.page = s.back.pop() ?? .Project
+        s.project = DeskProject {
+            stamp: s.project.stamp + 1, client: s.project.client.clone(), folder: s.project.folder.clone()
+        }
+        desk_alert(mut s,"",false)
+    } else { desk_project_finish(mut s) }
+}
+
+priv fn desk_project_sync(mut s: Desk, fresh: bool) -> bool {
+    if !fresh || !desk_project_allowed(s,s.project.client) {
+        desk_project_finish(mut s)
+        desk_alert(mut s,"Перевірте, чи працює сервер і чи програма досі підключена.",true)
+        return true
+    }
+    if s.page == .ProjectReview && s.project.source != desk_project_source(s) {
+        desk_project_back(mut s)
+        desk_alert(mut s,"Підключення змінилося. Перегляньте запуск ще раз.",true)
+        return true
+    }
+    false
+}
+
+priv fn desk_project_input(mut s: Desk, stamp: u64, move value: str) {
+    if s.page != .Project || s.project.stamp != stamp || !s.project.request.is_empty() { return }
+    if desk_bad_paste(mut s,value) { s.project.folder = ""; return }
+    if value.len() > 32768 || !app_plain(value,true,false) {
+        s.project.folder = ""
+        desk_alert(mut s,"Введіть повний шлях до локальної теки в одному рядку.",true)
+        return
+    }
+    s.project.folder = move value
+    desk_alert(mut s,"",false)
+}
+
+priv fn desk_project_picking(s: Desk) -> bool {
+    s.page == .Project && s.project.request == "client-open-browse" && desk_project_allowed(s,s.project.client)
+}
+
+priv fn desk_project_submit(mut s: Desk, cmd: str) {
+    s.project.stamp += 1
+    s.project.request = cmd.clone()
+    desk_queue(mut s,cmd)
+    if cmd == "client-open-browse" { return }
+    s.job.args.push(s.project.client.clone())
+    s.job.args.push(s.project.folder.clone())
+    if cmd == "client-open" {
+        s.job.args.push(std.mem.replace(mut s.project.revision,""))
+    }
+}
+
+priv fn desk_project_review(mut s: Desk, move folder: str) {
+    if !desk_project_path(folder) || app_embeds_key(folder,s.key) {
+        desk_alert(mut s,"Виберіть локальну теку проєкту або введіть повний шлях до неї.",true)
+        return
+    }
+    s.project.folder = move folder
+    desk_project_submit(mut s,"client-open-preview")
+}
+
+priv fn desk_project_action(mut s: Desk, action: DeskProjectAction, stamp: u64, client: str) {
+    if s.project.stamp != stamp || !s.project.request.is_empty() || client != s.client { return }
+    if action == .Select {
+        if (s.page != .Ready && s.page != .Client) || !desk_project_allowed(s,client) { return }
+        s.project = DeskProject { stamp: stamp + 1, client: client.clone() }
+        s.back.push(s.page)
+        s.page = .Project
+        desk_project_submit(mut s,"client-open-browse")
+        return
+    }
+    if !desk_project_page(s.page) || s.project.client != client { return }
+    if action == .Cancel { desk_project_finish(mut s); return }
+    if desk_project_sync(mut s,true) { return }
+    if s.page == .Project {
+        if action == .Browse { desk_project_submit(mut s,"client-open-browse") }
+        if action == .Review {
+            let path = desk_tool_unquote(s.project.folder)
+            desk_project_review(mut s,move path)
+        }
+    } else if action == .Open && s.project.reviewed && !s.project.detail.is_empty() &&
+              desk_project_path(s.project.folder) && api_budget_hex(s.project.revision,64) {
+        desk_project_submit(mut s,"client-open")
+    }
+}
+
+priv fn desk_project_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if !desk_project_page(s.page) || cmd.is_empty() || cmd != s.project.request ||
+       s.project.client != s.client || (s.page == .ProjectReview) != (cmd == "client-open") { return }
+    s.project.request = ""
+    if cmd == "client-open-browse" {
+        if desk_project_sync(mut s,true) { return }
+        if !reply.ok {
+            desk_alert(mut s,"Не вдалося вибрати теку. Введіть шлях вручну.",true)
+        } else if reply.detail.is_empty() {
+            desk_alert(mut s,"Вибір теки скасовано. Програму не запущено.",false)
+        } else { desk_project_review(mut s,move reply.detail) }
+        return
+    }
+    let note = if app_credential_like(reply.message) || gitlab_secret(reply.message) ||
+                  app_embeds_key(reply.message,s.key) || reply.message.contains(s.project.folder) { "" }
+               else { reply.message.clone() }
+    if reply.snapshot.clients.is_empty() {
+        desk_project_finish(mut s)
+        s.sync_failed = true
+        desk_alert(mut s,"Не вдалося перевірити підключення. Оновіть дані.",true)
+        return
+    }
+    s.state = move reply.snapshot
+    s.sync_failed = false
+    if cmd == "client-open" && reply.ok {
+        desk_project_finish(mut s)
+        desk_alert(mut s,if note.is_empty() { "Проєкт відкрито в терміналі." } else { note },false)
+        return
+    }
+    if !desk_project_allowed(s,s.project.client) {
+        desk_project_finish(mut s)
+    } else if cmd == "client-open-preview" && reply.ok && api_budget_hex(reply.revision,64) &&
+              !reply.detail.trim().is_empty() && reply.detail.len() <= 8192 &&
+              !app_credential_like(reply.detail) && !gitlab_secret(reply.detail) &&
+              !app_embeds_key(reply.detail,s.key) {
+        s.project.source = desk_project_source(s)
+        s.project.detail = move reply.detail
+        s.project.revision = move reply.revision
+        s.project.stamp += 1
+        s.back.push(s.page)
+        s.page = .ProjectReview
+        desk_alert(mut s,"",false)
+        return
+    } else if s.page == .ProjectReview { desk_project_back(mut s) }
+    let issue = if !reply.ok && !note.is_empty() { note }
+                else { "Не вдалося підтвердити запуск. Перегляньте вибір знову." }
+    desk_alert(mut s,issue,true)
+}

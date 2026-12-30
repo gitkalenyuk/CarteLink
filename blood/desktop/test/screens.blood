@@ -1267,9 +1267,101 @@ priv fn public_quick(dark: bool, small: bool) -> u8 needs { Platform, ui.WindowH
     0
 }
 
+// A synthetic connected client, picker result and read-only review. These
+// frames never pump the worker, call the native folder picker or open a CLI.
+priv fn public_project_review(mut win: ui.Window, mut s: Desk, small: bool, prefix: str) -> bool needs { ui.WindowHost } {
+    let scene = ui.Scene.new<DeskMsg>(if small { 738.0 } else { 1120.0 },if small { 488.0 } else { 700.0 })
+    scene.prefer(.Instant)
+    let theme = if s.state.dark { "dark" } else { "light" }
+    let start = true
+    for _i in 0..24 {
+        let frame = scene.step_host_with(s,mut win,desk_draw)
+        let _ = win.present_offscreen(mut scene,frame,true)
+        if desk_scroll_controls(mut scene,mut s) { continue }
+        if start {
+            if !win.screenshot("$theme-$prefix-review.png") { return false }
+            start = false
+        }
+        if s.project.reviewed {
+            if s.can_scroll_down || scene.rect_of(desk_scroller(s).child("actions").child("open")) is .None { return false }
+            return win.screenshot("$theme-$prefix-confirm.png")
+        }
+        if !s.can_scroll_down { return false }
+        scene.input_with(mut s,.Key { key: .PageDown },desk_draw,desk_on)
+    }
+    false
+}
+
+priv fn public_projects(dark: bool, small: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let prefix = if small { "compact-project" } else { "project" }
+    let win = ui.Window.open(if small { 738.0 } else { 1120.0 },if small { 488.0 } else { 700.0 },
+                             "CarteLink",if dark { .Dark } else { .Light },.Headless { scale: .Scale1x })
+    if !win.is_open() { return 73 }
+    defer win.close()
+    let art = desk_assets(mut win)
+    defer desk_release(mut win,art)
+    let s = public_wizard(dark,art)
+    s.setup = false
+    public_accounts(mut s)
+    public_queue(mut s)
+    s.state.running = true
+    s.state.clients[0].connected = true
+    s.state.clients[0].backup = true
+    s.state.clients[0].path = if std.os.macos() { "/Users/Demo/.codex/config.toml" } else { "C:\\Users\\Demo\\.codex\\config.toml" }
+    if !public_frame(mut win,mut s,.Ready,prefix) { return 74 }
+    if !public_frame(mut win,mut s,.Client,"$prefix-client") { return 75 }
+    let select = desk_project_msg(s,.Select)
+    desk_update(mut s,move select)
+    if !desk_project_picking(s) || !desk_accept(mut s,"client-open-browse",UiReply { ok:true }) { return 76 }
+    if !public_frame(mut win,mut s,.Project,"$prefix-empty") { return 77 }
+    let directory = if std.os.macos() { "/Users/Demo/Проєкти/Мій сайт" } else { "D:\\Проєкти\\Мій сайт" }
+    let input = DeskMsg.ProjectPath(s.project.stamp,directory.clone())
+    desk_update(mut s,move input)
+    if !public_frame(mut win,mut s,.Project,"$prefix-folder") { return 78 }
+    let check = desk_project_msg(s,.Review)
+    desk_update(mut s,move check)
+    let program = if std.os.macos() { "/opt/homebrew/bin/node" } else { "C:\\Tools\\node.exe" }
+    let script = if std.os.macos() { "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js" }
+                 else { "C:\\Tools\\node_modules\\@openai\\codex\\bin\\codex.js" }
+    let backup = if std.os.macos() { "/Users/Demo/Library/Application Support/CarteLink/backups/codex" }
+                 else { "C:\\Users\\Demo\\AppData\\Roaming\\CarteLink\\backups\\codex" }
+    let detail = "Codex CLI\nПроєкт · $directory\nПрограма · $program\nСценарій Node.js · $script\nНалаштування · ${s.state.clients[0].path}\nЗахищена копія · $backup"
+    detail.push("\nЛокальний API · http://127.0.0.1:8317\nСпільна черга, по колу.")
+    for a in s.state.accounts {
+        detail.push("\n${a.name} · ${a.model}")
+        if a.id == "spare" { detail.push(" (402)") }
+    }
+    detail.push("\nПісля підключення зміни спільної черги діятимуть і для цієї програми.")
+    detail.push("\nДля акаунтів із позначкою (402) дозволено перехід після відмови в оплаті. Наступний акаунт може витратити кошти.")
+    detail.push("\nВимкнені моделі не отримають запитів. Перевірте список у налаштуваннях API.")
+    detail.push("\nДіють денні ліміти запитів.\nУвімкнено інструкції API CarteLink для вибраних сервісів.")
+    detail.push("\nCarteLink не переписує налаштувань програми. Відкривайте лише довірені проєкти. Правила довіри, змінні середовища й файли проєкту можуть змінити підключення. Запити до сервісів можуть коштувати грошей.")
+    let preview = UiReply { ok:true, snapshot:s.state.clone(), detail:move detail,
+        revision:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    if !desk_accept(mut s,"client-open-preview",move preview) || s.page != .ProjectReview { return 79 }
+    if !public_project_review(mut win,mut s,small,prefix) { return 80 }
+    let changed = s.state.clone()
+    changed.accounts[0].model = "gpt-5.5"
+    if !desk_accept(mut s,"state",UiReply { ok:true,snapshot:move changed }) || s.page != .Project { return 81 }
+    if !public_frame(mut win,mut s,.Project,"$prefix-stale") { return 82 }
+    desk_back(mut s)
+    s.state.clients[0].found = false
+    if !public_frame(mut win,mut s,.Client,"$prefix-path") { return 83 }
+    0
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, Platform, ui.WindowHost } {
         let args = std.os.args()
+        if args.contains("--projects") {
+            for dark in [false,true] {
+                for small in [false,true] {
+                    let result = public_projects(dark,small)
+                    if result != 0 { return result }
+                }
+            }
+            return 0
+        }
         if args.contains("--quick") {
             for dark in [false,true] {
                 for small in [false,true] {

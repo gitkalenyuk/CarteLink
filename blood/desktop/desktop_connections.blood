@@ -84,10 +84,11 @@ priv fn desk_copilot_hint() -> str {
 
 fn desk_ready(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let name = desk_client_title(s.client)
+    let launch = desk_project_allowed(s,s.client)
     let warning = ""
     if desk_client_id(s.state, s.client) is .Some(i) {
         let c = s.state.clients[i]
-        let issue = desk_client_issue(s.state, c)
+        let issue = if launch && !c.found { "" } else { desk_client_issue(s.state, c) }
         let limits = desk_issued_source(s.state, client_target(c)) ?? UiKeyLimits {}
         if c.connected && desk_issued_block(limits).is_empty() &&
             !issue.is_empty() && issue == desk_issued_main(s.state,client_target(c)) {
@@ -96,6 +97,7 @@ fn desk_ready(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
             desk_title(mut v, p, "Перевірте підключення", 28.0)
             desk_paragraph(mut v, "issue", "Підключення ${name} змінилося. Виберіть акаунт для програми ще раз.",
                 p.muted, 15.0, m.column - 18.0)
+            if launch { desk_project_offer(s,mut v,p) }
             desk_button(mut v, p, "clients", "До програм", .Primary, .Tab(.Clients))
             return
         }
@@ -104,11 +106,15 @@ fn desk_ready(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     desk_title(mut v, p, "Налаштування готові", if m.compact { 31.0 } else { 34.0 })
     let next = if !warning.is_empty() {
                    "${warning}. Перезапустіть ${name}. Перевірка основної моделі зараз недоступна."
-               } else if s.client == "copilot" { desk_copilot_hint() }
+               } else if launch && s.client == "copilot" {
+                   "Відкрийте проєкт через API. Якщо запускаєте Copilot CLI самостійно, виберіть CarteLink через /model."
+               } else if launch { "Відкрийте проєкт у ${name} через API. Перед запуском перевірте теку й доступ до моделей." }
+               else if s.client == "copilot" { desk_copilot_hint() }
                else { "Перезапустіть ${name}, щоб програма використала нові налаштування. За бажанням перевірте відповідь моделі." }
     desk_paragraph(mut v, "next", next, p.muted, 16.0, m.column - 18.0)
+    if launch { desk_project_offer(s,mut v,p) }
     v.row("actions", ui.Box.row(9.0)) { mut v =>
-        desk_button(mut v, p, "done", "Готово", .Primary, .Home)
+        desk_button(mut v, p, "done", "Готово", if launch { .Normal } else { .Primary }, .Home)
         if warning.is_empty() { desk_button(mut v, p, "test", "Перевірити модель", .Normal, .Go(.Test)) }
         else { desk_button(mut v, p, "details", "До програм", .Normal, .Tab(.Clients)) }
     }

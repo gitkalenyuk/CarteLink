@@ -1,0 +1,248 @@
+namespace cartelink
+
+// All results and paths are synthetic. Nothing opens the picker, talks to a
+// provider, reads an installation or dispatches the queued launch command.
+priv fn desk_project_fixture(page: DeskPage) -> Desk {
+    Desk { page, state: desk_test_connected(), client: "codex" }
+}
+
+priv fn desk_project_test_dir() -> str {
+    if std.os.macos() { "/Users/Demo/Проєкти/Тест  UI" } else { "C:\\Проєкти\\Тест  UI" }
+}
+
+priv fn desk_project_test_token() -> str {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+
+priv fn desk_project_do(mut s: Desk, action: DeskProjectAction) {
+    let msg = desk_project_msg(s,action)
+    desk_update(mut s,move msg)
+}
+
+priv fn desk_project_mock(mut s: Desk, detail: str) -> bool {
+    desk_project_do(mut s,.Select)
+    if !desk_project_picking(s) || !desk_accept(mut s,"client-open-browse",UiReply { ok:true,detail:desk_project_test_dir() }) { return false }
+    if s.job.cmd != "client-open-preview" || s.job.args.len() != 2 || s.job.args[0] != s.client ||
+       s.job.args[1] != desk_project_test_dir() { return false }
+    let reply = UiReply { ok:true,snapshot:s.state.clone(),revision:desk_project_test_token(),detail:detail.clone() }
+    desk_accept(mut s,"client-open-preview",move reply)
+}
+
+test "desktop project offers configured API clients only and accepts a custom install outside discovery" {
+    assert desk_on_window("client-open-browse") && !desk_on_window("client-open-preview") && !desk_on_window("client-open")
+    assert desk_scan_command("client-open-preview") && desk_scan_command("client-open")
+    for id in ["codex","opencode","gemini","claude","qwen","copilot","kimi"] {
+        let s = desk_project_fixture(.Client)
+        s.client = id.clone()
+        s.state.clients[0] = ClientInfo { id:id.clone(),connected:true,found:false }
+        assert desk_project_allowed(s,id)
+        assert desk_project_mock(mut s,"Огляд запуску")
+        assert s.job.cmd == "" && s.page == .ProjectReview && !s.project.reviewed
+        desk_project_do(mut s,.Cancel)
+        assert s.page == .Client && s.project.detail.is_empty() && s.project.folder.is_empty()
+    }
+    for i in 0..10 {
+        let s = desk_project_fixture(.Ready)
+        if i == 0 { s.state.running = false }
+        if i == 1 { s.state.stopping = true }
+        if i == 2 { s.state.starting = true }
+        if i == 3 { s.state.clients[0].connected = false }
+        if i == 4 { s.state.clients[0].edited = true }
+        if i == 5 { s.state.clients[0].stale_route = true }
+        if i == 6 { s.sync_failed = true }
+        if i == 7 { s.client = "antigravity"; s.state.clients[0].id = "antigravity" }
+        if i == 8 { s.page = .SubscriptionProfile }
+        if i == 9 { s.page = .Home }
+        desk_project_do(mut s,.Select)
+        assert s.job.cmd.is_empty() && !desk_project_page(s.page)
+    }
+}
+
+test "desktop project picker cancellation manual entry and confirmation only launch from the reviewed page" {
+    let s = desk_project_fixture(.Ready)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    assert desk_key_enter(mut v,mut s,mut win,desk_test_body(.Ready).child("project"))
+    assert desk_project_picking(s) && s.job.args.is_empty()
+    assert desk_accept(mut s,"client-open-browse",UiReply { ok:true })
+    assert s.page == .Project && s.job.cmd.is_empty() && !s.notice.is_empty() && s.project.folder.is_empty()
+    assert desk_key_tab(mut v,mut s,mut win,desk_scroller(s).child("folder"))
+    let folder = desk_project_test_dir()
+    v.input_with(mut s,.Commit { text:"\"$folder\"" },desk_draw,desk_on)
+    desk_key_frame(mut v,mut s,mut win)
+    assert s.project.folder == "\"$folder\"" && s.job.cmd.is_empty()
+    v.input_with(mut s,.Key { key:.Enter },desk_draw,desk_on)
+    assert s.job.cmd == "client-open-preview" && s.job.args.len() == 2 && s.job.args[0] == "codex" && s.job.args[1] == folder
+    let preview = UiReply { ok:true,detail:"Codex CLI\nПроєкт · $folder",snapshot:s.state.clone(),revision:desk_project_test_token() }
+    assert desk_accept(mut s,"client-open-preview",move preview)
+    assert s.page == .ProjectReview && s.job.cmd.is_empty()
+    desk_project_do(mut s,.Open)
+    assert s.job.cmd.is_empty()
+    desk_key_frame(mut v,mut s,mut win)
+    assert s.project.reviewed && s.job.cmd.is_empty()
+    let stale = desk_project_msg(s,.Open)
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("actions").child("open"))
+    assert s.job.cmd == "client-open" && s.job.args.len() == 3 && s.job.args[0] == "codex"
+    assert s.job.args[1] == folder && s.job.args[2] == desk_project_test_token() && s.project.revision.is_empty()
+    let success = UiReply { ok:true,snapshot:s.state.clone(),message:"Програму запущено." }
+    assert desk_accept(mut s,"client-open",move success)
+    desk_update(mut s,move stale)
+    assert s.page == .Ready && s.notice == "Програму запущено." && s.job.cmd.is_empty()
+    assert s.project.folder.is_empty() && s.project.source.is_empty() && s.project.detail.is_empty()
+}
+
+test "desktop project large review must pass the viewport in order even on a large wheel jump" {
+    let s = desk_project_fixture(.Client)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("launch").child("project"))
+    assert desk_project_picking(s)
+    assert desk_accept(mut s,"client-open-browse",UiReply { ok:true,detail:desk_project_test_dir() })
+    let detail = "Проєкт · ${desk_project_test_dir()}\n"
+    while detail.len() < 8120 { detail.push("Шлях · 012345678901234567890123456789012345678901234567890\n") }
+    assert detail.len() <= 8192
+    let preview = UiReply { ok:true,snapshot:s.state.clone(),detail:move detail,revision:desk_project_test_token() }
+    assert desk_accept(mut s,"client-open-preview",move preview)
+    desk_key_frame(mut v,mut s,mut win)
+    let id = desk_scroller(s)
+    let open = id.child("actions").child("open")
+    assert s.page == .ProjectReview && s.can_scroll_down && !s.project.reviewed && v.rect_of(open) is .None
+    let .Some(box) = v.rect_of(id) else { assert false; return }
+    v.input_with(mut s,.Wheel { x:box.x + 1.0,y:box.y + box.h * 0.5,dy:100000.0 },desk_draw,desk_on)
+    desk_key_frame(mut v,mut s,mut win)
+    assert !s.project.reviewed && v.scroll_of(id) <= box.h && v.rect_of(open) is .None
+    desk_project_do(mut s,.Open)
+    assert s.job.cmd.is_empty()
+    for _i in 0..50 {
+        if s.project.reviewed { break }
+        v.input_with(mut s,.Key { key:.PageDown },desk_draw,desk_on)
+        desk_key_frame(mut v,mut s,mut win)
+    }
+    assert s.project.reviewed && !s.can_scroll_down && s.job.cmd.is_empty()
+    assert desk_key_tab(mut v,mut s,mut win,open)
+    let .Some(button) = v.rect_of(open) else { assert false; return }
+    assert button.y >= box.y && button.y + button.h <= box.y + box.h
+    v.input_with(mut s,.Key { key:.Escape },desk_draw,desk_on)
+    assert s.page == .Project && s.project.folder == desk_project_test_dir() && s.project.revision.is_empty()
+    desk_key_frame(mut v,mut s,mut win)
+    v.input_with(mut s,.Key { key:.Escape },desk_draw,desk_on)
+    assert s.page == .Client && s.project.folder.is_empty() && s.project.detail.is_empty()
+}
+
+test "desktop project stale selection unsafe paths malformed descriptions and generic commands cannot launch" {
+    let s = desk_project_fixture(.Ready)
+    for cmd in ["client-open","client-open-preview","client-open-browse"] {
+        desk_update(mut s,.Run(cmd.clone()))
+        assert s.job.cmd.is_empty()
+    }
+    desk_update(mut s,.Go(.ProjectReview))
+    assert s.page == .Ready
+    desk_project_do(mut s,.Select)
+    assert desk_accept(mut s,"client-open-browse",UiReply {})
+    assert s.page == .Project && s.problem
+    let stamp = s.project.stamp
+    for invalid in ["", "relative/path", "\\\\server\\share\\demo", "~", "C:\\demo\\..\\demo", "C:\\demo\nbad"] {
+        desk_update(mut s,.ProjectPath(stamp,invalid.clone()))
+        desk_project_do(mut s,.Review)
+        assert s.job.cmd.is_empty()
+    }
+    desk_project_do(mut s,.Browse)
+    assert desk_accept(mut s,"client-open-browse",UiReply { ok:true,detail:desk_project_test_dir() })
+    let denied = UiReply { ok:true,snapshot:s.state.clone(),detail:"Шлях",revision:"wrong" }
+    assert desk_accept(mut s,"client-open-preview",move denied)
+    assert s.page == .Project && s.problem && s.project.revision.is_empty()
+    desk_update(mut s,.ProjectPath(stamp,"late-entry"))
+    assert s.project.folder == desk_project_test_dir()
+    desk_update(mut s,.Back)
+    let huge = "App"
+    for _i in 0..12 { huge = "$huge$huge" }
+    assert desk_project_mock(mut s,huge) && s.page == .Project && s.problem
+    desk_update(mut s,.Back)
+    assert desk_project_mock(mut s,"  ") && s.page == .Project && s.problem
+    desk_update(mut s,.Back)
+    assert desk_project_mock(mut s,"sk-synthetic-bogus-0000000000") && s.page == .Project
+    assert s.problem && !s.notice.contains("synthetic") && s.project.detail.is_empty()
+}
+
+test "desktop project stale route status and failed open all invalidate approval and erase paths on exit" {
+    for i in 0..8 {
+        let s = desk_project_fixture(.Client)
+        assert desk_project_mock(mut s,"Огляд підключення")
+        let v = desk_key_scene()
+        let win = ui.Window.headless(.Light)
+        desk_key_frame(mut v,mut s,mut win)
+        let stale = desk_project_msg(s,.Open)
+        let snapshot = s.state.clone()
+        if i == 0 { snapshot.clients[0].edited = true }
+        if i == 1 { snapshot.running = false }
+        if i == 2 { snapshot.clients[0].stale_route = true }
+        if i == 3 { snapshot.clients[0].account_id = "two" }
+        if i == 4 { snapshot.accounts[0].model = "new-model" }
+        if i == 5 { snapshot.clients[0].path = "new-config" }
+        if i == 6 { snapshot.port = 8721 }
+        if i == 7 {
+            desk_project_do(mut s,.Open)
+            assert s.job.cmd == "client-open"
+            assert desk_accept(mut s,"client-open",UiReply { snapshot:move snapshot,message:"Перегляньте запуск знову." })
+        } else {
+            assert desk_accept(mut s,"state",UiReply { ok:true,snapshot:move snapshot })
+        }
+        desk_update(mut s,move stale)
+        assert s.problem && s.project.revision.is_empty() && s.job.cmd.is_empty()
+        if i < 3 { assert s.page == .Client && s.project.folder.is_empty() }
+        else {
+            assert s.page == .Project && s.project.folder == desk_project_test_dir()
+            desk_project_do(mut s,.Review)
+            assert s.job.cmd == "client-open-preview"
+            let next = UiReply { ok:true,detail:"Другий огляд",snapshot:s.state.clone(),revision:desk_project_test_token() }
+            assert desk_accept(mut s,"client-open-preview",move next)
+            desk_update(mut s,.Home)
+            assert !desk_project_page(s.page) && s.project.folder.is_empty() && s.project.revision.is_empty()
+        }
+    }
+}
+
+test "desktop project all seven client cards fit on a small screen and keep API launch distinct from subscription" {
+    let win = ui.Window.headless(.Light)
+    for id in app_clients() {
+        let s = desk_project_fixture(.Client)
+        s.client = id.clone()
+        s.state.clients[0].id = id.clone()
+        s.state.subscription_apps.push(UiSubscriptionApp { kind:id.clone(),title:desk_client_title(id),found:true })
+        let v = ui.Scene.new<DeskMsg>(624.0,378.0)
+        v.prefer(.Instant)
+        desk_key_frame(mut v,mut s,mut win)
+        let title = desk_scroller(s).child("launch")
+        let .Some(box) = v.rect_of(desk_scroller(s)) else { assert false; return }
+        let .Some(app) = v.rect_of(title.child("title")) else { assert false; return }
+        let .Some(action) = v.rect_of(title.child("project")) else { assert false; return }
+        assert app.x + app.w <= action.x && action.x + action.w <= box.x + box.w
+        assert action.y >= box.y && action.y + action.h <= box.y + box.h
+        assert desk_test_click(mut v,mut s,title.child("project"))
+        assert desk_project_picking(s) && s.job.args.is_empty()
+    }
+}
+
+test "desktop project navigation rejects stale actions and drops paths even after a nested notice" {
+    let s = desk_project_fixture(.Ready)
+    assert desk_project_mock(mut s,"Огляд")
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_key_frame(mut v,mut s,mut win)
+    let approval = desk_project_msg(s,.Open)
+    desk_update(mut s,.Client("opencode"))
+    desk_update(mut s,.Run("undo"))
+    assert s.client == "codex" && s.page == .ProjectReview && s.job.cmd.is_empty()
+    desk_update(mut s,.Go(.Notice))
+    assert s.page == .Notice
+    let changed = s.state.clone()
+    changed.clients[0].edited = true
+    assert desk_accept(mut s,"state",UiReply { ok:true,snapshot:move changed })
+    desk_update(mut s,.Back)
+    desk_update(mut s,move approval)
+    assert s.page == .Ready && s.project.folder.is_empty() && s.project.source.is_empty() && s.job.cmd.is_empty()
+    s.state.clients[0].edited = false
+    assert desk_project_mock(mut s,"Новий огляд")
+    desk_update(mut s,.Tab(.Clients))
+    assert s.page == .Clients && s.project.folder.is_empty() && s.project.detail.is_empty()
+}

@@ -350,11 +350,23 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     }
     let c = s.state.clients[index]
     let name = desk_client_title(c.id)
+    let launch = desk_project_allowed(s,c.id)
     desk_edits_client_title(s, mut v, p, c, width)
     if desk_sub_app(s.state, c.id) is .Some(i) {
         desk_sub_choice(mut v, p, s.state.subscription_apps[i], width)
     }
-    if !c.found && desk_sub_detected(s.state, c.id) {
+    if !c.found && launch {
+        desk_status(mut v,p,true,"Налаштовано через API")
+        desk_paragraph(mut v,"setup",
+            "Програму не знайдено автоматично. Перед запуском CarteLink перевірить шлях до неї та підключення.",
+            p.muted,15.0,width - 16.0)
+        v.row("install",ui.Box.row(8.0)) { mut v =>
+            desk_button(mut v,p,"reload","Перевірити ще раз",.Normal,.Run("state"))
+            if !desk_sub_detected(s.state,c.id) {
+                desk_button(mut v,p,"guide","Як установити  ↗",.Link,.Portal("install-${c.id}"))
+            }
+        }
+    } else if !c.found && desk_sub_detected(s.state, c.id) {
         desk_status(mut v, p, true, "Доступний вхід за підпискою")
         desk_paragraph(mut v, "setup",
             "Для автоматичного підключення через API додайте теку програми до PATH і перезапустіть CarteLink.",
@@ -404,8 +416,9 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             } else if !issue.is_empty() {
                 desk_button(mut v, p, "repair", "Вибрати підключення", .Primary, .Routes(c.id.clone()))
             } else if c.connected {
-                if s.state.testing { desk_button(mut v, p, "result", "Перебіг перевірки", .Primary, .Go(.Result)) }
-                else { desk_button(mut v, p, "test", "Перевірити модель", .Primary, .Go(.Test)) }
+                let style: DeskButton = if launch { .Normal } else { .Primary }
+                if s.state.testing { desk_button(mut v, p, "result", "Перебіг перевірки", style, .Go(.Result)) }
+                else { desk_button(mut v, p, "test", "Перевірити модель", style, .Go(.Test)) }
                 if !c.pool_id.is_empty() {
                     desk_button(mut v, p, "pool", "Відкрити чергу", .Normal, .OpenPool(c.pool_id.clone()))
                 } else if !c.account_id.is_empty() {
@@ -419,7 +432,9 @@ fn desk_client(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             }
         }
         if c.connected && issue.is_empty() {
-            let tip = if c.id == "copilot" { desk_copilot_hint() } else { "Після зміни налаштувань перезапустіть ${name}." }
+            let tip = if launch && c.id == "copilot" { "Якщо запускаєте Copilot CLI самостійно, виберіть CarteLink через /model." }
+                      else if launch { "Відкриття проєкту запустить окремий термінал із цим підключенням API." }
+                      else if c.id == "copilot" { desk_copilot_hint() } else { "Після зміни налаштувань перезапустіть ${name}." }
             desk_paragraph(mut v, "tip", tip, p.muted, 14.0, width - 16.0)
         }
     }
@@ -593,6 +608,7 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let gap = if s.page == .Subscriptions || s.page == .SubscriptionCatalog { if v.height() < 588.0 { 4.0 } else { 10.0 } }
               else if desk_prompt_page(s.page) || desk_block_page(s.page) || desk_quick_page(s.page) { if v.height() < 588.0 { 6.0 } else { 10.0 } }
+              else if desk_project_page(s.page) { if v.height() < 588.0 { 8.0 } else { 13.0 } }
               else if s.page == .Tiers && v.height() < 588.0 { 5.0 }
               else if s.page == .Accounts && v.height() < 588.0 && !s.state.subscription_apps.is_empty() { 6.0 }
               else if desk_sub_page(s.page) || desk_agy_page(s.page) || desk_tier_page(s.page) { if v.height() < 588.0 { 7.0 } else { 12.0 } }
@@ -605,6 +621,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .Prompt | .PromptEditor | .PromptReader | .PromptRules | .PromptReason | .PromptReview | .PromptDiscard => desk_prompt_view(s, mut v, p, width)
             .Blocked | .BlockAdd | .BlockReview | .BlockDiscard => desk_block_view(s, mut v, p, width)
             .Quick | .QuickEdit | .QuickPick | .QuickReview | .QuickDiscard => desk_quick_view(s,mut v,p,width)
+            .Project | .ProjectReview => desk_project_view(s,mut v,p,width)
             .Accounts => desk_accounts(s, mut v, p, width)
             .Account => desk_account(s, mut v, p, width)
             .Usage => desk_usage(s, mut v, p, width)
