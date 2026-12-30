@@ -13,11 +13,11 @@
 | --- | --- | --- |
 | Підписка Claude з доступом до Claude Code | [Claude Code](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts) → `claude auth login`. Після входу натисніть **Перевірити вхід**. Для підтвердження потрібен [актуальний CLI](https://code.claude.com/docs/en/cli-reference), який повідомляє теку профілю. | Так |
 | ChatGPT із доступом до Codex | [Codex CLI](https://developers.openai.com/codex/auth/) → `codex login`. Переглядайте моделі та ліміти з **Профілі Codex**. | Так |
-| ChatGPT в OpenCode | [OpenCode](https://opencode.ai/docs/providers/) → виберіть ChatGPT в офіційному діалозі OpenCode. У проєкті виберіть модель через `/models`. | Так, окремо від Codex |
+| ChatGPT та інші сервіси в OpenCode | [OpenCode](https://opencode.ai/docs/providers/) → **Вхід у ChatGPT** або **Інший сервіс…**. У проєкті виберіть модель через `/models`. | Так, окремо від Codex |
 | Особистий Google, Google AI Pro або Ultra | [Antigravity CLI](https://antigravity.google/docs/cli/reference/) → `agy login`. Для перевірки потрібна версія з `agy login --status`. Для зміни акаунта спершу виконайте `/logout` в agy. | Один поточний вхід на комп’ютері |
 | Сумісний робочий акаунт Google | [Gemini CLI](https://geminicli.com/docs/get-started/authentication/) → увійдіть через Google або введіть `/auth`, потім `/quit`. [Зміни Google для особистих планів](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/). | Так |
 | Kimi | [Kimi Code CLI 2](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html) → `kimi login` і підтвердження коду. У Windows потрібен Git Bash. | Так |
-| GitHub Copilot | [Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) → `copilot login`. Для зміни акаунта виконайте `/login` у програмі. | Один запис |
+| GitHub Copilot | [Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) → `copilot login`. Додайте акаунт командою `/login`. Для перегляду списку виконайте `/user list`, для перемикання — `/user switch`. | Один запис у CarteLink, вибір акаунта в Copilot CLI |
 | Kiro | [Kiro CLI](https://kiro.dev/docs/getting-started/authentication/) → `kiro-cli login`, виберіть спосіб входу. | Один запис |
 | Devin | [Devin CLI](https://docs.devin.ai/cli/reference/commands) → `devin auth login`. Перевірка в програмі через `/login-status`. | Один запис |
 | Command Code | [Command Code](https://commandcode.ai/docs/quickstart) → `command-code login`. На Windows є також коротка назва `cmdc`. Підтвердьте вхід у браузері. Доступ до Provider API налаштовуйте окремо. | Один запис |
@@ -25,6 +25,10 @@
 | xAI | [Grok Build](https://docs.grok.com/build/cli/reference) → `grok login`. Для виходу скористайтеся `grok logout`. | Один запис |
 | Meta | [Muse Code](https://dev.meta.ai/docs/muse-code/auth) → `muse`, виберіть вхід через браузер. Для зміни акаунта введіть `/login`. Збережений ключ API має перевагу, перевірте вибраний план у клієнті. | Один запис |
 | Cursor | [Cursor Agent](https://docs.grok.com/build/agents-window/cloud-agent/self-hosted/worker-reference) → `cursor-agent login`. Для виходу введіть `cursor-agent logout`. Це попередній термінальний клієнт. Якщо встановили Grok Build, виберіть його окремо. | Один запис |
+
+**Якщо вже ввійшли.** Для Antigravity CLI, Kiro CLI, Devin CLI, Grok Build, Command Code, CodeBuddy Code, Muse Code та Cursor Agent відкрийте картку встановленої програми й натисніть **Я вже ввійшов · Додати до профілів**. Це збереже ярлик для запуску з вашим поточним входом. CarteLink не відкриває термінал і не підтверджує активність підписки під час додавання. Доступ до тарифу визначає сама програма. Якщо вона змінила поточний акаунт, під час запуску зміниться й фактичний вхід.
+
+**Інші сервіси в OpenCode.** Створіть окремий профіль або відкрийте наявний і виберіть **Інший сервіс…**. Вибір відбувається в [діалозі OpenCode](https://opencode.ai/docs/cli/providers/). Наприклад, там можуть бути GitHub Copilot, OpenCode Go чи Zen. Точний список залежить від встановленої версії. CarteLink виконує `opencode auth login` у версії 1 або `opencode auth login --standalone` у версії 2. Для ChatGPT доступна окрема кнопка. Якщо прив’язати кілька провайдерів до одного профілю, вибирайте модель у клієнті. Для кількох акаунтів одного провайдера краще створити окремі профілі.
 
 **Якщо Muse Code не знайдено у Windows.** Виберіть файл `muse.cmd` із офіційного каталогу `%LOCALAPPDATA%\Programs\muse`. CarteLink читає номер активної версії у `.muse-version` та знаходить `muse-bin-<версія>.exe`. Сценарії інсталятора не виконуються. Після оновлення вибраної вручну програми підтвердьте її файл повторно або поверніть автопошук.
 
@@ -36,7 +40,7 @@
 
 **Що означає статус.** Для Claude Code та Antigravity CLI можна запросити стан входу в офіційної програми. Позначка відображає результат останньої перевірки. Якщо перевірка не вдалася, спробуйте ще раз після оновлення CLI. Інші програми можуть показувати стан лише у власному терміналі. Наявність запису в CarteLink не підтверджує активну підписку, доступ до конкретної моделі чи залишок ліміту.
 
-**Як додати інший акаунт.** Для програми з підтримкою кількох профілів натисніть **Новий профіль** і виконайте вхід до іншого акаунта. Щоб змінити акаунт, відкрийте проєкт із потрібного профілю. Усе, що належить до входу, зберігає офіційний клієнт за власними правилами. CarteLink не переносить сесії зі звичайного запуску CLI або з v3. Файли налаштувань у проєкті й обмеження організації також можуть впливати на клієнт.
+**Як додати інший акаунт.** Для програми з підтримкою кількох профілів натисніть **Новий профіль** і виконайте вхід до іншого акаунта. Щоб змінити акаунт, відкрийте проєкт із потрібного профілю. Усе, що належить до входу, зберігає офіційний клієнт за власними правилами. Для ізольованих профілів виконайте окремий вхід. CarteLink не переносить файли сеансів зі звичайного запуску CLI або з v3. Файли налаштувань у проєкті й обмеження організації також можуть впливати на клієнт.
 
 **Як вийти.** Для Claude Code після перевірки доступна дія **Вийти з Claude**, для Codex — вихід у картці профілю. В інших випадках виходьте в самій програмі. **Прибрати з CarteLink** прибирає запис зі списку. Файли й вхід офіційної програми можуть залишитися на комп’ютері. Перед видаленням запису вийдіть із клієнта, якщо хочете завершити сеанс.
 

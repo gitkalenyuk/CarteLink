@@ -12,9 +12,9 @@
 | Codex CLI | ChatGPT. Кілька профілів, моделі, ліміти й вибір теки | Так, зі скасуванням змін |
 | Antigravity CLI | Google через `agy`. Один поточний вхід на комп’ютері, перевірка статусу та залишку лімітів сумісного плану | [Окремий сеанс з чергою або одним акаунтом](clients.md#antigravity-cli-через-api) без редагування файлів. У v3 Antigravity був провайдером |
 | Gemini CLI | Сумісні робочі акаунти Google. Окремі профілі зі своїми ID проєктів Google Cloud. Для [особистих планів Google](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) використовуйте Antigravity | Так, зі скасуванням змін |
-| OpenCode | ChatGPT через OpenCode. Claude Agent через перевірений профіль Claude Code й OpenCode 2 | Так, зі скасуванням змін |
+| OpenCode | ChatGPT або вибір провайдера у власному діалозі OpenCode. Claude Agent через перевірений профіль Claude Code й OpenCode 2 | Так, зі скасуванням змін |
 | Kimi Code CLI 2 | Kimi. Окремі профілі | Так, зі скасуванням змін |
-| GitHub Copilot CLI | Вхід у GitHub через Copilot CLI | Так, після перезапуску виберіть модель |
+| GitHub Copilot CLI | Вхід у GitHub і перемикання через `/user switch` у Copilot CLI | Так, після перезапуску виберіть модель |
 | Qwen Code | [Безплатний вхід Qwen OAuth припинено](https://qwenlm.github.io/qwen-code-docs/en/users/qwen-serve-sessions/) | Так, зі скасуванням змін |
 | Kiro CLI, Devin CLI, Grok Build, Command Code, CodeBuddy Code, Muse Code та Cursor Agent | У кожній програмі доступний її власний вхід | Автоматичного редагування немає |
 
@@ -34,6 +34,8 @@
 | Devin | Підписки → Devin CLI |
 | Meta | Підписки → [Muse Code](https://dev.meta.ai/docs/muse-code/auth). Для Meta Model API потрібний окремий ключ |
 
+Для Antigravity, Kiro, Devin, Grok Build, Command Code, CodeBuddy Code, Muse Code та Cursor Agent доступне додавання з поточним системним входом. Це один запис для запуску програми. Щоб змінити акаунт, користуйтеся засобами самої програми. [Покрокові інструкції](providers.md#вхід-за-підпискою).
+
 Профілі Claude, ChatGPT та Google ви вибираєте вручну при відкритті проєкту. CarteLink не бере їхні сеанси для загального локального API й не чергує підписки після вичерпання ліміту. Використовуйте офіційні інтеграції в межах [умов OpenAI](https://openai.com/policies/sign-in-with-chatgpt-terms/), [умов Anthropic](https://code.claude.com/docs/en/legal-and-compliance) та [умов Antigravity](https://antigravity.google/terms/).
 
 ## Що працює з акаунтами API
@@ -47,6 +49,8 @@
 - Окремі способи входу в OpenRouter, Hugging Face, Google Gemini API, Google Cloud Vertex AI та Microsoft Entra для Azure OpenAI. Підтримано GitLab Duo з персональним токеном і Vertex AI з файлом сервісного акаунта. Для обох способів входу у Vertex AI можна вибрати адресу за регіоном. [Вимоги](../identity/README.md).
 - Локальний HTTP-сервер, Responses, Chat Completions, Anthropic Messages, Gemini, потоки відповідей, інструменти та embeddings у [підтриманих форматах](../engine/README.md).
 - [Імпорт статичних ключів із ZIP, JSON і YAML](clients.md#перенесення-api-ключів-із-cartelink-3). Після перегляду й підтвердження всі нові записи вимкнені. Входи через офіційні клієнти необхідно пройти повторно.
+- [Інструкції API](usage.md#інструкції-api) — текст, копія `AGENTS.md`, вибір формату та позиції, рівень міркування для сумісних запитів до OpenAI. При перенесенні з v3 текст спершу вимкнений.
+- [Вимкнені моделі](usage.md#вимкнені-моделі) — спільне правило для API за справжньою назвою моделі. Список із v3 можна додати до чернетки.
 
 ## Чого ще бракує
 
@@ -58,7 +62,7 @@
 | Облік | Для наявних акаунтів спільну межу слід увімкнути один раз. Вона діє в межах одного локального профілю. Оплата й зовнішні звернення обліковуються у провайдера |
 | Перенесення даних | Немає повного відновлення архівів v3 із правилами, темами, історією, плагінами та сеансами. Резервна копія змін клієнта відновлює його конфігурацію |
 | API і транспорт | Доступ на комп’ютері через HTTP. Не реалізовано весь колишній доступ через LAN та QR, Responses WebSocket, окремі інтерфейси генерації зображень і відео |
-| Додаткові інструменти | Журнал спроб і статистика не охоплюють усі можливості старого інспектора, правил для промптів і налаштувань мислення. Старий плаваючий перемикач відсутній |
+| Додаткові інструменти | Журнал спроб і статистика покривають частину можливостей старого інспектора. Зі старих налаштувань міркування не переносяться бюджети та параметри окремих сервісів. Старий плаваючий перемикач відсутній |
 | GitHub Models | [Сервіс закрито](https://docs.github.com/en/github-models). Окремий клієнт GitHub Copilot CLI підтримується |
 
 ## Як перевірено
