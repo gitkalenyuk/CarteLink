@@ -143,8 +143,16 @@ pub struct UiKeyLimits {
     pub revision: str = ""
 }
 
+@derive(std.Json, Eq)
+pub struct UiModelAliases {
+    pub fast: str = ""
+    pub main: str = ""
+    pub maximum: str = ""
+}
+
 @derive(std.Json)
 pub struct UiAccount {
+    pub aliases: UiModelAliases = UiModelAliases {}
     pub fast_model: str = ""
     pub max_model: str = ""
     pub tier_revision: str = ""

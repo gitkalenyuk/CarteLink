@@ -1,0 +1,177 @@
+namespace cartelink
+
+// A name is a local selector, never the upstream model ID. Map to a role
+// once, then use that role's approved model for both routing and key limits.
+priv fn alias_empty(names: UiModelAliases) -> bool {
+    names.fast.is_empty() && names.main.is_empty() && names.maximum.is_empty()
+}
+
+priv fn alias_csv(names: UiModelAliases, role: str) -> str {
+    match role {
+        "fast" => names.fast.clone()
+        "main" => names.main.clone()
+        "max" => names.maximum.clone()
+        _ => ""
+    }
+}
+
+priv fn alias_normal_csv(value: str) -> str {
+    let output = ""
+    if value.trim().is_empty() { return output }
+    let first = true
+    for part in value.split(",") {
+        if !first { output.push(",") }
+        first = false
+        output.push(part.trim())
+    }
+    output
+}
+
+priv fn alias_normalize(names: UiModelAliases) -> UiModelAliases {
+    UiModelAliases { fast: alias_normal_csv(names.fast), main: alias_normal_csv(names.main), maximum: alias_normal_csv(names.maximum) }
+}
+
+priv fn alias_same(left: UiModelAliases, right: UiModelAliases) -> bool {
+    left.fast == right.fast && left.main == right.main && left.maximum == right.maximum
+}
+
+priv fn alias_marker(names: UiModelAliases) -> str {
+    if alias_empty(names) { return "" }
+    "\nnames-v1\n${names.fast}\n${names.main}\n${names.maximum}"
+}
+
+priv fn alias_fields_issue(names: UiModelAliases, model: str, fast: str, maximum: str) -> str {
+    if alias_empty(names) { return "" }
+    let seen = Vec.new<str>()
+    for role in ["fast", "main", "max"] {
+        let csv = alias_csv(names, role)
+        if csv.len() > 320 { return "Скоротіть кожне поле до 320 символів." }
+        if csv.trim().is_empty() { continue }
+        if csv.trim().starts_with(",") || csv.trim().ends_with(",") { return "Приберіть зайву кому на початку чи в кінці." }
+        for item in csv.split(",") {
+            if seen.len() >= 16 { return "Для одного акаунта можна додати до 16 власних назв." }
+            let name = item.trim()
+            let prefix = name.strip_suffix("*") ?? name.clone()
+            if prefix.is_empty() || prefix.contains("*") { return "Напишіть назву перед зірочкою. Наприклад, my-model-*." }
+            let lower = name.ascii_lower_str()
+            let exists = name.eq_ignore_ascii_case(model) || name.eq_ignore_ascii_case(fast) || name.eq_ignore_ascii_case(maximum)
+            if route_alias(prefix.ascii_lower_str()) || (!name.ends_with("*") && exists) {
+                return "Ця назва вже позначає модель або вбудовану роль. Виберіть іншу."
+            }
+            let sample = if name.ends_with("/*") { "${prefix}x" } else { prefix.clone() }
+            if !gate_model_safe(sample, Identity {}) {
+                return "Використайте латинські літери, цифри або символи - _ . / : + без пробілів."
+            }
+            if seen.contains(lower) { return "Запишіть кожну назву лише один раз. Регістр літер не має значення." }
+            seen.push(lower)
+        }
+    }
+    ""
+}
+
+priv fn alias_sensitive(names: UiModelAliases, a: Identity) -> bool {
+    if alias_empty(names) { return false }
+    for role in ["fast", "main", "max"] {
+        let csv = alias_csv(names, role)
+        if csv.is_empty() { continue }
+        if gate_sensitive_value(csv, a) { return true }
+        for name in csv.split(",") {
+            let prefix = name.strip_suffix("*") ?? name.clone()
+            if gate_sensitive_value(prefix, a) { return true }
+        }
+    }
+    false
+}
+
+priv fn alias_valid(a: Identity, schema: u32) -> bool {
+    let names = a.aliases
+    alias_empty(names) || (schema >= 15 && tier_eligible(a) &&
+        alias_fields_issue(names, a.model, a.fast_model, a.max_model).is_empty() &&
+        alias_same(names, alias_normalize(names)) && !alias_sensitive(names, a))
+}
+
+// Explicit provider models and built-in selectors take precedence. Exact
+// custom names beat every prefix. Ties are impossible after validation.
+priv fn alias_role(a: Identity, want: str) -> str {
+    if alias_empty(a.aliases) || want.is_empty() || want.len() > 320 || !gate_model_characters(want) ||
+       want.ends_with("/") || want.contains("//") || want.contains("..") || want.starts_with("/") { return "" }
+    let lower = want.ascii_lower_str()
+    let best = ""
+    let length = 0u64
+    for role in ["fast", "main", "max"] {
+        let csv = alias_csv(a.aliases, role)
+        if csv.is_empty() { continue }
+        for name in csv.split(",") {
+            if name.ends_with("*") {
+                let prefix = name.strip_suffix("*") ?? continue
+                if prefix.len() > length && lower.starts_with(prefix.ascii_lower_str()) {
+                    length = prefix.len()
+                    best = role.clone()
+                }
+            } else if name.eq_ignore_ascii_case(want) { return role.clone() }
+        }
+    }
+    best
+}
+
+priv fn tier_supports(a: Identity, want: str) -> bool {
+    route_alias(want) || tier_matches(a, want) || !alias_role(a, want).is_empty()
+}
+
+// Wildcards describe a family, not a model that clients can select directly.
+priv fn alias_list(a: Identity, mut models: Vec<str>) {
+    if alias_empty(a.aliases) { return }
+    for role in ["fast", "main", "max"] {
+        let csv = alias_csv(a.aliases, role)
+        if csv.is_empty() { continue }
+        for name in csv.split(",") {
+            if !name.ends_with("*") && !models.contains(name) { models.push(name.clone()) }
+        }
+    }
+}
+
+priv fn alias_note(names: UiModelAliases) -> str {
+    if alias_empty(names) { return "" }
+    let note = ""
+    if !names.fast.is_empty() { note.push("\nДо швидкої · ${names.fast}") }
+    if !names.main.is_empty() { note.push("\nДо основної · ${names.main}") }
+    if !names.maximum.is_empty() { note.push("\nДо потужної · ${names.maximum}") }
+    note
+}
+
+priv fn alias_command(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply {
+    let preview = cmd == "aliases-preview"
+    if (preview && args.len() != 5) || (!preview && (cmd != "aliases-set" || args.len() != 6)) { return app_bad_args() }
+    let i = account_index(p, args[0])
+    if i == p.accounts.len() { return app_bad_id() }
+    let a = p.accounts[i]
+    let stamp = tier_revision(a)
+    if stamp.is_empty() || stamp != args[1] { return app_error("Акаунт змінився. Перевірте актуальні моделі й повторіть вибір.") }
+    let fields = UiModelAliases { fast: args[2].clone(), main: args[3].clone(), maximum: args[4].clone() }
+    let issue = alias_fields_issue(fields, a.model, a.fast_model, a.max_model)
+    if !issue.is_empty() { return app_error(issue) }
+    let names = alias_normalize(fields)
+    if alias_sensitive(names, a) { return app_error(app_private_field_issue()) }
+    for role in ["fast", "main", "max"] {
+        let csv = alias_csv(names, role)
+        if csv.is_empty() { continue }
+        if app_field_private(p, csv) { return app_error(app_private_field_issue()) }
+        for name in csv.split(",") {
+            let prefix = name.strip_suffix("*") ?? name.clone()
+            if app_field_private(p, prefix) { return app_error(app_private_field_issue()) }
+        }
+    }
+    let revision = client_hash("model-aliases-v1\n$stamp${alias_marker(names)}")
+    if preview {
+        let detail = "Акаунт · ${a.name}"
+        if alias_empty(names) { detail.push("\nВидалити всі власні назви цього акаунта.") }
+        else { detail.push(alias_note(names)) }
+        return UiReply { ok: true, revision, detail, message: "Перевірте назви перед збереженням." }
+    }
+    if args[5] != revision { return app_error("Назви змінилися. Перегляньте їх ще раз.") }
+    if alias_same(names, a.aliases) { return app_ok("Ці назви вже збережено.") }
+    if p.schema < 15 { p.schema = 15 }
+    p.accounts[i].aliases = move names
+    p.accounts[i].revision += 1
+    app_ok("Назви збережено. Наступні запити врахують ваш вибір.")
+}

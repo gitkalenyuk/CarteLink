@@ -105,6 +105,7 @@ esac
 node blood/clients/test/macos-clients.mjs --cli "$cli"
 node blood/clients/test/queues.mjs --cli "$cli"
 node blood/test/tiers.mjs --cli "$cli"
+node blood/test/aliases.mjs --cli "$cli"
 node blood/clients/test/queues/weights.mjs --cli "$cli"
 node blood/clients/test/queues/payments.mjs --cli "$cli"
 node blood/clients/test/queues/edits.mjs --cli "$cli"

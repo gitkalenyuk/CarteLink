@@ -1,0 +1,107 @@
+namespace cartelink
+
+test "model alias resolves real IDs, exact names and longest prefixes in that order" {
+    let a = Identity { id: "x", kind: "api", model: "tool-pinned", fast_model: "sp/light", max_model: "heavy",
+        aliases: UiModelAliases { fast: "tool-*,quick", main: "tool-XL-*,fastest", maximum: "tool-xl-Pro,tool-xl-big-*" } }
+    assert tier_valid(a, 15) && !tier_valid(a, 14)
+    assert tier_model(a, "tool-pinned") == "tool-pinned"
+    assert tier_model(a, "tool-PINNED") == "sp/light"
+    assert tier_model(a, "Quick") == "sp/light"
+    assert tier_model(a, "TOOL-XL-PRO") == "heavy"
+    assert tier_model(a, "tool-xl-big-code") == "heavy"
+    assert tier_model(a, "tool-xl-x") == "tool-pinned"
+    assert tier_model(a, "tool-x") == "sp/light"
+    assert tier_model(a, "tool-*").is_empty() && tier_model(a, "tool-../bad").is_empty()
+    assert tier_model(a, "other").is_empty() && tier_model(a, "other-quick").is_empty()
+    a.fast_model = ""
+    assert tier_model(a, "quick") == a.model
+    a.model = "different"
+    assert tier_model(a, "quick") == "different"
+}
+
+test "model alias validation rejects duplicates, broad patterns, real models and reserved names" {
+    let a = Identity { id: "x", kind: "api", model: "real", fast_model: "actual", max_model: "deep", token: "secret123" }
+    for bad in "*|**|el*se|prefix**|Two words|two,,three|,two|one,|one, ,two|*tail|../name|/model|a?b|a#b|x%00|Cartelink-MAX|cursor-small|REAL|Actual|deep|sk-test|Secret,secret|foo-*,Foo-*|secret123|secret123*|a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q".split("|") {
+        a.aliases = UiModelAliases { fast: bad.clone() }
+        assert !tier_valid(a, 15)
+    }
+    a.aliases = UiModelAliases { main: "X,Y,z", maximum: "y" }
+    assert !tier_valid(a, 15)
+    a.aliases = UiModelAliases { main: "x, y" }
+    assert !tier_valid(a, 15)
+    a.aliases = alias_normalize(a.aliases)
+    assert tier_valid(a, 15) && a.aliases.main == "x,y"
+    a.managed_auth = "legacy"
+    assert !tier_valid(a, 15)
+}
+
+test "model alias preview and cleanup require one current decision, private input never returns" {
+    let p = route_fixture("manual")
+    p.accounts[2].token = "foreign13"
+    let stamp = tier_revision(p.accounts[0])
+    let args = "a|$stamp|First , other|standard|special-*".split("|")
+    let review = alias_command(mut p, "aliases-preview", args)
+    assert review.ok && review.detail.contains("First,other") && alias_empty(p.accounts[0].aliases)
+    args.push(review.revision.clone())
+    args[2] = "different"
+    assert !alias_command(mut p, "aliases-set", args).ok
+    args[2] = "First,other"
+    assert alias_command(mut p, "aliases-set", args).ok && p.schema == 15
+    assert !alias_command(mut p, "aliases-set", args).ok
+    let changed = tier_revision(p.accounts[0])
+    assert changed != stamp && p.accounts[0].aliases.maximum == "special-*"
+    assert !tier_command(mut p, "tier-preview", "a|$changed|FIRST|".split("|")).ok
+    assert !app_set_model(mut p, "a", "standard").ok && p.accounts[0].model == "same"
+    for private in "fake|foreign13|other,foreign13*".split("|") {
+        let rejected = alias_command(mut p, "aliases-preview", "a|$changed||$private|".split("|"))
+        assert !rejected.ok && rejected.detail.is_empty() && !rejected.message.contains(private)
+    }
+    let clear = "a|$changed|||".split("|")
+    let remove = alias_command(mut p, "aliases-preview", clear)
+    assert remove.ok && remove.detail.contains("Видалити")
+    clear.push(remove.revision.clone())
+    assert alias_command(mut p, "aliases-set", clear).ok && alias_empty(p.accounts[0].aliases) && p.schema == 15
+    assert tier_revision(p.accounts[0]) != stamp
+}
+
+test "model alias catalog and HTTP authorization respect private grants and the resolved model" {
+    let p = route_fixture("drain")
+    p.schema = 15
+    p.accounts[2].private_only = true
+    p.accounts[2].grant_id = "pin"
+    p.accounts[2].grant_key = "private"
+    p.accounts[2].fast_model = "pin-quick"
+    p.accounts[2].aliases = UiModelAliases { fast: "mini,fast-*", maximum: "huge" }
+    p.accounts[2].key_rules.models = "pin-quick".split("|")
+    p.accounts[1].aliases = UiModelAliases { main: "general" }
+    let settings = app_settings(p)
+    key_settings(p, mut settings, 1000)
+    let names = gate_visible_models(settings, "")
+    let single = gate_visible_models(settings, "pin")
+    assert names.contains("general") && !names.contains("mini") && !names.contains("huge")
+    assert single.contains("mini") && !single.contains("huge") && !single.contains("fast-*") && !single.contains("general")
+    assert next_route(p, "fAst-1", Vec.new<str>(), 1) == 3
+    assert next_route(p, "General", Vec.new<str>(), 1) == 1
+    assert account_for_grant(p, "fast-1", Vec.new<str>(), 1, "pin") == 2
+    assert account_for_grant(p, "huge", Vec.new<str>(), 1, "pin") == 3
+    assert key_model_reachable(p, 0, 2, p.accounts[2].key_rules, "mini")
+    assert !key_model_reachable(p, 0, 2, p.accounts[2].key_rules, "huge")
+}
+
+test "model aliases are cleared when switching providers and never expose replacement tokens" {
+    provide { std.sys.Host } {
+        let p = Profile { key: "cl-local" }
+        assert app_key_change(mut p, "Test|https://a.example/v1|primary|fake|custom".split("|"), false).ok
+        p.schema = 15
+        p.accounts[0].aliases = UiModelAliases { maximum: "custom-name" }
+        let id = p.accounts[0].id.clone()
+        let edit = "$id|Test 2|https://a.example/v1|second|custom-name|custom".split("|")
+        assert !app_key_change(mut p, edit, true).ok
+        assert p.accounts[0].token == "fake"
+        edit[4] = "replaced"
+        edit[3] = "custom-name"
+        assert !app_key_change(mut p, edit, true).ok && p.accounts[0].model == "primary"
+        edit[2] = "https://b.example/v1"
+        assert app_key_change(mut p, edit, true).ok && alias_empty(p.accounts[0].aliases)
+    }
+}

@@ -23,7 +23,11 @@ priv fn tier_matches(a: Identity, want: str) -> bool {
 
 priv fn tier_model(a: Identity, want: str) -> str {
     let role = tier_role(want)
-    if role.is_empty() { return if tier_matches(a, want) { want.clone() } else { "" } }
+    if role.is_empty() {
+        if tier_matches(a, want) { return want.clone() }
+        role = alias_role(a, want)
+        if role.is_empty() { return "" }
+    }
     if role == "fast" && !a.fast_model.is_empty() { return a.fast_model.clone() }
     if role == "max" && !a.max_model.is_empty() { return a.max_model.clone() }
     a.model.clone()
@@ -43,13 +47,14 @@ priv fn tier_valid_name(a: Identity, value: str) -> bool {
 }
 
 priv fn tier_valid(a: Identity, schema: u32) -> bool {
+    if !alias_valid(a, schema) { return false }
     if a.fast_model.is_empty() && a.max_model.is_empty() { return true }
     schema >= 11 && tier_eligible(a) && tier_valid_name(a, a.fast_model) && tier_valid_name(a, a.max_model)
 }
 
 priv fn tier_revision(a: Identity) -> str {
     if !tier_eligible(a) { return "" }
-    client_hash("models-v1\n${a.id}\n${a.revision}\n${a.name}\n${a.kind}\n${a.preset}\n${a.base}\n${a.model}\n${a.fast_model}\n${a.max_model}")
+    client_hash("models-v1\n${a.id}\n${a.revision}\n${a.name}\n${a.kind}\n${a.preset}\n${a.base}\n${a.model}\n${a.fast_model}\n${a.max_model}${alias_marker(a.aliases)}")
 }
 
 priv fn tier_label(value: str) -> str {
@@ -60,6 +65,7 @@ priv fn tier_note(a: Identity) -> str {
     let note = ""
     if !a.fast_model.is_empty() { note.push("\nШвидка · ${a.fast_model}") }
     if !a.max_model.is_empty() { note.push("\nПотужна · ${a.max_model}") }
+    note.push(alias_note(a.aliases))
     note
 }
 
@@ -80,6 +86,9 @@ priv fn tier_command(mut p: Profile, cmd: str, args: Vec<str>) -> UiReply {
     }
     if !tier_valid_name(a, fast) || !tier_valid_name(a, power) {
         return app_error("Укажіть повну назву моделі сервісу або залиште поле порожнім для основної моделі.")
+    }
+    if !alias_fields_issue(a.aliases, a.model, fast, power).is_empty() {
+        return app_error("Це ім’я вже є у власних назвах. Спершу приберіть його зі списку назв.")
     }
     let revision = client_hash("tier-edit-v1\n$stamp\n$fast\n$power")
     if preview {

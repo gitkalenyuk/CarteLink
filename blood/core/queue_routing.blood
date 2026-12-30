@@ -65,7 +65,6 @@ priv fn pool_next(p: Profile, slot: u64, want: str, excluded: Vec<str>, now: u64
     if !group.key_rules.enabled || key_expired(group.key_rules, now) { return none }
     let count = group.members.len()
     if count == 0 { return none }
-    let alias = route_alias(want)
     let candidates = Vec.new<WeightSlot>()
     for pos in 0..count {
         let id = group.members[pos]
@@ -74,7 +73,7 @@ priv fn pool_next(p: Profile, slot: u64, want: str, excluded: Vec<str>, now: u64
         if i >= none { continue }
         let a = p.accounts[i]
         if !key_model_allowed(group.key_rules, a, want) { continue }
-        if !queue_account(a) || account_wait(a, now) != 0 || (!alias && !tier_matches(a, want)) { continue }
+        if !queue_account(a) || account_wait(a, now) != 0 || !tier_supports(a, want) { continue }
         candidates.push(WeightSlot { index: i, position: pos })
     }
     priority_pick(p, slot, candidates)
@@ -96,6 +95,7 @@ priv fn queue_grants(p: Profile, mut grants: Vec<EngineGrant>) {
             let model = p.accounts[i].model
             if !model.is_empty() && !models.contains(model) { models.push(model.clone()) }
             tier_list(p.accounts[i], mut models)
+            alias_list(p.accounts[i], mut models)
         }
         if active {
             grants.push(EngineGrant { id: group.grant_id.clone(), key: group.grant_key.clone(), models })

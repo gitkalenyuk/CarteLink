@@ -226,7 +226,7 @@ async function setup(session, cli, providers, options) {
     }
   }
   const { trace, fail } = providers
-  async function catalog(token, members, extra = []) {
+  async function catalog(token, members, extra = [], roles = aliases) {
     const start = trace.length
     const { code, body } = await local(port, token, '/v1/models')
     if (!members) {
@@ -234,7 +234,7 @@ async function setup(session, cli, providers, options) {
     } else {
       assert.equal(code, 200)
       const visible = body.data.map(item => item.id)
-      assert.deepEqual(visible.sort(), [...aliases, ...members.map(i => models[i]), ...extra].sort(), 'Model list escaped its grant')
+      assert.deepEqual(visible.sort(), [...roles, ...members.map(i => models[i]), ...extra].sort(), 'Model list escaped its grant')
       for (const [i, name] of models.entries()) {
         const single = await local(port, token, '/v1/models/' + name)
         assert.equal(single.code, members.includes(i) ? 200 : 404, 'Single-model route escaped its grant')

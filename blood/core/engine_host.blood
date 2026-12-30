@@ -101,7 +101,7 @@ priv fn app_route_ranked(p: Profile, first: u64, grant: str, want: str) -> bool 
     let slot = pool_for_grant(p, grant)
     for i in 0..p.accounts.len() {
         let a = p.accounts[i]
-        if a.priority == 0 || !queue_account(a) || (!route_alias(want) && !tier_matches(a, want)) { continue }
+        if a.priority == 0 || !queue_account(a) || !tier_supports(a, want) { continue }
         if grant.is_empty() {
             if account_shared(a) { return true }
         } else if slot < p.pools.len() && p.pools[slot].members.contains(a.id) && key_model_allowed(p.pools[slot].key_rules, a, want) {

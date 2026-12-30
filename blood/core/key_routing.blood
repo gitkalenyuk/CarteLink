@@ -19,7 +19,6 @@ priv fn key_client_available(p: Profile, grant: str, now: u64) -> bool {
 
 priv fn key_model_reachable(p: Profile, slot: u64, index: u64, rules: KeyRules, want: str) -> bool {
     if rules.models.is_empty() { return true }
-    if !route_alias(want) && !rules.models.contains(want) { return false }
     if index < p.accounts.len() { return key_model_allowed(rules, p.accounts[index], want) }
     if slot >= p.pools.len() { return false }
     for member in p.pools[slot].members {
@@ -38,6 +37,26 @@ priv fn key_grant_account(p: Profile, grant: str) -> u64 {
     p.accounts.len()
 }
 
+// A wildcard must not reveal otherwise hidden model IDs from a different
+// member of a queue. Only enumerate it if the approved account explicitly
+// lists this exact custom name. Requests themselves may still use patterns.
+priv fn key_lists_alias(a: Identity, rules: KeyRules, name: str) -> bool {
+    if alias_empty(a.aliases) || !key_model_allowed(rules, a, name) { return false }
+    let names = Vec.new<str>()
+    alias_list(a, mut names)
+    names.contains(name)
+}
+
+priv fn key_visible_alias(p: Profile, slot: u64, index: u64, rules: KeyRules, name: str) -> bool {
+    if index < p.accounts.len() { return key_lists_alias(p.accounts[index], rules, name) }
+    if slot >= p.pools.len() { return false }
+    for member in p.pools[slot].members {
+        let i = account_index(p, member)
+        if i < p.accounts.len() && queue_account(p.accounts[i]) && key_lists_alias(p.accounts[i], rules, name) { return true }
+    }
+    false
+}
+
 priv fn key_filter_grant(p: Profile, slot: u64, index: u64, rules: KeyRules, mut grant: EngineGrant, now_ms: u64) -> bool {
     if !rules.enabled || key_expired(rules, now_ms / 1000) { return false }
     grant.retry_after = key_retry_after(rules, now_ms)
@@ -48,7 +67,9 @@ priv fn key_filter_grant(p: Profile, slot: u64, index: u64, rules: KeyRules, mut
     }
     if rules.models.contains(grant.model) { models.push(grant.model.clone()) }
     for model in grant.models {
-        if rules.models.contains(model) && !models.contains(model) { models.push(model.clone()) }
+        if !models.contains(model) && (rules.models.contains(model) || key_visible_alias(p, slot, index, rules, model)) {
+            models.push(model.clone())
+        }
     }
     grant.restricted = true
     grant.model = ""

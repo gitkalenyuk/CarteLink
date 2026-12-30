@@ -13,7 +13,7 @@ priv fn account_for_grant(p: Profile, model: str, excluded: Vec<str>, now: u64, 
         if a.grant_id != grant { continue }
         if !a.enabled || a.grant_key.is_empty() || account_wait(a, now) != 0 || excluded.contains(a.id) { break }
         if !a.key_rules.enabled || key_expired(a.key_rules, now) || !key_model_allowed(a.key_rules, a, model) { break }
-        if !route_alias(model) && !tier_matches(a, model) { break }
+        if !tier_supports(a, model) { break }
         return i
     }
     p.accounts.len()

@@ -158,7 +158,7 @@ priv fn app_key_change(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply ne
         if p.accounts[index].token != draft.token && p.accounts[index].base == draft.base &&
            p.accounts[index].kind == draft.kind &&
            (gate_contains_secret(p.accounts[index].fast_model, draft.token) ||
-            gate_contains_secret(p.accounts[index].max_model, draft.token)) {
+            gate_contains_secret(p.accounts[index].max_model, draft.token) || alias_sensitive(p.accounts[index].aliases, draft)) {
             return app_error(app_private_field_issue())
         }
         let changed = p.accounts[index].token != draft.token || p.accounts[index].base != draft.base ||
@@ -167,10 +167,13 @@ priv fn app_key_change(mut p: Profile, args: Vec<str>, edit: bool) -> UiReply ne
             billing_forget(mut p.accounts[index])
         }
         let reset_tiers = (p.accounts[index].base != draft.base || p.accounts[index].kind != draft.kind) &&
-            (!p.accounts[index].fast_model.is_empty() || !p.accounts[index].max_model.is_empty())
+            (!p.accounts[index].fast_model.is_empty() || !p.accounts[index].max_model.is_empty() || !alias_empty(p.accounts[index].aliases))
         if reset_tiers {
             p.accounts[index].fast_model = ""
             p.accounts[index].max_model = ""
+            p.accounts[index].aliases = UiModelAliases {}
+        } else if !alias_fields_issue(p.accounts[index].aliases, draft.model, p.accounts[index].fast_model, p.accounts[index].max_model).is_empty() {
+            return app_error("Це ім’я вже є у власних назвах. Спершу приберіть його зі списку назв.")
         }
         p.accounts[index].name = draft.name
         p.accounts[index].base = draft.base
@@ -263,6 +266,9 @@ priv fn app_set_model(mut p: Profile, id: str, value: str) -> UiReply {
     }
     if p.accounts[index].oauth_kind == GITLAB_AUTH && !gate_model_safe(model, p.accounts[index]) {
         return app_error("Перевірте ідентифікатор моделі GitLab Duo.")
+    }
+    if !alias_fields_issue(p.accounts[index].aliases, model, p.accounts[index].fast_model, p.accounts[index].max_model).is_empty() {
+        return app_error("Це ім’я вже є у власних назвах. Спершу приберіть його зі списку назв.")
     }
     if model != p.accounts[index].model {
         p.accounts[index].revision += 1

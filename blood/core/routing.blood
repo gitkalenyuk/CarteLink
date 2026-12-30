@@ -13,6 +13,7 @@ priv fn app_model_names(p: Profile) -> Vec<str> {
         if !a.enabled || !account_shared(a) { continue }
         if !a.model.is_empty() && !names.contains(a.model) { names.push(a.model.clone()) }
         tier_list(a, mut names)
+        alias_list(a, mut names)
     }
     names
 }
@@ -23,6 +24,7 @@ priv fn app_settings(p: Profile) -> EngineSettings {
         if a.enabled && !a.grant_key.is_empty() && route_grant_unique(p, a.grant_id) {
             let models = Vec.new<str>()
             tier_list(a, mut models)
+            alias_list(a, mut models)
             grants.push(EngineGrant { id: a.grant_id.clone(), key: a.grant_key.clone(), model: a.model.clone(), models })
         }
     }
@@ -42,14 +44,13 @@ priv fn app_settings(p: Profile) -> EngineSettings {
 priv fn next_route(p: Profile, want: str, exclude: Vec<str>, now: u64) -> u64 {
     let count = p.accounts.len()
     if count == 0 { return count }
-    let alias = route_alias(want)
     let selected = account_index(p, p.selected)
     let candidates = Vec.new<WeightSlot>()
     for index in 0..count {
         if p.policy == "manual" && index != selected { continue }
         let a = p.accounts[index]
         if !a.enabled || !account_shared(a) || account_wait(a, now) != 0 || exclude.contains(a.id) { continue }
-        if !alias && !tier_matches(a, want) { continue }
+        if !tier_supports(a, want) { continue }
         candidates.push(WeightSlot { index, position: index })
     }
     priority_pick(p, p.pools.len(), candidates)
@@ -73,7 +74,7 @@ priv fn unavailable_route_for(p: Profile, want: str, now: u64, grant: str, allow
     }
     for i in 0..p.accounts.len() {
         let a = p.accounts[i]
-        if !a.enabled || (!route_alias(want) && !tier_matches(a, want)) { continue }
+        if !a.enabled || !tier_supports(a, want) { continue }
         if grant.is_empty() {
             if !account_shared(a) || (p.policy == "manual" && a.id != p.selected) { continue }
         } else if slot < p.pools.len() {
@@ -228,7 +229,7 @@ priv fn identity_problem(a: Identity, now: u64) -> str {
 priv fn identity_snapshot(a: Identity, active: bool, now: u64) -> UiAccount {
     UiAccount {
         id: a.id.clone(),
-        fast_model: a.fast_model.clone(), max_model: a.max_model.clone(), tier_revision: tier_revision(a),
+        fast_model: a.fast_model.clone(), max_model: a.max_model.clone(), aliases: a.aliases.clone(), tier_revision: tier_revision(a),
         balance_provider: balance_provider(a),
         balance_revision: a.revision,
         rate: service_rate_view(a, now),
