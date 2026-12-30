@@ -128,7 +128,7 @@ foreach ($bin in $windowsBins) {
 }
 $win = Get-CartePackageBytes $WindowsDirectory $windowsZip
 if ((Get-CarteDigest $win) -cne $winHashes[$windowsZip]) { throw 'Checksum mismatch for the Windows ZIP.' }
-$winFiles = $windowsBins + @('START-HERE.txt','clients.md','usage.md','gitlab.md','providers.md','signin.md','engine.md')
+$winFiles = $windowsBins + @('START-HERE.txt','clients.md','usage.md','gitlab.md','providers.md','parity.md','signin.md','engine.md')
 $winFiles += @($licenses | ForEach-Object { 'licenses/' + $_ })
 $winHashes['START-HERE.txt'] = Get-CarteDigest (Get-CartePackageBytes $root 'blood/packaging/START-HERE.txt')
 Test-CarteArchive $win $winFiles $winHashes $false

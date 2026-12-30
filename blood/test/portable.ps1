@@ -21,7 +21,7 @@ if ($hashes.Count -ne 3) { throw 'Incomplete checksums' }
 $zip = Join-Path $Source $products[2]
 $archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
-    $expected = @('CarteLink.exe','CarteLink-CLI.exe','START-HERE.txt','usage.md','clients.md','providers.md','gitlab.md','signin.md','engine.md',
+    $expected = @('CarteLink.exe','CarteLink-CLI.exe','START-HERE.txt','usage.md','clients.md','providers.md','parity.md','gitlab.md','signin.md','engine.md',
         'licenses/Blood.txt','licenses/CarteLink.txt','licenses/THIRD-PARTY-NOTICES.md','licenses/UNICODE-LICENSE.txt')
     $diff = @(Compare-Object -ReferenceObject $expected -DifferenceObject @($archive.Entries.FullName) -CaseSensitive)
     if ($diff.Count -ne 0) { throw "Unexpected content in archive $($diff.InputObject -join ', ')" }
@@ -74,7 +74,7 @@ function Get-CarteNativeImports([byte[]]$Image, [int]$Pe) {
 
 function Test-CartePortableImage([string]$Path, [bool]$Console) {
     $item = Get-Item -LiteralPath $Path
-    if ($item.VersionInfo.ProductVersion -ne '4.0.0-alpha.7') { throw 'Invalid version resource' }
+    if ($item.VersionInfo.ProductVersion -ne '4.0.0-alpha.8') { throw 'Invalid version resource' }
     $image = [IO.File]::ReadAllBytes($Path)
     $pe = [BitConverter]::ToInt32($image,0x3c)
     if ([BitConverter]::ToInt32($image,$pe) -ne 0x4550 -or

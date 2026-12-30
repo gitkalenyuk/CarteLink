@@ -9,8 +9,8 @@ LANGUAGE 0, 0
 #endif
 
 1 VERSIONINFO
-FILEVERSION 4,0,0,7
-PRODUCTVERSION 4,0,0,7
+FILEVERSION 4,0,0,8
+PRODUCTVERSION 4,0,0,8
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x2L
 FILEOS 0x40004L
@@ -23,7 +23,7 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "CarteLink"
             VALUE "FileDescription", "CarteLink for Windows"
-            VALUE "FileVersion", "4.0.0-alpha.7"
+            VALUE "FileVersion", "4.0.0-alpha.8"
             VALUE "InternalName", "CarteLink"
             VALUE "LegalCopyright", "Copyright (c) CarteLink contributors"
 #ifdef CONSOLE_APP
@@ -32,7 +32,7 @@ BEGIN
             VALUE "OriginalFilename", "CarteLink.exe"
 #endif
             VALUE "ProductName", "CarteLink"
-            VALUE "ProductVersion", "4.0.0-alpha.7"
+            VALUE "ProductVersion", "4.0.0-alpha.8"
         END
     END
     BLOCK "VarFileInfo"

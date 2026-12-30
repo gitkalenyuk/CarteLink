@@ -14,10 +14,10 @@ $null = New-Item $draft,$licenses -ItemType Directory -Force
 try {
     foreach ($exe in @('CarteLink.exe','CarteLink-CLI.exe')) {
         $path = Join-Path $Source $exe
-        if ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion -ne '4.0.0-alpha.7') { throw "Missing or unexpected version in $exe" }
+        if ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion -ne '4.0.0-alpha.8') { throw "Missing or unexpected version in $exe" }
         Copy-Item -LiteralPath $path -Destination $draft
     }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'packaging\START-HERE.txt'),(Join-Path $PSScriptRoot 'docs\clients.md'),(Join-Path $PSScriptRoot 'docs\usage.md'),(Join-Path $PSScriptRoot 'docs\providers.md'),(Join-Path $PSScriptRoot 'docs\gitlab.md') -Destination $draft
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'packaging\START-HERE.txt'),(Join-Path $PSScriptRoot 'docs\clients.md'),(Join-Path $PSScriptRoot 'docs\usage.md'),(Join-Path $PSScriptRoot 'docs\providers.md'),(Join-Path $PSScriptRoot 'docs\parity.md'),(Join-Path $PSScriptRoot 'docs\gitlab.md') -Destination $draft
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'identity\README.md') -Destination (Join-Path $draft 'signin.md')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'engine\README.md') -Destination (Join-Path $draft 'engine.md')
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $licenses 'CarteLink.txt')
@@ -52,6 +52,11 @@ try {
                     if ($name -eq 'providers.md') {
                         $content = $content.Replace('../identity/README.md','signin.md').Replace('[catalog.blood](../core/catalog.blood)','catalog.blood')
                     }
+                    if ($name -eq 'parity.md') {
+                        $content = $content.Replace('../identity/README.md','signin.md').Replace('../engine/README.md','engine.md')
+                        $content = $content -creplace '\[([^\]]+)\]\(\.\./(?:clients|core)/[A-Za-z0-9_]+\.blood\)', '$1'
+                        $content = $content.Replace('[Методика перевірки](verification.md)', 'Методика перевірки міститься у вихідному коді в `blood/docs/verification.md`')
+                    }
                     $stream.Write([Text.Encoding]::UTF8.GetBytes($content))
                 } else {
                     $inputFile = [IO.File]::OpenRead($inputPath)
@@ -63,7 +68,7 @@ try {
     $archive = [System.IO.Compression.ZipFile]::OpenRead($temporary)
     try {
         $names = $archive.Entries | Select-Object -ExpandProperty FullName
-        foreach ($required in @('CarteLink.exe','CarteLink-CLI.exe','START-HERE.txt','clients.md','usage.md','providers.md','gitlab.md','signin.md','engine.md')) {
+        foreach ($required in @('CarteLink.exe','CarteLink-CLI.exe','START-HERE.txt','clients.md','usage.md','providers.md','parity.md','gitlab.md','signin.md','engine.md')) {
             if ($names -notcontains $required) { throw "Missing archive entry $required" }
         }
         if ($names -match '\.(json|dat|bak|log|toml|yaml|env)$') { throw 'Refusing to package profile data.' }

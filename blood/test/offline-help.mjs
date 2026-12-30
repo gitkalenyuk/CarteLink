@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 const { values } = parseArgs({ options: {
   windows: { type: 'string' }, macos: { type: 'string' }, sources: { type: 'boolean' }
 } })
-const windows = ['clients.md','usage.md','gitlab.md','signin.md','providers.md','engine.md']
+const windows = ['clients.md','usage.md','gitlab.md','signin.md','providers.md','parity.md','engine.md']
 const apple = ['clients.md','gitlab.md']
 
 function checkGuides(label, files) {
