@@ -15,6 +15,8 @@ struct DeskTiers {
     saved_max: str = ""
     fast: str = ""
     maximum: str = ""
+    saved_names: UiModelAliases = UiModelAliases {}
+    names: UiModelAliases = UiModelAliases {}
     role: DeskTier = .Fast
     query: str = ""
     pending: bool = false
@@ -23,7 +25,7 @@ struct DeskTiers {
 }
 
 priv fn desk_tier_page(page: DeskPage) -> bool {
-    page == .Tiers || page == .TierModels || page == .TierReview
+    page == .Tiers || page == .TierModels || page == .TierReview || page == .Aliases || page == .AliasReview
 }
 
 priv fn desk_tier_allowed(a: UiAccount) -> bool {
@@ -34,8 +36,13 @@ priv fn desk_tier_current(s: Desk) -> bool {
     if s.sync_failed || s.account != s.tiers.id { return false }
     let .Some(i) = desk_account_id(s.state, s.account) else { return false }
     let a = s.state.accounts[i]
-    desk_tier_allowed(a) && a.tier_revision == s.tiers.revision && a.name == s.tiers.alias &&
-        a.model == s.tiers.main && a.fast_model == s.tiers.saved_fast && a.max_model == s.tiers.saved_max
+    desk_tier_allowed(a) && a.tier_revision == s.tiers.revision && a.aliases == s.tiers.saved_names &&
+        desk_tier_models_match(a, s.tiers)
+}
+
+priv fn desk_tier_models_match(a: UiAccount, draft: DeskTiers) -> bool {
+    a.id == draft.id && a.name == draft.alias && a.model == draft.main &&
+        a.fast_model == draft.saved_fast && a.max_model == draft.saved_max
 }
 
 priv fn desk_tier_changed(draft: DeskTiers) -> bool {
@@ -50,19 +57,29 @@ priv fn desk_tier_enter(mut s: Desk, to: DeskPage) -> bool {
         if s.page != .Account || !desk_tier_allowed(a) { return false }
         s.tiers = DeskTiers {
             id:a.id.clone(), alias:a.name.clone(), revision:a.tier_revision.clone(), main:a.model.clone(),
-            saved_fast:a.fast_model.clone(), saved_max:a.max_model.clone(),
+            saved_fast:a.fast_model.clone(), saved_max:a.max_model.clone(), saved_names:a.aliases.clone(),
             fast:a.fast_model.clone(), maximum:a.max_model.clone()
         }
         desk_alert(mut s, "", false)
         return true
     }
-    if s.page != .Tiers || s.tiers.pending || !desk_tier_current(s) { return false }
+    if s.tiers.pending || !desk_tier_current(s) { return false }
+    if to == .AliasReview {
+        return s.page == .Aliases && desk_alias_changed(s.tiers) && !s.tiers.approval.is_empty() && !s.tiers.detail.is_empty()
+    }
+    if s.page != .Tiers { return false }
+    if to == .Aliases {
+        s.tiers.names = s.tiers.saved_names.clone()
+        desk_alert(mut s, "", false)
+        return true
+    }
     if to == .TierModels { return !a.models.is_empty() }
     to == .TierReview && desk_tier_changed(s.tiers) && !s.tiers.approval.is_empty() && !s.tiers.detail.is_empty()
 }
 
 priv fn desk_tier_back(mut s: Desk) {
     if s.page == .Tiers { s.tiers = DeskTiers {}; return }
+    if s.page == .Aliases { s.tiers.names = UiModelAliases {} }
     s.tiers.query = ""
     s.tiers.detail = ""
     s.tiers.approval = ""
@@ -70,7 +87,8 @@ priv fn desk_tier_back(mut s: Desk) {
 }
 
 priv fn desk_tier_close(mut s: Desk) {
-    if s.page == .TierReview || s.page == .TierModels { desk_back(mut s) }
+    if s.page == .AliasReview { desk_back(mut s) }
+    if s.page == .TierReview || s.page == .TierModels || s.page == .Aliases { desk_back(mut s) }
     if s.page == .Tiers { desk_back(mut s) }
 }
 

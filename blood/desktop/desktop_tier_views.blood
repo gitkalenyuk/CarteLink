@@ -42,8 +42,14 @@ priv fn desk_tier_field(draft: DeskTiers, mut v: ui.View<DeskMsg>, p: DeskPaint,
 
 priv fn desk_tier_editor(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, a: UiAccount) {
     desk_title(mut v, p, "Моделі для різних задач", 27.0)
-    v.col("account", ui.Box { gap:4.0 }) { mut v =>
-        desk_line(mut v, "name", "Акаунт · ${a.name}", p.muted, 14.0, ui.FACE_SEMIBOLD, width - 14.0)
+    let count = desk_alias_count(a.aliases)
+    let link = if count == 0 { "Власні назви моделей  →" } else { "Власні назви моделей · $count  →" }
+    v.col("account", ui.Box { gap:2.0 }) { mut v =>
+        v.row("top", ui.Box { h:.Fixed(34.0), align:.Center, justify:.SpaceBetween }) { mut v =>
+            desk_line(mut v, "name", "Акаунт · ${a.name}", p.muted, 14.0, ui.FACE_SEMIBOLD, width - 232.0)
+            desk_button(mut v, p, "aliases", link, .Link, .Go(.Aliases))
+            v.describe_label("Власні назви моделей. Акаунт · ${a.name}")
+        }
         desk_codex_exact(mut v, p, "main", "Основна · cartelink-main · ${a.model}", width - 14.0)
     }
     desk_paragraph(mut v, "tip",

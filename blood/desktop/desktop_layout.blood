@@ -90,6 +90,8 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "priority" { "Зберігаю пріоритет акаунта…" }
     else if cmd == "tier-preview" { "Перевіряю вибрані моделі…" }
     else if cmd == "tier-set" { "Зберігаю моделі акаунта…" }
+    else if cmd == "aliases-preview" { "Перевіряю власні назви моделей…" }
+    else if cmd == "aliases-set" { "Зберігаю власні назви моделей…" }
     else if cmd == "stats" { "Оновлюю налаштування статистики…" }
     else if cmd == "billing-fallback" { "Зберігаю дозвіл на перемикання…" }
     else if cmd == "billing-resume" { "Знімаю локальну паузу…" }
@@ -149,7 +151,8 @@ fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let interactive = s.page != .Waiting && !report && (problem || s.notice.len() > 100)
     let tools = s.page == .Programs || (desk_settings_page(s.page) && !report) || s.page == .Home
     let scrolling = s.can_scroll_up || s.can_scroll_down
-    let read_more = (s.page == .AgyReview || s.page == .TierReview || desk_issued_page(s.page) || s.page == .Grant) && s.can_scroll_down
+    let read_more = (s.page == .AgyReview || s.page == .TierReview || s.page == .AliasReview ||
+                     desk_issued_page(s.page) || s.page == .Grant) && s.can_scroll_down
     let reserved = 40.0 + if tools { 94.0 } else { 0.0 } + if read_more { 175.0 } else if scrolling { 86.0 } else { 0.0 } +
         if interactive && s.page != .Notice { 96.0 } else { 0.0 }
     let icon: DeskIcon = if problem { .Warning } else if busy { .Loop } else if s.notice != "" { .Check } else { .Lock }

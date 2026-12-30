@@ -492,3 +492,272 @@ test "desktop tier keyboard can read the entire review on a short display before
     let .Some(area) = v.rect_of(container) else { assert false; return }
     assert box.y >= area.y && box.y + box.h <= area.y + area.h && s.job.cmd.is_empty()
 }
+
+// The nested alias editor has its own approval. A role draft may remain
+// open for the entire workflow and must never leak into an aliases job.
+priv fn desk_alias_fixture() -> Desk {
+    let s = desk_tier_fixture()
+    s.state.accounts[1].fast_model = "compact"
+    s.state.accounts[1].max_model = "premium"
+    s.state.accounts[1].aliases = UiModelAliases { fast:"quick", main:"daily,dev-*", maximum:"expert" }
+    desk_update(mut s, .Go(.Tiers))
+    desk_update(mut s, .Go(.Aliases))
+    move s
+}
+
+priv fn desk_alias_preview_fixture(mut s: Desk, revision: str) {
+    desk_update(mut s, .AliasPreview(s.tiers.clone()))
+    let shown = s.state.clone()
+    let _ = desk_accept(mut s, "aliases-preview", UiReply {
+        ok:true, revision:revision.clone(), snapshot:move shown, detail:"Акаунт · Офіс"
+    })
+}
+
+test "desktop aliases keyboard entry and approval update one account and preserve both role drafts" {
+    let s = desk_tier_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_update(mut s, .Go(.Tiers))
+    desk_update(mut s, .TierWrite(.Fast, "compact"))
+    desk_update(mut s, .TierWrite(.Max, "premium"))
+    let link = desk_scroller(s).child("account").child("top").child("aliases")
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    assert s.page == .Aliases && s.tiers.id == "two" && !desk_alias_changed(s.tiers)
+    assert desk_alias_model(s.tiers, .Fast) == "example" && desk_alias_model(s.tiers, .Max) == "example"
+    let edit = desk_scroller(s)
+    assert v.rect_of(edit.child("actions").child("preview")) is .None
+    for role in ["fast", "main", "max"] {
+        assert desk_key_tab(mut v, mut s, mut win, edit.child(role).child("names"))
+        let text = if role == "fast" { "quick, dev-*" } else if role == "main" { "daily" } else { "expert" }
+        v.input_with(mut s, .Commit { text:move text }, desk_draw, desk_on)
+        desk_key_frame(mut v, mut s, mut win)
+    }
+    assert desk_alias_count(s.tiers.names) == 4 && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("actions").child("preview"))
+    assert s.job.cmd == "aliases-preview" && s.job.args.len() == 5
+    assert s.job.args[0] == "two" && s.job.args[1] == "r2"
+    assert s.job.args[2] == "quick, dev-*" && s.job.args[3] == "daily" && s.job.args[4] == "expert"
+    let reviewed = s.state.clone()
+    assert desk_accept(mut s, "aliases-preview", UiReply { ok:true, revision:"approval", detail:"Акаунт · Офіс", snapshot:move reviewed })
+    assert s.page == .AliasReview && s.job.cmd.is_empty() && alias_empty(s.state.accounts[1].aliases)
+    let review = desk_scroller(s)
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(review.child("prefix")) is .Some(_)
+    assert desk_key_enter(mut v, mut s, mut win, review.child("actions").child("save"))
+    assert s.job.cmd == "aliases-set" && s.job.args.len() == 6 && s.job.args[5] == "approval"
+    assert s.job.args[0] == "two" && s.job.args[1] == "r2"
+    assert s.job.args[2] == "quick, dev-*" && s.job.args[3] == "daily" && s.job.args[4] == "expert"
+    let saved = s.state.clone()
+    saved.accounts[1].tier_revision = "r3"
+    saved.accounts[1].aliases = UiModelAliases { fast:"quick,dev-*", main:"daily", maximum:"expert" }
+    assert desk_accept(mut s, "aliases-set", UiReply { ok:true, snapshot:move saved })
+    assert s.page == .Tiers && s.tiers.fast == "compact" && s.tiers.maximum == "premium"
+    assert desk_tier_changed(s.tiers) && desk_tier_current(s) && s.tiers.approval.is_empty()
+    assert s.state.accounts[0].active && alias_empty(s.state.accounts[0].aliases)
+    assert s.state.accounts[1].fast_model.is_empty() && s.state.accounts[1].aliases.fast == "quick,dev-*"
+    desk_update(mut s, .TierPreview(s.tiers.clone()))
+    assert s.job.cmd == "tier-preview" && s.job.args[1] == "r3" && s.job.args[2] == "compact"
+}
+
+test "desktop aliases clear and cancel controls require a fresh approval even for identical values" {
+    let s = desk_alias_fixture()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let edit = desk_scroller(s)
+    assert s.tiers.names == s.state.accounts[1].aliases
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("fast").child("clear"))
+    assert s.tiers.names.fast.is_empty() && s.tiers.names.main == "daily,dev-*"
+    desk_alias_preview_fixture(mut s, "once")
+    let old = s.tiers.clone()
+    desk_key_frame(mut v, mut s, mut win)
+    let review = desk_scroller(s)
+    assert v.rect_of(review.child("review").child("fast").child("deleted")) is .Some(_)
+    assert desk_key_enter(mut v, mut s, mut win, review.child("actions").child("back"))
+    assert s.page == .Aliases && s.tiers.names.fast.is_empty() && s.tiers.approval.is_empty()
+    desk_update(mut s, .AliasSave(old.clone()))
+    assert s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("actions").child("cancel"))
+    assert s.page == .Tiers && s.state.accounts[1].aliases.fast == "quick"
+    desk_update(mut s, .Go(.Aliases))
+    assert s.tiers.names.fast == "quick" && !desk_alias_changed(s.tiers)
+    for role in ["fast", "main", "max"] {
+        assert desk_key_enter(mut v, mut s, mut win, edit.child(role).child("clear"))
+    }
+    assert alias_empty(s.tiers.names) && !alias_empty(s.tiers.saved_names)
+    desk_alias_preview_fixture(mut s, "delete")
+    assert s.page == .AliasReview
+    desk_update(mut s, .AliasSave(move old))
+    assert s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, review.child("actions").child("save"))
+    assert s.job.cmd == "aliases-set" && s.job.args[2].is_empty() && s.job.args[3].is_empty()
+    assert s.job.args[4].is_empty() && s.job.args[5] == "delete"
+    let removed = s.state.clone()
+    removed.accounts[1].aliases = UiModelAliases {}
+    removed.accounts[1].tier_revision = "r4"
+    assert desk_accept(mut s, "aliases-set", UiReply { ok:true, snapshot:move removed })
+    assert s.page == .Tiers && desk_tier_current(s) && alias_empty(s.tiers.saved_names)
+    assert s.tiers.saved_fast == "compact" && s.tiers.saved_max == "premium"
+}
+
+test "desktop aliases enforce ASCII length and count, reject repeated names, credentials and reserved models" {
+    let s = desk_alias_fixture()
+    let marker = "fixture-secret-for-tests"
+    for bad in ["складна", "first\nsecond", "sk-$marker"] {
+        desk_update(mut s, .AliasWrite(.Fast, bad.clone()))
+        assert s.tiers.names.fast == "quick" && s.problem && s.job.cmd.is_empty()
+        assert !s.notice.contains(bad)
+    }
+    for bad in ["*", "a*b", "quick,QUICK", "daily", "cartelink-main", "compact", "PREMIUM", "example"] {
+        desk_update(mut s, .AliasWrite(.Fast, bad.clone()))
+        assert !desk_alias_issue(s.tiers).is_empty()
+        desk_update(mut s, .AliasPreview(s.tiers.clone()))
+        assert s.problem && s.job.cmd.is_empty() && s.tiers.approval.is_empty()
+    }
+    desk_update(mut s, .AliasWrite(.Fast, "tiny, dev-fast-*"))
+    assert desk_alias_issue(s.tiers).is_empty()
+    desk_update(mut s, .AliasWrite(.Main, ""))
+    desk_update(mut s, .AliasWrite(.Max, ""))
+    let list = "a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p"
+    desk_update(mut s, .AliasWrite(.Fast, move list))
+    assert desk_alias_count(s.tiers.names) == 16 && desk_alias_issue(s.tiers).is_empty()
+    desk_update(mut s, .AliasWrite(.Main, "q"))
+    assert desk_alias_count(s.tiers.names) == 17 && !desk_alias_issue(s.tiers).is_empty()
+    desk_update(mut s, .AliasPreview(s.tiers.clone()))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .AliasWrite(.Main, ""))
+    let field = "name"
+    while field.len() < 320 { field.push(" ") }
+    desk_update(mut s, .AliasWrite(.Fast, field.clone()))
+    assert s.tiers.names.fast.len() == 320 && desk_alias_issue(s.tiers).is_empty()
+    field.push("x")
+    desk_update(mut s, .AliasWrite(.Fast, move field))
+    assert s.problem && s.tiers.names.fast.len() == 320 && s.job.cmd.is_empty()
+}
+
+test "desktop aliases never reuse an approval after profile sync, another edit or an unsuccessful write" {
+    let s = desk_alias_fixture()
+    desk_update(mut s, .AliasWrite(.Main, "work-*"))
+    let old = s.tiers.clone()
+    desk_update(mut s, .AliasWrite(.Main, "office"))
+    desk_update(mut s, .AliasPreview(move old))
+    desk_update(mut s, .Run("aliases-preview"))
+    desk_update(mut s, .Run("aliases-set"))
+    desk_update(mut s, .Go(.AliasReview))
+    assert s.page == .Aliases && s.job.cmd.is_empty()
+    let fresh = s.state.clone()
+    assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move fresh })
+    assert s.page == .Aliases && s.tiers.names.main == "office"
+    desk_alias_preview_fixture(mut s, "first")
+    desk_update(mut s, .AliasSave(s.tiers.clone()))
+    assert s.job.cmd == "aliases-set"
+    let rejected = s.state.clone()
+    assert desk_accept(mut s, "aliases-set", UiReply { message:"Повторіть перегляд.", snapshot:move rejected })
+    assert s.page == .Aliases && s.tiers.names.main == "office" && s.tiers.approval.is_empty() && s.problem
+    desk_alias_preview_fixture(mut s, "second")
+    let stale = s.tiers.clone()
+    let changed = s.state.clone()
+    changed.accounts[1].tier_revision = "new"
+    assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move changed })
+    assert s.page == .Account && s.tiers.id.is_empty() && s.problem
+    desk_update(mut s, .AliasSave(move stale))
+    desk_update(mut s, .Go(.Aliases))
+    assert s.page == .Account && s.job.cmd.is_empty()
+    for change in ["account", "model", "names", "missing"] {
+        let trial = desk_alias_fixture()
+        desk_update(mut trial, .AliasWrite(.Main, "work"))
+        desk_update(mut trial, .AliasPreview(trial.tiers.clone()))
+        let bad = trial.state.clone()
+        if change == "account" { bad.accounts[1].id = "elsewhere" }
+        if change == "model" { bad.accounts[1].fast_model = "other" }
+        if change == "names" { bad.accounts[1].aliases.fast = "different" }
+        if change == "missing" { bad = UiState {} }
+        assert desk_accept(mut trial, "aliases-preview", UiReply { ok:true, detail:"Увага", revision:"stale", snapshot:move bad })
+        assert trial.page != .AliasReview && trial.tiers.approval.is_empty() && trial.problem
+        desk_update(mut trial, .AliasSave(trial.tiers.clone()))
+        assert trial.job.cmd.is_empty()
+    }
+}
+
+test "desktop aliases reject secret replies and only our successful reviewed edit can refresh parent consent" {
+    let s = desk_alias_fixture()
+    desk_update(mut s, .AliasWrite(.Fast, "new"))
+    for broken in ["missing", "private"] {
+        desk_update(mut s, .AliasPreview(s.tiers.clone()))
+        let snapshot = s.state.clone()
+        let marker = "fixture-secret-for-tests"
+        let detail = if broken == "missing" { "" } else { "sk-$marker" }
+        assert desk_accept(mut s, "aliases-preview", UiReply { ok:true, detail, revision:"approval", snapshot:move snapshot })
+        assert s.page == .Aliases && s.problem && s.tiers.detail.is_empty() && s.tiers.approval.is_empty()
+    }
+    desk_alias_preview_fixture(mut s, "valid")
+    desk_update(mut s, .AliasSave(s.tiers.clone()))
+    let other = s.state.clone()
+    other.accounts[1].tier_revision = "r4"
+    other.accounts[1].aliases.fast = "different"
+    assert desk_accept(mut s, "aliases-set", UiReply { ok:true, snapshot:move other })
+    assert s.page == .Account && s.tiers.id.is_empty() && s.problem && s.job.cmd.is_empty()
+}
+
+test "desktop aliases use the native validator for private fields, canonical approval and revision refresh" {
+    let s = desk_tier_fixture()
+    let p = Profile {}
+    p.accounts.push(Identity { id:"two", name:"Офіс", kind:"api", preset:"office",
+        base:"https://example.invalid/v1", model:"example", token:"fixture-private-value" })
+    s.state.accounts[1].tier_revision = tier_revision(p.accounts[0])
+    desk_update(mut s, .Go(.Tiers))
+    desk_update(mut s, .TierWrite(.Max, "premium"))
+    desk_update(mut s, .Go(.Aliases))
+    desk_update(mut s, .AliasWrite(.Fast, "fixture-private-value"))
+    desk_update(mut s, .AliasPreview(s.tiers.clone()))
+    assert s.job.cmd == "aliases-preview"
+    let failure = alias_command(mut p, s.job.cmd, s.job.args)
+    assert !failure.ok && failure.detail.is_empty() && !failure.message.contains("fixture-private-value")
+    failure.snapshot = s.state.clone()
+    assert desk_accept(mut s, "aliases-preview", move failure)
+    assert s.page == .Aliases && s.problem && alias_empty(s.tiers.names) && s.tiers.maximum == "premium"
+    desk_update(mut s, .AliasWrite(.Fast, "instant , patch-*"))
+    desk_update(mut s, .AliasPreview(s.tiers.clone()))
+    let preview = alias_command(mut p, s.job.cmd, s.job.args)
+    assert preview.ok && !preview.revision.is_empty() && preview.detail.contains("instant,patch-*")
+    preview.snapshot = s.state.clone()
+    assert desk_accept(mut s, "aliases-preview", move preview)
+    assert s.page == .AliasReview && alias_empty(p.accounts[0].aliases)
+    desk_update(mut s, .AliasSave(s.tiers.clone()))
+    let result = alias_command(mut p, s.job.cmd, s.job.args)
+    assert result.ok && p.accounts[0].aliases.fast == "instant,patch-*" && p.accounts[0].max_model.is_empty()
+    result.snapshot = s.state.clone()
+    result.snapshot.accounts[1].aliases = p.accounts[0].aliases.clone()
+    result.snapshot.accounts[1].tier_revision = tier_revision(p.accounts[0])
+    assert desk_accept(mut s, "aliases-set", move result)
+    assert s.page == .Tiers && desk_tier_current(s) && s.tiers.maximum == "premium" && !s.problem
+}
+
+test "desktop aliases keyboard review keeps long normalized lists readable on a short display" {
+    let s = desk_alias_fixture()
+    let win = ui.Window.headless(.Dark)
+    let v = ui.Scene.new<DeskMsg>(738.0,356.0)
+    v.prefer(.Instant)
+    let field = "sample-long-identifier-for-a-production-model"
+    let names = ""
+    for i in 0..6 {
+        if i != 0 { names.push(", ") }
+        names.push("$field-$i")
+    }
+    desk_update(mut s, .AliasWrite(.Main, move names))
+    desk_alias_preview_fixture(mut s, "long")
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.page == .AliasReview && s.can_scroll_down
+    let area = desk_scroller(s)
+    let save = area.child("actions").child("save")
+    for _i in 0..8 {
+        if !s.can_scroll_down { break }
+        v.input_with(mut s, .Key { key:.PageDown }, desk_draw, desk_on)
+        desk_key_frame(mut v, mut s, mut win)
+    }
+    assert desk_key_tab(mut v, mut s, mut win, save)
+    let .Some(box) = v.rect_of(save) else { assert false; return }
+    let .Some(view) = v.rect_of(area) else { assert false; return }
+    assert box.y >= view.y && box.y + box.h <= view.y + view.h && s.job.cmd.is_empty()
+    v.input_with(mut s, .Key { key:.Escape }, desk_draw, desk_on)
+    assert s.page == .Aliases && s.tiers.approval.is_empty() && s.job.cmd.is_empty()
+}

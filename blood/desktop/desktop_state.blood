@@ -10,7 +10,7 @@ enum DeskPage {
     ToolFile, ToolReview,
     KeyLimits, KeyAllow, KeyLimitReview,
     Agy, AgyRoutes, AgyGrant, AgyReview, AgySessions, AgyRevoke,
-    Tiers, TierModels, TierReview,
+    Tiers, TierModels, TierReview, Aliases, AliasReview,
     Priority, VertexLocation,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
@@ -219,6 +219,9 @@ enum DeskMsg {
     TierPick(DeskTier, str)
     TierPreview(DeskTiers)
     TierSave(DeskTiers)
+    AliasWrite(DeskAliasRole, str)
+    AliasPreview(DeskTiers)
+    AliasSave(DeskTiers)
     StatsPeriod(u64)
     StatsDay(u64)
     StatsToggle

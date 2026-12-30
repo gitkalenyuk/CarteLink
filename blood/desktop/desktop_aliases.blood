@@ -1,0 +1,116 @@
+namespace cartelink
+
+// Aliases are a sub-editor for one API account. They address the last saved
+// roles, never the unconfirmed fast and maximum models in the parent form.
+@derive(Copy, Eq)
+enum DeskAliasRole { Fast, Main, Max }
+
+priv fn desk_alias_changed(draft: DeskTiers) -> bool {
+    alias_normalize(draft.names) != draft.saved_names
+}
+
+priv fn desk_alias_count(names: UiModelAliases) -> u64 {
+    let count = 0u64
+    for role in ["fast", "main", "max"] {
+        for item in alias_csv(names, role).split(",") {
+            if !item.trim().is_empty() { count += 1 }
+        }
+    }
+    count
+}
+
+priv fn desk_alias_write(mut s: Desk, role: DeskAliasRole, move value: str) {
+    if s.page != .Aliases || s.tiers.pending || !desk_tier_current(s) { return }
+    // Never truncate user input or turn a blocked paste into a deletion.
+    if value.len() > 320 {
+        desk_alert(mut s, "Поле вміщує до 320 символів. Попередні назви залишилися без змін.", true)
+        return
+    }
+    if desk_bad_paste(mut s, value) { return }
+    for i in 0..value.len() {
+        if value.byte(i) < 32 || value.byte(i) > 126 {
+            desk_alert(mut s, "Введіть назви латиницею в один рядок через кому.", true)
+            return
+        }
+    }
+    match role {
+        .Fast => s.tiers.names.fast = move value
+        .Main => s.tiers.names.main = move value
+        .Max => s.tiers.names.maximum = move value
+    }
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_alias_issue(draft: DeskTiers) -> str {
+    alias_fields_issue(draft.names, draft.main, draft.saved_fast, draft.saved_max)
+}
+
+priv fn desk_alias_submit(mut s: Desk, draft: DeskTiers, save: bool) {
+    if draft != s.tiers || draft.pending || !desk_tier_current(s) || !desk_alias_changed(draft) { return }
+    if save {
+        if s.page != .AliasReview || draft.approval.is_empty() || draft.detail.is_empty() { return }
+    } else if s.page != .Aliases || !draft.approval.is_empty() { return }
+    if desk_bad_paste(mut s, draft.names.fast) || desk_bad_paste(mut s, draft.names.main) ||
+       desk_bad_paste(mut s, draft.names.maximum) { return }
+    let issue = desk_alias_issue(draft)
+    if !issue.is_empty() { desk_alert(mut s, issue, true); return }
+    desk_queue(mut s, if save { "aliases-set" } else { "aliases-preview" })
+    s.job.args.push(draft.id.clone())
+    s.job.args.push(draft.revision.clone())
+    s.job.args.push(draft.names.fast.clone())
+    s.job.args.push(draft.names.main.clone())
+    s.job.args.push(draft.names.maximum.clone())
+    if save { s.job.args.push(draft.approval.clone()) }
+    s.tiers.pending = true
+}
+
+// Only the result of our own approved operation can advance the parent
+// revision. Validate the entire target and the normalized names first.
+priv fn desk_alias_saved(mut s: Desk) -> bool {
+    if s.account != s.tiers.id { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    let a = s.state.accounts[i]
+    if !desk_tier_allowed(a) || !desk_tier_models_match(a, s.tiers) ||
+       a.tier_revision == s.tiers.revision || a.aliases != alias_normalize(s.tiers.names) { return false }
+    s.tiers.revision = a.tier_revision.clone()
+    s.tiers.saved_names = a.aliases.clone()
+    desk_back(mut s)
+    desk_back(mut s)
+    true
+}
+
+priv fn desk_alias_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    let save = cmd == "aliases-set"
+    if !s.tiers.pending || (save && s.page != .AliasReview) || (!save && s.page != .Aliases) { return }
+    s.tiers.pending = false
+    let missing = reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() && reply.snapshot.accounts.is_empty()
+    s.sync_failed = missing
+    if missing {
+        if save { desk_back(mut s) }
+        desk_alert(mut s, "Не вдалося перевірити акаунт. Оновіть дані та перегляньте назви ще раз.", true)
+        return
+    }
+    s.state = move reply.snapshot
+    if save && reply.ok && desk_alias_saved(mut s) {
+        let note = if desk_tier_changed(s.tiers) { "Назви збережено. Зміни моделей залишилися в чернетці." }
+                   else if alias_empty(s.tiers.saved_names) { "Власні назви видалено. Моделі залишилися без змін." }
+                   else { "Назви збережено. Наступні запити врахують ваш вибір." }
+        desk_alert(mut s, note, false)
+        return
+    }
+    if !desk_tier_current(s) || (save && reply.ok) {
+        desk_tier_close(mut s)
+        desk_alert(mut s, "Акаунт змінився. Перевірте його моделі й назви ще раз.", true)
+        return
+    }
+    if !reply.ok || reply.detail.trim().is_empty() || reply.revision.is_empty() || app_credential_like(reply.detail) {
+        if save { desk_back(mut s) }
+        let safe = !reply.ok && !reply.message.is_empty() && !app_credential_like(reply.message)
+        if reply.message == app_private_field_issue() { s.tiers.names = s.tiers.saved_names.clone() }
+        desk_alert(mut s, if safe { reply.message.clone() } else { "Не вдалося перевірити назви. Повторіть перегляд." }, true)
+        return
+    }
+    s.tiers.detail = move reply.detail
+    s.tiers.approval = move reply.revision
+    desk_go(mut s, .AliasReview)
+}

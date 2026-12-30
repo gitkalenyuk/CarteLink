@@ -1,0 +1,115 @@
+namespace cartelink
+
+priv fn desk_alias_label(role: DeskAliasRole) -> str {
+    match role { .Fast => "Швидка", .Main => "Основна", .Max => "Потужна" }
+}
+
+priv fn desk_alias_key(role: DeskAliasRole) -> str {
+    match role { .Fast => "fast", .Main => "main", .Max => "max" }
+}
+
+priv fn desk_alias_model(draft: DeskTiers, role: DeskAliasRole) -> str {
+    if role == .Fast && !draft.saved_fast.is_empty() { return draft.saved_fast.clone() }
+    if role == .Max && !draft.saved_max.is_empty() { return draft.saved_max.clone() }
+    draft.main.clone()
+}
+
+priv fn desk_alias_field(draft: DeskTiers, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, role: DeskAliasRole) {
+    let key = desk_alias_key(role)
+    let label = desk_alias_label(role)
+    let model = desk_alias_model(draft, role)
+    let value = alias_csv(draft.names, key)
+    let example = match role { .Fast => "Наприклад, quick, dev-*", .Main => "Наприклад, daily", .Max => "Наприклад, expert" }
+    let column = desk_min(220.0, width * 0.30)
+    v.row(key, ui.Box { align:.Center, gap:8.0 }) { mut v =>
+        v.col("target", ui.Box { w:.Fixed(column), gap:1.0 }) { mut v =>
+            desk_label(mut v, "role", label, p.ink, 15.0, ui.FACE_SEMIBOLD)
+            desk_line(mut v, "model", model, p.muted, 13.5, ui.FACE_REGULAR, column - 4.0)
+        }
+        let field = desk_field_style(mut v, p)
+        v.field("names", example, value, field) { move text => .AliasWrite(role, move text) }
+        v.describe_label("$label модель · $model. Власні назви через кому.")
+        if !value.is_empty() {
+            desk_button(mut v, p, "clear", "Очистити", .Link, .AliasWrite(role, ""))
+            v.describe_label("$label модель · прибрати всі власні назви цієї ролі")
+        }
+    }
+}
+
+priv fn desk_alias_editor(draft: DeskTiers, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let count = desk_alias_count(draft.names)
+    let issue = desk_alias_issue(draft)
+    let editing = desk_tier_changed(draft)
+    desk_title(mut v, p, "Власні назви моделей", 27.0)
+    v.row("account", ui.Box { align:.Center, justify:.SpaceBetween }) { mut v =>
+        desk_line(mut v, "name", "Акаунт · ${draft.alias}", p.muted, 14.5, ui.FACE_SEMIBOLD, width - 146.0)
+        desk_badge(mut v, "count", "$count із 16 назв", if count > 16 { p.danger } else { p.link }, p.tint)
+    }
+    desk_paragraph(mut v, "intro",
+        "Назви з програми розділіть комами. Великі й малі літери рівнозначні. dev-* означає назви з початком dev-.",
+        p.muted, 14.5, width - 16.0)
+    for role in [DeskAliasRole.Fast, .Main, .Max] {
+        desk_alias_field(draft, mut v, p, width, role)
+    }
+    if !issue.is_empty() {
+        desk_paragraph(mut v, "issue", issue, p.danger, 14.0, width - 16.0)
+    } else {
+        let tip = if editing { "Показано збережені моделі. Ваші правки лишаться в чернетці." }
+                  else { "До 320 символів у полі. Очистіть поле, щоб прибрати його назви." }
+        desk_paragraph(mut v, "tip", tip, p.muted, 14.0, width - 16.0)
+    }
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "cancel", "Скасувати", .Normal, .Back)
+        if issue.is_empty() && desk_alias_changed(draft) {
+            desk_button(mut v, p, "preview", "Переглянути зміни  →", .Primary, .AliasPreview(draft.clone()))
+        }
+    }
+}
+
+priv fn desk_alias_review(draft: DeskTiers, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let names = alias_normalize(draft.names)
+    let remove = alias_empty(names)
+    desk_title(mut v, p, if remove { "Видалити всі власні назви?" } else { "Зберегти власні назви?" }, 26.0)
+    let style = desk_card(mut v, p, false, false)
+    v.col("review", ui.Box { style, pad:ui.Insets.all(14.0), gap:8.0 }) { mut v =>
+        desk_codex_exact(mut v, p, "account", "Акаунт · ${draft.alias}", width - 48.0)
+        for role in [DeskAliasRole.Fast, .Main, .Max] {
+            let key = desk_alias_key(role)
+            let before = std.text.replace(alias_csv(draft.saved_names, key), ",", ", ")
+            let after = std.text.replace(alias_csv(names, key), ",", ", ")
+            if before.is_empty() && after.is_empty() { continue }
+            let model = desk_alias_model(draft, role)
+            let label = desk_alias_label(role)
+            v.col(key, ui.Box { gap:3.0 }) { mut v =>
+                desk_codex_exact(mut v, p, "model", "$label → $model", width - 48.0)
+                if after.is_empty() {
+                    desk_paragraph(mut v, "deleted", "Буде видалено · $before", p.danger, 14.5, width - 48.0)
+                } else {
+                    if !before.is_empty() && before != after {
+                        desk_paragraph(mut v, "before", "Було · $before", p.muted, 14.0, width - 48.0)
+                    }
+                    let prefix = if before.is_empty() { "Назви" } else if after == before { "Без змін" } else { "Буде" }
+                    desk_paragraph(mut v, "names", "$prefix · $after", p.ink, 14.5, width - 48.0)
+                }
+            }
+        }
+    }
+    if names.fast.contains("*") || names.main.contains("*") || names.maximum.contains("*") {
+        desk_paragraph(mut v, "prefix", "Спочатку діє точна назва, далі — найдовший префікс.",
+            p.muted, 14.0, width - 16.0)
+    }
+    let note = if remove { "У програмах замініть ці назви на вбудовані, наприклад cartelink-main. Самі моделі залишаться без змін." }
+               else { "Для всіх програм із цим акаунтом діє тариф вибраної моделі." }
+    desk_paragraph(mut v, "effect", note, p.ink, 14.5, width - 16.0)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "back", "Назад", .Normal, .Back)
+        desk_button(mut v, p, "save", if remove { "Видалити назви" } else { "Зберегти назви" },
+            if remove { .Danger } else { .Primary }, .AliasSave(draft.clone()))
+    }
+}
+
+priv fn desk_alias_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_tier_current(s) { desk_sub_missing(mut v, p); return }
+    if s.page == .AliasReview { desk_alias_review(s.tiers, mut v, p, width) }
+    else { desk_alias_editor(s.tiers, mut v, p, width) }
+}
