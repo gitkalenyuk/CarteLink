@@ -328,6 +328,8 @@ pub struct UiPromptDraft {
 
 @derive(std.Json)
 pub struct UiState {
+    pub blocked_models: Vec<str> = Vec.new<str>()
+    pub blocked_revision: str = ""
     pub prompt: UiPromptStatus = UiPromptStatus {}
     pub agy_sessions: Vec<UiAgySession> = Vec.new<UiAgySession>()
     pub pools: Vec<UiPool> = Vec.new<UiPool>()
