@@ -35,7 +35,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     let stamp = key_limits_ms()
     for i in 0..p.pools.len() {
         let pool = p.pools[i]
-        let limits = key_snapshot(pool.id, pool.name, pool.grant_id, pool.key_rules, stamp)
+        let limits = key_snapshot(pool.id, pool.name, pool.grant_id, pool.key_rules, stamp, pool.revision)
         if !limits.enabled || limits.expired { view.pools[i].ready = false }
         if !view.pools[i].ready || limits.retry_after != 0 {
             view.pools[i].upcoming = Vec.new<str>()
@@ -52,7 +52,7 @@ priv fn app_snapshot(p: Profile, now: u64, ctx: ClientContext) -> UiState needs 
     for a in p.accounts {
         let active = a.id == p.selected && account_shared(a)
         let card = identity_snapshot(a, active, now)
-        if card.grant { card.key_limits = key_snapshot(a.id, a.name, a.grant_id, a.key_rules, stamp) }
+        if card.grant { card.key_limits = key_snapshot(a.id, a.name, a.grant_id, a.key_rules, stamp, card.tier_revision) }
         if p.stats_since != 0 { card.days = stats_visible(a, now) }
         card.scope_revision = account_scope_revision(p, a, membership.contains(a.id))
         if !a.private_only { card.weight_revision = weight_revision(a, card.scope_revision) }

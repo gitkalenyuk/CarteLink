@@ -63,7 +63,8 @@ priv fn key_limits_command(mut p: Profile, cmd: str, args: Vec<str>, now: u64) -
         return app_error("Створіть окремий ключ перед налаштуванням доступу.")
     }
     let rules = if pool { p.pools[slot].key_rules.clone() } else { p.accounts[index].key_rules.clone() }
-    let current = key_revision(id, name, grant, rules)
+    let owner_revision = if pool { p.pools[slot].revision.clone() } else { tier_revision(p.accounts[index]) }
+    let current = key_revision(id, name, grant, rules, owner_revision)
     let stale = "Ключ або його правила змінилися. Перегляньте й підтвердьте зміни ще раз."
     if preview && args.len() == 7 && args[6] != current { return app_error(stale) }
     if args[1] != "on" && args[1] != "off" { return app_bad_args() }

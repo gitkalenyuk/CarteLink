@@ -175,6 +175,17 @@ try {
   const master = await bearer()
   const pin = await bearer(c)
   let group = await bearer(pool)
+  const restrict = proposal(pool, 'on', 1, 0, '-', 'red')
+  const beforeEdit = limits(pool).revision
+  const queuePlan = cli(['key-limits-preview', ...restrict, beforeEdit])
+  const reorder = (...members) => cli(['pool-edit', pool, owner(state(), pool).revision, 'work', 'round-robin', ...members])
+  reorder(c, b, a)
+  assert.notEqual(beforeEdit, limits(pool).revision)
+  cli(['key-limits-preview', ...restrict, beforeEdit], '', false)
+  cli(['key-limits-set', ...restrict, queuePlan.revision], '', false)
+  assert.equal(limits(pool).rpm, 0)
+  reorder(a, b, c)
+  cli(['key-limits-set', ...restrict, queuePlan.revision], '', false)
   const pinArgs = proposal(c, 'on', 2, 0, '-', 'red')
   const review = cli(['key-limits-preview', ...pinArgs])
   cli(['key-limits-set', ...pinArgs], '', false)
@@ -282,8 +293,11 @@ try {
   assert(current.tier_revision)
   {
     const plan = [c, current.tier_revision, 'red-fast', 'red-max']
+    const stale = proposal(c, 'on', 0, 0, '-', 'red')
+    const previous = cli(['key-limits-preview', ...stale, limits(c).revision])
     const approval = cli(['tier-preview', ...plan])
     cli(['tier-set', ...plan, approval.revision])
+    cli(['key-limits-set', ...stale, previous.revision], '', false)
     apply(pool, 'on', 0, 0, '-', 'red-fast')
     // A key restricted to a non-default tier can still be connected.
     const partial = getPool()

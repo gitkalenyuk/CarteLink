@@ -142,15 +142,15 @@ priv fn key_count_one(mut rules: KeyRules, now_ms: u64) {
     }
 }
 
-priv fn key_revision(id: str, name: str, grant: str, rules: KeyRules) -> str {
+priv fn key_revision(id: str, name: str, grant: str, rules: KeyRules, owner_revision: str) -> str {
     if grant.is_empty() { return "" }
-    client_hash("key-limits-v1\n$id\n$name\n$grant\n${rules.version}")
+    client_hash("key-limits-v2\n$id\n$name\n$grant\n${rules.version}\n$owner_revision")
 }
 
-priv fn key_snapshot(id: str, name: str, grant: str, rules: KeyRules, now_ms: u64) -> UiKeyLimits {
+priv fn key_snapshot(id: str, name: str, grant: str, rules: KeyRules, now_ms: u64, owner_revision: str) -> UiKeyLimits {
     if grant.is_empty() { return UiKeyLimits {} }
     UiKeyLimits {
-        revision: key_revision(id, name, grant, rules),
+        revision: key_revision(id, name, grant, rules, owner_revision),
         enabled: rules.enabled, rpm: rules.rpm, daily: rules.daily, expires: rules.expires.clone(),
         models: rules.models.clone(), expired: key_expired(rules, now_ms / 1000),
         used_minute: rules.samples.len() - key_first_live(rules.samples, now_ms),

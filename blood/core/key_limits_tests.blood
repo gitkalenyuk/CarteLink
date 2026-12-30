@@ -21,8 +21,8 @@ test "local RPM is a rolling sixty seconds to the millisecond and respects a low
     key_count_one(mut rules, 53_000)
     assert key_retry_after(rules, 55_000) == 7
     assert key_retry_after(rules, 61_000) == 1 && key_retry_after(rules, 61_001) == 0
-    assert key_snapshot("a", "fixture", "pin", rules, 61_000).used_minute == 3
-    assert key_snapshot("a", "fixture", "pin", rules, 61_001).used_minute == 2
+    assert key_snapshot("a", "fixture", "pin", rules, 61_000, "r").used_minute == 3
+    assert key_snapshot("a", "fixture", "pin", rules, 61_001, "r").used_minute == 2
     rules.rpm = 2
     assert key_retry_after(rules, 61_001) == 2 && key_retry_after(rules, 62_499) == 1
     assert key_retry_after(rules, 62_500) == 0
@@ -71,7 +71,7 @@ test "local approval binds the exact nonsecret policy and grant but ignores live
         change.push(confirm.revision.clone())
         key_charge(mut p, pin, 0, 1000)
         assert key_limits_command(mut p, "key-limits-set", change, 1).ok
-        let current = key_snapshot("a", "Альфа", pin, p.accounts[0].key_rules, 1001)
+        let current = key_snapshot("a", "Альфа", pin, p.accounts[0].key_rules, 1001, tier_revision(p.accounts[0]))
         assert current.used_minute == 1 && current.used_today == 1 && !current.enabled
         assert current.models.len() == 2 && current.models[1] == "other"
         let safe = std.json.encode(current)
