@@ -1,0 +1,11 @@
+name: Check CarteLink on macos-26
+on:
+  push:
+    branches: [ci/blood-alpha10-macos26]
+permissions:
+  contents: read
+jobs:
+  mac:
+    uses: ./.github/workflows/universal.yml
+    with:
+      system: macos-26
