@@ -6,7 +6,7 @@ priv fn desk_sub_terms(kind: str) -> str {
     match kind {
         "claude" => "anthropic claude.ai claude agent pro max антропік антропіка клод клауд клод код"
         "codex" => "openai open ai chat gpt chatgpt plus pro кодекс кодексом опенаі чат гпт чатгпт"
-        "opencode" => "anomaly open code openai open ai chat gpt chatgpt опенкод опен код чат гпт чатгпт"
+        "opencode" => "anomaly open code openai open ai chat gpt chatgpt zen go опенкод опен код чат гпт чатгпт"
         "gemini" => "google gemini workspace cloud гугл геміні джеміні джемінай"
         "antigravity" => "agy google ai pro ultra antigravity anti gravity гугл антигравіті антигравіти"
         "copilot" => "github co pilot гітхаб копілот"
@@ -83,7 +83,7 @@ priv fn desk_sub_choice(mut v: ui.View<DeskMsg>, p: DeskPaint, app: UiSubscripti
     let note = if app.custom && !app.found { "Виберіть файл програми ще раз" }
                else if !app.found { "Як установити ${app.title} для входу" }
                else if app.kind == "codex" { "Відкрити профілі ChatGPT" }
-               else if app.kind == "opencode" { "ChatGPT в OpenCode · Claude Agent" }
+               else if app.kind == "opencode" { "ChatGPT · Claude Agent · Інші сервіси" }
                else if app.kind == "gemini" { "Gemini CLI та Antigravity CLI" }
                else { "Вхід через ${app.title}" }
     let label = if app.kind == "opencode" { "Підписки OpenCode" } else { "Підписка · ${app.service}" }
@@ -99,7 +99,7 @@ priv fn desk_sub_tile(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
     let tag = if !app.found && app.custom { "Вибрати файл" }
               else if !app.found { "Установити" } else if count > 0 { "Профілі · $count" } else { "Знайдено" }
     let note = if app.kind == "codex" { "ChatGPT · профілі Codex" }
-               else if app.kind == "opencode" { "ChatGPT · вхід в OpenCode" }
+               else if app.kind == "opencode" { "ChatGPT та інші сервіси" }
                else if app.kind == "antigravity" { "Google · особисті плани" }
                else if app.kind == "gemini" { "Google Workspace" }
                else { "${app.service} · вхід у програмі" }
@@ -330,7 +330,7 @@ priv fn desk_sub_login(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSi
         let note = if app.custom && !app.found { "Виберіть файл програми ще раз" }
                    else if !app.found { "Як установити ${app.title} для входу" }
                    else if app.kind == "gemini" { "Особисті плани · Antigravity CLI" }
-                   else if app.kind == "opencode" { "Профілі ChatGPT або Claude Agent" }
+                   else if app.kind == "opencode" { "ChatGPT · Claude Agent · Інші сервіси" }
                    else if app.multiple { "Окремий вхід в офіційній програмі" }
                    else { "Системний вхід в офіційній програмі" }
         let label = if app.kind == "opencode" { "Вхід через OpenCode" } else { "Підписка · ${app.service}" }

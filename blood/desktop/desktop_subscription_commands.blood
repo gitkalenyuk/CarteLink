@@ -13,7 +13,8 @@ priv fn desk_sub_permitted(s: Desk, action: DeskSubAction) -> bool {
     if s.sync_failed || s.sub.revision.is_empty() || s.sub.kind == "codex" { return false }
     let .Some(i) = desk_sub_app(s.state, s.sub.kind) else { return false }
     let app = s.state.subscription_apps[i]
-    if action == .Create {
+    if (action == .Connect || action == .CreateConnect) && app.kind != "opencode" { return false }
+    if action == .Create || action == .CreateConnect {
         return s.page == .SubscriptionCreate && s.sub.id.is_empty() &&
             app.revision == s.sub.revision && desk_sub_new_ok(s.state, app)
     }
@@ -27,7 +28,7 @@ priv fn desk_sub_permitted(s: Desk, action: DeskSubAction) -> bool {
     if action == .Forget { return true }
     if !app.found { return false }
     match action {
-        .Browse | .Login | .Open => true
+        .Browse | .Login | .Connect | .Open => true
         .Status => app.can_check
         .Usage => app.kind == "antigravity" && app.can_check && a.verified && a.checked != 0
         .Logout => app.kind == "claude" && app.multiple
@@ -82,7 +83,7 @@ priv fn desk_sub_action(mut s: Desk, action: DeskSubAction, id: str, revision: s
         return
     }
     if revision != s.sub.revision || !desk_sub_permitted(s, action) { return }
-    if action == .Create {
+    if action == .Create || action == .CreateConnect {
         if id != s.sub.kind { return }
     } else {
         if id != s.sub.id { return }
@@ -100,7 +101,7 @@ priv fn desk_sub_action(mut s: Desk, action: DeskSubAction, id: str, revision: s
         return
     }
     if action == .Browse { desk_queue(mut s, "subscription-browse"); return }
-    if action == .Create || action == .Rename {
+    if action == .Create || action == .CreateConnect || action == .Rename {
         let name = s.sub.name.trim()
         if !app_name_valid(name) || desk_bad_paste(mut s, name) {
             desk_alert(mut s, "Перевірте назву профілю. Не вказуйте ключів або паролів.", true)
@@ -111,8 +112,8 @@ priv fn desk_sub_action(mut s: Desk, action: DeskSubAction, id: str, revision: s
             desk_alert(mut s, "ID проєкту має починатися з літери й містити 6–30 малих латинських літер, цифр або дефісів.", true)
             return
         }
-        if action == .Create {
-            desk_queue(mut s, "subscription-create")
+        if action == .Create || action == .CreateConnect {
+            desk_queue(mut s, if action == .CreateConnect { "subscription-create-connect" } else { "subscription-create" })
             s.job.args.push(id.clone())
             s.job.args.push(move name)
             s.job.args.push(revision.clone())
@@ -132,6 +133,7 @@ priv fn desk_sub_action(mut s: Desk, action: DeskSubAction, id: str, revision: s
     }
     let cmd = match action {
         .Login => "subscription-login"
+        .Connect => "subscription-connect"
         .Status => "subscription-status"
         .Usage => "subscription-usage"
         _ => return
@@ -200,7 +202,7 @@ priv fn desk_sub_reply(mut s: Desk, cmd: str, move reply: UiReply) {
             desk_alert(mut s, note, false)
             return
         }
-    } else if cmd == "subscription-create" && s.page == .SubscriptionCreate {
+    } else if (cmd == "subscription-create" || cmd == "subscription-create-connect") && s.page == .SubscriptionCreate {
         let kind = s.sub.kind.clone()
         if !known && desk_sub_index(s.state, kind, reply.detail) is .Some(_) {
             // A filter from before Add must not hide the newly saved profile.

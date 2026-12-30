@@ -52,8 +52,8 @@ priv fn subscription_card(kind: str) -> UiSubscriptionApp {
         }
         "opencode" => UiSubscriptionApp {
             kind: "opencode", title: "OpenCode", service: "ChatGPT", multiple: true,
-            hint: "Вхід у ChatGPT через OpenCode. Для Claude спершу увійдіть у Claude Code.",
-            instruction: "Виберіть вхід через ChatGPT у терміналі OpenCode. Відкрийте проєкт і виберіть модель OpenAI через /models. Цей профіль окремий від Codex і черг API."
+            hint: "Увійдіть у ChatGPT або виберіть інший сервіс у меню OpenCode. Для Claude скористайтеся профілем Claude Code.",
+            instruction: "Для OpenAI виберіть вхід у ChatGPT. Для GitHub Copilot, OpenCode Go чи іншого сервісу відкрийте список у самому OpenCode. Після входу виберіть модель через /models. Профіль окремий від Codex і черг API."
         }
         "kimi" => UiSubscriptionApp {
             kind: "kimi", title: "Kimi Code CLI", service: "Kimi", multiple: true,
@@ -113,12 +113,12 @@ priv fn subscription_can_capture(kind: str, action: str) -> bool {
 priv fn subscription_interactive(kind: str, action: str) -> bool {
     if !subscription_known(kind) { return false }
     if action == "open" || action == "login" { return true }
-    if kind == "opencode" { return action == "login-v1" || action == "open-v1" }
+    if kind == "opencode" { return action == "login-v1" || action == "open-v1" || action == "pick" || action == "pick-v1" }
     kind == "claude" && (action == "opencode-login" || action == "opencode-open")
 }
 
 priv fn subscription_login_action(action: str) -> bool {
-    action == "login" || action == "login-v1" || action == "opencode-login"
+    action == "login" || action == "login-v1" || action == "opencode-login" || action == "pick" || action == "pick-v1"
 }
 
 priv fn subscription_runner(kind: str, action: str) -> str {
@@ -132,6 +132,8 @@ priv fn subscription_args(kind: str, action: str) -> Vec<str> {
         if action == "login" { return "auth|login|openai|--standalone".split("|") }
         if action == "open" { return "--standalone".split("|") }
         if action == "login-v1" { return "auth|login|--provider|openai".split("|") }
+        if action == "pick" { return "auth|login|--standalone".split("|") }
+        if action == "pick-v1" { return "auth|login".split("|") }
     }
     if kind == "claude" && action == "opencode-login" { return "auth|login|claude-agent|--standalone".split("|") }
     if kind == "claude" && action == "opencode-open" { return "--standalone".split("|") }

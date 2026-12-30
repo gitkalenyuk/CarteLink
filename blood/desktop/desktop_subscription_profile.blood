@@ -39,7 +39,11 @@ priv fn desk_sub_create(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f
     desk_sub_instruction(mut v, p, app, width)
     v.row("actions", ui.Box.row(8.0)) { mut v =>
         desk_back_button(mut v, p)
-        desk_button(mut v, p, "create", "Відкрити вхід  →", .Primary, .SubscriptionAction(.Create, app.kind.clone(), s.sub.revision.clone()))
+        let label = if app.kind == "opencode" { "Вхід у ChatGPT  →" } else { "Відкрити вхід  →" }
+        desk_button(mut v, p, "create", label, .Primary, .SubscriptionAction(.Create, app.kind.clone(), s.sub.revision.clone()))
+        if desk_sub_permitted(s, .CreateConnect) {
+            desk_button(mut v, p, "other", "Інший сервіс…", .Normal, .SubscriptionAction(.CreateConnect, app.kind.clone(), s.sub.revision.clone()))
+        }
     }
 }
 
@@ -82,6 +86,10 @@ priv fn desk_sub_details(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
         desk_sub_status(mut v, p, app, a, width, false)
         if s.sub.terminal.starts_with("subscription-opencode-") {
             desk_paragraph(mut v, "instruction", "В OpenCode 2 виберіть Claude Agent через /models.", p.muted, 14.5, width - 18.0)
+        } else if s.sub.terminal == "subscription-connect" || s.sub.terminal == "subscription-create-connect" {
+            desk_paragraph(mut v, "instruction",
+                "Виберіть сервіс і спосіб входу в терміналі OpenCode. Після входу виберіть модель через /models.",
+                p.muted, 14.5, width - 18.0)
         } else if s.sub.terminal == "subscription-create" || s.sub.terminal == "subscription-login" {
             desk_sub_instruction(mut v, p, app, width)
         }
@@ -113,6 +121,9 @@ priv fn desk_sub_details(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
                 let target = desk_sub_target(s)
                 target.agent = agent.clone()
                 desk_button(mut v, p, "agent", "Відкрити в OpenCode", .Normal, .SubscriptionAgent(move target))
+            } else if desk_sub_permitted(s, .Connect) {
+                desk_button(mut v, p, "login", "Вхід у ChatGPT", .Normal, .SubscriptionAction(.Login, a.id.clone(), a.revision.clone()))
+                desk_button(mut v, p, "other", "Інший сервіс…", .Normal, .SubscriptionAction(.Connect, a.id.clone(), a.revision.clone()))
             } else {
                 desk_button(mut v, p, "login", if a.verified && a.checked != 0 { "Увійти знову" } else { "Увійти" },
                     if needs_login { .Primary } else { .Normal }, .SubscriptionAction(.Login, a.id.clone(), a.revision.clone()))

@@ -10,7 +10,8 @@ priv fn subscription_claude_link(cmd: str) -> bool {
 priv fn subscription_handoff(cmd: str, args: Vec<str>) -> UiReply
     needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
     let linked = subscription_claude_link(cmd)
-    let login = cmd == "subscription-login" || cmd == "subscription-opencode-login"
+    let pick = cmd == "subscription-connect"
+    let login = pick || cmd == "subscription-login" || cmd == "subscription-opencode-login"
     let read = profile_readonly()
     if read.busy { return profile_busy() }
     if !read.error.is_empty() { return app_error(read.error) }
@@ -19,6 +20,7 @@ priv fn subscription_handoff(cmd: str, args: Vec<str>) -> UiReply
     if i == read.config.subscriptions.len() { return app_bad_id() }
     let space = read.config.subscriptions[i]
     let kind = space.kind
+    if pick && kind != "opencode" { return app_bad_args() }
     let program = subscription_program(read.config, kind)
     let source = subscription_program_revision(kind, program)
     let approved = subscription_ready(read.config, id, args[1], source, true)
@@ -56,6 +58,10 @@ priv fn subscription_handoff(cmd: str, args: Vec<str>) -> UiReply
             }
             other.companion = program.exe.clone()
             action = if login { "opencode-login" } else { "opencode-open" }
+        } else if pick {
+            // Let the official client choose its own provider and method.
+            // No provider name, URL or option is taken from the profile.
+            action = if major == 1 { "pick-v1" } else { "pick" }
         } else if major == 1 { action = if login { "login-v1" } else { "open-v1" } }
         program = move other
         binary = subscription_program_revision("opencode", program)

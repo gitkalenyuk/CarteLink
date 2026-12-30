@@ -322,6 +322,8 @@ try {
     assert(ready.verified)
     const post = await opened(['subscription-open', ...fields(ready), folder], 'normal', 'claude', '', folder, true)
     const link = app(initial, 'opencode').revision
+    await no('subscription-connect', ...fields(post))
+    await no('subscription-create-connect', 'claude', 'Invalid service', app(initial, 'claude').revision)
     await no('subscription-opencode-login', ...fields(post), 'stale')
     await scenario('old-open')
     await no('subscription-opencode-login', ...fields(post), link)
@@ -354,6 +356,13 @@ try {
       const end = await opened(['subscription-open', ...fields(row), folder], 'normal', kind,
         kind === 'opencode' ? '--standalone' : '', folder, config)
       if (kind === 'opencode') {
+        const general = await opened(['subscription-create-connect', kind, 'Other provider', app(initial, kind).revision],
+          'normal', kind, 'auth login --standalone', '', false)
+        assert.notEqual(general.id, end.id)
+        await no('subscription-connect', general.id, 'stale')
+        await no('subscription-connect', ...fields(general), '--server')
+        const picker = await opened(['subscription-connect', ...fields(general)], 'old-open', kind, 'auth login', '', false)
+        await opened(['subscription-connect', ...fields(picker)], 'normal', kind, 'auth login --standalone', '', false)
         const old = await opened(['subscription-login', ...fields(end)], 'old-open', kind, 'auth login --provider openai', '', false)
         await opened(['subscription-open', ...fields(old), folder], 'old-open', kind, '', folder, false)
       }

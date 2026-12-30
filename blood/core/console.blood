@@ -22,6 +22,8 @@ priv fn console_usage() -> str {
     text.push("  subscription-tool-set <kind> <preview-detail> <binding> <preview-revision>  Empty path restores auto.\n")
     text.push("  subscription-create <kind> <name> <app-revision> [gemini-project-id]  Start sign-in in the official CLI.\n")
     text.push("  subscription-add <kind> <name> <app-revision> [gemini-project-id]  Save a profile without starting the CLI.\n")
+    text.push("  subscription-create-connect opencode <name> <app-revision>  Choose a provider in OpenCode.\n")
+    text.push("  subscription-connect <opencode-profile-id> <revision>  Show OpenCode's provider picker.\n")
     text.push("  subscription-login|subscription-status <id> <revision>  Status is available for Claude and Antigravity.\n")
     text.push("  subscription-usage <id> <revision>  Ask a verified Antigravity CLI for remaining plan limits.\n")
     text.push("  subscription-open|subscription-preflight <id> <revision> <project-directory>\n")

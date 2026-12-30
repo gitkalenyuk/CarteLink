@@ -30,6 +30,34 @@ priv fn desk_sub_test_path() -> str {
     if std.os.macos() { "/Users/Example/Робочі  проєкти/Демо" } else { "C:\\Робочі  проєкти\\Демо" }
 }
 
+test "desktop subscription OpenCode can pick a provider in its own terminal with no external options" {
+    let s = desk_sub_fixture()
+    let .Some(at) = desk_sub_app(s.state, "opencode") else { assert false
+        return }
+    s.state.subscription_apps[at].found = true
+    desk_update(mut s, .Go(.Subscriptions))
+    desk_update(mut s, .Subscription("opencode"))
+    desk_update(mut s, .SubscriptionNew("opencode", "app-test"))
+    assert s.page == .SubscriptionCreate && desk_sub_permitted(s, .CreateConnect)
+    desk_update(mut s, .SubscriptionAction(.CreateConnect, "opencode", "stale"))
+    assert s.job.cmd.is_empty()
+    let win = ui.Window.headless(.Light)
+    let v = desk_key_scene()
+    let create = desk_scroller(s).child("actions").child("other")
+    assert desk_key_enter(mut v, mut s, mut win, create)
+    assert s.job.cmd == "subscription-create-connect" && s.job.args.len() == 3 && s.job.args[0] == "opencode"
+    let view = s.state.clone()
+    view.subscriptions.push(UiSubscription { id:"new", kind:"opencode", name:"Other", revision:"fresh" })
+    assert desk_accept(mut s, "subscription-create-connect", UiReply { ok:true, detail:"new", snapshot:move view })
+    assert s.page == .SubscriptionProfile && desk_sub_permitted(s, .Connect)
+    let connect = desk_scroller(s).child("actions").child("other")
+    assert desk_key_enter(mut v, mut s, mut win, connect)
+    assert s.job.cmd == "subscription-connect" && s.job.args.len() == 2 && s.job.args[0] == "new" && s.job.args[1] == "fresh"
+    let c = desk_sub_signed("claude")
+    desk_update(mut c, .SubscriptionAction(.Connect, "sub-1", "v1"))
+    assert c.job.cmd.is_empty() && !desk_sub_permitted(c, .Connect)
+}
+
 test "desktop subscription attach records only a present external system login without opening the CLI" {
     let count = 0u64
     for kind in subscription_kinds() {

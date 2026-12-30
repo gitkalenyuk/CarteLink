@@ -150,6 +150,13 @@ test "subscription CLI flags are fixed, including agy status and isolated OpenCo
     assert std.text.join(subscription_args("antigravity", "status"), "/") == "login/--status"
     assert std.text.join(subscription_args("opencode", "login"), "/") == "auth/login/openai/--standalone"
     assert std.text.join(subscription_args("opencode", "open"), "/") == "--standalone"
+    assert std.text.join(subscription_args("opencode", "pick"), "/") == "auth/login/--standalone"
+    assert std.text.join(subscription_args("opencode", "pick-v1"), "/") == "auth/login"
+    for picker in ["pick", "pick-v1"] {
+        assert subscription_login_action(picker) && subscription_interactive("opencode", picker)
+        assert !subscription_interactive("claude", picker) && !subscription_interactive("gemini", picker)
+        assert !subscription_can_capture("opencode", picker)
+    }
     assert std.text.join(subscription_args("opencode", "login-v1"), "/") == "auth/login/--provider/openai"
     assert std.text.join(subscription_args("claude", "opencode-login"), "/") == "auth/login/claude-agent/--standalone"
     assert subscription_runner("claude", "opencode-open") == "opencode"

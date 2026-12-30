@@ -98,7 +98,7 @@ priv fn subscription_create(args: Vec<str>) -> UiReply
 priv fn subscription_modify(cmd: str, args: Vec<str>) -> UiReply
     needs { Platform, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process } {
     let count: u64 = match cmd {
-        "subscription-forget" | "subscription-login" | "subscription-status" | "subscription-logout" | "subscription-usage" => 2
+        "subscription-forget" | "subscription-login" | "subscription-connect" | "subscription-status" | "subscription-logout" | "subscription-usage" => 2
         "subscription-rename" | "subscription-open" | "subscription-preflight" | "subscription-opencode-login" => 3
         "subscription-opencode-open" | "subscription-gemini-edit" => 4
         _ => return app_bad_args()
@@ -111,7 +111,7 @@ priv fn subscription_modify(cmd: str, args: Vec<str>) -> UiReply
     if cmd == "subscription-status" || cmd == "subscription-logout" || cmd == "subscription-usage" {
         return subscription_check(id, args[1], cmd)
     }
-    if cmd == "subscription-login" || cmd == "subscription-open" || subscription_claude_link(cmd) {
+    if cmd == "subscription-login" || cmd == "subscription-connect" || cmd == "subscription-open" || subscription_claude_link(cmd) {
         return subscription_handoff(cmd, args)
     }
     let lock = platform_lock("profile", 8000)
@@ -166,13 +166,15 @@ priv fn subscription_command(cmd: str, args: Vec<str>) -> UiReply
         if args.is_empty() && platform_can_browse() { return codex_folder() }
         return app_bad_args()
     }
-    if cmd == "subscription-create" || cmd == "subscription-add" {
+    let pick = cmd == "subscription-create-connect"
+    if pick && (args.len() != 3 || args[0] != "opencode") { return app_bad_args() }
+    if cmd == "subscription-create" || cmd == "subscription-add" || pick {
         let created = subscription_create(args)
         if !created.ok || cmd == "subscription-add" { return created }
         let start = Vec.new<str>()
         start.push(created.detail.clone())
         start.push(created.revision.clone())
-        let result = subscription_modify("subscription-login", start)
+        let result = subscription_modify(if pick { "subscription-connect" } else { "subscription-login" }, start)
         result.detail = created.detail.clone()
         return result
     }

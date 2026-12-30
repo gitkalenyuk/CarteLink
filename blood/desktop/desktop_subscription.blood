@@ -3,7 +3,7 @@ namespace cartelink
 // Subscription profiles are launched by the official CLI. Never reuse
 // s.account, s.client or a pending API connection to identify a profile.
 @derive(Copy, Eq)
-enum DeskSubAction { Idle, Create, Existing, Rename, Login, Status, Usage, Browse, Open, Logout, Forget }
+enum DeskSubAction { Idle, Create, CreateConnect, Existing, Rename, Login, Connect, Status, Usage, Browse, Open, Logout, Forget }
 
 struct DeskSubscription {
     kind: str = ""
