@@ -1,6 +1,6 @@
 # Що залишилося з CarteLink 3
 
-Порівняння [вихідного коду CarteLink 3.0.0](https://github.com/gitkalenyuk/CarteLink/tree/7e51465450b7c8d39018c8658b267e067ffd5891) та локальної гілки Blood 4.0.0-alpha.6. Ця збірка поки не замінює v3 за всіма сценаріями. Збережіть стару версію та її дані, якщо покладаєтесь на функції, перелічені [нижче](#чого-ще-бракує).
+Порівняння [вихідного коду CarteLink 3.0.0](https://github.com/gitkalenyuk/CarteLink/tree/7e51465450b7c8d39018c8658b267e067ffd5891) та локальної гілки Blood 4.0.0-alpha.7. Ця збірка поки не замінює v3 за всіма сценаріями. Збережіть стару версію та її дані, якщо покладаєтесь на функції, перелічені [нижче](#чого-ще-бракує).
 
 ## Де моя програма
 
@@ -16,7 +16,7 @@
 | Kimi Code CLI 2 | Kimi. Окремі профілі | Так, зі скасуванням змін |
 | GitHub Copilot CLI | Вхід у GitHub через Copilot CLI | Так, після перезапуску виберіть модель |
 | Qwen Code | [Безплатний вхід Qwen OAuth припинено](https://qwenlm.github.io/qwen-code-docs/en/users/qwen-serve-sessions/) | Так, зі скасуванням змін |
-| Kiro CLI, Devin CLI, Grok Build, Command Code і CodeBuddy Code | У кожній програмі доступний її власний вхід | Автоматичного редагування немає |
+| Kiro CLI, Devin CLI, Grok Build, Command Code, CodeBuddy Code, Muse Code та Cursor Agent | У кожній програмі доступний її власний вхід | Автоматичного редагування немає |
 
 У [v3](https://github.com/gitkalenyuk/CarteLink/blob/7e51465450b7c8d39018c8658b267e067ffd5891/src/connect.rs) автоматично налаштовувалися п’ять клієнтів. [У гілці Blood](../clients/clients.blood) збереглися всі п’ять і додано два. Є також [19 інструкцій для ручного підключення](../clients/manual.blood). Установлення клієнта, оформлення плану та авторизацію виконує сам користувач.
 
@@ -32,7 +32,7 @@
 | Kimi | Підписки → Kimi Code CLI. Для API є окремі налаштування Kimi |
 | xAI | Підписки → Grok Build або окремий ключ xAI API |
 | Devin | Підписки → Devin CLI |
-| Meta | Лише Meta Model API. Вхід через особистий акаунт Meta не перенесено |
+| Meta | Підписки → [Muse Code](https://dev.meta.ai/docs/muse-code/auth). Для Meta Model API потрібний окремий ключ |
 
 Профілі Claude, ChatGPT та Google ви вибираєте вручну при відкритті проєкту. CarteLink не бере їхні сеанси для загального локального API й не чергує підписки після вичерпання ліміту. Використовуйте офіційні інтеграції в межах [умов OpenAI](https://openai.com/policies/sign-in-with-chatgpt-terms/), [умов Anthropic](https://code.claude.com/docs/en/legal-and-compliance) та [умов Antigravity](https://antigravity.google/terms/).
 
@@ -52,7 +52,7 @@
 
 | Сфера | Межа цієї збірки |
 | --- | --- |
-| Розширення старого рушія | Довільні плагіни CLIProxyAPI та їхні сеанси не завантажуються. Окремі способи входу WorkBuddy, Mirasim, Cline Pass і Cursor не перенесені. Для Tencent є окремий офіційний CodeBuddy Code. [Cline оголосив](https://docs.cline.bot/joining-replit) про завершення дії Cline Pass 15 січня 2027 року |
+| Розширення старого рушія | CarteLink 4 не завантажує плагіни CLIProxyAPI та їхні сеанси. Для WorkBuddy Code CLI використовуйте CodeBuddy Code, для раніше встановленого CLI Cursor є Cursor Agent. Підключення Mirasim і Cline Pass як провайдерів відсутнє. [Cline оголосив](https://docs.cline.bot/joining-replit) про завершення дії Cline Pass 15 січня 2027 року |
 | Маршрути моделей | З `modelMap` можна перенести однозначні назви та кінцеві префікси на кшталт `client-*` для моделей нових записів. Шаблон `*` без назви, зірочка всередині, ланцюжки та суперечливі цілі пропускаються |
 | Права ключів | Один чинний окремий ключ на акаунт або чергу. День та дата завершення обчислюються в UTC. Ліміти зі старих ключів треба задати заново |
 | Облік | Для наявних акаунтів спільну межу слід увімкнути один раз. Вона діє в межах одного локального профілю. Оплата й зовнішні звернення обліковуються у провайдера |

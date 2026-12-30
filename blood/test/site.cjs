@@ -146,6 +146,7 @@ async function evaluate(bundle, browser, base, mode, width, height){
   for (const [id, content] of [
     ['subscription-login', /Підписки.+головного екрана.+Claude Code.+Codex CLI.+OpenCode.+Моїх профілях.+другого акаунта/],
     ['google-cli', /Antigravity CLI .agy.+Gemini CLI/],
+    ['other-logins', /Підписках.+Meta.+Muse Code.+\/login.+Cursor Agent.+WorkBuddy Code CLI.+CodeBuddy Code/],
     ['opencode-login', /ChatGPT.+OpenCode.+Claude Code.+Claude Agent/],
     ['client-queues', /До ліміту.+По колу/],
     ['account-weights', /Частка запитів.+×2.+×1.+дві з трьох/],

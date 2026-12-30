@@ -1,4 +1,4 @@
-CarteLink 4.0.0-alpha.6 для Windows 10 і 11 x64
+CarteLink 4.0.0-alpha.7 для Windows 10 і 11 x64
 
 Розпакуйте архів у власну теку. Запустіть CarteLink.exe.
 
@@ -10,6 +10,8 @@ CarteLink 4.0.0-alpha.6 для Windows 10 і 11 x64
 2. Для Claude виберіть Claude Code, для ChatGPT виберіть Codex CLI або
    OpenCode. Для особистого плану Google виберіть Antigravity CLI.
    Gemini CLI призначений для сумісних робочих акаунтів Google.
+   Для Meta виберіть Muse Code, для Cursor виберіть Cursor Agent.
+   WorkBuddy Code CLI є в каталозі під назвою CodeBuddy Code.
 3. Якщо програми немає, відкрийте «Як установити», установіть програму
    й оновіть список. Дайте профілю назву й завершіть вхід в офіційному CLI.
 4. Виберіть профіль і теку проєкту. У Claude Code та Antigravity CLI

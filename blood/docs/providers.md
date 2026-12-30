@@ -21,8 +21,12 @@
 | Kiro | [Kiro CLI](https://kiro.dev/docs/getting-started/authentication/) → `kiro-cli login`, виберіть спосіб входу. | Один запис |
 | Devin | [Devin CLI](https://docs.devin.ai/cli/reference/commands) → `devin auth login`. Перевірка в програмі через `/login-status`. | Один запис |
 | Command Code | [Command Code](https://commandcode.ai/docs/quickstart) → `command-code login`. На Windows є також коротка назва `cmdc`. Підтвердьте вхід у браузері. Доступ до Provider API налаштовуйте окремо. | Один запис |
-| Tencent CodeBuddy | [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/quickstart) → `codebuddy`. На першому запуску виберіть регіон або організацію, для зміни акаунта введіть [`/login`](https://www.codebuddy.ai/docs/cli/slash-commands). Сумісність кредитів WorkBuddy не підтверджено. | Один запис |
+| Tencent CodeBuddy або [WorkBuddy Code CLI](https://www.workbuddy.ai/docs/enterprise/222639544162607104) | [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/quickstart) → `codebuddy`. На першому запуску виберіть регіон або організацію, для зміни акаунта введіть [`/login`](https://www.codebuddy.ai/docs/cli/slash-commands). Умови тарифу й регіон уточнюйте у вашого постачальника. | Один запис |
 | xAI | [Grok Build](https://docs.grok.com/build/cli/reference) → `grok login`. Для виходу скористайтеся `grok logout`. | Один запис |
+| Meta | [Muse Code](https://dev.meta.ai/docs/muse-code/auth) → `muse`, виберіть вхід через браузер. Для зміни акаунта введіть `/login`. Збережений ключ API має перевагу, перевірте вибраний план у клієнті. | Один запис |
+| Cursor | [Cursor Agent](https://docs.grok.com/build/agents-window/cloud-agent/self-hosted/worker-reference) → `cursor-agent login`. Для виходу введіть `cursor-agent logout`. Це попередній термінальний клієнт. Якщо встановили Grok Build, виберіть його окремо. | Один запис |
+
+**Якщо Muse Code не знайдено у Windows.** Виберіть файл `muse.cmd` із офіційного каталогу `%LOCALAPPDATA%\Programs\muse`. CarteLink читає номер активної версії у `.muse-version` та знаходить `muse-bin-<версія>.exe`. Сценарії інсталятора не виконуються. Після оновлення вибраної вручну програми підтвердьте її файл повторно або поверніть автопошук.
 
 **Claude в OpenCode.** Потрібні окремо встановлені Claude Code і OpenCode 2 з підтримкою [Claude Agent](https://opencode.ai/docs/providers/). Зайдіть у профіль Claude Code, виберіть **Перевірити вхід → Відкрити в OpenCode** й підключіть Claude Agent. Підтвердьте запуск у вибраній теці. Установивши OpenCode 2 замість першої версії, оновіть список програм. Профіль ChatGPT в OpenCode має власний вхід.
 
@@ -144,9 +148,9 @@ Codex CLI та OpenCode надсилають ідентифікатор діал
 | Vertex AI | Вхід через власний Desktop OAuth-клієнт Google Cloud або окреме підключення оригінального JSON сервісного акаунта. Під час зміни ключа виберіть оновлення в картці наявного акаунта |
 | Ключі, видані локальним сервером 3.x | Створіть нове підключення, за потреби окремий ключ у картці акаунта |
 | Claude, Kimi, xAI, Devin, Kiro | У «Підписках» доступний новий вхід через Claude Code, Kimi Code CLI, Grok Build, Devin CLI та Kiro CLI відповідно |
-| Meta | Для Meta Model API потрібний окремий ключ. Вхід через особистий акаунт Meta не перенесено |
+| Meta | Для входу в офіційному клієнті виберіть Muse Code. Для Meta Model API потрібний окремий ключ |
 | [GitHub Copilot CLI, Kimi Code CLI 2](clients.md#copilot-cli-та-kimi-code-cli) | Обидві програми можна підключити до ваших акаунтів API. У Copilot CLI виберіть модель CarteLink через `/model`. Підписка GitHub Copilot не надає ключа для черги CarteLink |
-| Cursor, WorkBuddy та інші розширення | Старі плагіни й кеші входу не завантажуються. Доступ до сумісного API потребує окремого дозволу сервісу |
+| Cursor, WorkBuddy та інші розширення | У каталозі є Cursor Agent і CodeBuddy Code. Попередні сеанси плагінів не завантажуються. Доступ до сумісного API потребує окремого дозволу сервісу |
 | Теми, плаваючий перемикач, історія, правила й розширення 3.x | Не переносяться. Доступні окремі черги програм, спільна черга та власний ключ акаунта |
 
 Для перенесення користуйтеся лише власними акаунтами й правами, які надає провайдер. Не вставляйте файли браузерних сесій, паролі або коди відновлення в поле ключа. Для Claude Code [правила Anthropic](https://code.claude.com/docs/en/legal-and-compliance) розрізняють доступ стороннього застосунку й використання облікових даних у власних продуктах.

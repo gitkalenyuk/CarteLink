@@ -7,7 +7,7 @@
 
 Відкрийте проєкт зі своїм профілем Claude, ChatGPT або Google. Для роботи через API зберіть кілька акаунтів у чергу та виберіть, коли CarteLink має перейти до наступного.
 
-**4.0.0-alpha.6 · Windows x64 · Blood** · [Порт для Mac](blood/macos/README.md)
+**4.0.0-alpha.7 · Windows x64 · Blood** · [Порт для Mac](blood/macos/README.md)
 
 Це гілка розробки. Збірку 4.0 для неї ще не опубліковано. [Публічні випуски](https://github.com/gitkalenyuk/CarteLink/releases) можуть містити попередню версію. Для перевірки 4.0 [зіберіть її з коду](#збірка-на-windows).
 
@@ -31,7 +31,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screens/dark-subscriptions.png">
-  <img src="docs/assets/screens/light-subscriptions.png" alt="Дванадцять офіційних програм у каталозі підписок CarteLink. Дані для прикладу." width="100%">
+  <img src="docs/assets/screens/light-subscriptions.png" alt="Чотирнадцять офіційних програм у каталозі підписок CarteLink. Дані для прикладу." width="100%">
 </picture>
 
 ## Підключення через API
@@ -93,7 +93,7 @@
 
 | Можливість | Стан у цій гілці |
 | --- | --- |
-| Підписки | [Вхід через дванадцять офіційних програм](blood/docs/providers.md#вхід-за-підпискою), єдиний список профілів і пошук за назвою програми чи акаунта, відкриття теки проєкту |
+| Підписки | [Вхід через 14 офіційних програм](blood/docs/providers.md#вхід-за-підпискою), єдиний список профілів і пошук за назвою програми чи акаунта, відкриття теки проєкту |
 | Автоналаштування й відкат | Codex CLI, OpenCode, Claude Code, Gemini CLI, Qwen Code, [GitHub Copilot CLI та Kimi Code CLI 2](blood/docs/clients.md#copilot-cli-та-kimi-code-cli) |
 | Antigravity CLI | [Окремий API-сеанс у теці проєкту](blood/docs/clients.md#antigravity-cli-через-api) або вхід за підпискою Google |
 | Підключення вручну | [Ще 19 інструкцій](blood/docs/clients.md) |
