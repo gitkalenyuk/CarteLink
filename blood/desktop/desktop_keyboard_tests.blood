@@ -234,3 +234,261 @@ test "desktop points to client conflicts before login and refreshes without appl
         assert s.page == .Login && s.client == id && s.job.cmd == ""
     }
 }
+
+// Role aliases belong to one API account, independent of which account the
+// current queue uses. All events and worker replies below are synthetic.
+priv fn desk_tier_fixture() -> Desk {
+    let s = Desk { page:.Accounts, state:desk_test_connected() }
+    s.state.accounts[0].tier_revision = "r1"
+    s.state.accounts[1].tier_revision = "r2"
+    s.state.accounts[1].models = "example|compact|premium".split("|")
+    desk_update(mut s, .Account("two"))
+    move s
+}
+
+priv fn desk_tier_confirm(mut s: Desk, token: str) {
+    desk_update(mut s, .TierPreview(s.tiers.clone()))
+    let reviewed = s.state.clone()
+    let _ = desk_accept(mut s, "tier-preview", UiReply {
+        ok:true, revision:token.clone(), detail:"Акаунт · Офіс\nОсновна · example\nШвидка · compact\nПотужна · як основна",
+        snapshot:move reviewed
+    })
+}
+
+test "desktop tier keyboard model list and manual entry only save the reviewed account" {
+    let s = desk_tier_fixture()
+    let win = ui.Window.headless(.Light)
+    let v = desk_key_scene()
+    let link = desk_scroller(s).child("stats").child("models").child("roles")
+    assert desk_key_enter(mut v, mut s, mut win, link)
+    assert s.page == .Tiers && s.tiers.id == "two" && !desk_tier_changed(s.tiers)
+    let edit = desk_scroller(s)
+    assert v.rect_of(edit.child("actions").child("preview")) is .None
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("fast").child("input").child("list"))
+    assert s.page == .TierModels && s.tiers.role == .Fast
+    let list = desk_scroller(s)
+    assert desk_key_tab(mut v, mut s, mut win, list.child("filter"))
+    v.input_with(mut s, .Commit { text:"COMP" }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.tiers.query == "COMP" && v.rect_of(list.child("choice-premium")) is .None
+    assert desk_key_enter(mut v, mut s, mut win, list.child("choice-compact"))
+    assert s.page == .Tiers && s.tiers.fast == "compact" && s.tiers.query.is_empty()
+    assert desk_key_tab(mut v, mut s, mut win, edit.child("max").child("input").child("name"))
+    v.input_with(mut s, .Commit { text:"provider/top-model" }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.tiers.maximum == "provider/top-model" && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, edit.child("actions").child("preview"))
+    assert s.job.cmd == "tier-preview" && s.job.args.len() == 4
+    assert s.job.args[0] == "two" && s.job.args[1] == "r2" && s.job.args[2] == "compact" && s.job.args[3] == "provider/top-model"
+    let preview = s.state.clone()
+    assert desk_accept(mut s, "tier-preview", UiReply {
+        ok:true, revision:"approval", snapshot:move preview,
+        detail:"Акаунт · Офіс\nОсновна · example\nШвидка · compact\nПотужна · provider/top-model"
+    })
+    assert s.page == .TierReview && s.job.cmd.is_empty() && s.state.accounts[1].fast_model.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("save"))
+    assert s.job.cmd == "tier-set" && s.job.args.len() == 5 && s.job.args[4] == "approval"
+    assert s.job.args[0] == "two" && s.job.args[1] == "r2" && s.job.args[2] == "compact" && s.job.args[3] == "provider/top-model"
+    let updated = s.state.clone()
+    updated.accounts[1].tier_revision = "r3"
+    updated.accounts[1].fast_model = "compact"
+    updated.accounts[1].max_model = "provider/top-model"
+    assert desk_accept(mut s, "tier-set", UiReply { ok:true, snapshot:move updated })
+    assert s.page == .Account && s.account == "two" && s.tiers.id.is_empty() && !s.problem
+    assert s.state.accounts[0].active && s.state.accounts[0].fast_model.is_empty()
+    assert s.state.accounts[1].model == "example" && s.state.accounts[1].fast_model == "compact"
+}
+
+test "desktop tier empty follows main explicit same name stays pinned and cancel has no side effects" {
+    let s = desk_tier_fixture()
+    let win = ui.Window.headless(.Dark)
+    let v = desk_key_scene()
+    s.state.accounts[1].fast_model = "small"
+    s.state.accounts[1].max_model = "big"
+    s.state.accounts[1].enabled = false
+    s.state.accounts[1].private_only = true
+    desk_update(mut s, .Go(.Tiers))
+    let body = desk_scroller(s)
+    assert s.page == .Tiers && s.tiers.fast == "small" && s.tiers.maximum == "big"
+    assert desk_key_enter(mut v, mut s, mut win, body.child("fast").child("label").child("clear"))
+    assert s.tiers.fast.is_empty() && s.tiers.maximum == "big"
+    assert desk_key_enter(mut v, mut s, mut win, body.child("max").child("label").child("clear"))
+    desk_update(mut s, .TierPreview(s.tiers.clone()))
+    assert s.job.cmd == "tier-preview" && s.job.args[2].is_empty() && s.job.args[3].is_empty()
+    let reviewed = s.state.clone()
+    assert desk_accept(mut s, "tier-preview", UiReply {
+        ok:true, detail:"Швидка · як основна\nПотужна · як основна", revision:"reset", snapshot:move reviewed
+    })
+    let old = s.tiers.clone()
+    assert desk_key_enter(mut v, mut s, mut win, desk_scroller(s).child("actions").child("back"))
+    assert s.page == .Tiers && s.tiers.approval.is_empty() && s.tiers.detail.is_empty() && s.tiers.fast.is_empty()
+    desk_update(mut s, .TierList(.Max))
+    desk_update(mut s, .TierPick(.Max, "example"))
+    assert s.page == .Tiers && s.tiers.maximum == "example" && s.tiers.maximum == s.tiers.main
+    desk_update(mut s, .TierSave(move old))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .TierPreview(s.tiers.clone()))
+    assert s.job.cmd == "tier-preview" && s.job.args[2].is_empty() && s.job.args[3] == "example"
+    let reply = s.state.clone()
+    assert desk_accept(mut s, "tier-preview", UiReply { ok:true, detail:"Потужна · example", revision:"fixed", snapshot:move reply })
+    desk_key_frame(mut v, mut s, mut win)
+    assert v.rect_of(desk_scroller(s).child("fixed")) is .Some(_)
+    v.input_with(mut s, .Key { key:.Escape }, desk_draw, desk_on)
+    assert s.page == .Tiers && s.tiers.approval.is_empty()
+    assert desk_key_enter(mut v, mut s, mut win, body.child("actions").child("cancel"))
+    assert s.page == .Account && s.job.cmd.is_empty() && s.tiers.id.is_empty()
+    assert s.state.accounts[1].fast_model == "small" && s.state.accounts[1].max_model == "big"
+}
+
+test "desktop tier account removal unavailable roles and blank revisions cannot use the editor" {
+    let win = ui.Window.headless(.Dark)
+    let v = desk_key_scene()
+    for cause in ["codex", "unsigned", "empty", "stale"] {
+        let s = desk_tier_fixture()
+        if cause == "codex" { s.state.accounts[1].kind = "codex" }
+        if cause == "unsigned" { s.state.accounts[1].tier_revision = "" }
+        if cause == "empty" { s.state.accounts[1].model = "" }
+        if cause == "stale" { s.sync_failed = true }
+        desk_key_frame(mut v, mut s, mut win)
+        let link = desk_scroller(s).child("stats").child("models").child("roles")
+        assert v.rect_of(link) is .None
+        desk_update(mut s, .Go(.Tiers))
+        desk_update(mut s, .Run("tier-preview"))
+        desk_update(mut s, .Run("tier-set"))
+        assert s.page == .Account && s.tiers.id.is_empty() && s.job.cmd.is_empty()
+    }
+    let s = desk_tier_fixture()
+    desk_update(mut s, .Go(.Tiers))
+    desk_update(mut s, .TierList(.Fast))
+    let state = s.state.clone()
+    state.accounts.clear()
+    assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move state })
+    assert s.page == .Account && s.tiers.id.is_empty() && s.problem
+    desk_update(mut s, .TierPick(.Fast, "compact"))
+    assert s.job.cmd.is_empty() && s.tiers.fast.is_empty()
+}
+
+test "desktop tier F5 preserves the draft but changes to the account invalidate old consent" {
+    for mutation in ["revision", "name", "main", "fast", "max"] {
+        let s = desk_tier_fixture()
+        desk_update(mut s, .Go(.Tiers))
+        desk_update(mut s, .TierWrite(.Fast, "compact"))
+        desk_update(mut s, .Run("state"))
+        assert s.job.cmd == "state" && s.job.args.is_empty()
+        // The worker consumes a state job before its nonblocking reply.
+        s.job = DeskJob {}
+        let rotated = s.state.clone()
+        rotated.accounts[0].active = false
+        rotated.accounts[1].active = true
+        rotated.accounts[1].requests = 200
+        assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move rotated })
+        assert s.page == .Tiers && s.tiers.id == "two" && s.tiers.fast == "compact" && s.tiers.revision == "r2"
+        desk_tier_confirm(mut s, "confirmed")
+        assert s.page == .TierReview && s.tiers.approval == "confirmed"
+        let old = s.tiers.clone()
+        let changed = s.state.clone()
+        if mutation == "revision" { changed.accounts[1].tier_revision = "r3" }
+        if mutation == "name" { changed.accounts[1].name = "Нова назва" }
+        if mutation == "main" { changed.accounts[1].model = "new-main" }
+        if mutation == "fast" { changed.accounts[1].fast_model = "new-fast" }
+        if mutation == "max" { changed.accounts[1].max_model = "new-max" }
+        assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move changed })
+        assert s.page == .Account && s.problem && s.tiers.approval.is_empty()
+        desk_update(mut s, .TierSave(move old))
+        assert s.job.cmd.is_empty()
+        desk_update(mut s, .Go(.Tiers))
+        assert s.page == .Tiers && !desk_tier_changed(s.tiers)
+    }
+}
+
+test "desktop tier only the displayed role accepts a current list entry and manual names remain separate" {
+    let s = desk_tier_fixture()
+    desk_update(mut s, .Go(.Tiers))
+    desk_update(mut s, .TierList(.Fast))
+    desk_update(mut s, .TierSearch("prem"))
+    desk_update(mut s, .TierPick(.Max, "premium"))
+    desk_update(mut s, .TierPick(.Fast, "compact"))
+    desk_update(mut s, .TierPick(.Fast, "premium-other"))
+    assert s.page == .TierModels && s.tiers.fast.is_empty() && s.tiers.maximum.is_empty()
+    let fresh = s.state.clone()
+    fresh.accounts[1].models.clear()
+    assert desk_accept(mut s, "state", UiReply { ok:true, snapshot:move fresh })
+    desk_update(mut s, .TierPick(.Fast, "premium"))
+    assert s.page == .TierModels && s.job.cmd.is_empty()
+    desk_update(mut s, .Back)
+    desk_update(mut s, .TierList(.Max))
+    assert s.page == .Tiers && s.tiers.query.is_empty()
+    desk_update(mut s, .TierWrite(.Fast, "  company/mini:v2  "))
+    desk_update(mut s, .TierWrite(.Max, "company/large"))
+    let fake = "sk-"
+    for _i in 0..4 { fake.push("example") }
+    desk_update(mut s, .TierWrite(.Max, move fake))
+    assert s.problem && s.tiers.maximum == "company/large"
+    desk_update(mut s, .TierPreview(s.tiers.clone()))
+    assert s.job.cmd == "tier-preview" && s.job.args[2] == "company/mini:v2" && s.job.args[3] == "company/large"
+}
+
+test "desktop tier rejected or incomplete reviews cannot commit and failed writes always require a new review" {
+    let s = desk_tier_fixture()
+    desk_update(mut s, .Go(.Tiers))
+    desk_update(mut s, .TierPreview(s.tiers.clone()))
+    desk_update(mut s, .Go(.TierReview))
+    assert s.page == .Tiers && s.job.cmd.is_empty()
+    desk_update(mut s, .TierWrite(.Fast, "compact"))
+    let stale = s.tiers.clone()
+    desk_update(mut s, .TierWrite(.Fast, "other"))
+    desk_update(mut s, .TierPreview(move stale))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s, .TierWrite(.Fast, "compact"))
+    for bad in ["missing-proof", "missing-detail", "rejected"] {
+        desk_update(mut s, .TierPreview(s.tiers.clone()))
+        assert s.job.cmd == "tier-preview"
+        let snapshot = s.state.clone()
+        assert desk_accept(mut s, "tier-preview", UiReply {
+            ok:bad != "rejected", revision:if bad == "missing-proof" { "" } else { "r" },
+            detail:if bad == "missing-detail" { "" } else { "Приклад" }, snapshot:move snapshot
+        })
+        assert s.page == .Tiers && s.problem && s.tiers.fast == "compact" && s.tiers.approval.is_empty()
+        desk_update(mut s, .TierSave(s.tiers.clone()))
+        assert s.job.cmd.is_empty()
+    }
+    desk_tier_confirm(mut s, "first")
+    let old = s.tiers.clone()
+    desk_update(mut s, .TierSave(s.tiers.clone()))
+    assert s.job.cmd == "tier-set" && s.job.args[4] == "first"
+    let rejected = s.state.clone()
+    assert desk_accept(mut s, "tier-set", UiReply { ok:false, snapshot:move rejected })
+    assert s.page == .Tiers && s.problem && s.tiers.approval.is_empty() && s.tiers.fast == "compact"
+    desk_tier_confirm(mut s, "second")
+    desk_update(mut s, .TierSave(move old))
+    desk_update(mut s, .Run("tier-set"))
+    assert s.page == .TierReview && s.job.cmd.is_empty()
+    desk_update(mut s, .TierSave(s.tiers.clone()))
+    assert s.job.cmd == "tier-set" && s.job.args[4] == "second"
+    assert desk_accept(mut s, "tier-set", UiReply { ok:false })
+    assert s.page == .Account && s.sync_failed && s.tiers.approval.is_empty() && s.problem
+}
+
+test "desktop tier keyboard can read the entire review on a short display before confirming" {
+    let s = desk_tier_fixture()
+    let v = ui.Scene.new<DeskMsg>(738.0,356.0)
+    v.prefer(.Instant)
+    let win = ui.Window.headless(.Light)
+    desk_update(mut s, .Go(.Tiers))
+    desk_update(mut s, .TierWrite(.Fast, "example"))
+    desk_update(mut s, .TierPreview(s.tiers.clone()))
+    let reviewed = s.state.clone()
+    let details = "Акаунт · Офіс\nОсновна · example\nШвидка · example\nПотужна · "
+    for _i in 0..8 { details.push("long-model-id-") }
+    assert desk_accept(mut s, "tier-preview", UiReply { ok:true, detail:move details, revision:"approval", snapshot:move reviewed })
+    desk_key_frame(mut v, mut s, mut win)
+    assert s.page == .TierReview && s.can_scroll_down
+    v.input_with(mut s, .Key { key:.PageDown }, desk_draw, desk_on)
+    desk_key_frame(mut v, mut s, mut win)
+    let container = desk_scroller(s)
+    let target = container.child("actions").child("save")
+    assert desk_key_tab(mut v, mut s, mut win, target)
+    let .Some(box) = v.rect_of(target) else { assert false; return }
+    let .Some(area) = v.rect_of(container) else { assert false; return }
+    assert box.y >= area.y && box.y + box.h <= area.y + area.h && s.job.cmd.is_empty()
+}

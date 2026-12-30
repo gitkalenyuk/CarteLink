@@ -1,7 +1,7 @@
 namespace cartelink
 
 fn desk_settings_page(page: DeskPage) -> bool {
-    if desk_sub_page(page) || desk_agy_page(page) { return true }
+    if desk_sub_page(page) || desk_agy_page(page) || desk_tier_page(page) { return true }
     match page {
         .CodexProfiles | .CodexProfile | .CodexModels | .Pools | .Pool | .PoolEdit | .PoolApps => true
         .Accounts | .Account | .Usage | .Billing | .Weight | .Stats | .StatsConfirm | .Grant | .Access | .DefaultAccess | .Clients | .Client | .EditReview | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
@@ -84,6 +84,8 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "balance" { "Отримую дані від сервісу…" }
     else if cmd == "daily-limit" { "Зберігаю денний ліміт…" }
     else if cmd == "weight" { "Зберігаю частку запитів…" }
+    else if cmd == "tier-preview" { "Перевіряю вибрані моделі…" }
+    else if cmd == "tier-set" { "Зберігаю моделі акаунта…" }
     else if cmd == "stats" { "Оновлюю налаштування статистики…" }
     else if cmd == "billing-fallback" { "Зберігаю дозвіл на перемикання…" }
     else if cmd == "billing-resume" { "Знімаю локальну паузу…" }
@@ -141,7 +143,7 @@ fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let interactive = s.page != .Waiting && !report && (problem || s.notice.len() > 100)
     let tools = s.page == .Programs || (desk_settings_page(s.page) && !report) || s.page == .Home
     let scrolling = s.can_scroll_up || s.can_scroll_down
-    let read_more = s.page == .AgyReview && s.can_scroll_down
+    let read_more = (s.page == .AgyReview || s.page == .TierReview) && s.can_scroll_down
     let reserved = 40.0 + if tools { 94.0 } else { 0.0 } + if read_more { 175.0 } else if scrolling { 86.0 } else { 0.0 } +
         if interactive && s.page != .Notice { 96.0 } else { 0.0 }
     let icon: DeskIcon = if problem { .Warning } else if busy { .Loop } else if s.notice != "" { .Check } else { .Lock }
@@ -204,7 +206,7 @@ priv fn desk_nav_height(width: f32, height: f32, subscriptions: bool) -> f32 {
 
 fn desk_nav_item(mut v: ui.View<DeskMsg>, p: DeskPaint, h: f32, current: DeskPage, key: str,
                  icon: DeskIcon, title: str, to: DeskPage) {
-    let chosen = current == to || (desk_sub_page(current) && to == .Subscriptions) || ((current == .Account || current == .Usage || current == .Billing || current == .Weight || current == .Grant || current == .Access) && to == .Accounts) ||
+    let chosen = current == to || (desk_sub_page(current) && to == .Subscriptions) || ((current == .Account || current == .Usage || current == .Billing || current == .Weight || current == .Grant || current == .Access || desk_tier_page(current)) && to == .Accounts) ||
                  ((current == .CodexProfile || current == .CodexModels) && to == .CodexProfiles) ||
                  ((current == .Activity || current == .Pools || current == .Pool || current == .PoolEdit || current == .PoolApps || current == .DefaultAccess) && to == .Policy) ||
                  ((current == .HelpDetail || desk_doctor_page(current)) && to == .Help) ||

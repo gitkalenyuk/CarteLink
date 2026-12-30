@@ -1,0 +1,129 @@
+namespace cartelink
+
+priv fn desk_tier_link(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, width: f32) {
+    let model = a.model
+    v.row("models", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+        desk_line(mut v, "model", model, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 190.0)
+        desk_button(mut v, p, "roles", "Моделі для задач  →", .Link, .Go(.Tiers))
+        v.describe_label("Моделі для різних задач. Основна модель · $model")
+    }
+}
+
+priv fn desk_tier_field(draft: DeskTiers, mut v: ui.View<DeskMsg>, p: DeskPaint,
+                        role: DeskTier, a: UiAccount) {
+    let fast = role == .Fast
+    let alias = if fast { "cartelink-fast" } else { "cartelink-max" }
+    let label = if fast { "Швидка" } else { "Потужна" }
+    let value = if fast { draft.fast.clone() } else { draft.maximum.clone() }
+    v.col(if fast { "fast" } else { "max" }, ui.Box { gap: 1.0 }) { mut v =>
+        v.row("label", ui.Box { h:.Fixed(36.0), align:.Center, gap:9.0 }) { mut v =>
+            desk_label(mut v, "kind", label, p.ink, 15.0, ui.FACE_SEMIBOLD)
+            desk_label(mut v, "alias", alias, p.muted, 14.0, ui.FACE_REGULAR)
+            v.space()
+            if !value.is_empty() {
+                desk_button(mut v, p, "clear", "Скинути до основної", .Link, .TierWrite(role, ""))
+                v.describe_label("$label · використовувати основну модель")
+            }
+        }
+        let field = desk_field_style(mut v, p)
+        v.row("input", ui.Box { gap:8.0, align:.Center }) { mut v =>
+            let hint = if a.oauth_kind == "azure-entra" || hosted_azure(a.preset) {
+                "Назва розгортання в Azure"
+            } else { "Введіть повну назву моделі" }
+            v.field("name", hint, value, field) { move text => .TierWrite(role, move text) }
+            v.describe_label("$label модель для $alias. Порожнє поле означає основну модель.")
+            if !a.models.is_empty() {
+                desk_button(mut v, p, "list", "Зі списку", .Normal, .TierList(role))
+                v.describe_label("$label модель · вибрати зі списку")
+            }
+        }
+    }
+}
+
+priv fn desk_tier_editor(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, a: UiAccount) {
+    desk_title(mut v, p, "Моделі для різних задач", 27.0)
+    v.col("account", ui.Box { gap:4.0 }) { mut v =>
+        desk_line(mut v, "name", "Акаунт · ${a.name}", p.muted, 14.0, ui.FACE_SEMIBOLD, width - 14.0)
+        desk_codex_exact(mut v, p, "main", "Основна · cartelink-main · ${a.model}", width - 14.0)
+    }
+    desk_paragraph(mut v, "tip",
+        "У Claude Code та інших програмах використовуйте ці псевдоніми. Для порожніх полів завжди діє основна модель.",
+        p.muted, 14.5, width - 15.0)
+    desk_tier_field(s.tiers, mut v, p, .Fast, a)
+    desk_tier_field(s.tiers, mut v, p, .Max, a)
+    v.row("actions", ui.Box { gap:9.0, align:.Center }) { mut v =>
+        desk_button(mut v, p, "cancel", "Скасувати", .Normal, .Back)
+        if desk_tier_changed(s.tiers) {
+            desk_button(mut v, p, "preview", "Переглянути зміни  →", .Primary, .TierPreview(s.tiers.clone()))
+        }
+    }
+}
+
+priv fn desk_tier_models(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, a: UiAccount) {
+    let role = s.tiers.role
+    let fast = role == .Fast
+    let name = if fast { "Швидка модель" } else { "Потужна модель" }
+    let alias = if fast { "cartelink-fast" } else { "cartelink-max" }
+    v.row("heading", ui.Box { align:.Center, justify:.SpaceBetween }) { mut v =>
+        desk_title(mut v, p, name, 27.0)
+        desk_back_button(mut v, p)
+    }
+    desk_line(mut v, "account", "${a.name} · $alias", p.muted, 14.5, ui.FACE_SEMIBOLD, width - 15.0)
+    let field = desk_field_style(mut v, p)
+    v.field("filter", "Пошук за назвою", s.tiers.query, field) { move text => .TierSearch(move text) }
+    v.describe_label("Пошук моделі для $alias")
+    let current = if fast { s.tiers.fast.trim() } else { s.tiers.maximum.trim() }
+    let query = s.tiers.query.trim().lower()
+    let count = 0u64
+    for model in a.models {
+        if model.is_empty() || (!query.is_empty() && !model.lower().contains(query)) || app_credential_like(model) { continue }
+        count += 1
+        let selected = model == current
+        let style = desk_card(mut v, p, true, selected)
+        v.row("choice-$model", ui.Box {
+            h:.Fixed(46.0), style, pad:ui.Insets.xy(14.0, 0.0), gap:10.0, align:.Center
+        }) { mut v =>
+            desk_icon(mut v, "indicator", if selected { .Check } else { .Circle }, if selected { p.good } else { p.muted })
+            desk_line(mut v, "name", model, p.ink, 15.0, ui.FACE_SEMIBOLD, width - 84.0)
+        }
+        v.on_click(.TierPick(role, model.clone()))
+        v.describe_label(model)
+        v.describe_radio(selected)
+    }
+    if count == 0 {
+        desk_paragraph(mut v, "empty", "Не знайдено. Змініть запит або поверніться й введіть повну назву моделі.",
+            p.muted, 14.5, width - 16.0)
+    }
+}
+
+priv fn desk_tier_review(draft: DeskTiers, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    desk_title(mut v, p, "Зберегти моделі?", 28.0)
+    let style = desk_card(mut v, p, false, false)
+    v.col("review", ui.Box { style, pad:ui.Insets.all(14.0), gap:9.0 }) { mut v =>
+        let index = 0u64
+        for line in std.text.lines(draft.detail) {
+            desk_codex_exact(mut v, p, "item-$index", line, width - 46.0)
+            index += 1
+        }
+    }
+    if !draft.main.is_empty() && (draft.fast.trim() == draft.main || draft.maximum.trim() == draft.main) {
+        desk_paragraph(mut v, "fixed",
+            "Якщо назву вказано явно, вона залишиться навіть після зміни основної моделі.",
+            p.muted, 14.5, width - 16.0)
+    }
+    desk_paragraph(mut v, "effect",
+        "Зміни діятимуть у всіх програмах із цим акаунтом. Вартість запитів до інших моделей може відрізнятися.",
+        p.ink, 15.0, width - 16.0)
+    v.row("actions", ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v, p, "back", "Назад", .Normal, .Back)
+        desk_button(mut v, p, "save", "Зберегти моделі", .Primary, .TierSave(draft.clone()))
+    }
+}
+
+priv fn desk_tier_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_tier_current(s) { desk_sub_missing(mut v, p); return }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return }
+    if s.page == .TierModels { desk_tier_models(s, mut v, p, width, s.state.accounts[i]) }
+    else if s.page == .TierReview { desk_tier_review(s.tiers, mut v, p, width) }
+    else { desk_tier_editor(s, mut v, p, width, s.state.accounts[i]) }
+}

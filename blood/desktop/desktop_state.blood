@@ -9,6 +9,7 @@ enum DeskPage {
     Subscriptions, SubscriptionApp, SubscriptionCreate, SubscriptionProfile, SubscriptionAgent, SubscriptionProject, SubscriptionReview,
     ToolFile, ToolReview,
     Agy, AgyRoutes, AgyGrant, AgyReview, AgySessions, AgyRevoke,
+    Tiers, TierModels, TierReview,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
     Home, Change, Models, PickAccount, Accounts, Account, Usage, Billing, Weight, Stats, StatsConfirm, Grant, Revoke, Access, DefaultAccess, AccessReview, Delete, Policy, Activity, Clients, Client, EditReview, Manual, Guide,
     Undo, Test, Result, Server, RotateKey, KeyChanged, Theme, Help, HelpDetail, Doctor, DoctorApps, Notice, Import, ImportReview
@@ -79,6 +80,7 @@ struct Desk {
     usage: DeskUsage = DeskUsage {}
     billing: DeskBillingTarget = DeskBillingTarget {}
     weight: DeskWeight = DeskWeight {}
+    tiers: DeskTiers = DeskTiers {}
     stats: DeskStats = DeskStats {}
     access: DeskAccess = DeskAccess {}
     added: DeskAdded = DeskAdded {}
@@ -189,6 +191,12 @@ enum DeskMsg {
     BillingAction(DeskBillingTarget, DeskBillingAction)
     WeightChoice(str, u64)
     WeightSave(DeskWeight)
+    TierWrite(DeskTier, str)
+    TierList(DeskTier)
+    TierSearch(str)
+    TierPick(DeskTier, str)
+    TierPreview(DeskTiers)
+    TierSave(DeskTiers)
     StatsPeriod(u64)
     StatsDay(u64)
     StatsToggle
@@ -398,6 +406,7 @@ fn desk_home(mut s: Desk) {
     s.edits = DeskEdits {}
     s.stats = DeskStats {}
     s.weight = DeskWeight {}
+    s.tiers = DeskTiers {}
     s.account_query = ""
     s.billing = DeskBillingTarget {}
     s.access = DeskAccess {}
@@ -443,6 +452,7 @@ fn desk_home(mut s: Desk) {
 fn desk_go(mut s: Desk, to: DeskPage) {
     if s.page == to || !desk_access_open(s, to) { return }
     if desk_agy_page(to) && !desk_agy_enter(mut s, to) { return }
+    if desk_tier_page(to) && !desk_tier_enter(mut s, to) { return }
     if to == .Doctor && !desk_doctor_entry(s) { return }
     if to == .DoctorApps && (s.page != .Doctor || !desk_doctor_safe(s.check) || s.check.profile != "ok") { return }
     if desk_doctor_page(s.page) && to != .Notice { desk_alert(mut s, "", false) }
@@ -503,6 +513,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
 fn desk_back(mut s: Desk) {
     if desk_sub_back(mut s) { return }
     if desk_agy_page(s.page) { desk_agy_back(mut s) }
+    if desk_tier_page(s.page) { desk_tier_back(mut s) }
     if s.page == .Subscriptions { s.subscription_query = "" }
     if s.page == .EditReview || s.page == .Client { s.edits = DeskEdits {} }
     if s.page == .Accounts { s.account_query = "" }

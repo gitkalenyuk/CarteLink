@@ -1,0 +1,156 @@
+namespace cartelink
+
+// Separate from the main model chooser: selecting a role never changes the
+// active account or the cursor of a shared or named queue.
+@derive(Copy, Eq)
+enum DeskTier { Fast, Max }
+
+@derive(Eq)
+struct DeskTiers {
+    id: str = ""
+    alias: str = ""
+    revision: str = ""
+    main: str = ""
+    saved_fast: str = ""
+    saved_max: str = ""
+    fast: str = ""
+    maximum: str = ""
+    role: DeskTier = .Fast
+    query: str = ""
+    pending: bool = false
+    detail: str = ""
+    approval: str = ""
+}
+
+priv fn desk_tier_page(page: DeskPage) -> bool {
+    page == .Tiers || page == .TierModels || page == .TierReview
+}
+
+priv fn desk_tier_allowed(a: UiAccount) -> bool {
+    !a.id.is_empty() && !a.model.is_empty() && gate_provider_kind(a.kind) && !a.tier_revision.is_empty()
+}
+
+priv fn desk_tier_current(s: Desk) -> bool {
+    if s.sync_failed || s.account != s.tiers.id { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    let a = s.state.accounts[i]
+    desk_tier_allowed(a) && a.tier_revision == s.tiers.revision && a.name == s.tiers.alias &&
+        a.model == s.tiers.main && a.fast_model == s.tiers.saved_fast && a.max_model == s.tiers.saved_max
+}
+
+priv fn desk_tier_changed(draft: DeskTiers) -> bool {
+    draft.fast.trim() != draft.saved_fast || draft.maximum.trim() != draft.saved_max
+}
+
+priv fn desk_tier_enter(mut s: Desk, to: DeskPage) -> bool {
+    if s.sync_failed { return false }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return false }
+    let a = s.state.accounts[i]
+    if to == .Tiers {
+        if s.page != .Account || !desk_tier_allowed(a) { return false }
+        s.tiers = DeskTiers {
+            id:a.id.clone(), alias:a.name.clone(), revision:a.tier_revision.clone(), main:a.model.clone(),
+            saved_fast:a.fast_model.clone(), saved_max:a.max_model.clone(),
+            fast:a.fast_model.clone(), maximum:a.max_model.clone()
+        }
+        desk_alert(mut s, "", false)
+        return true
+    }
+    if s.page != .Tiers || s.tiers.pending || !desk_tier_current(s) { return false }
+    if to == .TierModels { return !a.models.is_empty() }
+    to == .TierReview && desk_tier_changed(s.tiers) && !s.tiers.approval.is_empty() && !s.tiers.detail.is_empty()
+}
+
+priv fn desk_tier_back(mut s: Desk) {
+    if s.page == .Tiers { s.tiers = DeskTiers {}; return }
+    s.tiers.query = ""
+    s.tiers.detail = ""
+    s.tiers.approval = ""
+    s.tiers.pending = false
+}
+
+priv fn desk_tier_close(mut s: Desk) {
+    if s.page == .TierReview || s.page == .TierModels { desk_back(mut s) }
+    if s.page == .Tiers { desk_back(mut s) }
+}
+
+priv fn desk_tier_write(mut s: Desk, role: DeskTier, move value: str) {
+    if s.page != .Tiers || !desk_tier_current(s) || s.tiers.pending { return }
+    // A pasted credential must not erase a saved model and turn into a reset.
+    if desk_bad_paste(mut s, value) { return }
+    if role == .Fast { s.tiers.fast = move value } else { s.tiers.maximum = move value }
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_tier_list(mut s: Desk, role: DeskTier) {
+    if s.page != .Tiers || !desk_tier_current(s) || s.tiers.pending { return }
+    s.tiers.role = role
+    s.tiers.query = ""
+    desk_go(mut s, .TierModels)
+}
+
+priv fn desk_tier_search(mut s: Desk, move value: str) {
+    if s.page != .TierModels || !desk_tier_current(s) || desk_bad_paste(mut s, value) { return }
+    s.tiers.query = move value
+}
+
+priv fn desk_tier_pick(mut s: Desk, role: DeskTier, move value: str) {
+    if s.page != .TierModels || s.tiers.role != role || !desk_tier_current(s) { return }
+    let .Some(i) = desk_account_id(s.state, s.account) else { return }
+    if !s.state.accounts[i].models.contains(value) || !value.lower().contains(s.tiers.query.trim().lower()) { return }
+    desk_back(mut s)
+    desk_tier_write(mut s, role, move value)
+}
+
+priv fn desk_tier_submit(mut s: Desk, draft: DeskTiers, save: bool) {
+    if draft != s.tiers || draft.pending || !desk_tier_current(s) || !desk_tier_changed(draft) { return }
+    if save {
+        if s.page != .TierReview || draft.approval.is_empty() || draft.detail.is_empty() { return }
+    } else if s.page != .Tiers || !draft.approval.is_empty() { return }
+    let fast = draft.fast.trim()
+    let maximum = draft.maximum.trim()
+    if desk_bad_paste(mut s, fast) || desk_bad_paste(mut s, maximum) { return }
+    desk_queue(mut s, if save { "tier-set" } else { "tier-preview" })
+    s.job.args.push(draft.id.clone())
+    s.job.args.push(draft.revision.clone())
+    s.job.args.push(move fast)
+    s.job.args.push(move maximum)
+    if save { s.job.args.push(draft.approval.clone()) }
+    s.tiers.pending = true
+}
+
+priv fn desk_tier_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    let save = cmd == "tier-set"
+    if !s.tiers.pending || (save && s.page != .TierReview) || (!save && s.page != .Tiers) { return }
+    s.tiers.pending = false
+    let missing = reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() && reply.snapshot.accounts.is_empty()
+    s.sync_failed = missing
+    if !missing { s.state = move reply.snapshot }
+    let safe = !reply.message.is_empty() && !app_credential_like(reply.message)
+    if save && reply.ok && !missing {
+        let saved = if desk_account_id(s.state, s.tiers.id) is .Some(i) {
+            let a = s.state.accounts[i]
+            a.fast_model == s.tiers.fast.trim() && a.max_model == s.tiers.maximum.trim()
+        } else { false }
+        desk_tier_close(mut s)
+        if saved { desk_alert(mut s, if safe { reply.message.clone() } else { "Моделі акаунта збережено." }, false) }
+        else { desk_alert(mut s, "Акаунт змінився. Перевірте його моделі ще раз.", true) }
+        return
+    }
+    if !desk_tier_current(s) {
+        desk_tier_close(mut s)
+        let note = if !reply.ok && safe { reply.message.clone() } else { "Оновіть акаунт і перевірте моделі ще раз." }
+        desk_alert(mut s, note, true)
+        return
+    }
+    // Failed writes and incomplete previews never retain an approval.
+    if !reply.ok || reply.detail.trim().is_empty() || reply.revision.is_empty() || app_credential_like(reply.detail) {
+        if save { desk_back(mut s) }
+        let note = if !reply.ok && safe { reply.message.clone() } else { "Не вдалося перевірити зміни. Повторіть перегляд." }
+        desk_alert(mut s, note, true)
+        return
+    }
+    s.tiers.detail = move reply.detail
+    s.tiers.approval = move reply.revision
+    desk_go(mut s, .TierReview)
+}

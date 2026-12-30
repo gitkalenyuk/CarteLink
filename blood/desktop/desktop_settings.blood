@@ -209,7 +209,8 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let more = !s.sync_failed && desk_more_key_allowed(s.state, a)
     let gap = if more && v.height() < 588.0 { 2.0 } else { 5.0 }
     v.col("stats", ui.Box { gap }) { mut v =>
-        desk_line(mut v, "model", model, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 12.0)
+        if !s.sync_failed && desk_tier_allowed(a) { desk_tier_link(mut v, p, a, width) }
+        else { desk_line(mut v, "model", model, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 12.0) }
         if a.oauth_kind == "vertex" || a.oauth_kind == "vertex-service" {
             let endpoint = std.text.replace(a.base, "/projects/", "/projects/\n")
             desk_paragraph(mut v, "base", endpoint, p.muted, 13.0, width - 12.0)
@@ -552,7 +553,7 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let gap = if s.page == .Subscriptions { if v.height() < 588.0 { 6.0 } else { 10.0 } }
               else if s.page == .Accounts && v.height() < 588.0 && !s.state.subscription_apps.is_empty() { 6.0 }
-              else if desk_sub_page(s.page) || desk_agy_page(s.page) { if v.height() < 588.0 { 7.0 } else { 12.0 } }
+              else if desk_sub_page(s.page) || desk_agy_page(s.page) || desk_tier_page(s.page) { if v.height() < 588.0 { 7.0 } else { 12.0 } }
               else if s.page == .Stats { if v.height() >= 588.0 { 8.0 } else { 5.0 } }
               else if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .Billing || s.page == .Weight || s.page == .EditReview || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
     v.scroll("settings-${s.page}", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
@@ -562,6 +563,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .Usage => desk_usage(s, mut v, p, width)
             .Billing => desk_billing_review(s, mut v, p, width)
             .Weight => desk_weight_view(s, mut v, p, width)
+            .Tiers | .TierModels | .TierReview => desk_tier_view(s, mut v, p, width)
             .Stats => desk_stats_view(s, mut v, p, width)
             .StatsConfirm => desk_stats_confirm(s, mut v, p, width)
             .Subscriptions => desk_sub_catalog(s, mut v, p, width)
