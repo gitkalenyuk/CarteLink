@@ -20,6 +20,8 @@
 | GitHub Copilot | [Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) → `copilot login`. Для зміни акаунта виконайте `/login` у програмі. | Один запис |
 | Kiro | [Kiro CLI](https://kiro.dev/docs/getting-started/authentication/) → `kiro-cli login`, виберіть спосіб входу. | Один запис |
 | Devin | [Devin CLI](https://docs.devin.ai/cli/reference/commands) → `devin auth login`. Перевірка в програмі через `/login-status`. | Один запис |
+| Command Code | [Command Code](https://commandcode.ai/docs/quickstart) → `command-code login`. На Windows є також коротка назва `cmdc`. Підтвердьте вхід у браузері. Доступ до Provider API налаштовуйте окремо. | Один запис |
+| Tencent CodeBuddy | [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/quickstart) → `codebuddy`. На першому запуску виберіть регіон або організацію, для зміни акаунта введіть [`/login`](https://www.codebuddy.ai/docs/cli/slash-commands). Сумісність кредитів WorkBuddy не підтверджено. | Один запис |
 | xAI | [Grok Build](https://docs.grok.com/build/cli/reference) → `grok login`. Для виходу скористайтеся `grok logout`. | Один запис |
 
 **Claude в OpenCode.** Потрібні окремо встановлені Claude Code і OpenCode 2 з підтримкою [Claude Agent](https://opencode.ai/docs/providers/). Зайдіть у профіль Claude Code, виберіть **Перевірити вхід → Відкрити в OpenCode** й підключіть Claude Agent. Підтвердьте запуск у вибраній теці. Установивши OpenCode 2 замість першої версії, оновіть список програм. Профіль ChatGPT в OpenCode має власний вхід.

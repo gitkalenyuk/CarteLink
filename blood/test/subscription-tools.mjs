@@ -44,8 +44,8 @@ const file = async (path, value = 'inert fixture file') => {
 }
 try {
   const started = state()
-  const names = { kiro: 'kiro-cli', antigravity: 'agy', opencode: 'opencode2' }
-  assert.equal(started.subscription_apps.length, 10)
+  const names = { kiro: 'kiro-cli', antigravity: 'agy', opencode: 'opencode2', commandcode: 'command-code' }
+  assert.equal(started.subscription_apps.length, 12)
   assert(started.subscription_apps.every(a => !a.found && !a.custom && a.binding && !a.location))
   for (const app of started.subscription_apps) {
     const { kind } = app
@@ -112,6 +112,21 @@ try {
   const js = await file(join(local, '@google/gemini-cli/bundle/gemini.js'), 'throw Error("fake-hidden")')
   no(preview, ...intent('gemini', marker, gemini))
   await file(join(bin, 'node.exe'))
+  for (const [kind, alias, entry] of [
+    ['commandcode', 'cmdc.cmd', 'command-code/dist/index.mjs'],
+    ['codebuddy', 'codebuddy.cmd', '@tencent-ai/codebuddy-code/bin/codebuddy']
+  ]) {
+    const current = card(before, kind)
+    const launcher = await file(join(local, '.bin', alias), '@echo fake-hidden > unwanted.txt')
+    no(preview, ...intent(kind, launcher, current))
+    const script = await file(join(local, entry), 'throw Error("fake-hidden")')
+    const plan = yes(preview, ...intent(kind, launcher, current))
+    const applied = card(yes(set, ...confirm(kind, current, plan)).snapshot, kind)
+    assert(applied.custom && applied.found && applied.location === launcher)
+    await rm(script)
+    assert(!card(state(), kind).found)
+  }
+  no(preview, ...intent('commandcode', await file(join(local, '.bin', 'cmd.exe')), card(state(), 'commandcode')))
   const staged = yes(preview, ...intent('gemini', marker, gemini))
   await file(js, 'another fake-hidden script after the preview')
   no(set, ...confirm('gemini', gemini, staged))
@@ -129,7 +144,7 @@ try {
   const sealed = await readFile(join(env.CARTELINK_HOME, 'profile.dat'))
   assert(!sealed.includes(Buffer.from(tools)) && !sealed.includes(Buffer.from(tools, 'utf16le')))
   assert.equal(state().subscriptions.length, 1)
-  console.log('PASS subscription tool choices • ' + checks + ' checks • 10 client names • 0 client launches')
+  console.log('PASS subscription tool choices • ' + checks + ' checks • 12 client names • 0 client launches')
 } finally {
   if (dirname(root) === target && root.startsWith(join(target, 'subscription-tools-'))) {
     await rm(root, { force: true, recursive: true, maxRetries: 3 })

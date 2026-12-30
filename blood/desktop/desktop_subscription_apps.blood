@@ -131,9 +131,13 @@ priv fn desk_sub_cell(mut v: ui.View<DeskMsg>, p: DeskPaint, state: UiState,
                   else { app.service.clone() }
     let full = "$service · $status"
     let note = if v.measure_text(full, ui.Font { size_pt: 13.0 }) > room { status.clone() } else { full.clone() }
+    // Reserve room for the title, search field and status bar. The supported
+    // minimum viewport still shows six rows of two launchers without paging.
+    let available = (v.height() - (if v.height() < 588.0 { 227.0 } else { 281.0 })) / 6.0
+    let height = if available < 48.0 { 48.0 } else if available > 77.0 { 77.0 } else { available }
     let style = desk_card(mut v, p, true, false)
     v.row("subscription-${app.kind}", ui.Box { style, w: .Fixed(width),
-          h: .Fixed(if v.height() < 588.0 { 52.0 } else { 77.0 }),
+          h: .Fixed(height),
           pad: ui.Insets.xy(12.0, 0.0), align: .Center, gap: 8.0 }) { mut v =>
         if width >= 294.0 {
             desk_icon_tile(mut v, "icon", if app.multiple { .Account } else { .Terminal }, p.link, p.tint, 36.0)
@@ -157,9 +161,9 @@ priv fn desk_sub_catalog(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
             v.describe_label("Пошук підписок")
         }
     }
-    desk_paragraph(mut v, "intro",
-        "Виберіть програму для входу поза чергою API.",
-        p.muted, 15.0, width - 18.0)
+    if v.height() >= 520.0 {
+        desk_paragraph(mut v, "intro", "Виберіть програму для входу поза чергою API.", p.muted, 15.0, width - 18.0)
+    }
     if s.state.subscription_apps.is_empty() {
         desk_button(mut v, p, "refresh", "Оновити список", .Normal, .Run("state"))
         return

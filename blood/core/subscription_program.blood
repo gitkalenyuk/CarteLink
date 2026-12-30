@@ -49,6 +49,8 @@ priv fn subscription_node_bin(bins: Vec<str>) -> str needs { std.sys.Fs } {
 priv fn subscription_npm_entries(kind: str) -> Vec<str> {
     match kind {
         "claude" => "@anthropic-ai\\claude-code\\bin\\claude.exe|@anthropic-ai\\claude-code-win32-x64\\claude.exe|@anthropic-ai\\claude-code\\node_modules\\@anthropic-ai\\claude-code-win32-x64\\claude.exe|@anthropic-ai\\claude-code\\cli.js".split("|")
+        "commandcode" => "command-code\\dist\\index.mjs".split("|")
+        "codebuddy" => "@tencent-ai\\codebuddy-code\\bin\\codebuddy".split("|")
         "gemini" => "@google\\gemini-cli\\bundle\\gemini.js|@google\\gemini-cli\\dist\\index.js".split("|")
         "opencode" => "@opencode\\cli\\bin\\opencode.exe|@opencode\\cli\\node_modules\\@opencode\\cli-windows-x64\\bin\\opencode.exe|@opencode\\cli-windows-x64\\bin\\opencode.exe|opencode-ai\\bin\\opencode.exe|opencode-ai\\node_modules\\opencode-windows-x64\\bin\\opencode.exe|opencode-windows-x64\\bin\\opencode.exe".split("|")
         "kimi" => "@moonshot-ai\\kimi-code\\dist\\main.mjs".split("|")
@@ -78,7 +80,8 @@ priv fn subscription_windows_program(kind: str, bins: Vec<str>) -> SubscriptionP
         }
         if !npm { continue }
         if !subscription_npm_marker(folder, id) &&
-           !(kind == "opencode" && subscription_npm_marker(folder, "opencode2")) { continue }
+           !(kind == "opencode" && subscription_npm_marker(folder, "opencode2")) &&
+           !(kind == "commandcode" && subscription_npm_marker(folder, "cmdc")) { continue }
         let detected = subscription_windows_npm(kind, folder, bins)
         if !detected.exe.is_empty() { return detected }
     }

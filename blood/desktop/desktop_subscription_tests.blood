@@ -186,7 +186,7 @@ test "desktop subscription manual project entry and confirmation bind the exact 
 }
 
 test "desktop subscription active terminals cannot be replaced and only supported clients report a checked result" {
-    for kind in ["claude", "antigravity", "gemini", "copilot", "kimi", "kiro", "devin"] {
+    for kind in ["claude", "antigravity", "gemini", "copilot", "kimi", "kiro", "devin", "grok", "commandcode", "codebuddy"] {
         let s = desk_sub_signed(kind)
         let .Some(i) = desk_sub_app(s.state, kind) else { assert false; return }
         let app = s.state.subscription_apps[i].clone()

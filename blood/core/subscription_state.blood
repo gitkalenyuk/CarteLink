@@ -34,7 +34,7 @@ priv fn subscriptions_valid(p: Profile) -> bool {
     let ids = Map.new<str, bool>()
     let unique = Map.new<str, bool>()
     for space in p.subscriptions {
-        if !subscription_known(space.kind) || !pool_id_valid(space.id, "", 32) ||
+        if p.schema < subscription_minimum_schema(space.kind) || !subscription_known(space.kind) || !pool_id_valid(space.id, "", 32) ||
            !pool_id_valid(space.version, "", 32) || !app_name_valid(space.name) || ids.contains(space.id) { return false }
         if !subscription_cloud_id(space.kind, space.cloud_project) ||
            (p.schema < 8 && !space.cloud_project.is_empty()) { return false }

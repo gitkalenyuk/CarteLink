@@ -63,7 +63,8 @@ priv fn subscription_tool_path(kind: str, path: str, mac: bool) -> str {
     if name == "$id.exe" || (kind == "opencode" && name == "opencode2.exe") { return full }
     if kind != "codex" && subscription_npm_entries(kind).is_empty() { return "" }
     if name == "$id.cmd" || name == "$id.ps1" ||
-       (kind == "opencode" && (name == "opencode2.cmd" || name == "opencode2.ps1")) { return full }
+       (kind == "opencode" && (name == "opencode2.cmd" || name == "opencode2.ps1")) ||
+       (kind == "commandcode" && (name == "cmdc.cmd" || name == "cmdc.ps1")) { return full }
     ""
 }
 

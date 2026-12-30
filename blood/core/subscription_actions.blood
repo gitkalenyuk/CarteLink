@@ -12,7 +12,8 @@ priv fn subscription_register(mut p: Profile, kind: str, name: str, id: str, ver
     }
     let valid = subscription_name(p, kind, "", name)
     if !valid.ok { return valid }
-    if p.schema < 7 { p.schema = 7 }
+    let minimum = subscription_minimum_schema(kind)
+    if p.schema < minimum { p.schema = minimum }
     p.subscriptions.push(SubscriptionSpace { id: id.clone(), kind: kind.clone(), name: name.clone(), version: version.clone() })
     UiReply { ok: true, detail: id.clone(), message: "Створено окремий профіль." }
 }

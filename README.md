@@ -31,7 +31,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screens/dark-subscriptions.png">
-  <img src="docs/assets/screens/light-subscriptions.png" alt="Десять офіційних програм у каталозі підписок CarteLink. Дані для прикладу." width="100%">
+  <img src="docs/assets/screens/light-subscriptions.png" alt="Дванадцять офіційних програм у каталозі підписок CarteLink. Дані для прикладу." width="100%">
 </picture>
 
 ## Підключення через API
@@ -93,7 +93,7 @@
 
 | Можливість | Стан у цій гілці |
 | --- | --- |
-| Підписки | [Вхід через десять офіційних програм](blood/docs/providers.md#вхід-за-підпискою), ручний вибір профілю, відкриття теки проєкту |
+| Підписки | [Вхід через дванадцять офіційних програм](blood/docs/providers.md#вхід-за-підпискою), ручний вибір профілю, відкриття теки проєкту |
 | Автоналаштування й відкат | Codex CLI, OpenCode, Claude Code, Gemini CLI, Qwen Code, [GitHub Copilot CLI та Kimi Code CLI 2](blood/docs/clients.md#copilot-cli-та-kimi-code-cli) |
 | Підключення вручну | [Ще 19 інструкцій](blood/docs/clients.md) |
 | Протоколи | [Responses, Chat Completions, Anthropic Messages, Gemini](blood/engine/README.md), звичайні й потокові відповіді |

@@ -5,6 +5,18 @@ priv fn subscription_sample(kind: str) -> SubscriptionSpace {
         version: "fedcba9876543210fedcba9876543210" }
 }
 
+test "official Command Code and Tencent CLI profiles are single system sign-ins" {
+    for kind in ["commandcode", "codebuddy"] {
+        let p = Profile { schema: 8 }
+        let a = subscription_sample(kind)
+        assert subscription_register(mut p, kind, a.name, a.id, a.version).ok
+        assert p.schema == 11 && subscriptions_valid(p)
+        assert !subscription_register(mut p, kind, "Other", a.version, a.id).ok
+        p.schema = 10
+        assert !subscriptions_valid(p)
+    }
+}
+
 test "subscription catalogue distinguishes sign-in tools, real client settings and API routes" {
     let ids = std.Set.new<str>()
     for kind in subscription_kinds() {
@@ -104,6 +116,9 @@ test "subscription Claude JSON can confirm only a first-party login in its own d
 test "subscription CLI flags are fixed, including agy status and isolated OpenCode versions" {
     assert std.text.join(subscription_args("claude", "login"), "/") == "auth/login"
     assert subscription_args("gemini", "login").is_empty()
+    assert subscription_args("codebuddy", "login").is_empty()
+    assert std.text.join(subscription_args("commandcode", "login"), "/") == "login"
+    assert subscription_binary_name("commandcode") == "command-code"
     assert std.text.join(subscription_args("antigravity", "login"), "/") == "login"
     assert std.text.join(subscription_args("antigravity", "status"), "/") == "login/--status"
     assert std.text.join(subscription_args("opencode", "login"), "/") == "auth/login/openai/--standalone"

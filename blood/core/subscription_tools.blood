@@ -5,7 +5,8 @@ priv fn subscription_tools_valid(p: Profile) -> bool {
     if p.schema < 9 || p.subscription_tools.len() > subscription_kinds().len() { return false }
     let kinds = std.Set.new<str>()
     for choice in p.subscription_tools {
-        if subscription_binary_name(choice.kind).is_empty() || kinds.contains(choice.kind) ||
+        if p.schema < subscription_minimum_schema(choice.kind) ||
+           subscription_binary_name(choice.kind).is_empty() || kinds.contains(choice.kind) ||
            !pool_id_valid(choice.version, "", 32) { return false }
         if choice.path.is_empty() {
             if !choice.target.is_empty() { return false }
@@ -81,6 +82,8 @@ priv fn subscription_tool_busy(p: Profile, kind: str) -> bool needs { Platform }
 }
 
 priv fn subscription_tool_store(mut p: Profile, choice: SubscriptionTool) {
+    let minimum = subscription_minimum_schema(choice.kind)
+    if p.schema < minimum { p.schema = minimum }
     if p.schema < 9 { p.schema = 9 }
     for space in mut p.subscriptions {
         if space.kind == choice.kind { subscription_reset_check(mut space) }

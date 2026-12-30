@@ -20,6 +20,11 @@ test "subscription tool paths accept only a local command for the requested offi
     assert subscription_tool_path("gemini", "C:/A/GeMiNi.PS1", false) == "C:\\A\\GeMiNi.PS1"
     assert subscription_tool_path("opencode", "C:\\bin\\opencode2.cmd", false) == "C:\\bin\\opencode2.cmd"
     assert subscription_tool_path("opencode", "/opt/tools/opencode2", true) == "/opt/tools/opencode2"
+    for path in ["C:\\Windows\\System32\\cmd.exe", "C:\\bin\\cmd.cmd", "C:\\bin\\cmd.ps1"] {
+        assert subscription_tool_path("commandcode", path, false).is_empty()
+    }
+    assert subscription_tool_path("commandcode", "C:\\bin\\cmdc.cmd", false) == "C:\\bin\\cmdc.cmd"
+    assert subscription_tool_path("codebuddy", "C:\\bin\\codebuddy.cmd", false) == "C:\\bin\\codebuddy.cmd"
     assert subscription_tool_path("antigravity", "C:\\bin\\agy.cmd", false).is_empty()
     assert subscription_tool_path("missing", "/opt/tools/missing", true).is_empty()
 }

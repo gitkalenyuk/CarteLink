@@ -15,8 +15,8 @@
 | OpenCode | ChatGPT через OpenCode. Claude Agent через перевірений профіль Claude Code й OpenCode 2 | Так, зі скасуванням змін |
 | Kimi Code CLI 2 | Kimi. Окремі профілі | Так, зі скасуванням змін |
 | GitHub Copilot CLI | Вхід у GitHub через Copilot CLI | Так, після перезапуску виберіть модель |
-| Qwen Code | Окремого входу за підпискою немає | Так, зі скасуванням змін |
-| Kiro CLI, Devin CLI, Grok Build | У кожній програмі доступний її власний вхід | Автоматичного редагування немає |
+| Qwen Code | [Безплатний вхід Qwen OAuth припинено](https://qwenlm.github.io/qwen-code-docs/en/users/qwen-serve-sessions/) | Так, зі скасуванням змін |
+| Kiro CLI, Devin CLI, Grok Build, Command Code і CodeBuddy Code | У кожній програмі доступний її власний вхід | Автоматичного редагування немає |
 
 У [v3](https://github.com/gitkalenyuk/CarteLink/blob/7e51465450b7c8d39018c8658b267e067ffd5891/src/connect.rs) автоматично налаштовувалися п’ять клієнтів. [У гілці Blood](../clients/clients.blood) збереглися всі п’ять і додано два. Є також [19 інструкцій для ручного підключення](../clients/manual.blood). Установлення клієнта, оформлення плану та авторизацію виконує сам користувач.
 

@@ -3,7 +3,11 @@ namespace cartelink
 // Codex remains on its existing app-server path. All other sign-in commands
 // are fixed here. A provider ID, label or project is never a CLI argument.
 priv fn subscription_kinds() -> Vec<str> {
-    "claude|codex|antigravity|gemini|opencode|kimi|copilot|kiro|devin|grok".split("|")
+    "claude|codex|antigravity|gemini|opencode|kimi|copilot|kiro|devin|grok|commandcode|codebuddy".split("|")
+}
+
+priv fn subscription_minimum_schema(kind: str) -> u32 {
+    if kind == "commandcode" || kind == "codebuddy" { 11 } else { 7 }
 }
 
 priv fn subscription_known(kind: str) -> bool {
@@ -14,6 +18,8 @@ priv fn subscription_binary_name(kind: str) -> str {
     match kind {
         "antigravity" => "agy"
         "kiro" => "kiro-cli"
+        "commandcode" => "command-code"
+        "codebuddy" => "codebuddy"
         "claude" | "codex" | "gemini" | "opencode" | "kimi" | "copilot" | "devin" | "grok" => kind.clone()
         _ => ""
     }
@@ -66,6 +72,16 @@ priv fn subscription_card(kind: str) -> UiSubscriptionApp {
             hint: "Особистий чи робочий акаунт Devin в офіційному клієнті.",
             instruction: "Дотримуйтесь підказок Devin CLI для входу. У програмі можна переглянути поточний акаунт за допомогою /login-status."
         }
+        "commandcode" => UiSubscriptionApp {
+            kind: "commandcode", title: "Command Code", service: "Command Code",
+            hint: "Вхід у поточний акаунт Command Code. Ключ для його Provider API додається окремо.",
+            instruction: "Дозвольте вхід на сторінці Command Code у браузері. Повідомлення про результат буде в терміналі."
+        }
+        "codebuddy" => UiSubscriptionApp {
+            kind: "codebuddy", title: "CodeBuddy Code", service: "Tencent",
+            hint: "Для користувачів Tencent CodeBuddy. Окремий клієнт WorkBuddy має власні умови доступу.",
+            instruction: "Виберіть регіон або організацію й увійдіть у браузері. Для зміни акаунта введіть /login у CodeBuddy. Після входу закрийте термінал входу."
+        }
         "grok" => UiSubscriptionApp {
             kind: "grok", title: "Grok Build", service: "Grok · xAI",
             hint: "Вхід у поточний акаунт Grok Build з термінала.",
@@ -108,10 +124,10 @@ priv fn subscription_args(kind: str, action: str) -> Vec<str> {
     if kind == "claude" && action == "opencode-open" { return "--standalone".split("|") }
     if action == "login" {
         if kind == "claude" || kind == "devin" { return "auth|login".split("|") }
-        if kind == "antigravity" || kind == "kimi" || kind == "copilot" || kind == "kiro" || kind == "grok" {
+        if kind == "antigravity" || kind == "kimi" || kind == "copilot" || kind == "kiro" || kind == "grok" || kind == "commandcode" {
             return "login".split("|")
         }
-        // Gemini CLI runs /auth interactively on first start.
+        // Gemini CLI and CodeBuddy run interactive sign-in on first start.
     }
     if kind == "claude" && action == "status" { return "auth|status|--json".split("|") }
     if kind == "claude" && action == "logout" { return "auth|logout".split("|") }
@@ -128,6 +144,8 @@ priv fn subscription_guide(kind: str) -> str {
         "devin" => "https://docs.devin.ai/work-with-devin/devin-cli"
         "grok" => "https://docs.grok.com/build/overview"
         "kiro" => "https://kiro.dev/docs/getting-started/installation/"
+        "commandcode" => "https://commandcode.ai/docs/quickstart"
+        "codebuddy" => "https://www.codebuddy.ai/docs/cli/quickstart"
         "claude" | "codex" | "gemini" | "opencode" | "kimi" | "copilot" => identity_portal_url("install-$kind")
         _ => ""
     }
