@@ -68,6 +68,17 @@ priv fn desk_sub_picked(mut s: Desk, folder: str) {
 // Each button identifies the record and revision the user saw. The empty
 // record ID in a creation form is replaced by the application kind.
 priv fn desk_sub_action(mut s: Desk, action: DeskSubAction, id: str, revision: str) {
+    if action == .Existing {
+        if s.page != .SubscriptionApp || s.sync_failed || s.sub.kind != id || !s.sub.id.is_empty() { return }
+        let .Some(index) = desk_sub_app(s.state, id) else { return }
+        let app = s.state.subscription_apps[index]
+        if revision != app.revision || !desk_sub_system(app) || !desk_sub_new_ok(s.state, app) { return }
+        desk_queue(mut s, "subscription-add")
+        s.job.args.push(id.clone())
+        s.job.args.push(app.title.clone())
+        s.job.args.push(revision.clone())
+        return
+    }
     if revision != s.sub.revision || !desk_sub_permitted(s, action) { return }
     if action == .Create {
         if id != s.sub.kind { return }
@@ -165,7 +176,21 @@ priv fn desk_sub_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     s.state = move reply.snapshot
     s.sync_failed = false
     let failed = !reply.ok
-    if cmd == "subscription-create" && s.page == .SubscriptionCreate {
+    if cmd == "subscription-add" && s.page == .SubscriptionApp {
+        if !failed {
+            let kind = s.sub.kind.clone()
+            if known || before != 0 || desk_sub_index(s.state, kind, reply.detail) is .None {
+                desk_alert(mut s, "Оновіть список. Доданий профіль не знайдено.", true)
+                return
+            }
+            s.profile_query = ""
+            desk_sub_profile(mut s, kind, reply.detail)
+            let note = if kind == "antigravity" { "Профіль додано. Натисніть «Перевірити вхід», щоб дізнатися стан." }
+                       else { "Профіль додано. Вхід перевірить програма під час запуску." }
+            desk_alert(mut s, note, false)
+            return
+        }
+    } else if cmd == "subscription-create" && s.page == .SubscriptionCreate {
         let kind = s.sub.kind.clone()
         if !known && desk_sub_index(s.state, kind, reply.detail) is .Some(_) {
             // A filter from before Add must not hide the newly saved profile.

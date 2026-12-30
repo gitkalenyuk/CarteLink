@@ -84,6 +84,7 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "agy-preview" { "Перевіряю доступ для сеансу Antigravity CLI…" }
     else if cmd == "agy-open" { "Запускаю сеанс Antigravity CLI через API…" }
     else if cmd == "agy-revoke" { "Відкликаю тимчасовий доступ сеансу…" }
+    else if cmd == "subscription-add" { "Додаю профіль без запуску програми…" }
     else if cmd == "subscription-create" || cmd == "subscription-login" { "Відкриваю вхід в офіційній програмі…" }
     else if cmd == "subscription-opencode-login" { "Відкриваю підключення Claude Agent в OpenCode…" }
     else if cmd == "subscription-opencode-open" { "Відкриваю проєкт в OpenCode з Claude Agent…" }

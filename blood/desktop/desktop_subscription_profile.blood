@@ -31,6 +31,7 @@ priv fn desk_sub_create(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f
     let app = s.state.subscription_apps[i]
     desk_title(mut v, p, "Вхід у ${app.title}", 28.0)
     let scope = if app.multiple { "Для цього акаунта створимо окремий профіль." }
+                else if app.kind == "copilot" { "Акаунти зберігає Copilot CLI." }
                 else { "Використовуватиметься системний вхід у ${app.title}." }
     desk_paragraph(mut v, "scope", "$scope Вхід відбудеться в офіційній програмі поза чергою API.",
         p.muted, 15.0, width - 18.0)
@@ -121,6 +122,10 @@ priv fn desk_sub_details(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
             desk_agy_quota(s, mut v, p, a, width)
         } else if app.multiple && app.can_check && a.checked != 0 && a.verified {
             desk_paragraph(mut v, "another", "Для іншого акаунта створіть окремий профіль.", p.muted, 14.5, width - 18.0)
+        } else if app.kind == "antigravity" && a.checked == 0 {
+            desk_paragraph(mut v, "instruction",
+                "Якщо ви вже ввійшли в Antigravity, перевірте стан або відкрийте проєкт. Кнопка «Увійти» відкриє вхід у Google.",
+                p.muted, 14.5, width - 18.0)
         } else { desk_sub_instruction(mut v, p, app, width) }
     }
     v.row("manage", ui.Box.row(4.0)) { mut v =>

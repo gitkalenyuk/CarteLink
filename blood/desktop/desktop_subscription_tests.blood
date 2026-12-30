@@ -30,6 +30,46 @@ priv fn desk_sub_test_path() -> str {
     if std.os.macos() { "/Users/Example/Робочі  проєкти/Демо" } else { "C:\\Робочі  проєкти\\Демо" }
 }
 
+test "desktop subscription attach records only a present external system login without opening the CLI" {
+    let count = 0u64
+    for kind in subscription_kinds() {
+        let s = desk_sub_fixture()
+        let .Some(index) = desk_sub_app(s.state, kind) else { assert false
+            return }
+        s.state.subscription_apps[index].found = true
+        desk_update(mut s, .Go(.Subscriptions))
+        desk_update(mut s, .Subscription(kind.clone()))
+        let supported = kind == "antigravity" || kind == "kiro" || kind == "grok" || kind == "devin" ||
+            kind == "commandcode" || kind == "codebuddy" || kind == "muse" || kind == "cursoragent"
+        let signal = DeskMsg.SubscriptionAction(.Existing, kind.clone(), "app-test")
+        desk_update(mut s, .SubscriptionAction(.Existing, kind.clone(), "old"))
+        assert s.job.cmd.is_empty()
+        s.state.subscription_apps[index].found = false
+        desk_update(mut s, signal.clone())
+        assert s.job.cmd.is_empty()
+        s.state.subscription_apps[index].found = true
+        s.sync_failed = true
+        desk_update(mut s, signal.clone())
+        assert s.job.cmd.is_empty()
+        s.sync_failed = false
+        desk_update(mut s, signal.clone())
+        if !supported { assert s.job.cmd.is_empty()
+            continue }
+        count = count + 1
+        assert s.job.cmd == "subscription-add" && s.job.args.len() == 3 && s.job.args[0] == kind
+        assert s.job.args[1] == s.state.subscription_apps[index].title && s.job.args[2] == "app-test"
+        let view = s.state.clone()
+        view.subscriptions.push(UiSubscription { id: "system", kind: kind.clone(), name: s.job.args[1].clone(), revision: "v1" })
+        assert desk_accept(mut s, "subscription-add", UiReply { ok:true, detail:"system", snapshot: move view })
+        assert s.page == .SubscriptionProfile && s.sub.id == "system" && s.job.cmd.is_empty()
+        assert !s.state.subscriptions[0].verified && s.state.subscriptions[0].checked == 0 && !s.state.subscriptions[0].active
+        desk_back(mut s)
+        desk_update(mut s, move signal)
+        assert s.job.cmd.is_empty()
+    }
+    assert count == 8
+}
+
 test "desktop subscription search accepts familiar names, plan spellings and transpositions in any order" {
     let a = subscription_card("claude")
     for q in ["cli claude code", "підписка антропіка", "антропік", "клод", "claude.ai", "anthorpic", "claude agent", "вхід клод"] {

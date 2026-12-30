@@ -279,17 +279,21 @@ priv fn desk_sub_program(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
     if app.kind == "opencode" && desk_sub_app(s.state, "claude") is .Some(_) {
         desk_button(mut v, p, "claude", "Відкрити профілі Claude Code  →", .Link, .Subscription("claude"))
     }
-    if app.kind == "antigravity" && (app.found || !s.state.agy_sessions.is_empty()) {
-        let label = if app.found { "Окремий сеанс через API  →" } else { "Сеанси через API  →" }
-        desk_button(mut v, p, "agy", label, .Normal, .Go(.Agy))
-    }
     if !app.found { desk_sub_install(mut v, p, app, width) }
     if create && count == 0 {
         desk_button(mut v, p, "create", "Увійти через ${app.title}  →", .Primary, .SubscriptionNew(app.kind.clone(), app.revision.clone()))
     }
+    if create && count == 0 && desk_sub_system(app) {
+        desk_button(mut v, p, "existing", "Я вже ввійшов · Додати до профілів", .Normal,
+            .SubscriptionAction(.Existing, app.kind.clone(), app.revision.clone()))
+    }
+    if app.kind == "antigravity" && (app.found || !s.state.agy_sessions.is_empty()) {
+        let label = if app.found { "Окремий сеанс через API  →" } else { "Сеанси через API  →" }
+        desk_button(mut v, p, "agy", label, .Link, .Go(.Agy))
+    }
     if count > 0 {
         v.row("profiles", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-            desk_label(mut v, "label", if app.multiple { "Профілі" } else { "Системний вхід" }, p.ink, 17.0, ui.FACE_SEMIBOLD)
+            desk_label(mut v, "label", if app.multiple { "Профілі" } else if app.kind == "copilot" { "Вхід у Copilot CLI" } else { "Системний вхід" }, p.ink, 17.0, ui.FACE_SEMIBOLD)
             if create {
                 desk_button(mut v, p, "create", "+  Новий профіль", .Normal, .SubscriptionNew(app.kind.clone(), app.revision.clone()))
             }
@@ -302,6 +306,8 @@ priv fn desk_sub_program(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
     }
     if !app.found { return }
     let note = if app.multiple { "Для іншого акаунта додайте ще один профіль. Переходьте між ними вручну." }
+               else if app.kind == "copilot" { "У Copilot CLI додайте акаунт командою /login. Перемикайтеся командою /user switch." }
+               else if create && count == 0 && desk_sub_system(app) { "Якщо ви вже ввійшли, просто додайте профіль. CarteLink збереже назву без запуску програми. Під час відкриття проєкту діятиме поточний акаунт." }
                else { "Ця програма використовує один системний вхід. Акаунт можна перемкнути в самій програмі." }
     desk_paragraph(mut v, "scope", note, p.muted, 14.5, width - 17.0)
 }

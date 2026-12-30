@@ -63,7 +63,7 @@ priv fn subscription_card(kind: str) -> UiSubscriptionApp {
         "copilot" => UiSubscriptionApp {
             kind: "copilot", title: "GitHub Copilot CLI", service: "GitHub Copilot",
             hint: "Увійдіть із GitHub через Copilot CLI. Доступ залежить від плану й організації.",
-            instruction: "Виберіть вхід через браузер або за кодом. Свій акаунт можна змінити в Copilot CLI командою /login."
+            instruction: "Увійдіть через браузер або за кодом. Щоб додати акаунт, введіть /login у Copilot CLI. Щоб вибрати інший, введіть /user switch."
         }
         "kiro" => UiSubscriptionApp {
             kind: "kiro", title: "Kiro CLI", service: "Kiro",

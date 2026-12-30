@@ -3,7 +3,7 @@ namespace cartelink
 // Subscription profiles are launched by the official CLI. Never reuse
 // s.account, s.client or a pending API connection to identify a profile.
 @derive(Copy, Eq)
-enum DeskSubAction { Idle, Create, Rename, Login, Status, Usage, Browse, Open, Logout, Forget }
+enum DeskSubAction { Idle, Create, Existing, Rename, Login, Status, Usage, Browse, Open, Logout, Forget }
 
 struct DeskSubscription {
     kind: str = ""
@@ -76,6 +76,17 @@ priv fn desk_sub_default(state: UiState, app: UiSubscriptionApp) -> str {
         suffix = suffix + 1
     }
     move name
+}
+
+// An existing system login may be reused only when the launcher actually
+// uses the installed client's default account. Private configuration roots
+// (including COPILOT_HOME) must go through their own client sign-in.
+priv fn desk_sub_system(app: UiSubscriptionApp) -> bool {
+    if app.multiple || !subscription_config_key(app.kind).is_empty() { return false }
+    match app.kind {
+        "antigravity" | "kiro" | "devin" | "grok" | "commandcode" | "codebuddy" | "muse" | "cursoragent" => true
+        _ => false
+    }
 }
 
 priv fn desk_sub_new_ok(state: UiState, app: UiSubscriptionApp) -> bool {

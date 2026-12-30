@@ -112,6 +112,17 @@ priv fn sub_journey(mut win: ui.Window, kind: str, folder: str, home: str, move 
     if !journey_click(mut v, mut s, mut win, "actions/confirm") || s.job.cmd != "subscription-forget" { return 40 }
     if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .SubscriptionApp { return 41 }
     if !s.state.subscriptions.is_empty() || !s.state.accounts.is_empty() || s.state.running { return 42 }
+    if desk_sub_system(s.state.subscription_apps[at]) {
+        if !journey_click(mut v, mut s, mut win, "existing") || s.job.cmd != "subscription-add" { return 45 }
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .SubscriptionProfile { return 46 }
+        if s.state.subscriptions.len() != 1 || s.state.subscriptions[0].active ||
+           s.state.subscriptions[0].verified || s.state.subscriptions[0].checked != 0 { return 47 }
+        if (std.sys.Fs.read_text(report) ?? "") != handoff { return 48 }
+        if !journey_click(mut v, mut s, mut win, "manage/forget") || s.page != .SubscriptionReview { return 49 }
+        if !journey_click(mut v, mut s, mut win, "actions/confirm") || s.job.cmd != "subscription-forget" { return 50 }
+        if !journey_flush(mut v, mut s, mut win, queue, done, ctx) || s.page != .SubscriptionApp { return 51 }
+        if !s.state.subscriptions.is_empty() || !s.state.accounts.is_empty() || s.state.running { return 52 }
+    }
     0
 }
 
