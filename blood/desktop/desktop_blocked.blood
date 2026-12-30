@@ -1,0 +1,468 @@
+namespace cartelink
+
+// A disabled ID belongs to every API route. Never reuse the single-account
+// model picker state, its discovery command, or a subscription's model list.
+@derive(Copy, Eq)
+enum DeskBlockAction { Open, Add, Manual, Clear, Import, Review, Confirm, Discard }
+
+struct DeskBlock {
+    stamp: u64 = 0
+    revision: str = ""
+    saved: Vec<str> = Vec.new<str>()
+    disable: Vec<str> = Vec.new<str>()
+    restore: Vec<str> = Vec.new<str>()
+    suggestions: Vec<str> = Vec.new<str>()
+    query: str = ""
+    offset: u64 = 0
+    request: str = ""
+    proposal: str = ""
+    approval: str = ""
+    impact: str = ""
+    exit_to: DeskPage = .Blocked
+}
+
+priv fn desk_block_page(page: DeskPage) -> bool {
+    page == .Blocked || page == .BlockAdd || page == .BlockReview || page == .BlockDiscard
+}
+
+priv fn desk_block_dirty(b: DeskBlock) -> bool {
+    !b.disable.is_empty() || !b.restore.is_empty()
+}
+
+// Configuration is a set of exact IDs. Gateway matching may additionally
+// recognise a client's request suffix and is used only for runtime access.
+priv fn desk_block_contains(names: Vec<str>, id: str) -> bool {
+    for name in names { if name.eq_ignore_ascii_case(id) { return true } }
+    false
+}
+
+priv fn desk_blocked_main(state: UiState, a: UiAccount) -> bool {
+    blocked_real(state.blocked_models,a.kind,a.model)
+}
+
+priv fn desk_block_kind(s: Desk) -> str {
+    if s.page == .Key || s.page == .KeyModels { return app_preset(s.preset).kind }
+    let id = if desk_tier_page(s.page) { s.account.clone() } else { desk_model_owner(s) }
+    if desk_account_id(s.state,id) is .Some(i) { return s.state.accounts[i].kind.clone() }
+    ""
+}
+
+priv fn desk_blocked_input(s: Desk, value: str) -> bool {
+    !s.state.blocked_models.is_empty() && blocked_real(s.state.blocked_models,desk_block_kind(s),value)
+}
+
+priv fn desk_block_pool(state: UiState, pool: UiPool) -> bool {
+    if state.blocked_models.is_empty() { return false }
+    let blocked = false
+    for a in state.accounts {
+        if !a.enabled || a.cooldown > 0 || a.daily_blocked || !pool.members.contains(a.id) { continue }
+        if !desk_blocked_main(state,a) { return false }
+        blocked = true
+    }
+    blocked
+}
+
+priv fn desk_blocked_test(s: Desk) -> bool {
+    if s.test_for.is_empty() {
+        let .Some(i) = desk_active(s.state) else { return false }
+        return desk_test_candidate(s.state) is .None && desk_blocked_main(s.state,s.state.accounts[i])
+    }
+    if desk_pool_id(s.state,s.test_for) is .Some(i) { return desk_block_pool(s.state,s.state.pools[i]) }
+    if desk_account_id(s.state,s.test_for) is .Some(i) { return desk_blocked_main(s.state,s.state.accounts[i]) }
+    false
+}
+
+priv fn desk_blocked_roles(state: UiState, a: UiAccount) -> str {
+    let main = desk_blocked_main(state,a)
+    let fast = blocked_real(state.blocked_models,a.kind,a.fast_model)
+    let maximum = blocked_real(state.blocked_models,a.kind,a.max_model)
+    if main && (fast || maximum) { return "Вимкнено основну та додаткові моделі" }
+    if main { return "Основну модель вимкнено" }
+    if fast && maximum { return "Швидку й потужну моделі вимкнено" }
+    if fast { return "Швидку модель вимкнено" }
+    if maximum { return "Потужну модель вимкнено" }
+    ""
+}
+
+priv fn desk_blocked_new(mut s: Desk, value: str, original: str) -> bool {
+    let name = value.trim()
+    if !name.eq_ignore_ascii_case(original) && desk_blocked_input(s,name) {
+        desk_alert(mut s,"Цю модель вимкнено для всіх API. Виберіть іншу або відкрийте «Акаунти → Вимкнені моделі».",true)
+        return true
+    }
+    false
+}
+
+priv fn desk_block_current(s: Desk) -> bool {
+    !s.sync_failed && !s.blocked.revision.is_empty() && s.blocked.revision == s.state.blocked_revision &&
+        s.blocked.saved == s.state.blocked_models
+}
+
+priv fn desk_block_desired(b: DeskBlock) -> Vec<str> {
+    let desired = Vec.new<str>()
+    for name in b.saved { if !b.restore.contains(name) { desired.push(name.clone()) } }
+    for name in b.disable { desired.push(name.clone()) }
+    move desired
+}
+
+priv fn desk_block_same(expected: Vec<str>, actual: Vec<str>) -> bool {
+    if expected.len() != actual.len() { return false }
+    for name in expected { if !desk_block_contains(actual, name) { return false } }
+    true
+}
+
+priv fn desk_block_reset(mut s: Desk) {
+    s.blocked = DeskBlock { stamp:s.blocked.stamp + 1 }
+}
+
+priv fn desk_block_refresh(mut s: Desk) {
+    desk_block_reset(mut s)
+    s.blocked.revision = s.state.blocked_revision.clone()
+    s.blocked.saved = s.state.blocked_models.clone()
+}
+
+priv fn desk_block_to(mut s: Desk, to: DeskPage) {
+    s.back.push(s.page)
+    s.page = to
+    if to != .BlockDiscard {
+        s.blocked.query = ""
+        s.blocked.offset = 0
+    }
+    s.blocked.stamp += 1
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_block_close(mut s: Desk) {
+    while desk_block_page(s.page) { s.page = s.back.pop() ?? .Accounts }
+    desk_block_reset(mut s)
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_block_stale(mut s: Desk) {
+    desk_block_close(mut s)
+    desk_alert(mut s, "Список або налаштування моделей змінилися. Відкрийте список заново.", true)
+}
+
+priv fn desk_block_exit(mut s: Desk, to: DeskPage) -> bool {
+    if !desk_block_page(s.page) { return false }
+    if !desk_block_current(s) { return false }
+    if s.page == .BlockDiscard { return true }
+    if !desk_block_dirty(s.blocked) { return false }
+    s.blocked.exit_to = to
+    desk_block_to(mut s, .BlockDiscard)
+    true
+}
+
+priv fn desk_block_unseal(mut b: DeskBlock) {
+    b.approval = ""
+    b.proposal = ""
+    b.impact = ""
+}
+
+priv fn desk_block_back(mut s: Desk) {
+    if !desk_block_current(s) { desk_block_stale(mut s); return }
+    if s.page == .Blocked {
+        if desk_block_exit(mut s, .Blocked) { return }
+        desk_block_close(mut s)
+        return
+    }
+    if s.page == .BlockReview { desk_block_unseal(mut s.blocked) }
+    if s.page != .BlockDiscard {
+        s.blocked.offset = 0
+        s.blocked.query = ""
+        s.blocked.suggestions.clear()
+    }
+    s.blocked.stamp += 1
+    s.page = s.back.pop() ?? .Accounts
+    if !desk_block_page(s.page) { desk_block_reset(mut s) }
+    desk_alert(mut s, "", false)
+}
+
+// Build the catalogue once on explicit entry. Include configured roles even
+// when the service has never provided a list. No provider lookup is started.
+priv fn desk_block_offer(mut seen: Map<str,bool>, mut names: Vec<str>, excluded: Vec<str>, kind: str, model: str) {
+    if model.is_empty() || model.len() > 320 { return }
+    let lower = model.ascii_lower_str()
+    if seen.contains(lower) || (kind == "gemini" && blocked_real(excluded,kind,model)) { return }
+    seen.insert(move lower, true)
+    if blocked_model_name(model) && !app_credential_like(model) && !gitlab_secret(model) {
+        names.push(model.clone())
+    }
+}
+
+priv fn desk_block_choices(s: Desk) -> Vec<str> {
+    let seen = Map.new<str,bool>()
+    let excluded = desk_block_desired(s.blocked)
+    for name in excluded { seen.insert(name.ascii_lower_str(), true) }
+    let names = Vec.new<str>()
+    for a in s.state.accounts {
+        if a.kind == "codex" { continue }
+        desk_block_offer(mut seen,mut names,excluded,a.kind,a.model)
+        desk_block_offer(mut seen,mut names,excluded,a.kind,a.fast_model)
+        desk_block_offer(mut seen,mut names,excluded,a.kind,a.max_model)
+    }
+    for a in s.state.accounts {
+        if a.kind == "codex" { continue }
+        for id in a.models { desk_block_offer(mut seen,mut names,excluded,a.kind,id) }
+    }
+    let kind = if desk_active(s.state) is .Some(i) { s.state.accounts[i].kind.clone() } else { "" }
+    for id in s.state.models { desk_block_offer(mut seen,mut names,excluded,kind,id) }
+    move names
+}
+
+priv fn desk_block_matches(name: str, query: str) -> bool {
+    query.is_empty() || name.ascii_lower_str().contains(query)
+}
+
+priv fn desk_block_rows(s: Desk) -> Vec<str> {
+    let rows = Vec.new<str>()
+    let query = s.blocked.query.trim().ascii_lower_str()
+    if s.page == .BlockAdd {
+        for name in s.blocked.suggestions {
+            if desk_block_matches(name, query) { rows.push(name.clone()) }
+        }
+    } else {
+        for name in s.blocked.disable {
+            if desk_block_matches(name, query) { rows.push(name.clone()) }
+        }
+        let source = if s.page == .BlockReview { s.blocked.restore.clone() } else { s.blocked.saved.clone() }
+        for name in source { if desk_block_matches(name, query) { rows.push(name.clone()) } }
+    }
+    move rows
+}
+
+priv fn desk_block_query(mut s: Desk, stamp: u64, move value: str) {
+    if (s.page != .Blocked && s.page != .BlockAdd) || stamp != s.blocked.stamp || !desk_block_current(s) { return }
+    s.blocked.offset = 0
+    if desk_bad_paste(mut s, value) { s.blocked.query = ""; return }
+    if value.len() > 320 {
+        s.blocked.query = ""
+        desk_alert(mut s, "Назва моделі має містити до 320 байтів.", true)
+        return
+    }
+    s.blocked.query = move value
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_block_advance(mut s: Desk, stamp: u64, offset: u64) {
+    if !desk_block_page(s.page) || s.page == .BlockDiscard || stamp != s.blocked.stamp || !desk_block_current(s) { return }
+    if offset >= desk_block_rows(s).len() { return }
+    s.blocked.offset = offset
+    s.blocked.stamp += 1
+}
+
+priv fn desk_block_remove(mut names: Vec<str>, model: str) {
+    let remaining = Vec.new<str>()
+    for existing in names { if !existing.eq_ignore_ascii_case(model) { remaining.push(existing.clone()) } }
+    names = move remaining
+}
+
+priv fn desk_block_error(code: str) -> str {
+    match code {
+        "file" => "Виберіть локальний файл config.json або ZIP із CarteLink 3."
+        "size" => "Можна вимкнути щонайбільше 256 моделей. Список не змінено."
+        "alias" => "Вкажіть назву моделі в сервісі. Псевдонім CarteLink не підходить."
+        "model" => "Введіть точну назву однієї моделі без пробілів і символу *."
+        "secret" => "Це схоже на секретні дані. Потрібна лише назва моделі."
+        _ => "Не вдалося перевірити зміни. Оновіть дані та повторіть перегляд."
+    }
+}
+
+// Merge into a disposable copy. Re-importing an ID staged for restoration
+// keeps the original spelling, and a bad or oversized batch changes nothing.
+priv fn desk_block_merge(mut s: Desk, input: Vec<str>, imported: bool) {
+    let disable = s.blocked.disable.clone()
+    let restore = s.blocked.restore.clone()
+    let count = 0u64
+    for raw in input {
+        let name = raw.trim()
+        if desk_bad_paste(mut s, name) { return }
+        if !blocked_model_name(name) {
+            desk_alert(mut s, desk_block_error(if route_alias(name.ascii_lower_str()) { "alias" } else { "model" }), true)
+            return
+        }
+        if desk_block_contains(restore, name) { desk_block_remove(mut restore, name) }
+        else if desk_block_contains(s.blocked.saved, name) || desk_block_contains(disable, name) { continue }
+        else { disable.push(name.clone()) }
+        if s.blocked.saved.len() - restore.len() + disable.len() > 256 {
+            desk_alert(mut s, desk_block_error("size"), true)
+            return
+        }
+        count += 1
+    }
+    if count == 0 {
+        desk_alert(mut s, if imported { "У файлі немає нових назв моделей." } else { "Ця модель уже в списку." }, false)
+        return
+    }
+    s.blocked.disable = move disable
+    s.blocked.restore = move restore
+    if s.page == .BlockAdd { desk_block_back(mut s) }
+    s.blocked.query = ""
+    s.blocked.offset = 0
+    s.blocked.stamp += 1
+    if imported { desk_alert(mut s, "Із версії 3 додано до чернетки — $count. Перегляньте зміни.", false) }
+}
+
+priv fn desk_block_item(mut s: Desk, stamp: u64, name: str) {
+    if stamp != s.blocked.stamp || !desk_block_current(s) || !desk_block_matches(name, s.blocked.query.trim().ascii_lower_str()) { return }
+    if s.page == .BlockAdd && s.blocked.suggestions.contains(name) {
+        let one = Vec.new<str>()
+        one.push(name.clone())
+        desk_block_merge(mut s, one, false)
+        return
+    }
+    if s.page != .Blocked { return }
+    if s.blocked.disable.contains(name) { desk_block_remove(mut s.blocked.disable, name) }
+    else if s.blocked.restore.contains(name) { desk_block_remove(mut s.blocked.restore, name) }
+    else if s.blocked.saved.contains(name) { s.blocked.restore.push(name.clone()) }
+    else { return }
+    s.blocked.stamp += 1
+    if s.blocked.offset >= desk_block_rows(s).len() { s.blocked.offset = 0 }
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_block_request(mut s: Desk, cmd: str) {
+    desk_queue(mut s, cmd)
+    s.blocked.request = cmd.clone()
+    s.blocked.stamp += 1
+}
+
+priv fn desk_block_picker_ready(s: Desk) -> bool {
+    s.page == .Blocked && desk_block_current(s) && s.blocked.request == "blocked-pick"
+}
+
+priv fn desk_block_picked(mut s: Desk, move result: Option<str>) {
+    if !desk_block_picker_ready(s) { return }
+    s.blocked.request = ""
+    let .Some(path) = move result else { desk_alert(mut s, "Не вдалося вибрати файл із версії 3.", true); return }
+    if path.is_empty() { return }
+    let lower = path.ascii_lower_str()
+    if !(lower.ends_with(".zip") || lower.ends_with(".json")) || !migration_path_ok(path) {
+        desk_alert(mut s, desk_block_error("file"), true)
+        return
+    }
+    desk_block_request(mut s, "blocked-import")
+    s.job.args.push(move path)
+}
+
+priv fn desk_block_submit(mut s: Desk, save: bool) {
+    if !desk_block_current(s) || !desk_block_dirty(s.blocked) { return }
+    let body = std.json.encode(desk_block_desired(s.blocked))
+    if save {
+        if s.page != .BlockReview || !api_budget_hex(s.blocked.approval, 64) ||
+           s.blocked.impact.is_empty() || body != s.blocked.proposal { return }
+        desk_block_request(mut s, "blocked-set")
+        s.job.args.push(move body)
+        s.job.args.push(std.mem.replace(mut s.blocked.approval, ""))
+    } else {
+        if s.page != .Blocked { return }
+        desk_block_unseal(mut s.blocked)
+        s.blocked.proposal = body.clone()
+        desk_block_request(mut s, "blocked-preview")
+        s.job.args.push(move body)
+        s.job.args.push(s.blocked.revision.clone())
+    }
+}
+
+priv fn desk_block_action(mut s: Desk, action: DeskBlockAction, stamp: u64) {
+    if s.blocked.stamp != stamp || !s.blocked.request.is_empty() || !s.job.cmd.is_empty() { return }
+    if action == .Open {
+        let change = s.page == .Change && desk_blocked_input(s,s.model.trim())
+        if s.page != .Accounts && s.page != .Account && !change { return }
+        if s.sync_failed || !api_budget_hex(s.state.blocked_revision, 64) {
+            desk_alert(mut s, "Оновіть дані, щоб відкрити список вимкнених моделей.", true)
+            return
+        }
+        desk_block_refresh(mut s)
+        desk_block_to(mut s, .Blocked)
+        return
+    }
+    if !desk_block_page(s.page) { return }
+    if !desk_block_current(s) { desk_block_stale(mut s); return }
+    if s.page == .BlockDiscard && action == .Discard {
+        let target = s.blocked.exit_to
+        desk_block_close(mut s)
+        if target != .Blocked && target != s.page {
+            desk_home(mut s)
+            if target != .Home { desk_go(mut s,target) }
+        }
+        return
+    }
+    if action == .Clear { desk_block_query(mut s,stamp,""); return }
+    if s.page == .BlockReview && action == .Confirm { desk_block_submit(mut s,true); return }
+    if s.page == .BlockAdd && action == .Manual {
+        let input = Vec.new<str>()
+        input.push(s.blocked.query.clone())
+        desk_block_merge(mut s,input,false)
+        return
+    }
+    if s.page != .Blocked { return }
+    match action {
+        .Add => {
+            s.blocked.suggestions = desk_block_choices(s)
+            desk_block_to(mut s, .BlockAdd)
+        }
+        .Import => desk_block_request(mut s, "blocked-pick")
+        .Review => desk_block_submit(mut s,false)
+        _ => ()
+    }
+}
+
+priv fn desk_block_import(mut s: Desk, data: str) {
+    if data.len() > 100_000 { desk_alert(mut s, desk_block_error("size"), true); return }
+    let names = try { std.json.decode<Vec<str>>(data)? } catch {
+        std.json.Bad { .. } => { desk_alert(mut s, desk_block_error("file"), true); return }
+    }
+    if names.len() > 256 { desk_alert(mut s, desk_block_error("size"), true); return }
+    desk_block_merge(mut s,names,true)
+}
+
+priv fn desk_block_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if s.blocked.request != cmd || cmd.is_empty() { return }
+    s.blocked.request = ""
+    if (cmd == "blocked-set" && s.page != .BlockReview) ||
+       ((cmd == "blocked-preview" || cmd == "blocked-import") && s.page != .Blocked) { return }
+    let snapshot = api_budget_hex(reply.snapshot.blocked_revision, 64)
+    if snapshot {
+        s.state = move reply.snapshot
+        s.sync_failed = false
+    }
+    if cmd == "blocked-set" && reply.ok {
+        if !snapshot || s.state.blocked_revision == s.blocked.revision ||
+           !desk_block_same(desk_block_desired(s.blocked), s.state.blocked_models) {
+            desk_block_stale(mut s)
+            return
+        }
+        // The verified save intentionally advanced the revision. Install it
+        // before closing the review so the stale-edit guard remains strict.
+        desk_block_refresh(mut s)
+        desk_block_back(mut s)
+        desk_alert(mut s, if s.state.blocked_models.is_empty() { "Збережено. Список вимкнених моделей порожній." }
+                          else { "Список вимкнених моделей збережено для всіх API-акаунтів." }, false)
+        return
+    }
+    if !desk_block_current(s) || (!reply.ok && reply.detail == "stale") {
+        desk_block_stale(mut s)
+        return
+    }
+    if !reply.ok || !snapshot {
+        if s.page == .BlockReview { desk_block_back(mut s) }
+        desk_block_unseal(mut s.blocked)
+        desk_alert(mut s, desk_block_error(reply.detail), true)
+        return
+    }
+    if cmd == "blocked-import" {
+        desk_block_import(mut s,reply.detail)
+    } else if cmd == "blocked-preview" {
+        if !api_budget_hex(reply.revision,64) || reply.detail.trim().is_empty() || reply.detail.len() > 1500 ||
+           app_credential_like(reply.detail) || gitlab_secret(reply.detail) ||
+           s.blocked.proposal != std.json.encode(desk_block_desired(s.blocked)) {
+            desk_block_unseal(mut s.blocked)
+            desk_alert(mut s, desk_block_error("settings"), true)
+            return
+        }
+        s.blocked.approval = move reply.revision
+        s.blocked.impact = move reply.detail
+        desk_block_to(mut s, .BlockReview)
+    }
+}

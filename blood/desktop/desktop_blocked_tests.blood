@@ -1,0 +1,409 @@
+namespace cartelink
+
+// Only synthetic events and snapshots. No file picker, service, clipboard,
+// gateway or stored user profile is accessed by these tests.
+priv fn desk_block_test_revision() -> str {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+
+priv fn desk_block_test_token() -> str {
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
+
+priv fn desk_block_test_state() -> Desk {
+    let s = Desk { page:.Accounts, state:desk_test_connected() }
+    s.state.blocked_revision = desk_block_test_revision()
+    s.state.accounts[0].models = "example|Example|worker-max|worker-mini".split("|")
+    s.state.accounts[1].fast_model = "worker-mini"
+    s.state.accounts[1].max_model = "worker-max"
+    s.state.models = "worker-max|shared".split("|")
+    s.state.codex_profiles.push(UiAccount { id:"sub", kind:"codex", name:"Підписка", model:"subscription-only" })
+    move s
+}
+
+priv fn desk_block_do(mut s: Desk, action: DeskBlockAction) {
+    let stamp = s.blocked.stamp
+    desk_update(mut s,.BlockAction(action,stamp))
+}
+
+priv fn desk_block_write(mut s: Desk, name: str) {
+    let stamp = s.blocked.stamp
+    desk_update(mut s,.BlockQuery(stamp,name.clone()))
+}
+
+priv fn desk_block_choose(mut s: Desk, name: str) {
+    let stamp = s.blocked.stamp
+    desk_update(mut s,.BlockItem(stamp,name.clone()))
+}
+
+priv fn desk_block_approval(mut s: Desk) {
+    let review = UiReply { ok:true, snapshot:s.state.clone(), revision:desk_block_test_token(), detail:"Огляд для всіх ключів API." }
+    let _ = desk_accept(mut s,"blocked-preview",move review)
+}
+
+test "desktop blocked models keyboard selects a known API model then reviews and confirms one exact list" {
+    let s = desk_block_test_state()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    desk_key_frame(mut v,mut s,mut win)
+    for cmd in ["blocked-pick","blocked-import","blocked-preview","blocked-set"] {
+        desk_update(mut s,.Run(cmd.clone()))
+        assert s.job.cmd.is_empty()
+    }
+    desk_update(mut s,.Go(.BlockReview))
+    assert s.page == .Accounts
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("extras").child("blocked"))
+    assert s.page == .Blocked && s.job.cmd.is_empty() && s.blocked.saved.is_empty()
+    let main = desk_scroller(s)
+    assert desk_key_enter(mut v,mut s,mut win,main.child("top").child("add"))
+    assert s.page == .BlockAdd && s.job.cmd.is_empty()
+    assert s.blocked.suggestions == "example|worker-mini|worker-max|shared".split("|")
+    assert !s.blocked.suggestions.contains("subscription-only")
+    let add = desk_scroller(s)
+    assert desk_key_tab(mut v,mut s,mut win,add.child("filter").child("name"))
+    v.input_with(mut s,.Commit { text:"MINI" },desk_draw,desk_on)
+    desk_key_frame(mut v,mut s,mut win)
+    assert s.blocked.query == "MINI" && desk_block_rows(s).len() == 1
+    assert desk_key_enter(mut v,mut s,mut win,add.child("row-0"))
+    assert s.page == .Blocked && s.blocked.disable.contains("worker-mini") && s.state.blocked_models.is_empty()
+    assert s.job.cmd.is_empty() && s.blocked.query.is_empty()
+    assert desk_key_enter(mut v,mut s,mut win,main.child("pages").child("review"))
+    assert s.job.cmd == "blocked-preview" && !desk_on_window(s.job.cmd) && s.job.args.len() == 2
+    let body = s.job.args[0].clone()
+    assert body == "[\"worker-mini\"]" && s.job.args[1] == desk_block_test_revision()
+    desk_block_approval(mut s)
+    assert s.page == .BlockReview && s.job.cmd.is_empty() && s.state.blocked_models.is_empty()
+    let prevent_replay = s.blocked.stamp
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("actions").child("confirm"))
+    assert s.job.cmd == "blocked-set" && s.job.args[0] == body && s.job.args[1] == desk_block_test_token()
+    assert s.blocked.approval.is_empty()
+    let done = s.state.clone()
+    done.blocked_revision = desk_block_test_token()
+    done.blocked_models.push("worker-mini")
+    assert desk_accept(mut s,"blocked-set",UiReply { ok:true, snapshot:move done })
+    assert s.page == .Blocked && s.state.blocked_models.len() == 1 && !desk_block_dirty(s.blocked)
+    assert !s.problem && s.state.codex_profiles[0].model == "subscription-only"
+    desk_update(mut s,.BlockAction(.Confirm,prevent_replay))
+    assert s.job.cmd.is_empty() && s.blocked.saved.contains("worker-mini")
+    assert desk_key_enter(mut v,mut s,mut win,main.child("row-0"))
+    assert s.blocked.restore.len() == 1 && s.state.blocked_models.len() == 1
+    desk_block_do(mut s,.Review)
+    assert s.job.cmd == "blocked-preview" && s.job.args[0] == "[]" && s.job.args[1] == desk_block_test_token()
+}
+
+test "desktop blocked models manual entry, clear, hidden rows and exit never change live access" {
+    let s = desk_block_test_state()
+    s.state.blocked_models = "alpha|beta|gamma|delta|epsilon".split("|")
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    desk_block_do(mut s,.Open)
+    let main = desk_scroller(s)
+    assert desk_key_enter(mut v,mut s,mut win,main.child("pages").child("next"))
+    assert s.blocked.offset > 0
+    desk_block_write(mut s,"GaMmA")
+    assert s.blocked.offset == 0 && desk_block_rows(s).len() == 1
+    desk_block_choose(mut s,"alpha")
+    assert s.blocked.restore.is_empty()
+    desk_block_choose(mut s,"gamma")
+    assert s.blocked.restore.len() == 1 && s.blocked.restore[0] == "gamma"
+    desk_block_do(mut s,.Clear)
+    assert s.blocked.query.is_empty() && s.blocked.restore.len() == 1
+    desk_block_do(mut s,.Add)
+    let add = desk_scroller(s)
+    assert desk_key_tab(mut v,mut s,mut win,add.child("filter").child("name"))
+    v.input_with(mut s,.Commit { text:"  vendor/new-model  " },desk_draw,desk_on)
+    desk_key_frame(mut v,mut s,mut win)
+    v.input_with(mut s,.Key { key:.Enter },desk_draw,desk_on)
+    desk_key_frame(mut v,mut s,mut win)
+    assert s.page == .Blocked && s.blocked.disable[0] == "vendor/new-model"
+    assert desk_block_desired(s.blocked) == "alpha|beta|delta|epsilon|vendor/new-model".split("|")
+    assert s.job.cmd.is_empty() && s.state.blocked_models == "alpha|beta|gamma|delta|epsilon".split("|")
+    desk_block_do(mut s,.Add)
+    desk_block_write(mut s,"VENDOR/New-Model")
+    desk_block_do(mut s,.Manual)
+    assert s.page == .BlockAdd && s.blocked.disable.len() == 1
+    desk_block_write(mut s,"GaMma")
+    desk_block_do(mut s,.Manual)
+    assert s.page == .Blocked && s.blocked.restore.is_empty()
+    desk_update(mut s,.Home)
+    assert s.page == .BlockDiscard && s.job.cmd.is_empty()
+    desk_update(mut s,.Back)
+    assert s.page == .Blocked && s.blocked.disable.len() == 1
+    desk_update(mut s,.Tab(.Policy))
+    desk_block_do(mut s,.Discard)
+    assert s.page == .Policy && s.blocked.query.is_empty() && s.blocked.disable.is_empty()
+    assert s.state.blocked_models.len() == 5 && s.job.cmd.is_empty()
+}
+
+test "desktop blocked models stale previews, declined saves and duplicate events require reapproval" {
+    let s = desk_block_test_state()
+    s.state.blocked_models.push("alpha")
+    desk_block_do(mut s,.Open)
+    desk_block_choose(mut s,"alpha")
+    let stamp = s.blocked.stamp
+    desk_block_do(mut s,.Review)
+    desk_block_approval(mut s)
+    assert s.page == .BlockReview
+    let reviewed = s.blocked.stamp
+    desk_update(mut s,.Back)
+    assert s.page == .Blocked && s.blocked.approval.is_empty() && s.blocked.restore.contains("alpha")
+    desk_update(mut s,.BlockAction(.Confirm,reviewed))
+    desk_update(mut s,.BlockItem(stamp,"alpha"))
+    assert s.job.cmd.is_empty() && desk_block_dirty(s.blocked)
+    desk_block_do(mut s,.Review)
+    let private_data = "never show this payload in the footer"
+    let failure = UiReply { snapshot:s.state.clone(), detail:"alias", message:private_data.clone() }
+    assert desk_accept(mut s,"blocked-preview",move failure)
+    assert s.problem && !s.notice.contains(private_data) && s.blocked.approval.is_empty()
+    desk_block_do(mut s,.Review)
+    desk_block_approval(mut s)
+    desk_block_do(mut s,.Confirm)
+    assert s.job.cmd == "blocked-set"
+    let denied = UiReply { snapshot:s.state.clone(), detail:private_data.clone(), message:private_data.clone() }
+    assert desk_accept(mut s,"blocked-set",move denied)
+    assert s.problem && !s.notice.contains(private_data) && s.page == .Blocked && s.blocked.approval.is_empty()
+    desk_block_do(mut s,.Confirm)
+    assert s.job.cmd.is_empty() && s.state.blocked_models.contains("alpha")
+    desk_block_do(mut s,.Review)
+    desk_block_approval(mut s)
+    let stale = s.state.clone()
+    stale.blocked_revision = desk_block_test_token()
+    stale.blocked_models.push("beta")
+    assert desk_accept(mut s,"state",UiReply { ok:true, snapshot:move stale })
+    assert s.page == .Accounts && s.blocked.approval.is_empty() && s.problem
+    desk_block_do(mut s,.Confirm)
+    assert s.job.cmd.is_empty() && s.state.blocked_models.len() == 2
+}
+
+test "desktop blocked models import only explicitly selected v3 ZIP or JSON and merge into a draft atomically" {
+    let s = desk_block_test_state()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    s.state.blocked_models = "alpha|beta".split("|")
+    desk_block_do(mut s,.Open)
+    desk_block_choose(mut s,"alpha")
+    let picker = desk_scroller(s).child("top").child("import")
+    assert desk_key_enter(mut v,mut s,mut win,picker)
+    assert s.job.cmd == "blocked-pick" && desk_on_window(s.job.cmd) && s.job.args.is_empty()
+    s.job = DeskJob {}
+    desk_block_picked(mut s,.Some(""))
+    assert s.job.cmd.is_empty() && s.blocked.restore.contains("alpha")
+    let base = if std.os.macos() { "/Users/test/Приклад" } else { "C:\\Test\\Приклад" }
+    desk_block_do(mut s,.Import)
+    s.job = DeskJob {}
+    desk_block_picked(mut s,.Some("$base.yaml"))
+    assert s.problem && s.job.cmd.is_empty() && s.blocked.disable.is_empty()
+    for extension in ["zip","json"] {
+        let file = "$base.$extension"
+        desk_block_do(mut s,.Import)
+        s.job = DeskJob {}
+        desk_block_picked(mut s,.Some(file.clone()))
+        assert s.job.cmd == "blocked-import" && !desk_on_window(s.job.cmd) && s.job.args[0] == file
+        let imported = std.json.encode("ALPHA|Beta|gamma|Gamma".split("|"))
+        let data = UiReply { ok:true, snapshot:s.state.clone(), detail:move imported, message:file.clone() }
+        assert desk_accept(mut s,"blocked-import",move data)
+        assert s.page == .Blocked && s.job.args.is_empty() && !s.notice.contains(base)
+        assert s.blocked.restore.is_empty() && s.blocked.disable.len() == 1
+        assert desk_block_desired(s.blocked) == "alpha|beta|gamma".split("|") && s.state.blocked_models.len() == 2
+    }
+    for malformed in ["no json","[\"test\",\"bad*\"]","[\"test\",\"cartelink-main\"]"] {
+        desk_block_do(mut s,.Import)
+        s.job = DeskJob {}
+        desk_block_picked(mut s,.Some("$base.zip"))
+        let data = UiReply { ok:true, snapshot:s.state.clone(), detail:malformed.clone() }
+        assert desk_accept(mut s,"blocked-import",move data)
+        assert s.problem && !s.notice.contains(malformed) && s.job.cmd.is_empty()
+        assert desk_block_desired(s.blocked) == "alpha|beta|gamma".split("|")
+    }
+    desk_block_do(mut s,.Review)
+    assert s.job.cmd == "blocked-preview" && !s.job.args[0].contains(base)
+}
+
+test "desktop blocked models reject aliases, credentials, duplicate spelling and oversized lists without partial writes" {
+    let s = desk_block_test_state()
+    for i in 0..255 { s.state.blocked_models.push("model-$i") }
+    desk_block_do(mut s,.Open)
+    let batch = "extra|one-too-many".split("|")
+    desk_block_merge(mut s,batch,true)
+    assert s.problem && s.blocked.disable.is_empty() && !desk_block_dirty(s.blocked)
+    desk_block_do(mut s,.Add)
+    for bad in ["","*","example*","bad name","cartelink-fast","CARTELINK-MAIN"] {
+        desk_block_write(mut s,bad)
+        desk_block_do(mut s,.Manual)
+        assert s.page == .BlockAdd && s.problem && s.job.cmd.is_empty()
+    }
+    let secret = "local-protected-test-value"
+    s.key = secret.clone()
+    desk_block_write(mut s,"")
+    desk_block_write(mut s,secret)
+    assert s.problem && s.blocked.query.is_empty() && !s.notice.contains(secret)
+    let large = ""
+    for _i in 0..17 { large.push("01234567890123456789") }
+    desk_block_write(mut s,large)
+    assert s.problem && s.blocked.query.is_empty()
+    desk_block_write(mut s,"NEW-model")
+    desk_block_do(mut s,.Manual)
+    assert s.page == .Blocked && desk_block_desired(s.blocked).len() == 256
+    desk_block_do(mut s,.Add)
+    desk_block_write(mut s,"outside-limit")
+    desk_block_do(mut s,.Manual)
+    assert s.page == .BlockAdd && s.problem && desk_block_desired(s.blocked).len() == 256
+    desk_update(mut s,.Back)
+    desk_block_choose(mut s,"NEW-model")
+    assert !desk_block_dirty(s.blocked)
+    desk_block_do(mut s,.Review)
+    assert s.job.cmd.is_empty() && s.state.blocked_models.len() == 255
+}
+
+test "desktop blocked models never imply readiness for shared, dedicated, pool or temporary API routes" {
+    let s = desk_block_test_state()
+    s.client = "codex"
+    s.state.accounts[0].status = 200
+    s.state.accounts[0].grant = true
+    s.state.accounts[0].fast_model = "worker-mini"
+    assert desk_verified(s.state) && desk_can_test(s)
+    s.state.blocked_models.push("ExAmPlE")
+    assert !desk_verified(s.state) && !desk_can_test(s) && desk_blocked_test(s)
+    assert desk_test_candidate(s.state) is .None && desk_upstream_issue(s.state)
+    assert !desk_agy_issue(s.state,"one").is_empty()
+    s.state.clients[0].account_id = "one"
+    s.test_for = "one"
+    assert !desk_client_verified(s.state,s.state.clients[0]) && desk_route_attention(s.state,s.state.clients[0])
+    assert !desk_can_test(s) && desk_blocked_test(s)
+    let pool = UiPool { id:"pool-one", name:"Черга", enabled:true, ready:true, revision:"saved",
+        key_limits:UiKeyLimits { revision:"key" } }
+    pool.members.push("one")
+    s.state.pools.push(pool.clone())
+    s.state.clients[0].account_id = ""
+    s.state.clients[0].pool_id = pool.id.clone()
+    s.test_for = pool.id.clone()
+    s.test_revision = pool.revision.clone()
+    assert desk_pool_ready(s.state,pool.id) && desk_pool_next(s.state,pool) is .None
+    assert !desk_can_test(s) && desk_blocked_test(s) && !desk_agy_issue(s.state,pool.id).is_empty()
+    s.state.clients[0].pool_id = ""
+    s.test_for = ""
+    s.state.accounts[1].model = "different"
+    s.state.upcoming.push("two")
+    assert desk_test_candidate(s.state) is .Some(1) && desk_can_test(s) && !desk_blocked_test(s)
+    assert !desk_verified(s.state) && desk_queue_split(s.state)
+    s.state.blocked_models.clear()
+    assert desk_verified(s.state) && s.state.accounts[0].model == "example"
+}
+
+test "desktop blocked models cannot be reapplied by a stale key list or a manual model choice" {
+    let s = desk_block_test_state()
+    s.state.blocked_models.push("worker-max")
+    s.page = .KeyModels
+    s.key_models = "example|Worker-Max|worker-mini".split("|")
+    assert desk_model_names(s) == "example|worker-mini".split("|")
+    let old = s.model.clone()
+    desk_update(mut s,.PickModel("Worker-Max"))
+    assert s.model == old && s.page == .KeyModels
+    s.page = .Home
+    desk_update(mut s,.Go(.Change))
+    desk_update(mut s,.Model("WORKER-MAX"))
+    desk_update(mut s,.Run("model"))
+    assert s.job.cmd.is_empty() && s.problem && s.state.model == "example"
+    desk_update(mut s,.Model("worker-mini"))
+    desk_update(mut s,.Run("model"))
+    assert s.job.cmd == "model" && s.job.args[0] == "worker-mini"
+    s.job = DeskJob {}
+    s.account = "two"
+    s.page = .Account
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("stats").child("blocked"))
+    assert s.page == .Blocked && s.blocked.saved.contains("worker-max")
+    desk_update(mut s,.Back)
+    assert s.page == .Account && s.account == "two" && s.job.cmd.is_empty()
+}
+
+test "desktop blocked models reopening from a disabled primary returns to the same editor without overwriting its input" {
+    let s = desk_block_test_state()
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    s.state.blocked_models.push("example")
+    s.state.models.push("EXAMPLE")
+    s.account = "one"
+    s.page = .Account
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("top").child("blocked"))
+    assert s.page == .Blocked
+    desk_block_choose(mut s,"example")
+    desk_update(mut s,.Back)
+    assert s.page == .BlockDiscard
+    desk_block_do(mut s,.Discard)
+    assert s.page == .Account && s.account == "one" && s.state.blocked_models.len() == 1
+    desk_update(mut s,.Go(.Change))
+    assert !desk_model_names(s).contains("EXAMPLE")
+    let link = desk_scroller(s).child("content").child("model").child("blocked")
+    assert desk_key_enter(mut v,mut s,mut win,link)
+    assert s.page == .Blocked && s.job.cmd.is_empty()
+    desk_block_choose(mut s,"example")
+    desk_block_do(mut s,.Review)
+    desk_block_approval(mut s)
+    desk_block_do(mut s,.Confirm)
+    let snapshot = s.state.clone()
+    snapshot.blocked_revision = desk_block_test_token()
+    snapshot.blocked_models.clear()
+    assert desk_accept(mut s,"blocked-set",UiReply { ok:true, snapshot:move snapshot })
+    assert s.page == .Blocked && s.state.blocked_models.is_empty() && !s.problem
+    desk_update(mut s,.Back)
+    assert s.page == .Change && s.model == "example" && s.model_owner == "one"
+    assert s.job.cmd.is_empty() && desk_model_names(s).contains("EXAMPLE")
+}
+
+test "desktop blocked models a failed preview or update cannot authorize another draft" {
+    let s = desk_block_test_state()
+    s.state.blocked_models.push("alpha")
+    desk_block_do(mut s,.Open)
+    desk_block_choose(mut s,"alpha")
+    desk_block_do(mut s,.Review)
+    let broken = UiReply { ok:true, snapshot:s.state.clone(), revision:"invalid", detail:"broken" }
+    assert desk_accept(mut s,"blocked-preview",move broken)
+    assert s.problem && s.page == .Blocked && s.blocked.approval.is_empty()
+    desk_block_do(mut s,.Review)
+    desk_block_approval(mut s)
+    s.blocked.disable.push("another")
+    desk_block_do(mut s,.Confirm)
+    assert s.job.cmd.is_empty() && s.page == .BlockReview && s.state.blocked_models.len() == 1
+    desk_update(mut s,.Back)
+    desk_block_do(mut s,.Review)
+    desk_block_approval(mut s)
+    desk_block_do(mut s,.Confirm)
+    let stale = UiReply { snapshot:s.state.clone(), detail:"stale" }
+    assert desk_accept(mut s,"blocked-set",move stale)
+    assert s.problem && s.page == .Accounts && s.blocked.approval.is_empty() && s.job.cmd.is_empty()
+    desk_block_do(mut s,.Open)
+    desk_block_choose(mut s,"alpha")
+    let old = s.blocked.stamp
+    s.state.blocked_revision = desk_block_test_token()
+    desk_update(mut s,.BlockAction(.Review,old))
+    assert s.job.cmd.is_empty() && s.problem && s.page == .Accounts
+}
+
+test "desktop blocked models use the same provider-specific IDs as the API gateway" {
+    let s = desk_block_test_state()
+    s.state.accounts[0].kind = "gemini"
+    s.state.accounts[0].model = "models/demo"
+    s.state.accounts[0].models = "models/demo|another".split("|")
+    s.state.accounts[1].model = "else"
+    s.state.model = "models/demo"
+    s.state.models = "models/demo|another".split("|")
+    s.state.blocked_models.push("DEMO")
+    s.state.policy = "manual"
+    assert desk_blocked_main(s.state,s.state.accounts[0])
+    assert !desk_blocked_main(s.state,s.state.accounts[1])
+    assert desk_test_candidate(s.state) is .None
+    desk_block_do(mut s,.Open)
+    desk_block_do(mut s,.Add)
+    assert !s.blocked.suggestions.contains("models/demo") && s.blocked.suggestions.contains("another")
+    desk_update(mut s,.Back)
+    desk_update(mut s,.Back)
+    desk_update(mut s,.Go(.Change))
+    assert !desk_model_names(s).contains("models/demo")
+    desk_update(mut s,.Run("model"))
+    assert s.job.cmd.is_empty() && s.problem
+    s.state.accounts[0].kind = "api"
+    assert !desk_blocked_main(s.state,s.state.accounts[0])
+    assert desk_model_names(s).contains("models/demo")
+}

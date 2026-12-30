@@ -148,7 +148,7 @@ priv fn desk_agy_routes(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f
     }
     for a in s.state.accounts {
         if a.kind == "codex" || !desk_find_match(s.state, a, query) { continue }
-        let issue = desk_agy_account_issue(a)
+        let issue = desk_agy_account_issue(s.state,a)
         let note = if !issue.is_empty() { issue.clone() }
                    else if !a.grant { "Створити окремий ключ · ${a.model}" }
                    else { a.model.clone() }

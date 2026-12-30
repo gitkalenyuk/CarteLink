@@ -29,7 +29,7 @@ priv fn mac_panel_options(panel: MacPanel) -> ui.desktop.OpenFileOptions {
             allowed_extensions: ["json"], allows_multiple: false
         }
         .LegacyInstructions => ui.desktop.OpenFileOptions {
-            title: .Some("Виберіть копію з інструкціями CarteLink 3"), prompt: .Some("Вибрати файл"),
+            title: .Some("Виберіть ZIP або JSON CarteLink 3"), prompt: .Some("Вибрати файл"),
             can_choose_files: true, can_choose_directories: false, allowed_extensions: ["zip", "json"], allows_multiple: false
         }
         .Instructions => ui.desktop.OpenFileOptions {

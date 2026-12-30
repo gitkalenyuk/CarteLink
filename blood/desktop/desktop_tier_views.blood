@@ -82,6 +82,7 @@ priv fn desk_tier_models(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: 
     let query = s.tiers.query.trim().lower()
     let count = 0u64
     for model in a.models {
+        if blocked_real(s.state.blocked_models,a.kind,model) { continue }
         if model.is_empty() || (!query.is_empty() && !model.lower().contains(query)) || app_credential_like(model) { continue }
         count += 1
         let selected = model == current

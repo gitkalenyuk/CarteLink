@@ -151,12 +151,14 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
     let active = desk_active(s.state)
     let linked = desk_has_clients(s.state)
     let split = desk_queue_split(s.state)
+    let blocked = if active is .Some(i) { desk_blocked_main(s.state,s.state.accounts[i]) } else { false }
     let issue = !split && desk_upstream_issue(s.state)
     let local = s.state.running && active is .Some(_) && s.state.error == "" && linked
     let online = !split && desk_verified(s.state)
     let key_spent = if active is .Some(i) { !split && s.state.accounts[i].api_budget.blocked } else { false }
     let exhausted = if active is .Some(i) { !split && (s.state.accounts[i].daily_blocked || key_spent) } else { false }
-    let status = if online { "Модель відповіла" } else if local && key_spent { "Ліміт API-ключа вичерпано" }
+    let status = if local && blocked && !split { "Основну модель вимкнено" }
+                 else if online { "Модель відповіла" } else if local && key_spent { "Ліміт API-ключа вичерпано" }
                  else if local && exhausted { "Денний ліміт вичерпано" }
                  else if local && issue { "Останній запит не вдався" }
                  else if local { "Підключено локально" } else if s.state.starting { "Запуск" }
@@ -166,7 +168,8 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
                  else if active is .None { "Немає активних акаунтів" } else { "Сервер зупинено" }
     desk_status(mut v, p, local && !issue, status)
     let programs = desk_program_names(s.state)
-    let title = if online { "Готово до роботи" } else if local && exhausted { "Перевірте ліміт" }
+    let title = if local && blocked && !split { "Виберіть іншу модель" }
+                else if online { "Готово до роботи" } else if local && exhausted { "Перевірте ліміт" }
                 else if local && issue { "Перевірте акаунт" }
                 else if local && programs.contains(" і ") { "Програми підключено" }
                 else if local { "Програму підключено" } else if s.state.starting { "Запуск сервера" }
@@ -182,7 +185,8 @@ fn desk_home_screen(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
         v.row("model", ui.Box { h: .Fixed(80.0), align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0, 0.0), style: card }) { mut v =>
             desk_icon_tile(mut v, "model-icon", .Terminal, p.ink, p.soft, 40.0)
             v.col("current", ui.Box { gap: 3.0 }) { mut v =>
-                let selected = if split && desk_upstream_issue(s.state) { "Перевірте акаунт" }
+                let selected = if blocked { "Вимкнена модель" }
+                               else if split && desk_upstream_issue(s.state) { "Перевірте акаунт" }
                                else if split { "Вибрана модель" } else { "Активна модель" }
                 desk_label(mut v, "label", selected, p.muted, 13.0, ui.FACE_REGULAR)
                 desk_line(mut v, "value", s.state.model, p.ink, 18.0, ui.FACE_SEMIBOLD, m.column - 210.0)
@@ -233,6 +237,9 @@ fn desk_change(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
             let label = if desk_azure_model(s) { "Назва розгортання в Azure" } else { "Назва моделі" }
             v.field("model", label, s.model, field) { move value => .Model(move value) }
             desk_button(mut v, p, "save", "Зберегти", .Primary, .Run("model"))
+        }
+        if desk_blocked_input(s,s.model.trim()) {
+            desk_block_btn(s,mut v,p,"blocked","Модель вимкнено · До списку →",.Link,.Open)
         }
         if desk_gitlab_model(s) {
             desk_paragraph(mut v, "manual", "Введіть назву моделі, дозволеної у вашій групі GitLab Duo.", p.muted, 14.0, m.column - 16.0)
@@ -292,9 +299,10 @@ fn desk_switch_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskS
                     let room = if a.daily_blocked || a.api_budget.blocked { m.column - 254.0 } else { m.column - 214.0 }
                     desk_line(mut v, "name", a.name, if ready { p.ink } else { p.muted }, 15.5, ui.FACE_SEMIBOLD, room)
                     v.space()
-                    let color = if a.status >= 400 || !ready || !a.error.is_empty() { p.danger }
+                    let blocked = desk_blocked_main(s.state,a)
+                    let color = if blocked || a.status >= 400 || !ready || !a.error.is_empty() { p.danger }
                                 else if a.active { p.good } else { p.muted }
-                    desk_label(mut v, "state", desk_account_note(a, s.state.policy), color, 13.0, ui.FACE_REGULAR)
+                    desk_label(mut v, "state", if blocked { "Модель вимкнено" } else { desk_account_note(a, s.state.policy) }, color, 13.0, ui.FACE_REGULAR)
                 }
                 if ready {
                     v.on_click(.Select(a.id.clone()))
@@ -373,6 +381,7 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
             let key = desk_issued_main(s.state, s.test_for)
             let note = if s.state.testing { "Дочекайтеся завершення перевірки моделі." }
                        else if desk_stopped(s) { "Локальний сервер зупинено. Запустіть його, щоб перевірити модель." }
+                       else if desk_blocked_test(s) { "Основну модель вимкнено для всіх API. Виберіть іншу в акаунті або перегляньте список вимкнених моделей." }
                        else if !key.is_empty() { "${key}. Перевірте обмеження ключа для основної моделі." }
                        else if desk_test_limited(s) { "Денний ліміт спроб вичерпано. Дочекайтеся 00:00 UTC або змініть ліміт у розділі «Використання»." }
                        else if wait > 0 { "Запити на паузі ще приблизно ${desk_until(wait)}. Можна зачекати або перевірити акаунти." }
@@ -380,6 +389,8 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
             desk_paragraph(mut v, "reason", note, p.muted, 15.0, m.column - 18.0)
             if !s.state.testing && desk_stopped(s) {
                 desk_button(mut v, p, "start", "Запустити сервер", .Primary, .Run("start"))
+            } else if !s.state.testing && desk_blocked_test(s) {
+                desk_button(mut v, p, "accounts", "До акаунтів", .Normal, .Go(.Accounts))
             } else if !s.state.testing && desk_pool_id(s.state, s.test_for) is .Some(_) {
                 desk_button(mut v, p, "pool", "Перевірити чергу", .Normal, .OpenPool(s.test_for.clone()))
             } else if !s.state.testing && !key.is_empty() {

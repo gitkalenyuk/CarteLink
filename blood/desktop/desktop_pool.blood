@@ -50,7 +50,7 @@ priv fn desk_pool_next(state: UiState, pool: UiPool) -> Option<u64> {
     if !pool.members.contains(id) { return .None }
     let .Some(i) = desk_account_id(state, id) else { return .None }
     let a = state.accounts[i]
-    if !desk_pool_member(a) || !desk_test_ready(a) { return .None }
+    if !desk_pool_member(a) || !desk_test_ready(state,a) { return .None }
     if !desk_issued_allows(pool.key_limits, a.model) { return .None }
     .Some(i)
 }
@@ -64,7 +64,7 @@ priv fn desk_pool_ready(state: UiState, id: str) -> bool {
     if pool.upcoming.is_empty() {
         let limits = pool.key_limits
         return !limits.revision.is_empty() && desk_issued_block(limits).is_empty() &&
-            (limits.retry_after > 0 || !limits.models.is_empty())
+            (limits.retry_after > 0 || !limits.models.is_empty() || desk_block_pool(state,pool))
     }
     desk_pool_next(state, pool) is .Some(_)
 }
@@ -75,6 +75,7 @@ priv fn desk_pool_issue(state: UiState, pool: UiPool) -> str {
     let rule = desk_issued_pool(pool)
     if !rule.is_empty() { return move rule }
     if !pool.enabled { return "Усі акаунти вимкнено" }
+    if pool.upcoming.is_empty() && desk_block_pool(state,pool) { return "Основну модель вимкнено" }
     if !pool.ready && !pool.key_limits.models.is_empty() { return "Немає доступних моделей або акаунтів" }
     if desk_pool_next(state, pool) is .None { return "Немає доступних акаунтів" }
     ""

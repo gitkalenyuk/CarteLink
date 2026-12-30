@@ -82,11 +82,12 @@ priv fn desk_agy_person(a: UiAccount) -> DeskAgyAction {
     }
 }
 
-priv fn desk_agy_account_issue(a: UiAccount) -> str {
+priv fn desk_agy_account_issue(state: UiState, a: UiAccount) -> str {
     if !a.enabled { return "Акаунт вимкнено" }
     if a.daily_blocked { return "Денний ліміт вичерпано" }
     if a.cooldown != 0 { return "Акаунт на паузі" }
     if a.model.is_empty() { return "Виберіть модель в акаунті" }
+    if desk_blocked_main(state,a) { return "Основну модель вимкнено" }
     if a.kind == "codex" { return "Потрібен акаунт API" }
     desk_issued_account(a)
 }
@@ -99,14 +100,14 @@ priv fn desk_agy_issue(state: UiState, owner: str) -> str {
     }
     if owner.starts_with("pool-") {
         let .Some(i) = desk_pool_id(state, owner) else { return "Чергу видалено" }
-        if desk_pool_ready(state, owner) { return desk_issued_pool(state.pools[i]) }
+        if desk_pool_ready(state, owner) && !desk_block_pool(state,state.pools[i]) { return desk_issued_pool(state.pools[i]) }
         let issue = desk_pool_issue(state, state.pools[i])
         if issue.is_empty() { return "Оновіть список черг" }
         return move issue
     }
     let .Some(i) = desk_account_id(state, owner) else { return "Акаунт недоступний" }
     let a = state.accounts[i]
-    let issue = desk_agy_account_issue(a)
+    let issue = desk_agy_account_issue(state,a)
     if !issue.is_empty() { return move issue }
     if !a.grant { return "Потрібен окремий ключ" }
     ""
@@ -115,7 +116,7 @@ priv fn desk_agy_issue(state: UiState, owner: str) -> str {
 priv fn desk_agy_can_grant(state: UiState, target: DeskAgyAction) -> bool {
     let .Some(i) = desk_account_id(state, target.id) else { return false }
     let a = state.accounts[i]
-    !a.grant && desk_agy_account_issue(a).is_empty() && target == desk_agy_person(a)
+    !a.grant && desk_agy_account_issue(state,a).is_empty() && target == desk_agy_person(a)
 }
 
 priv fn desk_agy_available(s: Desk) -> bool {

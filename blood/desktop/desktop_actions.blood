@@ -191,6 +191,8 @@ fn desk_save_key(mut s: Desk) {
         return
     }
     let editing = s.renew
+    let previous = if editing && desk_account_id(s.state,s.account) is .Some(i) { s.state.accounts[i].model.clone() } else { "" }
+    if desk_blocked_new(mut s,s.model,previous) { return }
     desk_queue(mut s, if editing { "edit-key" } else { "add-key" })
     if editing { s.job.args.push(s.account.clone()) }
     s.job.args.push(std.text.trim(s.name))
@@ -204,6 +206,7 @@ fn desk_save_key(mut s: Desk) {
 
 fn desk_run(mut s: Desk, cmd: str) {
     // Only explicit, revision-bound controls can submit these operations.
+    if cmd.starts_with("blocked-") || (desk_block_page(s.page) && cmd != "state") { return }
     if cmd.starts_with("prompt-") || (desk_prompt_page(s.page) && cmd != "state") { return }
     if cmd.starts_with("subscription-") || cmd.starts_with("agy-") || cmd.starts_with("tier-") || cmd.starts_with("aliases-") ||
        ((desk_sub_page(s.page) || desk_agy_page(s.page) || desk_tier_page(s.page)) && cmd != "state") { return }
@@ -292,6 +295,10 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
     if s.job.cmd != "" { return }
     match move msg {
         .PromptAction(action, stamp) => desk_prompt_action(mut s, action, stamp)
+        .BlockAction(action, stamp) => desk_block_action(mut s, action, stamp)
+        .BlockQuery(stamp, value) => desk_block_query(mut s, stamp, move value)
+        .BlockItem(stamp, name) => desk_block_item(mut s, stamp, name)
+        .BlockPage(stamp, offset) => desk_block_advance(mut s, stamp, offset)
         .PromptField(stamp, row, change) => desk_prompt_field(mut s, stamp, row, move change)
         .PromptLine(stamp, row, key) => desk_prompt_key(mut s, stamp, row, key)
         .Go(page) => {
@@ -301,6 +308,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
         .Topic(topic) => { s.topic = topic; desk_go(mut s, .HelpDetail) }
         .Scroll(down) => s.page_scroll = .Some(down)
         .Tab(page) => {
+            if desk_block_page(page) || desk_block_exit(mut s, page) { return }
             if desk_prompt_page(page) || desk_prompt_leaving(mut s, page) { return }
             if s.page != page {
                 desk_home(mut s)
@@ -308,7 +316,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             }
         }
         .Back => desk_back(mut s)
-        .Home => { if !desk_prompt_leaving(mut s, .Home) { desk_home(mut s) } }
+        .Home => { if !desk_prompt_leaving(mut s, .Home) && !desk_block_exit(mut s, .Home) { desk_home(mut s) } }
         .Programs => {
             s.all_apps = false
             desk_go(mut s, .Programs)
@@ -495,6 +503,7 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             s.model = move value
         }
         .PickModel(value) => {
+            if desk_blocked_input(s,value) { return }
             if s.page == .KeyModels && s.key_models.contains(value) {
                 s.model = move value
                 desk_back(mut s)
@@ -661,6 +670,10 @@ fn desk_finished_login(mut s: Desk) {
 }
 
 fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    if cmd.starts_with("blocked-") {
+        desk_block_reply(mut s, cmd, move reply)
+        return
+    }
     if cmd.starts_with("prompt-") {
         desk_prompt_reply(mut s, cmd, move reply)
         return
@@ -739,6 +752,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     // Keep progress while suppressing any previously healthy status.
     if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() {
         if desk_prompt_page(s.page) { desk_prompt_stale(mut s) }
+        if desk_block_page(s.page) { desk_block_stale(mut s) }
         if s.page == .TierReview || s.page == .AliasReview || s.page == .KeyLimitReview { desk_back(mut s) }
         if desk_agy_confirmation(s.page) { desk_back(mut s) }
         if s.page == .VertexReview || s.page == .StatsConfirm || s.page == .EditReview ||
@@ -760,6 +774,10 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     if cmd == "state" {
         if desk_prompt_page(s.page) && (!reply.ok || !desk_prompt_current(s)) {
             desk_prompt_stale(mut s)
+            return
+        }
+        if desk_block_page(s.page) && (!reply.ok || !desk_block_current(s)) {
+            desk_block_stale(mut s)
             return
         }
         if s.page == .VertexLocation && (!reply.ok || !desk_region_current(s)) {

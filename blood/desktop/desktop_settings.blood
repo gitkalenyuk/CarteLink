@@ -92,11 +92,12 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     }
     v.row("extras", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         if !s.state.subscription_apps.is_empty() || desk_profile_count(s.state) > 0 {
-            let label = if desk_profile_count(s.state) > 0 { "Мої профілі підписок  →" } else { "Увійти за підпискою  →" }
+            let label = if width < 635.0 { "Підписки  →" } else if desk_profile_count(s.state) > 0 { "Мої профілі підписок  →" } else { "Увійти за підпискою  →" }
             desk_button(mut v, p, "subscriptions", label, .Link, .Go(.Subscriptions))
         }
-        let action = if s.state.prompt.enabled { "Інструкції API · увімкнено  →" } else { "Інструкції API  →" }
+        let action = if width >= 635.0 && s.state.prompt.enabled { "Інструкції API · увімкнено  →" } else { "Інструкції API  →" }
         desk_button(mut v, p, "prompt", action, .Link, .PromptAction(.Read, s.prompt.stamp))
+        desk_block_link(s, mut v, p)
     }
     if s.state.accounts.is_empty() && s.account_query.is_empty() {
         desk_paragraph(mut v, "empty",
@@ -131,11 +132,13 @@ fn desk_accounts(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         let marks = levels.varied.contains(a.priority)
         let in_use = a.active && a.enabled && shared
         let card = desk_card(mut v, p, true, in_use)
-        let issue = a.daily_blocked || (a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400))
+        let blocked = a.enabled && desk_blocked_main(s.state,a)
+        let issue = blocked || a.daily_blocked || (a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400))
         let color = if issue { p.danger } else if in_use { p.good } else { p.muted }
         let bg = if issue { p.danger_bg } else if in_use { p.good_bg } else { p.soft }
         let upcoming = if next is .Some(n) { n == i } else { false }
-        let note = if !issue && upcoming { "Наступний" }
+        let note = if blocked { "Модель вимкнено" }
+                   else if !issue && upcoming { "Наступний" }
                    else if !issue && in_use && next is .Some(_) { "Вибрано" }
                    else { desk_account_note(a, s.state.policy) }
         let label_width = if a.daily_blocked && a.enabled && shared { width - 318.0 }
@@ -205,18 +208,23 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
         return
     }
     let a = s.state.accounts[i]
+    let blocked = a.enabled && desk_blocked_main(s.state,a)
     v.row("top", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         let title = desk_account_kind(a)
-        let note = desk_account_note(a, s.state.policy)
+        let note = if blocked { "Модель вимкнено" } else { desk_account_note(a, s.state.policy) }
         let needed = v.measure_text(title, ui.Font { size_pt: 29.0, face: ui.FACE_BOLD }) +
                      v.measure_text(note, ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD })
-        desk_title(mut v, p, title, if needed > width - 38.0 { 25.0 } else { 29.0 })
-        if a.daily_blocked || (a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400)) {
+        let size = if blocked && needed > width - 90.0 { 23.0 } else if needed > width - 38.0 { 25.0 } else { 29.0 }
+        if blocked {
+            desk_line(mut v, "kind", title, p.ink, size, ui.FACE_BOLD, width - 202.0)
+            desk_block_btn(s,mut v,p,"blocked","Модель вимкнено →",.Danger,.Open)
+        } else { desk_title(mut v,p,title,size) }
+        if !blocked && (a.daily_blocked || (a.enabled && (a.error != "" || a.cooldown > 0 || a.status >= 400))) {
             desk_badge(mut v, "issue", note, p.danger, p.danger_bg)
-        } else if a.active && a.enabled && desk_shared_account(a) {
+        } else if !blocked && a.active && a.enabled && desk_shared_account(a) {
             desk_badge(mut v, "active", if desk_queue_other(s.state) is .Some(_) { "Вибрано" } else { "Активний" }, p.good, p.good_bg)
         }
-        else { desk_badge(mut v, "status", note, p.muted, p.soft) }
+        else if !blocked { desk_badge(mut v, "status", note, p.muted, p.soft) }
     }
     let field = desk_field_style(mut v, p)
     v.col("alias", ui.Box { gap: 5.0 }) { mut v =>
@@ -234,6 +242,10 @@ fn desk_account(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     v.col("stats", ui.Box { gap }) { mut v =>
         if !s.sync_failed && desk_tier_allowed(a) { desk_tier_link(mut v, p, a, width) }
         else { desk_line(mut v, "model", model, p.ink, 16.0, ui.FACE_SEMIBOLD, width - 12.0) }
+        let unavailable = desk_blocked_roles(s.state,a)
+        if !blocked && !unavailable.is_empty() {
+            desk_block_btn(s,mut v,p,"blocked","$unavailable · До списку →",.Link,.Open)
+        }
         if a.oauth_kind == "vertex" || a.oauth_kind == "vertex-service" {
             if !a.vertex_revision.is_empty() && !s.sync_failed {
                 desk_button(mut v, p, "region", "Регіон Vertex AI · ${a.vertex_location}  →", .Link, .Go(.VertexLocation))
@@ -578,7 +590,7 @@ fn desk_key_changed(mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
 
 fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let gap = if s.page == .Subscriptions || s.page == .SubscriptionCatalog { if v.height() < 588.0 { 4.0 } else { 10.0 } }
-              else if desk_prompt_page(s.page) { if v.height() < 588.0 { 6.0 } else { 10.0 } }
+              else if desk_prompt_page(s.page) || desk_block_page(s.page) { if v.height() < 588.0 { 6.0 } else { 10.0 } }
               else if s.page == .Tiers && v.height() < 588.0 { 5.0 }
               else if s.page == .Accounts && v.height() < 588.0 && !s.state.subscription_apps.is_empty() { 6.0 }
               else if desk_sub_page(s.page) || desk_agy_page(s.page) || desk_tier_page(s.page) { if v.height() < 588.0 { 7.0 } else { 12.0 } }
@@ -589,6 +601,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     v.scroll("settings-${s.page}", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
         match s.page {
             .Prompt | .PromptEditor | .PromptReader | .PromptRules | .PromptReason | .PromptReview | .PromptDiscard => desk_prompt_view(s, mut v, p, width)
+            .Blocked | .BlockAdd | .BlockReview | .BlockDiscard => desk_block_view(s, mut v, p, width)
             .Accounts => desk_accounts(s, mut v, p, width)
             .Account => desk_account(s, mut v, p, width)
             .Usage => desk_usage(s, mut v, p, width)

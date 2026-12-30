@@ -60,7 +60,7 @@ priv fn desk_reveal_focus(mut scene: ui.Scene<DeskMsg>, mut s: Desk, id: ui.Id, 
     // before its only actions. Preserve explicit Page Down / wheel scroll
     // through the header so Tab can reach the confirmation at the end.
     if up && box.y + box.h <= view.y && !desk_agy_confirmation(s.page) &&
-       s.page != .TierReview && s.page != .AliasReview && s.page != .KeyLimitReview {
+       s.page != .TierReview && s.page != .AliasReview && s.page != .KeyLimitReview && s.page != .BlockReview {
         if scene.rect_of(ui.Id.root().child("app").child("top")) is .Some(header) {
             if box.y < header.y + header.h {
                 scene.input_with(mut s, .Wheel {
@@ -141,7 +141,9 @@ fn desk_perform(mut window: ui.Window, mut s: Desk, passive: bool)
     let job = std.mem.replace(mut s.job, DeskJob {})
     let dark = s.state.dark
     let previous_notice = s.notice.clone()
-    if job.cmd == "prompt-v3-pick" {
+    if job.cmd == "blocked-pick" {
+        if job.args.is_empty() && desk_block_picker_ready(s) { desk_block_picked(mut s, desk_prompt_v3_picker()) }
+    } else if job.cmd == "prompt-v3-pick" {
         if job.args.is_empty() && desk_prompt_legacy_ready(s) { desk_prompt_legacy_picked(mut s, desk_prompt_v3_picker()) }
     } else if job.cmd == "prompt-pick" {
         if job.args.is_empty() && desk_prompt_input(s, true) { desk_prompt_picked(mut s, desk_prompt_picker()) }

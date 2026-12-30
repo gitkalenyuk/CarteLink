@@ -1175,9 +1175,57 @@ priv fn public_instructions(dark: bool, small: bool) -> u8 needs { Platform, ui.
     0
 }
 
+priv fn public_blocked(dark: bool, small: bool) -> u8 needs { Platform, ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let prefix = if small { "compact-blocked" } else { "blocked" }
+    let win = ui.Window.open(if small { 738.0 } else { 1120.0 }, if small { 488.0 } else { 700.0 },
+                             "CarteLink", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+    if !win.is_open() { return 73 }
+    defer win.close()
+    let art = desk_assets(mut win)
+    defer desk_release(mut win, art)
+    let s = public_wizard(dark,art)
+    s.setup = false
+    public_accounts(mut s)
+    s.state.prompt.enabled = true
+    s.state.accounts[0].models = "gpt-6.2-sol|gpt-5.3-codex|gpt-5-mini|gpt-5-nano".split("|")
+    s.state.blocked_revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    desk_block_refresh(mut s)
+    if !public_frame(mut win,mut s,.Blocked,"$prefix-empty") { return 74 }
+    s.state.blocked_models = "gpt-6.2-sol|o3-pro|openai/gpt-5-pro|o1-pro|openai/o1|o4-mini".split("|")
+    if !public_frame(mut win,mut s,.Accounts,"$prefix-access") { return 75 }
+    s.account = "personal"
+    if !public_frame(mut win,mut s,.Account,"$prefix-account") { return 76 }
+    desk_block_refresh(mut s)
+    if !public_frame(mut win,mut s,.Blocked,prefix) { return 77 }
+    s.blocked.suggestions = desk_block_choices(s)
+    if !public_frame(mut win,mut s,.BlockAdd,"$prefix-add") { return 78 }
+    s.blocked.query = "example-team/custom-model"
+    if !public_frame(mut win,mut s,.BlockAdd,"$prefix-manual") { return 79 }
+    s.blocked.query = ""
+    s.blocked.restore.push("gpt-6.2-sol")
+    s.blocked.disable.push("gpt-5.3-codex")
+    if !public_frame(mut win,mut s,.Blocked,"$prefix-draft") { return 80 }
+    s.blocked.impact = "Вимкнено моделей · 6. Додано · 1. Знято · 1.\nАкаунтів з вимкненою основною моделлю · 0.\nВибрані моделі збережуться. Обмеження діятиме для всіх локальних ключів і черг."
+    if !public_frame(mut win,mut s,.BlockReview,"$prefix-review") { return 81 }
+    if !public_frame(mut win,mut s,.BlockDiscard,"$prefix-discard") { return 82 }
+    s.state.running = true
+    s.state.clients[0].connected = true
+    if !public_frame(mut win,mut s,.Home,"$prefix-home") { return 83 }
+    0
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, Platform, ui.WindowHost } {
         let args = std.os.args()
+        if args.contains("--blocked") {
+            for dark in [false,true] {
+                for small in [false,true] {
+                    let result = public_blocked(dark,small)
+                    if result != 0 { return result }
+                }
+            }
+            return 0
+        }
         if args.contains("--instructions") {
             for dark in [false, true] {
                 for small in [false, true] {

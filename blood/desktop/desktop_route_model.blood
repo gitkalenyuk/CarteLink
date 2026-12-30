@@ -23,12 +23,20 @@ fn desk_model_current(s: Desk) -> str {
     s.state.accounts[i].model.clone()
 }
 
+priv fn desk_model_visible(s: Desk, names: Vec<str>) -> Vec<str> {
+    let visible = names.clone()
+    if !s.state.blocked_models.is_empty() {
+        blocked_suggestions(s.state.blocked_models,desk_block_kind(s),mut visible)
+    }
+    move visible
+}
+
 fn desk_model_names(s: Desk) -> Vec<str> {
-    if s.page == .KeyModels { return s.key_models.clone() }
+    if s.page == .KeyModels { return desk_model_visible(s,s.key_models) }
     if desk_gitlab_model(s) { return Vec.new<str>() }
-    if s.model_for.is_empty() { return s.state.models.clone() }
+    if s.model_for.is_empty() { return desk_model_visible(s,s.state.models) }
     let .Some(i) = desk_account_id(s.state, s.model_for) else { return Vec.new<str>() }
-    s.state.accounts[i].models.clone()
+    desk_model_visible(s,s.state.accounts[i].models)
 }
 
 fn desk_model_discoverable(s: Desk) -> bool {
@@ -104,6 +112,7 @@ fn desk_model_command(mut s: Desk, cmd: str) {
         return
     }
     if discover && (!desk_model_discoverable(s) || desk_discovering(s)) { return }
+    if !discover && desk_blocked_new(mut s,s.model,"") { return }
     if !discover && desk_gitlab_model(s) && !gitlab_model_valid(s.model.trim()) {
         desk_alert(mut s, "Введіть назву моделі GitLab Duo без посилання або ключа.", true)
         return

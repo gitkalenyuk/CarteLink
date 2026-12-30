@@ -114,6 +114,7 @@ priv fn desk_tier_search(mut s: Desk, move value: str) {
 
 priv fn desk_tier_pick(mut s: Desk, role: DeskTier, move value: str) {
     if s.page != .TierModels || s.tiers.role != role || !desk_tier_current(s) { return }
+    if desk_blocked_input(s,value) { return }
     let .Some(i) = desk_account_id(s.state, s.account) else { return }
     if !s.state.accounts[i].models.contains(value) || !value.lower().contains(s.tiers.query.trim().lower()) { return }
     desk_back(mut s)
@@ -128,6 +129,7 @@ priv fn desk_tier_submit(mut s: Desk, draft: DeskTiers, save: bool) {
     let fast = draft.fast.trim()
     let maximum = draft.maximum.trim()
     if desk_bad_paste(mut s, fast) || desk_bad_paste(mut s, maximum) { return }
+    if desk_blocked_new(mut s,fast,draft.saved_fast) || desk_blocked_new(mut s,maximum,draft.saved_max) { return }
     desk_queue(mut s, if save { "tier-set" } else { "tier-preview" })
     s.job.args.push(draft.id.clone())
     s.job.args.push(draft.revision.clone())

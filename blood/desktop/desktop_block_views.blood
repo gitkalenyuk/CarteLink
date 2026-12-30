@@ -1,0 +1,164 @@
+namespace cartelink
+
+priv fn desk_block_link(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    let count = s.state.blocked_models.len()
+    let label = if count == 0 { "Вимкнені моделі  →" } else { "Вимкнені моделі · $count  →" }
+    desk_button(mut v,p,"blocked",label,.Link,.BlockAction(.Open,s.blocked.stamp))
+}
+
+priv fn desk_block_btn(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, key: str, label: str,
+                       kind: DeskButton, action: DeskBlockAction) {
+    desk_button(mut v,p,key,label,kind,.BlockAction(action,s.blocked.stamp))
+}
+
+priv fn desk_block_filter(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint) {
+    let field = desk_field_style(mut v,p)
+    let stamp = s.blocked.stamp
+    let add = s.page == .BlockAdd
+    let hint = if add { "Знайдіть або введіть точну назву" } else { "Пошук у списку" }
+    v.row("filter", ui.Box { align:.Center, gap:6.0 }) { mut v =>
+        v.field("name", hint, s.blocked.query, field) { move value => .BlockQuery(stamp,move value) }
+        v.describe_label(hint)
+        if add && !s.blocked.query.trim().is_empty() {
+            v.on_key(.Enter, ui.Mods {}, .BlockAction(.Manual,stamp))
+        }
+        if !s.blocked.query.is_empty() {
+            desk_block_btn(s,mut v,p,"clear","Очистити",.Quiet,.Clear)
+            if add { desk_block_btn(s,mut v,p,"manual","Додати",.Primary,.Manual) }
+        }
+    }
+}
+
+priv fn desk_block_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, index: u64, name: str) {
+    let add = s.page == .BlockAdd
+    let review = s.page == .BlockReview
+    let disable = !add && s.blocked.disable.contains(name)
+    let restore = !add && s.blocked.restore.contains(name)
+    let card = desk_card(mut v,p,!review,false)
+    let action = if add { "+ Додати" } else if restore || disable { "Скасувати" } else { "Повернути" }
+    let label = if restore { "Увімкнути" } else { "Вимкнути" }
+    let aside = if review { 116.0 } else if disable || restore { 203.0 } else { 107.0 }
+    let stamp = s.blocked.stamp
+    v.row("row-$index", ui.Box { style:card, align:.Center, gap:8.0, pad:ui.Insets.xy(12.0,9.0) }) { mut v =>
+        desk_codex_exact(mut v,p,"model",name,width - aside - 44.0)
+        if disable || restore {
+            desk_badge(mut v,"change",label,if restore { p.good } else { p.danger },if restore { p.good_bg } else { p.danger_bg })
+        }
+        if !review { desk_label(mut v,"action",action,p.link,14.0,ui.FACE_SEMIBOLD) }
+    }
+    if review { v.describe_label("$label · $name") }
+    else {
+        v.on_click(.BlockItem(stamp,name.clone()))
+        let verb = if disable || restore { "Скасувати зміну" } else { action.clone() }
+        v.describe_label("$verb · $name")
+    }
+}
+
+// Limit work per frame even for hundreds of long provider model IDs. The
+// message carries the full ID, never a row index from a filtered result.
+priv fn desk_block_list(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let rows = desk_block_rows(s)
+    let count = rows.len()
+    let review = s.page == .BlockReview
+    let edit = s.page == .Blocked
+    let changed = edit && desk_block_dirty(s.blocked)
+    let limit = if v.height() < 588.0 { if review { 2u64 } else { 3u64 } } else if review { 4u64 } else { 5u64 }
+    let start = if s.blocked.offset < count { s.blocked.offset } else { 0u64 }
+    let end = if start + limit > count { count } else { start + limit }
+    let stamp = s.blocked.stamp
+    if !review || count > limit || start > 0 {
+        v.row("pages", ui.Box { align:.Center, gap:4.0 }) { mut v =>
+            if start > 0 {
+                let previous = if start >= limit { start - limit } else { 0u64 }
+                desk_button(mut v,p,"prev","← Назад",.Link,.BlockPage(stamp,previous))
+            }
+            let label = if count > limit || start > 0 { "${start + 1}–$end із $count" }
+                        else if !s.blocked.query.is_empty() { "Знайдено — $count" }
+                        else if edit { "У списку — $count" } else { "З акаунтів API — $count" }
+            desk_label(mut v,"count",label,p.muted,14.0,ui.FACE_SEMIBOLD)
+            if end < count { desk_button(mut v,p,"next","Далі →",.Link,.BlockPage(stamp,end)) }
+            v.space()
+            if changed { desk_block_btn(s,mut v,p,"review","Переглянути зміни",.Primary,.Review) }
+        }
+    }
+    if count == 0 {
+        let empty = if edit { "Таких моделей у списку немає. Спробуйте іншу назву." }
+                    else if s.blocked.query.is_empty() { "Збережених пропозицій немає. Введіть точну назву моделі в сервісі." }
+                    else { "Немає збігів. Якщо це повна назва моделі, виберіть «Додати»." }
+        desk_paragraph(mut v,"empty",empty,p.muted,15.0,width - 18.0)
+        return
+    }
+    for i in start..end { desk_block_row(s,mut v,p,width,i,rows[i]) }
+}
+
+priv fn desk_block_main(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let changed = desk_block_dirty(s.blocked)
+    v.row("top",ui.Box { align:.Center, gap:5.0 }) { mut v =>
+        desk_title(mut v,p,"Вимкнені моделі",if width < 555.0 { 24.0 } else { 28.0 })
+        v.space()
+        desk_block_btn(s,mut v,p,"import","Імпорт із v3",.Link,.Import)
+        desk_block_btn(s,mut v,p,"add","+ Додати",if changed { .Normal } else { .Primary },.Add)
+    }
+    desk_paragraph(mut v,"scope","Для всіх черг і ключів API. Підписки залишаться без змін.",p.muted,14.5,width - 16.0)
+    if s.blocked.saved.is_empty() && !changed {
+        let card = desk_card(mut v,p,false,false)
+        v.col("empty",ui.Box { style:card, pad:ui.Insets.all(16.0), gap:9.0 }) { mut v =>
+            desk_label(mut v,"title","Вимкнених моделей немає",p.ink,17.0,ui.FACE_SEMIBOLD)
+            desk_paragraph(mut v,"help","Додайте назву моделі, до якої не хочете надсилати запити. За потреби її можна буде повернути.",p.muted,15.0,width - 56.0)
+            desk_paragraph(mut v,"legacy","Імпорт із ZIP або JSON CarteLink 3 додає до чернетки лише назви моделей.",p.muted,14.0,width - 56.0)
+        }
+        return
+    }
+    if s.blocked.saved.len() + s.blocked.disable.len() > 3 || !s.blocked.query.is_empty() {
+        desk_block_filter(s,mut v,p)
+    }
+    desk_block_list(s,mut v,p,width)
+}
+
+priv fn desk_block_add_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    v.row("top",ui.Box { align:.Center, justify:.SpaceBetween }) { mut v =>
+        desk_title(mut v,p,"Вимкнути модель",26.0)
+        desk_button(mut v,p,"cancel","Скасувати",.Quiet,.Back)
+    }
+    desk_paragraph(mut v,"help","Вкажіть точну назву моделі в сервісі. Псевдоніми й шаблони зі зірочкою не підходять. Регістр літер не має значення.",p.muted,14.0,width - 18.0)
+    desk_block_filter(s,mut v,p)
+    desk_block_list(s,mut v,p,width)
+}
+
+priv fn desk_block_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    desk_title(mut v,p,"Змінити доступ до моделей?",if width < 540.0 { 24.0 } else { 28.0 })
+    desk_paragraph(mut v,"impact",s.blocked.impact,p.ink,14.0,width - 18.0)
+    desk_block_list(s,mut v,p,width)
+    let note = if !s.blocked.restore.is_empty() {
+        "Повернені моделі знову зможуть отримувати платні запити через усі черги та ключі API."
+    } else {
+        "Правило діятиме для всіх ключів API. За інші доступні моделі сервіс може списати кошти."
+    }
+    desk_paragraph(mut v,"cost",note,p.muted,14.0,width - 18.0)
+    v.row("actions",ui.Box { align:.Center,gap:8.0 }) { mut v =>
+        desk_block_btn(s,mut v,p,"confirm","Зберегти зміни",.Primary,.Confirm)
+        desk_button(mut v,p,"back","Виправити",.Normal,.Back)
+    }
+}
+
+priv fn desk_block_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_block_current(s) {
+        desk_paragraph(mut v,"stale","Перевірте дані й відкрийте список заново.",p.danger,15.0,width - 18.0)
+        desk_back_button(mut v,p)
+        return
+    }
+    match s.page {
+        .Blocked => desk_block_main(s,mut v,p,width)
+        .BlockAdd => desk_block_add_view(s,mut v,p,width)
+        .BlockReview => desk_block_review(s,mut v,p,width)
+        .BlockDiscard => {
+            desk_title(mut v,p,"Відкинути зміни?",27.0)
+            desk_paragraph(mut v,"note","Збережений список вимкнених моделей не зміниться.",p.muted,15.0,width - 18.0)
+            v.row("actions",ui.Box { align:.Center,gap:6.0 }) { mut v =>
+                desk_button(mut v,p,"back","Продовжити",.Normal,.Back)
+                desk_block_btn(s,mut v,p,"discard","Відкинути",.Danger,.Discard)
+            }
+        }
+        _ => ()
+    }
+}

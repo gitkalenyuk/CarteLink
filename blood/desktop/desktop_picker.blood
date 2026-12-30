@@ -78,7 +78,7 @@ priv fn desk_pick_subscription_program() -> str needs { Platform } {
 }
 
 priv fn desk_prompt_v3_picker() -> Option<str> needs { Platform } {
-    desk_pick_file("Виберіть копію з інструкціями CarteLink 3", desk_file_filter("Налаштування CarteLink 3 (*.zip, *.json)", "*.zip;*.json"))
+    desk_pick_file("Виберіть ZIP або JSON CarteLink 3", desk_file_filter("Налаштування CarteLink 3 (*.zip, *.json)", "*.zip;*.json"))
 }
 
 priv fn desk_prompt_picker() -> Option<str> needs { Platform } {

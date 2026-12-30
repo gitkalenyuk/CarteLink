@@ -4,6 +4,7 @@ namespace cartelink
 // the window thread. Only owned, bounded messages cross this boundary.
 priv fn desk_on_window(cmd: str) -> bool {
     match cmd {
+        "blocked-pick" => true,
         "pick-config" | "pick-vertex" | "prompt-pick" | "prompt-v3-pick" | "prompt-paste" | "subscription-tool-browse" | "codex-browse" | "subscription-browse" |
         "agy-browse" | "paste" | "copy-url" | "copy-report" | "portal" => true,
         _ => false
@@ -71,6 +72,10 @@ priv fn desk_submit(mut s: Desk, requests: std.sync.Channel<DeskRequest>, ctx: C
     let job = std.mem.replace(mut s.job, DeskJob {})
     let cmd = job.cmd.clone()
     if requests.try_send(DeskRequest { job: move job, clients: ctx.clone() }) is .Err(_) {
+        if cmd.starts_with("blocked-") {
+            desk_block_reply(mut s, cmd, UiReply {})
+            return ""
+        }
         if cmd.starts_with("prompt-") {
             desk_prompt_reply(mut s, cmd, UiReply {})
             return ""
