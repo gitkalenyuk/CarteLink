@@ -38,6 +38,8 @@ priv fn desk_route_home_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: D
         if missing {
             if c.found && !c.stale_route && desk_pool_id(s.state, c.pool_id) is .Some(_) {
                 desk_button(mut v, p, "pool", "До черги", .Normal, .OpenPool(c.pool_id.clone()))
+            } else if c.found && !c.stale_route && !desk_issued_main(s.state, c.account_id).is_empty() {
+                desk_button(mut v, p, "account", "До акаунта", .Normal, .Account(c.account_id.clone()))
             } else if c.found { desk_button(mut v, p, "repair", "Виправити", .Normal, .Routes(c.id.clone())) }
             else { desk_button(mut v, p, "details", "Докладніше", .Normal, .Client(c.id.clone())) }
         } else {

@@ -9,14 +9,14 @@ priv fn desk_pool_destinations(state: UiState, id: str) -> u64 {
 priv fn desk_pool_row(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, pool: UiPool, choose: bool, selected: bool) {
     let issue = desk_pool_issue(s.state, pool)
     let available = issue.is_empty() && !s.sync_failed
-    let pick = choose && available
+    let pick = choose && !s.sync_failed && desk_pool_ready(s.state, pool.id)
     let style = desk_card(mut v, p, true, selected)
     let policy = desk_policy_name(pool.policy)
     let title = if choose { "Черга «${pool.name}»" } else { pool.name.clone() }
     let note = if !available { if s.sync_failed { "Оновіть стан" } else { issue.clone() } }
                else if choose { desk_route_model(s.state, pool.id) }
                else { "Акаунтів ${pool.members.len()}  ·  Програм ${desk_pool_destinations(s.state, pool.id)}" }
-    let hint = if choose && !available { "Переглянути" } else { policy.clone() }
+    let hint = if choose && !pick { "Переглянути" } else { policy.clone() }
     v.row(pool.id, ui.Box {
         h: .Fixed(if choose { 58.0 } else { 66.0 }), align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0), style
     }) { mut v =>
@@ -99,13 +99,14 @@ priv fn desk_pool_member_note(a: UiAccount, next: bool) -> str {
 }
 
 priv fn desk_pool_member_row(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount, width: f32,
-                             position: u64, editing: bool, next: bool, marks: bool) {
+                             position: u64, editing: bool, next: bool, marks: bool, limits: UiKeyLimits) {
     let selected = position > 0
     let marked = if editing { selected } else { next }
     let style = desk_card(mut v, p, true, marked)
     let number = if selected { "$position" } else { "＋" }
-    let note = desk_pool_member_note(a, next)
     let muted = !a.enabled || a.cooldown > 0 || a.daily_blocked
+    let restricted = !muted && !desk_issued_allows(limits, a.model)
+    let note = if restricted { "Поза списком" } else { desk_pool_member_note(a, next) }
     v.row(a.id, ui.Box {
         style, align: .Center, gap: 10.0, h: .Fixed(52.0), pad: ui.Insets.xy(12.0, 0.0)
     }) { mut v =>
@@ -114,8 +115,9 @@ priv fn desk_pool_member_row(mut v: ui.View<DeskMsg>, p: DeskPaint, a: UiAccount
             desk_weight_name(mut v, p, "name", a, 15.0, width - 222.0, marks)
             desk_line(mut v, "model", a.model, p.muted, 13.0, ui.FACE_REGULAR, width - 222.0)
         }
-        if !editing || muted || a.pools_only {
-            desk_line(mut v, "note", note, if next { p.link } else { p.muted }, 13.0, ui.FACE_SEMIBOLD, 115.0)
+        if !editing || muted || a.pools_only || restricted {
+            desk_line(mut v, "note", note, if next { p.link } else if restricted { p.danger } else { p.muted },
+                13.0, ui.FACE_SEMIBOLD, 115.0)
         }
         desk_icon(mut v, "marker", if !editing { .Arrow } else if selected { .Check } else { .Circle },
             if marked { p.link } else { p.muted })
@@ -169,6 +171,7 @@ priv fn desk_pool_edit(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
         desk_badge(mut v, "count", picked, p.link, p.tint)
     }
     desk_find_bar(s, mut v, p, rows, width)
+    let limits = desk_issued_source(s.state,s.pool.id) ?? UiKeyLimits {}
     v.col("members", ui.Box { gap: 6.0 }) { mut v =>
         for id in s.pool.members {
             if desk_account_id(s.state, id) is .Some(i) && desk_pool_member(s.state.accounts[i]) { continue }
@@ -180,7 +183,7 @@ priv fn desk_pool_edit(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
             for i in 0..count {
                 if s.pool.members[i] == a.id { position = i + 1; break }
             }
-            desk_pool_member_row(mut v, p, a, width, position, true, false, marks)
+            desk_pool_member_row(mut v, p, a, width, position, true, false, marks, limits)
         }
     }
     if rows.total == 0 {
@@ -198,6 +201,9 @@ priv fn desk_pool_edit(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
         p.muted, 14.0, width - 18.0)
     if create {
         desk_paragraph(mut v, "key", "CarteLink створить локальний ключ черги. Програми підключаються окремо.",
+            p.muted, 14.0, width - 18.0)
+    } else if !limits.models.is_empty() {
+        desk_paragraph(mut v, "key", "«Поза списком» означає, що основну модель не дозволено цим ключем черги.",
             p.muted, 14.0, width - 18.0)
     } else {
         desk_paragraph(mut v, "key", "Підключені програми використовуватимуть оновлену чергу з тим самим ключем.",

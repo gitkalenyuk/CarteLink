@@ -8,6 +8,7 @@ enum DeskPage {
     CodexProfiles, CodexProfile, CodexLogin, CodexModels, CodexLaunch, CodexLogout,
     Subscriptions, SubscriptionApp, SubscriptionCreate, SubscriptionProfile, SubscriptionAgent, SubscriptionProject, SubscriptionReview,
     ToolFile, ToolReview,
+    KeyLimits, KeyAllow, KeyLimitReview,
     Agy, AgyRoutes, AgyGrant, AgyReview, AgySessions, AgyRevoke,
     Tiers, TierModels, TierReview,
     Routes, RouteGrant, Pools, Pool, PoolEdit, PoolApps, PoolRotate, PoolRemove,
@@ -59,6 +60,8 @@ struct Desk {
     test_revision: str = ""
     pool: DeskPool = DeskPool {}
     pool_history: Vec<DeskPool> = Vec.new<DeskPool>()
+    issued: DeskIssued = DeskIssued {}
+    allowed: DeskAllowed = DeskAllowed {}
     guide: str = ""
     setup: bool = false
     all_apps: bool = false
@@ -187,6 +190,14 @@ enum DeskMsg {
     PickModel(str)
     Port(str)
     DailyLimit(str)
+    KeyEnable(bool)
+    KeyRule(DeskRuleField, str)
+    KeySelect(str)
+    KeyModelAdd
+    KeyModelAll
+    KeyModelDone
+    KeyReview(DeskIssued)
+    KeyApply(DeskIssued)
     Balance(DeskBalanceTarget)
     BillingAction(DeskBillingTarget, DeskBillingAction)
     WeightChoice(str, u64)
@@ -434,6 +445,8 @@ fn desk_home(mut s: Desk) {
     s.test_revision = ""
     s.pool = DeskPool {}
     s.pool_history.clear()
+    s.issued = DeskIssued {}
+    s.allowed = DeskAllowed {}
     s.setup = false
     s.renew = false
     s.more_key = DeskMoreKey {}
@@ -465,6 +478,7 @@ fn desk_go(mut s: Desk, to: DeskPage) {
     if !desk_sub_allowed(s, to) || !desk_codex_transition(mut s, to) { return }
     if to == .Usage && (s.page != .Account || !desk_usage_reset(mut s)) { return }
     if to == .Billing && !desk_billing_open(mut s) { return }
+    if desk_issued_page(to) && !desk_issued_enter(mut s, to) { return }
     if to == .Weight && !desk_weight_start(mut s) { return }
     if to == .EditReview && (!desk_edits_source(s.page) || !desk_edits_current(s)) { return }
     if to == .Stats && !desk_stats_start(mut s) { return }
@@ -519,6 +533,7 @@ fn desk_back(mut s: Desk) {
     if s.page == .Accounts { s.account_query = "" }
     if s.page == .PoolEdit { s.pool.query = "" }
     if s.page == .Billing { s.billing = DeskBillingTarget {} }
+    if desk_issued_page(s.page) { desk_issued_back(mut s) }
     if s.page == .Weight { s.weight = DeskWeight {} }
     if s.page == .StatsConfirm { s.stats.pending = DeskStatsConsent {} }
     if s.page == .Stats { s.stats = DeskStats {} }

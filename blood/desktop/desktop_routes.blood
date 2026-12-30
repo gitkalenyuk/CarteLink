@@ -28,7 +28,8 @@ fn desk_has_routes(state: UiState) -> bool {
 
 fn desk_ready_grant(state: UiState, id: str) -> bool {
     let .Some(i) = desk_account_id(state, id) else { return false }
-    state.accounts[i].enabled && state.accounts[i].grant
+    let a = state.accounts[i]
+    a.enabled && a.grant && desk_issued_block(a.key_limits).is_empty()
 }
 
 fn desk_client_issue(state: UiState, c: ClientInfo) -> str {
@@ -48,6 +49,8 @@ fn desk_client_issue(state: UiState, c: ClientInfo) -> str {
     let .Some(i) = desk_account_id(state, c.account_id) else { return "Акаунт недоступний" }
     if !state.accounts[i].grant { return "Ключ відкликано" }
     if !state.accounts[i].enabled { return "Акаунт вимкнено" }
+    let issue = desk_issued_account(state.accounts[i])
+    if !issue.is_empty() { return move issue }
     if !c.connected { return "Потрібне нове підключення" }
     ""
 }
@@ -230,6 +233,10 @@ priv fn desk_route_select(mut s: Desk, owner: str) {
         let .Some(index) = desk_account_id(s.state, owner) else { return }
         let a = s.state.accounts[index]
         if !a.enabled { return }
+        if a.grant && !desk_issued_block(a.key_limits).is_empty() {
+            desk_alert(mut s, "Перевірте обмеження окремого ключа в картці акаунта.", true)
+            return
+        }
         if !a.grant {
             if !desk_binding_source(s) {
                 s.revision = ""
@@ -361,19 +368,29 @@ fn desk_routes(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
                 let style = desk_card(mut v, p, true, selected)
                 let label = "Лише ${a.name}"
                 let note = if !a.grant { "Створити ключ ›" } else { "Окремий ключ" }
+                let issue = desk_issued_account(a)
+                let blocked = a.grant && !desk_issued_block(a.key_limits).is_empty()
                 v.row(a.id, ui.Box {
                     style, h: .Fixed(if m.compact { 48.0 } else { 56.0 }), align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 0.0)
                 }) { mut v =>
                     desk_icon(mut v, "state", if selected { .Check } else { .Circle }, if selected { p.link } else { p.muted })
                     v.col("text", ui.Box { gap: 1.0, w: .Fill }) { mut v =>
                         desk_line(mut v, "name", label, p.ink, 15.0, ui.FACE_SEMIBOLD, m.column - 201.0)
-                        desk_line(mut v, "model", a.model, p.muted, 13.0, ui.FACE_REGULAR, m.column - 201.0)
+                        if issue.is_empty() {
+                            desk_line(mut v, "model", a.model, p.muted, 13.0, ui.FACE_REGULAR, m.column - 201.0)
+                        } else { desk_line(mut v, "issue", issue, p.danger, 13.0, ui.FACE_REGULAR, m.column - 201.0) }
                     }
-                    desk_label(mut v, "key", note, if a.grant { p.muted } else { p.link }, 13.0, ui.FACE_REGULAR)
+                    desk_label(mut v, "key", if blocked { "До акаунта ›" } else { note.clone() },
+                        if !blocked && a.grant { p.muted } else { p.link }, 13.0, ui.FACE_REGULAR)
                 }
-                v.on_click(.Bind(a.id.clone()))
-                v.describe_label("${label}. ${a.model}. ${note}")
-                v.describe_radio(selected)
+                if blocked {
+                    v.on_click(.Account(a.id.clone()))
+                    v.describe_label("${label}. ${issue}. Відкрити акаунт.")
+                } else {
+                    v.on_click(.Bind(a.id.clone()))
+                    v.describe_label("${label}. ${a.model}. ${note}. ${issue}")
+                    v.describe_radio(selected)
+                }
             }
         }
     }

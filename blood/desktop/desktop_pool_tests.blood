@@ -432,3 +432,309 @@ test "desktop pool model draft cannot outlive a member edit or point at a differ
         assert s.model_for.is_empty() && s.model_pool_revision.is_empty()
     }
 }
+
+// Only staged requests are inspected. No real key, worker or external service.
+priv fn desk_key_limit_fixture(pool: bool) -> Desk {
+    let s = if pool { desk_pool_fixture_page() }
+            else { Desk { state:desk_pool_fixture(), page:.Grant, account:"one" } }
+    s.state.accounts[0].grant = true
+    s.state.accounts[0].key_limits = UiKeyLimits { revision:"account-key-v1" }
+    s.state.pools[0].key_limits = UiKeyLimits { revision:"pool-key-v1" }
+    s
+}
+
+priv fn desk_key_limit_preview(mut s: Desk) {
+    assert s.job.cmd == "key-limits-preview" && !s.job.args[6].is_empty()
+    let snap = s.state.clone()
+    assert desk_accept(mut s, "key-limits-preview", UiReply {
+        ok:true, detail:"За останні 60 с · 12", revision:"approved-v1", snapshot:move snap
+    })
+    assert s.page == .KeyLimitReview && s.issued.approval == "approved-v1" && s.job.cmd.is_empty()
+}
+
+test "desktop key limits keyboard edits the exact account key only after a separate review" {
+    let s = desk_key_limit_fixture(false)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Light)
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("actions").child("limits"))
+    assert s.page == .KeyLimits && s.issued.id == "one" && s.job.cmd.is_empty()
+    let edit = desk_scroller(s)
+    let fields = edit.child("fields")
+    assert desk_key_tab(mut v,mut s,mut win,fields.child("rpm").child("value"))
+    v.input_with(mut s,.Commit {text:"12"},desk_draw,desk_on)
+    assert desk_key_tab(mut v,mut s,mut win,fields.child("daily").child("value"))
+    v.input_with(mut s,.Commit {text:"300"},desk_draw,desk_on)
+    assert desk_key_tab(mut v,mut s,mut win,fields.child("expires").child("value"))
+    v.input_with(mut s,.Commit {text:"2032-02-29"},desk_draw,desk_on)
+    assert desk_key_enter(mut v,mut s,mut win,edit.child("models"))
+    let list = desk_scroller(s)
+    assert s.page == .KeyAllow && desk_allowed_options(s).contains("example")
+    assert !desk_allowed_options(s).contains("office-model")
+    assert desk_key_enter(mut v,mut s,mut win,list.child("choice-example"))
+    assert desk_key_enter(mut v,mut s,mut win,list.child("actions").child("done"))
+    assert s.page == .KeyLimits && s.issued.models == "example" && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v,mut s,mut win,edit.child("actions").child("preview"))
+    assert std.text.join(s.job.args,"|") == "one|on|12|300|2032-02-29|example|account-key-v1"
+    desk_key_limit_preview(mut s)
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("actions").child("save"))
+    assert s.job.cmd == "key-limits-set" && std.text.join(s.job.args,"|") == "one|on|12|300|2032-02-29|example|approved-v1"
+    let saved = s.state.clone()
+    saved.accounts[0].key_limits = UiKeyLimits {
+        revision:"account-key-v2",rpm:12,daily:300,expires:"2032-02-29",models:"example".split("|")
+    }
+    assert desk_accept(mut s,"key-limits-set",UiReply {ok:true,snapshot:move saved})
+    assert s.page == .Grant && !s.problem && s.issued.id.is_empty() && s.job.cmd.is_empty()
+    assert s.state.accounts[0].key_limits.rpm == 12 && s.state.pools[0].key_limits.rpm == 0
+}
+
+test "desktop key limits pool keyboard turns off a single key and Escape discards its confirmation" {
+    let s = desk_key_limit_fixture(true)
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let pool = desk_scroller(s)
+    assert desk_key_enter(mut v,mut s,mut win,pool.child("key").child("limits").child("edit"))
+    assert s.page == .KeyLimits && s.issued.pool && s.issued.id == "pool-team"
+    let edit = desk_scroller(s)
+    assert desk_key_enter(mut v,mut s,mut win,edit.child("access").child("off"))
+    assert !s.issued.enabled && s.state.pools[0].key_limits.enabled && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v,mut s,mut win,edit.child("actions").child("preview"))
+    assert std.text.join(s.job.args,"|") == "pool-team|off|0|0|-|-|pool-key-v1"
+    desk_key_limit_preview(mut s)
+    let approved = s.issued.clone()
+    v.input_with(mut s,.Key {key:.Escape},desk_draw,desk_on)
+    desk_update(mut s,.KeyApply(move approved))
+    assert s.page == .KeyLimits && !s.issued.enabled && s.issued.approval.is_empty() && s.job.cmd.is_empty()
+    assert desk_key_enter(mut v,mut s,mut win,edit.child("actions").child("cancel"))
+    assert s.page == .Pool && s.pool.id == "pool-team" && s.issued.id.is_empty()
+    assert s.state.pools[0].key_limits.enabled && s.job.cmd.is_empty()
+}
+
+test "desktop key limits reject overflow and wrong dates but accept a real leap day and both maxima" {
+    let s = desk_key_limit_fixture(false)
+    desk_update(mut s,.Go(.KeyLimits))
+    for input in ["-1","1.5","10 000","10001","18446744073709551616"] {
+        desk_update(mut s,.KeyRule(.Minute,input.clone()))
+        desk_update(mut s,.KeyReview(s.issued.clone()))
+        assert s.job.cmd.is_empty() && s.problem
+    }
+    desk_update(mut s,.KeyRule(.Minute,"10000"))
+    desk_update(mut s,.KeyRule(.Day,"1000000001"))
+    desk_update(mut s,.KeyReview(s.issued.clone()))
+    assert s.job.cmd.is_empty() && s.problem
+    desk_update(mut s,.KeyRule(.Day,"1000000000"))
+    for date in ["2031-02-29","2031-2-2","2032-13-01","2032-04-31"] {
+        desk_update(mut s,.KeyRule(.Date,date.clone()))
+        desk_update(mut s,.KeyReview(s.issued.clone()))
+        assert s.job.cmd.is_empty() && s.problem
+    }
+    desk_update(mut s,.KeyRule(.Date," 2032-02-29 "))
+    desk_update(mut s,.KeyReview(s.issued.clone()))
+    assert std.text.join(s.job.args,"|") == "one|on|10000|1000000000|2032-02-29|-|account-key-v1"
+}
+
+test "desktop key limits pool picks real member models with atomic manual input and separate cancel" {
+    let s = desk_key_limit_fixture(true)
+    s.state.accounts[0].models = "already|example|cartelink-main".split("|")
+    s.state.accounts.push(UiAccount {id:"outside",model:"other"})
+    desk_update(mut s,.Go(.KeyLimits))
+    desk_update(mut s,.Go(.KeyAllow))
+    assert desk_allowed_options(s).contains("example") && desk_allowed_options(s).contains("office-model")
+    assert !desk_allowed_options(s).contains("other") && !desk_allowed_options(s).contains("cartelink-main")
+    desk_update(mut s,.KeySelect("other"))
+    assert s.allowed.names.is_empty()
+    desk_update(mut s,.KeyRule(.Model,"OFFICE"))
+    desk_update(mut s,.KeySelect("office-model"))
+    assert s.allowed.names.len() == 1 && s.allowed.query.is_empty()
+    for bad in ["wild*","cartelink-main","cartelink-fast","cartelink-max","0","-"] {
+        desk_update(mut s,.KeyRule(.Model,"added,$bad"))
+        desk_update(mut s,.KeyModelAdd)
+        assert s.problem && s.allowed.names.len() == 1 && !s.allowed.names.contains("added")
+    }
+    desk_update(mut s,.KeyRule(.Model,"new-model, custom/fast, office-model"))
+    desk_update(mut s,.KeyModelDone)
+    assert s.page == .KeyAllow && s.problem
+    desk_update(mut s,.KeyModelAdd)
+    desk_update(mut s,.KeyModelDone)
+    assert s.issued.models == "office-model,new-model,custom/fast" && s.job.cmd.is_empty()
+    desk_update(mut s,.Go(.KeyAllow))
+    desk_update(mut s,.KeyModelAll)
+    desk_update(mut s,.Back)
+    assert s.issued.models == "office-model,new-model,custom/fast"
+    desk_update(mut s,.Go(.KeyAllow))
+    desk_update(mut s,.KeyModelAll)
+    for i in 0..32 {
+        desk_update(mut s,.KeyRule(.Model,"model-$i"))
+        desk_update(mut s,.KeyModelAdd)
+    }
+    desk_update(mut s,.KeySelect("example"))
+    assert s.allowed.names.len() == 32 && s.problem
+    desk_update(mut s,.KeyRule(.Model,"one-more"))
+    desk_update(mut s,.KeyModelAdd)
+    assert s.allowed.names.len() == 32 && s.problem
+    desk_update(mut s,.KeyModelAll)
+    desk_update(mut s,.KeyModelDone)
+    assert s.issued.models.is_empty() && s.job.cmd.is_empty()
+}
+
+test "desktop key limits traffic keeps a draft while a new owner or key cancels pending approval" {
+    let s = desk_key_limit_fixture(true)
+    s.state.pools[0].key_limits.rpm = 24
+    desk_update(mut s,.Go(.KeyLimits))
+    desk_update(mut s,.KeyRule(.Minute,"12"))
+    let live = s.state.clone()
+    live.pools[0].key_limits.used_minute = 9
+    assert desk_accept(mut s,"state",UiReply {ok:true,snapshot:move live})
+    assert s.issued.minute == "12" && s.state.pools[0].key_limits.used_minute == 9
+    desk_update(mut s,.Run("key-limits-set"))
+    desk_update(mut s,.Go(.KeyLimitReview))
+    assert s.job.cmd.is_empty() && s.page == .KeyLimits
+    let stale = s.issued.clone()
+    desk_update(mut s,.KeyRule(.Day,"100"))
+    desk_update(mut s,.KeyReview(move stale))
+    assert s.job.cmd.is_empty()
+    desk_update(mut s,.KeyReview(s.issued.clone()))
+    desk_key_limit_preview(mut s)
+    for reason in 0..5 {
+        let d = s.clone()
+        if reason == 0 { d.state.pools[0].key_limits.revision = "pool-key-v2" }
+        if reason == 1 { d.state.pools[0].name = "New" }
+        if reason == 2 { d.state.pools[0].revision = "v2" }
+        if reason == 3 { d.pool.id = "pool-other" }
+        if reason == 4 { d.state.pools.clear() }
+        desk_update(mut d,.KeyApply(d.issued.clone()))
+        assert d.job.cmd.is_empty()
+        let current = d.state.clone()
+        assert desk_accept(mut d,"state",UiReply {ok:true,snapshot:move current})
+        assert d.page == .Pool && d.problem && d.issued.approval.is_empty()
+    }
+    let fresh = s.state.clone()
+    fresh.pools[0].key_limits.used_minute = 10
+    assert desk_accept(mut s,"state",UiReply {ok:true,snapshot:move fresh})
+    desk_update(mut s,.KeyApply(s.issued.clone()))
+    assert std.text.join(s.job.args,"|") == "pool-team|on|12|100|-|-|approved-v1"
+    let rejected = s.state.clone()
+    assert desk_accept(mut s,"key-limits-set",UiReply {ok:false,message:"Перегляньте ще раз.",snapshot:move rejected})
+    assert s.problem && s.page == .KeyLimits && s.issued.approval.is_empty() && s.issued.minute == "12"
+}
+
+test "desktop key limits refuse missing grants incomplete reviews and a reused proof" {
+    let s = desk_key_limit_fixture(false)
+    s.state.accounts[0].grant = false
+    desk_update(mut s,.Go(.KeyLimits))
+    assert s.page == .Grant
+    s.state.accounts[0].grant = true
+    s.state.accounts[0].key_limits = UiKeyLimits {}
+    desk_update(mut s,.Go(.KeyLimits))
+    assert s.page == .Grant
+    s.state.accounts[0].key_limits = UiKeyLimits {revision:"new-key",enabled:false,rpm:12,daily:300,
+        expires:"2031-02-20",models:"example".split("|")}
+    desk_update(mut s,.Go(.KeyLimits))
+    desk_update(mut s,.KeyEnable(true))
+    desk_update(mut s,.KeyRule(.Day,"0"))
+    desk_update(mut s,.KeyRule(.Minute,""))
+    desk_update(mut s,.KeyRule(.Date,""))
+    desk_update(mut s,.Go(.KeyAllow))
+    desk_update(mut s,.KeyModelAll)
+    desk_update(mut s,.KeyModelDone)
+    desk_update(mut s,.KeyReview(s.issued.clone()))
+    assert std.text.join(s.job.args,"|") == "one|on|0|0|-|-|new-key"
+    let empty = s.state.clone()
+    assert desk_accept(mut s,"key-limits-preview",UiReply {ok:true,revision:"proof",snapshot:move empty})
+    assert s.problem && s.issued.approval.is_empty()
+    desk_update(mut s,.KeyReview(s.issued.clone()))
+    let swapped = s.state.clone()
+    swapped.accounts[0].key_limits.revision = "another-key"
+    assert desk_accept(mut s,"key-limits-preview",UiReply {
+        ok:true,revision:"stale",detail:"Непридатний перегляд",snapshot:move swapped
+    })
+    assert s.problem && s.page == .Grant && s.issued.approval.is_empty()
+    desk_update(mut s,.Go(.KeyLimits))
+    desk_update(mut s,.KeyEnable(true))
+    desk_update(mut s,.KeyReview(s.issued.clone()))
+    desk_key_limit_preview(mut s)
+    let proof = s.issued.clone()
+    desk_update(mut s,.Tab(.Accounts))
+    desk_update(mut s,.KeyApply(move proof))
+    assert s.page == .Accounts && s.issued.id.is_empty() && s.job.cmd.is_empty()
+}
+
+test "desktop key limits permit setup for paused quotas and non-main tiers but require main for paid calls" {
+    for pool in [true,false] {
+        for mode in 0..4 {
+            let s = desk_key_limit_fixture(pool)
+            let owner = if pool { "pool-team" } else { "one" }
+            let rules = UiKeyLimits {revision:"access-key"}
+            if mode == 0 { rules.enabled = false }
+            if mode == 1 { rules.expired = true }
+            if mode == 2 { rules.retry_after = 26 }
+            if mode == 3 { rules.models = "fast-only".split("|") }
+            if pool {
+                s.state.pools[0].key_limits = move rules
+                s.state.pools[0].ready = mode >= 2
+                s.state.pools[0].upcoming.clear()
+            } else {
+                s.state.accounts[0].key_limits = move rules
+                s.state.clients[0].account_id = "one"
+                s.state.clients[0].pool_id = ""
+            }
+            s.client = "codex"
+            s.state.accounts[0].status = 200
+            s.state.accounts[1].status = 200
+            assert !desk_client_verified(s.state,s.state.clients[0])
+            assert !desk_agy_issue(s.state,owner).is_empty() && desk_agy_issue(s.state,"").is_empty()
+            desk_update(mut s,.Go(.Test))
+            assert s.page == .Test && !desk_can_test(s)
+            desk_update(mut s,.Run("test"))
+            assert s.job.cmd.is_empty()
+            desk_update(mut s,.Routes("opencode"))
+            desk_update(mut s,.Bind(owner.clone()))
+            if mode < 2 { assert s.job.cmd.is_empty() && s.problem }
+            else { assert s.job.cmd == "preview" && s.job.args[1] == owner }
+        }
+    }
+}
+
+test "desktop key limits do not leak a private key policy into the other routes of one account" {
+    let s = desk_key_limit_fixture(true)
+    s.state.accounts[1].grant = true
+    s.state.accounts[1].key_limits = UiKeyLimits {enabled:false,revision:"other-key"}
+    s.state.pools[0].key_limits.models = "office-model".split("|")
+    assert !desk_agy_issue(s.state,"two").is_empty() && desk_agy_issue(s.state,"pool-team").is_empty()
+    assert desk_pool_next(s.state,s.state.pools[0]) is .Some(1)
+    let audience = desk_agy_audience(s.state,"pool-team")
+    let shared = desk_agy_audience(s.state,"")
+    s.state.pools[0].key_limits.revision = "new-policy"
+    assert desk_agy_audience(s.state,"pool-team") != audience && desk_agy_audience(s.state,"") == shared
+    s.state.pools[0].upcoming = "one".split("|")
+    assert desk_pool_next(s.state,s.state.pools[0]) is .None && !desk_pool_ready(s.state,"pool-team")
+}
+
+test "desktop key limits long review supports Page Down and cancelling never sends a write" {
+    let v = desk_key_scene()
+    let win = ui.Window.headless(.Dark)
+    let s = desk_key_limit_fixture(true)
+    desk_update(mut s,.Go(.KeyLimits))
+    desk_update(mut s,.Go(.KeyAllow))
+    let models = Vec.new<str>()
+    for i in 0..32 { models.push("synthetic-v$i/long-identifier-2026-03-05-large") }
+    desk_update(mut s,.KeyRule(.Model,std.text.join(models,",")))
+    desk_update(mut s,.KeyModelAdd)
+    desk_update(mut s,.KeyModelDone)
+    desk_update(mut s,.KeyReview(s.issued.clone()))
+    assert s.job.cmd == "key-limits-preview"
+    let current = s.state.clone()
+    assert desk_accept(mut s,"key-limits-preview",UiReply {
+        ok:true,detail:std.text.join(models,", "),revision:"long-proof",snapshot:move current
+    })
+    desk_key_frame(mut v,mut s,mut win)
+    assert s.page == .KeyLimitReview && s.can_scroll_down
+    for _i in 0..18 {
+        if !s.can_scroll_down { break }
+        v.input_with(mut s,.Key {key:.PageDown},desk_draw,desk_on)
+        desk_key_frame(mut v,mut s,mut win)
+    }
+    assert s.can_scroll_up && !s.can_scroll_down
+    assert desk_key_enter(mut v,mut s,mut win,desk_scroller(s).child("actions").child("back"))
+    assert s.page == .KeyLimits && s.job.cmd.is_empty() && s.issued.approval.is_empty()
+    assert s.issued.models == std.text.join(models,",")
+}

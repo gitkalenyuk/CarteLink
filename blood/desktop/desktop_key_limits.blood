@@ -1,0 +1,248 @@
+namespace cartelink
+
+// A rule edit is bound to the issued key. Never capture the key itself or
+// choose the target by the current queue position. Counters are read live.
+@derive(Copy, Eq)
+enum DeskRuleField { Minute, Day, Date, Model }
+
+@derive(Eq)
+struct DeskIssued {
+    id: str = ""
+    alias: str = ""
+    pool: bool = false
+    pool_revision: str = ""
+    revision: str = ""
+    enabled: bool = true
+    minute: str = ""
+    day: str = ""
+    expires: str = ""
+    models: str = ""
+    pending: bool = false
+    detail: str = ""
+    approval: str = ""
+}
+
+struct DeskAllowed {
+    names: Vec<str> = Vec.new<str>()
+    query: str = ""
+}
+
+priv fn desk_issued_page(page: DeskPage) -> bool {
+    page == .KeyLimits || page == .KeyAllow || page == .KeyLimitReview
+}
+
+priv fn desk_issued_value(n: u64) -> str {
+    if n == 0 { "" } else { "$n" }
+}
+
+// A paused or expired key cannot be connected. Short quotas and model
+// filters can still allow setup, even when a test of cartelink-main cannot run.
+priv fn desk_issued_block(limits: UiKeyLimits) -> str {
+    if !limits.enabled { return "Ключ вимкнено" }
+    if limits.expired { return "Строк дії ключа минув" }
+    ""
+}
+
+priv fn desk_issued_issue(limits: UiKeyLimits, allowed: bool) -> str {
+    let blocked = desk_issued_block(limits)
+    if !blocked.is_empty() { return move blocked }
+    if limits.retry_after > 0 { return "Ліміт ключа · ще ≈ ${desk_until(limits.retry_after)}" }
+    if !limits.models.is_empty() && !allowed { return "Основну модель не дозволено" }
+    ""
+}
+
+priv fn desk_issued_account(a: UiAccount) -> str {
+    if !a.grant { return "" }
+    desk_issued_issue(a.key_limits, desk_issued_allows(a.key_limits, a.model))
+}
+
+priv fn desk_issued_allows(limits: UiKeyLimits, model: str) -> bool {
+    limits.models.is_empty() || limits.models.contains(model)
+}
+
+priv fn desk_issued_pool(pool: UiPool) -> str {
+    desk_issued_issue(pool.key_limits, !pool.ready || !pool.upcoming.is_empty())
+}
+
+priv fn desk_issued_main(state: UiState, id: str) -> str {
+    if id.is_empty() { return "" }
+    if desk_pool_id(state, id) is .Some(i) { return desk_issued_pool(state.pools[i]) }
+    if desk_account_id(state, id) is .Some(i) { return desk_issued_account(state.accounts[i]) }
+    ""
+}
+
+priv fn desk_issued_names(csv: str) -> Vec<str> {
+    if csv.is_empty() { Vec.new<str>() } else { csv.split(",") }
+}
+
+priv fn desk_issued_source(state: UiState, id: str) -> Option<UiKeyLimits> {
+    if id.is_empty() { return .None }
+    if desk_pool_id(state, id) is .Some(i) {
+        let limits = state.pools[i].key_limits
+        if !limits.revision.is_empty() { return .Some(limits.clone()) }
+    } else if desk_account_id(state, id) is .Some(i) {
+        let a = state.accounts[i]
+        if a.grant && !a.key_limits.revision.is_empty() { return .Some(a.key_limits.clone()) }
+    }
+    .None
+}
+
+priv fn desk_issued_alias(state: UiState, id: str) -> str {
+    if desk_pool_id(state, id) is .Some(i) { return state.pools[i].name.clone() }
+    if desk_account_id(state, id) is .Some(i) { return state.accounts[i].name.clone() }
+    ""
+}
+
+priv fn desk_issued_current(s: Desk) -> bool {
+    if s.sync_failed || s.issued.id.is_empty() || s.issued.revision.is_empty() { return false }
+    if s.issued.pool {
+        if s.pool.id != s.issued.id || s.issued.pool_revision.is_empty() ||
+            s.issued.pool_revision != desk_pool_revision(s.state, s.issued.id) { return false }
+    } else if s.account != s.issued.id { return false }
+    let .Some(now) = desk_issued_source(s.state, s.issued.id) else { return false }
+    now.revision == s.issued.revision && s.issued.alias == desk_issued_alias(s.state, s.issued.id)
+}
+
+priv fn desk_issued_date(raw: str) -> str {
+    let date = raw.trim()
+    if date == "-" || date == "0" { "" } else { move date }
+}
+
+priv fn desk_issued_changed(d: DeskIssued, now: UiKeyLimits) -> bool {
+    let .Some(minute) = key_limit_number(d.minute, 10_000) else { return true }
+    let .Some(daily) = key_limit_number(d.day, 1_000_000_000) else { return true }
+    if d.enabled != now.enabled || minute != now.rpm || daily != now.daily ||
+       desk_issued_date(d.expires) != now.expires { return true }
+    let names = desk_issued_names(d.models)
+    if names.len() != now.models.len() { return true }
+    for model in now.models { if !names.contains(model) { return true } }
+    false
+}
+
+priv fn desk_issued_enter(mut s: Desk, to: DeskPage) -> bool {
+    if s.sync_failed { return false }
+    if to == .KeyLimits {
+        if s.page != .Pool && s.page != .Grant { return false }
+        let pool = s.page == .Pool
+        let id = if pool { s.pool.id.clone() } else { s.account.clone() }
+        if pool != id.starts_with("pool-") { return false }
+        let pool_revision = desk_pool_revision(s.state, id)
+        if pool && pool_revision.is_empty() { return false }
+        let .Some(now) = desk_issued_source(s.state, id) else { return false }
+        s.issued = DeskIssued {
+            id:id.clone(), alias:desk_issued_alias(s.state,id), pool, pool_revision, revision:now.revision.clone(),
+            enabled:now.enabled, minute:desk_issued_value(now.rpm), day:desk_issued_value(now.daily),
+            expires:now.expires.clone(), models:std.text.join(now.models, ",")
+        }
+        desk_alert(mut s, "", false)
+        return true
+    }
+    if s.page != .KeyLimits || !desk_issued_current(s) || s.issued.pending { return false }
+    if to == .KeyAllow {
+        s.allowed = DeskAllowed { names:desk_issued_names(s.issued.models) }
+        desk_alert(mut s, "", false)
+        return true
+    }
+    to == .KeyLimitReview && !s.issued.approval.is_empty() && !s.issued.detail.is_empty()
+}
+
+priv fn desk_issued_back(mut s: Desk) {
+    if s.page == .KeyLimits { s.issued = DeskIssued {} }
+    else {
+        s.issued.approval = ""
+        s.issued.detail = ""
+        s.issued.pending = false
+    }
+    s.allowed = DeskAllowed {}
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_issued_close(mut s: Desk) {
+    if s.page == .KeyLimitReview || s.page == .KeyAllow { desk_back(mut s) }
+    if s.page == .KeyLimits { desk_back(mut s) }
+}
+
+priv fn desk_issued_switch(mut s: Desk, enabled: bool) {
+    if s.page != .KeyLimits || !desk_issued_current(s) || s.issued.pending { return }
+    s.issued.enabled = enabled
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_issued_write(mut s: Desk, field: DeskRuleField, move value: str) {
+    if (field == .Model && s.page != .KeyAllow) || (field != .Model && s.page != .KeyLimits) ||
+       s.issued.pending || !desk_issued_current(s) || desk_bad_paste(mut s, value) { return }
+    match field {
+        .Minute => s.issued.minute = move value
+        .Day => s.issued.day = move value
+        .Date => s.issued.expires = move value
+        .Model => s.allowed.query = move value
+    }
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_issued_submit(mut s: Desk, draft: DeskIssued, saving: bool) {
+    if draft.pending || draft != s.issued || !desk_issued_current(s) { return }
+    if saving {
+        if s.page != .KeyLimitReview || draft.approval.is_empty() || draft.detail.is_empty() { return }
+    } else if s.page != .KeyLimits || !draft.approval.is_empty() { return }
+    let .Some(now) = desk_issued_source(s.state, draft.id) else { return }
+    if !desk_issued_changed(draft, now) { return }
+    let .Some(minute) = key_limit_number(draft.minute, 10_000) else {
+        desk_alert(mut s, "За 60 секунд можна дозволити до 10 000 запитів. Введіть ціле число або 0.", true)
+        return
+    }
+    let .Some(daily) = key_limit_number(draft.day, 1_000_000_000) else {
+        desk_alert(mut s, "За добу можна дозволити до 1 000 000 000 запитів. Введіть ціле число або 0.", true)
+        return
+    }
+    let date = desk_issued_date(draft.expires)
+    if !date.is_empty() && key_expiry(date) == 0 {
+        desk_alert(mut s, "Введіть чинну дату у форматі РРРР-ММ-ДД або залиште поле порожнім.", true)
+        return
+    }
+    desk_queue(mut s, if saving { "key-limits-set" } else { "key-limits-preview" })
+    s.job.args.push(draft.id.clone())
+    s.job.args.push(if draft.enabled { "on" } else { "off" })
+    s.job.args.push("$minute")
+    s.job.args.push("$daily")
+    s.job.args.push(if date.is_empty() { "-" } else { move date })
+    s.job.args.push(if draft.models.is_empty() { "-" } else { draft.models.clone() })
+    s.job.args.push(if saving { draft.approval.clone() } else { draft.revision.clone() })
+    s.issued.pending = true
+}
+
+priv fn desk_issued_reply(mut s: Desk, cmd: str, move reply: UiReply) {
+    let saved = cmd == "key-limits-set"
+    if !s.issued.pending || (saved && s.page != .KeyLimitReview) || (!saved && s.page != .KeyLimits) { return }
+    s.issued.pending = false
+    let missing = reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() &&
+        reply.snapshot.accounts.is_empty() && reply.snapshot.pools.is_empty()
+    s.sync_failed = missing
+    if !missing { s.state = move reply.snapshot }
+    let safe = !reply.message.is_empty() && !app_credential_like(reply.message)
+    if saved && reply.ok && !missing {
+        let confirmed = if desk_issued_source(s.state, s.issued.id) is .Some(now) {
+            !desk_issued_changed(s.issued,now)
+        } else { false }
+        desk_issued_close(mut s)
+        if confirmed {
+            desk_alert(mut s, if safe { reply.message.clone() } else { "Обмеження ключа збережено." }, false)
+        } else { desk_alert(mut s, "Ключ змінився. Перегляньте його обмеження ще раз.", true) }
+        return
+    }
+    if !desk_issued_current(s) {
+        desk_issued_close(mut s)
+        let note = if !reply.ok && safe { reply.message.clone() } else { "Оновіть дані та перевірте ключ ще раз." }
+        desk_alert(mut s, note, true)
+        return
+    }
+    if !reply.ok || reply.detail.trim().is_empty() || reply.revision.is_empty() || app_credential_like(reply.detail) {
+        if saved { desk_back(mut s) }
+        let note = if !reply.ok && safe { reply.message.clone() } else { "Оновіть дані й повторіть перегляд обмежень." }
+        desk_alert(mut s, note, true)
+        return
+    }
+    s.issued.detail = move reply.detail
+    s.issued.approval = move reply.revision
+    desk_go(mut s, .KeyLimitReview)
+}

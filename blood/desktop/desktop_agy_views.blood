@@ -141,7 +141,7 @@ priv fn desk_agy_routes(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f
     }
     for pool in s.state.pools {
         if !query.is_empty() && !std.text.lower("черга ${pool.name}").contains(query) { continue }
-        let ready = desk_pool_ready(s.state, pool.id)
+        let ready = desk_agy_issue(s.state, pool.id).is_empty()
         desk_agy_choice(mut v, p, width, pool.id, desk_route_name(s.state, pool.id), desk_agy_route_note(s.state, pool.id),
             s.agy.selected && s.agy.owner == pool.id && ready, ready)
         count += 1

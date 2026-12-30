@@ -1,0 +1,126 @@
+namespace cartelink
+
+priv fn desk_issued_badge(mut v: ui.View<DeskMsg>, p: DeskPaint, limits: UiKeyLimits) {
+    if !limits.enabled { desk_badge(mut v, "disabled", "Ключ вимкнено", p.muted, p.soft) }
+    else if limits.expired { desk_badge(mut v, "expired", "Строк минув", p.danger, p.danger_bg) }
+    else if limits.retry_after > 0 {
+        desk_badge(mut v, "wait", "Пауза · ≈ ${desk_until(limits.retry_after)}", p.danger, p.danger_bg)
+    } else if limits.rpm != 0 || limits.daily != 0 || !limits.expires.is_empty() || !limits.models.is_empty() {
+        desk_badge(mut v, "limited", "Є обмеження", p.link, p.tint)
+    } else { desk_badge(mut v, "unlimited", "Без обмежень", p.muted, p.soft) }
+}
+
+priv fn desk_issued_count(used: u64, limit: u64) -> str {
+    if limit == 0 { return "Без ліміту" }
+    if limit > 999_999 { return "Уже ${desk_count(used)}" }
+    "${desk_count(used)} із ${desk_count(limit)}"
+}
+
+priv fn desk_issued_field(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, role: DeskRuleField,
+                          draft: DeskIssued, now: UiKeyLimits) {
+    let date = role == .Date
+    let minute = role == .Minute
+    let id = if date { "expires" } else if minute { "rpm" } else { "daily" }
+    let label = if date { "Діє до дати" } else if minute { "За 60 секунд" } else { "За добу · UTC" }
+    let value = if date { draft.expires.clone() } else if minute { draft.minute.clone() } else { draft.day.clone() }
+    let note = if date { "Включно · UTC" }
+               else if minute && now.rpm == 0 && !value.is_empty() { "Зараз без ліміту" }
+               else if !minute && now.daily == 0 && !value.is_empty() { "Зараз без ліміту" }
+               else if minute { desk_issued_count(now.used_minute, now.rpm) }
+               else { desk_issued_count(now.used_today, now.daily) }
+    let field = desk_field_style(mut v,p)
+    v.col(id, ui.Box { w:.Fixed(width), gap:4.0 }) { mut v =>
+        desk_label(mut v, "label", label, p.ink, 14.5, ui.FACE_SEMIBOLD)
+        let hint = if date { "РРРР-ММ-ДД" } else { "Без ліміту" }
+        v.field("value", hint, value, field) { move text => .KeyRule(role, move text) }
+        v.describe_label(if date { "Остання дозволена дата за UTC, рік-місяць-день" } else { "Ліміт запитів · $label" })
+        let blocked = if date { now.expired } else if minute { now.rpm != 0 && now.used_minute >= now.rpm }
+                      else { now.daily != 0 && now.used_today >= now.daily }
+        desk_line(mut v, "usage", note, if blocked { p.danger } else { p.muted }, 13.0, ui.FACE_REGULAR, width)
+        if !date { v.describe_label("Поточне використання · $note") }
+    }
+}
+
+priv fn desk_issued_editor(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, now: UiKeyLimits) {
+    let d = s.issued
+    let changed = desk_issued_changed(d, now)
+    v.row("top", ui.Box { align:.Center, justify:.SpaceBetween }) { mut v =>
+        desk_title(mut v,p,"Обмеження ключа",26.0)
+        if changed { desk_badge(mut v,"pending","Не збережено",p.link,p.tint) }
+        else { desk_issued_badge(mut v,p,now) }
+    }
+    v.row("access", ui.Box { align:.Center, gap:6.0 }) { mut v =>
+        let target = if d.pool { "Черга · ${d.alias}" } else { "Акаунт · ${d.alias}" }
+        desk_line(mut v,"target",target,p.ink,15.5,ui.FACE_SEMIBOLD,width - 271.0)
+        v.space()
+        desk_button(mut v,p,"on","Увімкнено",if d.enabled { .Selected } else { .Normal },.KeyEnable(true))
+        v.describe_label("Дозволити запити з цим ключем")
+        v.describe_radio(d.enabled)
+        desk_button(mut v,p,"off","Вимкнено",if d.enabled { .Normal } else { .Selected },.KeyEnable(false))
+        v.describe_label("Призупинити запити з цим ключем")
+        v.describe_radio(!d.enabled)
+    }
+    let hint = if !d.enabled { "Програми й сеанси з цим ключем не зможуть надсилати нові запити. Ключ і лічильники збережуться." }
+               else { "Програми й сеанси з цим ключем ділять один ліміт. Запит рахується один раз, навіть із повторами." }
+    desk_paragraph(mut v,"scope",hint,p.muted,14.5,width - 15.0)
+    let room = (width - 30.0) / 3.0
+    v.row("fields", ui.Box { gap:10.0 }) { mut v =>
+        desk_issued_field(mut v,p,room,.Minute,d,now)
+        desk_issued_field(mut v,p,room,.Day,d,now)
+        desk_issued_field(mut v,p,room,.Date,d,now)
+    }
+    desk_paragraph(mut v,"tip","Порожнє поле знімає обмеження. Для кількості можна вказати 0.",
+        p.muted,14.0,width - 15.0)
+    let style = desk_card(mut v,p,true,false)
+    let count = desk_issued_names(d.models).len()
+    let selection = if count == 0 { "Усі" } else { "Вибрано · $count" }
+    v.row("models", ui.Box {
+        h:.Fixed(44.0), align:.Center, gap:10.0, style, pad:ui.Insets.xy(14.0,0.0)
+    }) { mut v =>
+        desk_label(mut v,"label","Дозволені моделі",p.ink,15.0,ui.FACE_SEMIBOLD)
+        v.space()
+        desk_label(mut v,"summary",selection,p.link,14.5,ui.FACE_SEMIBOLD)
+        desk_icon(mut v,"next",.Arrow,p.link)
+    }
+    v.on_click(.Go(.KeyAllow))
+    v.describe_label("Дозволені моделі · $selection. Змінити список.")
+    v.row("actions",ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v,p,"cancel","Скасувати",.Normal,.Back)
+        if changed { desk_button(mut v,p,"preview","Переглянути зміни  →",.Primary,.KeyReview(d.clone())) }
+    }
+}
+
+priv fn desk_issued_review(d: DeskIssued, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    let title = if d.enabled { "Зберегти обмеження?" } else { "Вимкнути ключ?" }
+    desk_title(mut v,p,title,27.0)
+    let style = desk_card(mut v,p,false,false)
+    v.col("summary", ui.Box { style, pad:ui.Insets.all(14.0) }) { mut v =>
+        desk_paragraph(mut v,"detail",d.detail,p.ink,15.0,width - 46.0)
+    }
+    let note = if d.enabled {
+        "Правила діятимуть для всіх програм і сеансів Antigravity з цим ключем. Інші ключі працюватимуть як раніше."
+    } else {
+        "Нові запити програм і сеансів Antigravity з цим ключем буде зупинено. Ключ можна знову ввімкнути тут."
+    }
+    desk_paragraph(mut v,"scope",note,p.muted,14.5,width - 16.0)
+    v.row("actions",ui.Box.row(9.0)) { mut v =>
+        desk_button(mut v,p,"back","Назад",.Normal,.Back)
+        desk_button(mut v,p,"save",if d.enabled { "Зберегти" } else { "Вимкнути ключ" },
+            if d.enabled { .Primary } else { .Danger },.KeyApply(d.clone()))
+    }
+}
+
+priv fn desk_issued_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    if !desk_issued_current(s) {
+        desk_title(mut v,p,"Дані ключа змінилися",25.0)
+        desk_paragraph(mut v,"stale","Оновіть дані та відкрийте обмеження ще раз. Ці зміни не збережено.",
+            p.muted,15.0,width - 16.0)
+        desk_button(mut v,p,"reload","Оновити дані",.Normal,.Run("state"))
+        desk_back_button(mut v,p)
+        return
+    }
+    let .Some(now) = desk_issued_source(s.state,s.issued.id) else { return }
+    if s.page == .KeyAllow { desk_allowed_view(s,mut v,p,width) }
+    else if s.page == .KeyLimitReview { desk_issued_review(s.issued,mut v,p,width) }
+    else { desk_issued_editor(s,mut v,p,width,now) }
+}

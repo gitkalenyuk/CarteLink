@@ -59,7 +59,7 @@ priv fn desk_reveal_focus(mut scene: ui.Scene<DeskMsg>, mut s: Desk, id: ui.Id, 
     // A long session or model review can have several viewports of plain text
     // before its only actions. Preserve explicit Page Down / wheel scroll
     // through the header so Tab can reach the confirmation at the end.
-    if up && box.y + box.h <= view.y && !desk_agy_confirmation(s.page) && s.page != .TierReview {
+    if up && box.y + box.h <= view.y && !desk_agy_confirmation(s.page) && s.page != .TierReview && s.page != .KeyLimitReview {
         if scene.rect_of(ui.Id.root().child("app").child("top")) is .Some(header) {
             if box.y < header.y + header.h {
                 scene.input_with(mut s, .Wheel {

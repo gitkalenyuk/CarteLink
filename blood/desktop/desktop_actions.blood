@@ -190,6 +190,7 @@ fn desk_run(mut s: Desk, cmd: str) {
     if cmd.starts_with("subscription-") || cmd.starts_with("agy-") || cmd.starts_with("tier-") ||
        ((desk_sub_page(s.page) || desk_agy_page(s.page) || desk_tier_page(s.page)) && cmd != "state") { return }
     if cmd == "review-edits" || cmd == "accept-edits" { return }
+    if cmd.starts_with("key-limits-") || (desk_issued_page(s.page) && cmd != "state") { return }
     if cmd == "stats" || cmd == "weight" || cmd == "balance" || cmd == "scope" || cmd == "default-scope" ||
        cmd == "billing-fallback" || cmd == "billing-resume" { return }
     if desk_doctor_command(mut s, cmd) { return }
@@ -466,6 +467,14 @@ fn desk_update(mut s: Desk, move msg: DeskMsg) {
             s.port = move value
         }
         .Balance(target) => desk_balance_request(mut s, move target)
+        .KeyEnable(value) => desk_issued_switch(mut s, value)
+        .KeyRule(field, value) => desk_issued_write(mut s, field, move value)
+        .KeySelect(model) => desk_allowed_toggle(mut s, move model)
+        .KeyModelAdd => desk_allowed_add(mut s)
+        .KeyModelAll => desk_allowed_clear(mut s)
+        .KeyModelDone => desk_allowed_accept(mut s)
+        .KeyReview(target) => desk_issued_submit(mut s, target, false)
+        .KeyApply(target) => desk_issued_submit(mut s, target, true)
         .BillingAction(target, action) => desk_billing_apply(mut s, target, action)
         .WeightChoice(revision, value) => desk_weight_choose(mut s, revision, value)
         .WeightSave(target) => desk_weight_apply(mut s, target)
@@ -621,6 +630,10 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     }
     if cmd.starts_with("subscription-") { desk_sub_reply(mut s, cmd, move reply); return }
     if cmd == "balance" { desk_balance_reply(mut s, move reply); return }
+    if cmd == "key-limits-preview" || cmd == "key-limits-set" {
+        desk_issued_reply(mut s, cmd, move reply)
+        return
+    }
     if cmd == "open-profile" {
         desk_begin(mut s, move reply.snapshot)
         if !reply.ok {
@@ -664,7 +677,7 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
     // Busy and unreadable profiles do not contain a complete snapshot.
     // Keep progress while suppressing any previously healthy status.
     if !reply.ok && reply.snapshot.presets.is_empty() && reply.snapshot.clients.is_empty() {
-        if s.page == .TierReview { desk_back(mut s) }
+        if s.page == .TierReview || s.page == .KeyLimitReview { desk_back(mut s) }
         if desk_agy_confirmation(s.page) { desk_back(mut s) }
         if s.page == .VertexReview || s.page == .StatsConfirm || s.page == .EditReview ||
            s.page == .SubscriptionReview || s.page == .SubscriptionCreate || s.page == .ToolReview { desk_back(mut s) }
@@ -693,6 +706,11 @@ fn desk_reply(mut s: Desk, cmd: str, move reply: UiReply) {
             return
         }
         if !reply.ok && s.page == .EditReview { desk_edits_abort(mut s) }
+        if desk_issued_page(s.page) && (!reply.ok || !desk_issued_current(s)) {
+            desk_issued_close(mut s)
+            desk_alert(mut s, "Ключ або його правила змінилися. Перегляньте обмеження ще раз.", true)
+            return
+        }
         if !reply.ok && (s.page == .SubscriptionReview || s.page == .ToolReview) { desk_back(mut s) }
         if reply.ok && desk_sub_sync(mut s) { return }
         if s.edits.saved {

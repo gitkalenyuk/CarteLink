@@ -84,9 +84,15 @@ priv fn desk_copilot_hint() -> str {
 
 fn desk_ready(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let name = desk_client_title(s.client)
+    let warning = ""
     if desk_client_id(s.state, s.client) is .Some(i) {
         let c = s.state.clients[i]
-        if !c.connected || !desk_client_issue(s.state, c).is_empty() {
+        let issue = desk_client_issue(s.state, c)
+        let limits = desk_issued_source(s.state, client_target(c)) ?? UiKeyLimits {}
+        if c.connected && desk_issued_block(limits).is_empty() &&
+            !issue.is_empty() && issue == desk_issued_main(s.state,client_target(c)) {
+            warning = move issue
+        } else if !c.connected || !issue.is_empty() {
             desk_title(mut v, p, "Перевірте підключення", 28.0)
             desk_paragraph(mut v, "issue", "Підключення ${name} змінилося. Виберіть акаунт для програми ще раз.",
                 p.muted, 15.0, m.column - 18.0)
@@ -96,12 +102,15 @@ fn desk_ready(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     }
     desk_status(mut v, p, true, "Підключено локально")
     desk_title(mut v, p, "Налаштування готові", if m.compact { 31.0 } else { 34.0 })
-    let next = if s.client == "copilot" { desk_copilot_hint() }
+    let next = if !warning.is_empty() {
+                   "${warning}. Перезапустіть ${name}. Перевірка основної моделі зараз недоступна."
+               } else if s.client == "copilot" { desk_copilot_hint() }
                else { "Перезапустіть ${name}, щоб програма використала нові налаштування. За бажанням перевірте відповідь моделі." }
     desk_paragraph(mut v, "next", next, p.muted, 16.0, m.column - 18.0)
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         desk_button(mut v, p, "done", "Готово", .Primary, .Home)
-        desk_button(mut v, p, "test", "Перевірити модель", .Normal, .Go(.Test))
+        if warning.is_empty() { desk_button(mut v, p, "test", "Перевірити модель", .Normal, .Go(.Test)) }
+        else { desk_button(mut v, p, "details", "До програм", .Normal, .Tab(.Clients)) }
     }
     if desk_client_id(s.state, s.client) is .Some(i) && !s.state.clients[i].pool_id.is_empty() {
         let pool = s.state.clients[i].pool_id
@@ -355,8 +364,10 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
         if !desk_can_test(s) {
             desk_title(mut v, p, "Перевірка недоступна", 28.0)
             let wait = desk_test_wait(s)
+            let key = desk_issued_main(s.state, s.test_for)
             let note = if s.state.testing { "Дочекайтеся завершення перевірки моделі." }
                        else if desk_stopped(s) { "Локальний сервер зупинено. Запустіть його, щоб перевірити модель." }
+                       else if !key.is_empty() { "${key}. Перевірте обмеження ключа для основної моделі." }
                        else if desk_test_limited(s) { "Денний ліміт спроб вичерпано. Дочекайтеся 00:00 UTC або змініть ліміт у розділі «Використання»." }
                        else if wait > 0 { "Запити на паузі ще приблизно ${desk_until(wait)}. Можна зачекати або перевірити акаунти." }
                        else { "Підключення ${client} змінилося або немає доступного акаунта. Перевірте налаштування програми." }
@@ -365,6 +376,8 @@ fn desk_confirm(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
                 desk_button(mut v, p, "start", "Запустити сервер", .Primary, .Run("start"))
             } else if !s.state.testing && desk_pool_id(s.state, s.test_for) is .Some(_) {
                 desk_button(mut v, p, "pool", "Перевірити чергу", .Normal, .OpenPool(s.test_for.clone()))
+            } else if !s.state.testing && !key.is_empty() {
+                desk_button(mut v, p, "account", "До акаунта", .Normal, .Account(s.test_for.clone()))
             } else if !s.state.testing && (desk_test_limited(s) || wait > 0) {
                 desk_button(mut v, p, "accounts", "До акаунтів", .Normal, .Go(.Accounts))
             }

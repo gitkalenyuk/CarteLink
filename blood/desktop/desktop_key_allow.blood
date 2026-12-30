@@ -1,0 +1,146 @@
+namespace cartelink
+
+// An empty set allows all models. Keep a second draft within the picker, so
+// Escape cancels the entire list edit, including removal of its final entry.
+priv fn desk_allowed_offer(mut names: Vec<str>, current: DeskAllowed, model: str, query: str) {
+    if names.len() >= 25 || model.is_empty() || current.names.contains(model) || names.contains(model) { return }
+    if (query.is_empty() || model.lower().contains(query)) && key_model_name(model) { names.push(model.clone()) }
+}
+
+priv fn desk_allowed_options(s: Desk) -> Vec<str> {
+    let names = Vec.new<str>()
+    let query = s.allowed.query.trim().lower()
+    for a in s.state.accounts {
+        if s.issued.pool {
+            let .Some(index) = desk_pool_id(s.state, s.issued.id) else { break }
+            if !desk_pool_member(a) || !s.state.pools[index].members.contains(a.id) { continue }
+        } else if a.id != s.issued.id { continue }
+        desk_allowed_offer(mut names, s.allowed, a.model, query)
+        for model in a.models {
+            if names.len() >= 25 { break }
+            desk_allowed_offer(mut names, s.allowed, model, query)
+        }
+        if names.len() >= 25 { break }
+    }
+    move names
+}
+
+priv fn desk_allowed_toggle(mut s: Desk, move model: str) {
+    if s.page != .KeyAllow || !desk_issued_current(s) { return }
+    for i in 0..s.allowed.names.len() {
+        if s.allowed.names[i] == model {
+            let _ = s.allowed.names.remove(i) ?? ""
+            s.allowed.query = ""
+            desk_alert(mut s, "", false)
+            return
+        }
+    }
+    if !desk_allowed_options(s).contains(model) { return }
+    if s.allowed.names.len() >= 32 {
+        desk_alert(mut s, "Можна дозволити до 32 моделей. Спочатку приберіть одну зі списку.", true)
+        return
+    }
+    s.allowed.names.push(move model)
+    s.allowed.query = ""
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_allowed_add(mut s: Desk) {
+    if s.page != .KeyAllow || !desk_issued_current(s) || s.allowed.query.trim().is_empty() { return }
+    let names = s.allowed.names.clone()
+    let source = std.text.replace(s.allowed.query, "\n", ",")
+    for item in source.split(",") {
+        let model = item.trim()
+        if model.is_empty() { continue }
+        if model == "-" || !key_model_name(model) {
+            desk_alert(mut s, "Введіть точні назви моделей сервісу без псевдонімів і символу *.", true)
+            return
+        }
+        if !names.contains(model) { names.push(move model) }
+        if names.len() > 32 {
+            desk_alert(mut s, "До одного ключа можна додати не більш як 32 моделі.", true)
+            return
+        }
+    }
+    s.allowed.names = move names
+    s.allowed.query = ""
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_allowed_clear(mut s: Desk) {
+    if s.page != .KeyAllow || !desk_issued_current(s) { return }
+    s.allowed.names.clear()
+    s.allowed.query = ""
+    desk_alert(mut s, "", false)
+}
+
+priv fn desk_allowed_accept(mut s: Desk) {
+    if s.page != .KeyAllow || !desk_issued_current(s) { return }
+    if !s.allowed.query.trim().is_empty() {
+        desk_alert(mut s, "Додайте введені назви або очистьте поле пошуку.", true)
+        return
+    }
+    s.issued.models = std.text.join(s.allowed.names, ",")
+    desk_back(mut s)
+}
+
+priv fn desk_allowed_row(mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32, model: str, selected: bool) {
+    let style = desk_card(mut v, p, true, selected)
+    v.row("choice-$model", ui.Box {
+        h:.Fixed(43.0), align:.Center, gap:10.0, pad:ui.Insets.xy(12.0,0.0), style
+    }) { mut v =>
+        desk_icon(mut v, "icon", if selected { .Check } else { .Circle }, if selected { p.link } else { p.muted })
+        desk_line(mut v, "model", model, p.ink, 15.0, ui.FACE_SEMIBOLD, width - 139.0)
+        v.space()
+        desk_label(mut v, "action", if selected { "Прибрати" } else { "Додати" }, p.link, 13.5, ui.FACE_SEMIBOLD)
+    }
+    v.on_click(.KeySelect(model.clone()))
+    v.describe_label(if selected { "Прибрати модель $model" } else { "Додати модель $model" })
+}
+
+priv fn desk_allowed_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
+    v.row("heading", ui.Box { align:.Center, justify:.SpaceBetween }) { mut v =>
+        desk_title(mut v, p, "Дозволені моделі", 26.0)
+        desk_back_button(mut v, p)
+    }
+    desk_paragraph(mut v, "hint",
+        "Виберіть зі списку або введіть до 32 точних назв через кому. Для псевдонімів перевіряється фактична модель сервісу.",
+        p.muted, 14.5, width - 16.0)
+    let field = desk_field_style(mut v,p)
+    v.row("input", ui.Box { align:.Center, gap:8.0 }) { mut v =>
+        v.field("name", "Пошук або повні назви моделей", s.allowed.query, field) { move value => .KeyRule(.Model, move value) }
+        v.describe_label("Пошук або повні назви моделей сервісу через кому")
+        if !s.allowed.query.trim().is_empty() { desk_button(mut v,p,"add","Додати",.Normal,.KeyModelAdd) }
+    }
+    let count = s.allowed.names.len()
+    v.row("actions", ui.Box { align:.Center, gap:7.0 }) { mut v =>
+        let summary = if count == 0 { "Дозволено всі моделі" } else { "Вибрано $count із 32" }
+        desk_label(mut v, "summary", summary, p.ink, 15.0, ui.FACE_SEMIBOLD)
+        v.space()
+        if count > 0 { desk_button(mut v,p,"all","Дозволити всі",.Link,.KeyModelAll) }
+        desk_button(mut v,p,"done","Готово",.Primary,.KeyModelDone)
+    }
+    let query = s.allowed.query.trim().lower()
+    let matched = false
+    for model in s.allowed.names {
+        if query.is_empty() || model.lower().contains(query) {
+            desk_allowed_row(mut v, p, width, model, true)
+            matched = true
+        }
+    }
+    let options = desk_allowed_options(s)
+    if !options.is_empty() {
+        let title = if options.len() > 24 { "Перші 24 збіги · уточніть пошук" }
+                    else if s.issued.pool { "Моделі учасників черги" } else { "Моделі акаунта" }
+        desk_label(mut v,"available",title,p.muted,14.0,ui.FACE_SEMIBOLD)
+        for i in 0..options.len() {
+            if i == 24 { break }
+            desk_allowed_row(mut v,p,width,options[i],false)
+        }
+    } else if !matched {
+        let note = if query.is_empty() { "Моделей у списку немає. Введіть повні назви вручну." }
+                   else if query.contains(",") { "Перевірте назви й натисніть «Додати», щоб зберегти їх у списку." }
+                   else { "Збігів у списку немає. Якщо назви точні, натисніть «Додати»." }
+        desk_paragraph(mut v,"empty",note,p.muted,14.5,width - 15.0)
+    }
+}

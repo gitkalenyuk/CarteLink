@@ -87,7 +87,7 @@ priv fn desk_agy_account_issue(a: UiAccount) -> str {
     if a.cooldown != 0 { return "Акаунт на паузі" }
     if a.model.is_empty() { return "Виберіть модель в акаунті" }
     if a.kind == "codex" { return "Потрібен акаунт API" }
-    ""
+    desk_issued_account(a)
 }
 
 priv fn desk_agy_issue(state: UiState, owner: str) -> str {
@@ -98,7 +98,7 @@ priv fn desk_agy_issue(state: UiState, owner: str) -> str {
     }
     if owner.starts_with("pool-") {
         let .Some(i) = desk_pool_id(state, owner) else { return "Чергу видалено" }
-        if desk_pool_ready(state, owner) { return "" }
+        if desk_pool_ready(state, owner) { return desk_issued_pool(state.pools[i]) }
         let issue = desk_pool_issue(state, state.pools[i])
         if issue.is_empty() { return "Оновіть список черг" }
         return move issue

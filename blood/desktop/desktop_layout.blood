@@ -3,6 +3,7 @@ namespace cartelink
 fn desk_settings_page(page: DeskPage) -> bool {
     if desk_sub_page(page) || desk_agy_page(page) || desk_tier_page(page) { return true }
     match page {
+        .KeyLimits | .KeyAllow | .KeyLimitReview => true
         .CodexProfiles | .CodexProfile | .CodexModels | .Pools | .Pool | .PoolEdit | .PoolApps => true
         .Accounts | .Account | .Usage | .Billing | .Weight | .Stats | .StatsConfirm | .Grant | .Access | .DefaultAccess | .Clients | .Client | .EditReview | .Manual | .Guide | .Policy | .Activity | .Server | .Theme | .Help | .HelpDetail | .Doctor | .DoctorApps => true
         _ => false
@@ -94,6 +95,8 @@ fn desk_loading_label(cmd: str) -> str {
     else if cmd == "pool-rotate" { "Замінюю ключ черги…" }
     else if cmd == "pool-remove" { "Видаляю чергу…" }
     else if cmd == "pool-copy" { "Копіюю ключ черги…" }
+    else if cmd == "key-limits-preview" { "Перевіряю обмеження ключа…" }
+    else if cmd == "key-limits-set" { "Зберігаю обмеження ключа…" }
     else if cmd == "pool-pause" { "Змінюю стан черги…" }
     else if cmd == "grant-create" { "Створюю окремий ключ…" }
     else if cmd == "scope" || cmd == "default-scope" { "Зберігаю налаштування доступу…" }
@@ -143,7 +146,7 @@ fn desk_footer(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize) {
     let interactive = s.page != .Waiting && !report && (problem || s.notice.len() > 100)
     let tools = s.page == .Programs || (desk_settings_page(s.page) && !report) || s.page == .Home
     let scrolling = s.can_scroll_up || s.can_scroll_down
-    let read_more = (s.page == .AgyReview || s.page == .TierReview) && s.can_scroll_down
+    let read_more = (s.page == .AgyReview || s.page == .TierReview || desk_issued_page(s.page) || s.page == .Grant) && s.can_scroll_down
     let reserved = 40.0 + if tools { 94.0 } else { 0.0 } + if read_more { 175.0 } else if scrolling { 86.0 } else { 0.0 } +
         if interactive && s.page != .Notice { 96.0 } else { 0.0 }
     let icon: DeskIcon = if problem { .Warning } else if busy { .Loop } else if s.notice != "" { .Check } else { .Lock }
@@ -235,6 +238,7 @@ fn desk_sidebar(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, w: f32) {
         }
         let current = if desk_tool_page(s.page) && s.tool.kind == "codex" { DeskPage.CodexProfiles }
         else if desk_agy_page(s.page) { DeskPage.Clients }
+        else if desk_issued_page(s.page) { if s.issued.pool { DeskPage.Pool } else { DeskPage.Grant } }
         else if s.page == .Stats || s.page == .StatsConfirm {
             if s.stats.owner.is_empty() { DeskPage.Activity } else { DeskPage.Usage }
         } else { s.page }

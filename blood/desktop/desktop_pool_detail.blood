@@ -76,7 +76,9 @@ priv fn desk_pool_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
                 desk_label(mut v, "issue", status, p.ink, 16.0, ui.FACE_SEMIBOLD)
                 let hint = if pool.paused { "Щоб приймати запити, відновіть чергу." }
                            else if pool.members.is_empty() { "Додайте акаунт до цієї черги." }
+                           else if !desk_issued_pool(pool).is_empty() { "Перегляньте обмеження ключа цієї черги." }
                            else if !pool.enabled { "Увімкніть акаунт або додайте інший." }
+                           else if !pool.key_limits.models.is_empty() { "Перевірте список дозволених моделей і стан акаунтів." }
                            else { "Перевірте ліміти або додайте інший акаунт." }
                 desk_paragraph(mut v, "hint", hint, p.muted, 14.0, width - 97.0)
             }
@@ -85,7 +87,10 @@ priv fn desk_pool_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
     v.row("actions", ui.Box.row(8.0)) { mut v =>
         desk_button(mut v, p, "edit", "Змінити чергу", .Primary, .Go(.PoolEdit))
         desk_button(mut v, p, "pause", if pool.paused { "Відновити" } else { "Призупинити" }, .Normal, .Run("pool-pause"))
-        if desk_stopped(s) && available {
+        if !available && !pool.key_limits.revision.is_empty() && !pool.paused &&
+            (!desk_issued_pool(pool).is_empty() || !pool.key_limits.models.is_empty()) {
+            desk_button(mut v,p,"rules","Обмеження",.Link,.Go(.KeyLimits))
+        } else if desk_stopped(s) && available {
             desk_button(mut v, p, "start", "Запустити сервер", .Link, .Run("start"))
         }
     }
@@ -102,7 +107,7 @@ priv fn desk_pool_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
                 v.row(a.id, ui.Box { align: .Center, gap: 7.0 }) { mut v =>
                     let available_width = if a.enabled { width - 95.0 } else { width }
                     v.col("member", ui.Box { w: .Fill }) { mut v =>
-                        desk_pool_member_row(mut v, p, a, available_width, pos + 1, false, upcoming, marks)
+                        desk_pool_member_row(mut v, p, a, available_width, pos + 1, false, upcoming, marks, pool.key_limits)
                     }
                     if a.enabled {
                         desk_button(mut v, p, "model", "Модель", .Normal, .PoolModel(a.id.clone()))
@@ -118,14 +123,23 @@ priv fn desk_pool_view(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f3
             desk_label(mut v, "title", "Локальний ключ черги", p.ink, 16.0, ui.FACE_SEMIBOLD)
             desk_button(mut v, p, "copy", "Скопіювати ключ", .Normal, .Run("pool-copy"))
         }
-        desk_paragraph(mut v, "note", "Діє лише в цій черзі. Вставляйте в довірені програми.",
-            p.muted, 14.0, width - 50.0)
+        if !pool.key_limits.revision.is_empty() {
+            v.row("limits", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                desk_issued_badge(mut v, p, pool.key_limits)
+                desk_button(mut v, p, "edit", "Обмеження ключа  →", .Link, .Go(.KeyLimits))
+            }
+        } else {
+            desk_paragraph(mut v, "note", "Діє лише в цій черзі. Вставляйте в довірені програми.",
+                p.muted, 14.0, width - 50.0)
+        }
         v.row("address", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
             desk_label(mut v, "url", desk_local_url(s.state.port), p.ink, 15.0, ui.FACE_SEMIBOLD)
             desk_button(mut v, p, "copy", "Копіювати адресу", .Link, .Run("copy-url"))
         }
         v.row("model", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-            desk_label(mut v, "label", "Модель   cartelink-main", p.ink, 15.0, ui.FACE_REGULAR)
+            if pool.ready && !pool.key_limits.models.is_empty() && pool.upcoming.is_empty() && pool.key_limits.retry_after == 0 {
+                desk_label(mut v, "label", "cartelink-main не дозволено", p.danger, 15.0, ui.FACE_REGULAR)
+            } else { desk_label(mut v, "label", "Модель   cartelink-main", p.ink, 15.0, ui.FACE_REGULAR) }
             desk_button(mut v, p, "rotate", "Оновити ключ", .Quiet, .Go(.PoolRotate))
         }
     }
@@ -144,6 +158,10 @@ priv fn desk_pool_review(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: Desk
         desk_label(mut v, "attached", "Підключених програм · $count", p.danger, 14.5, ui.FACE_SEMIBOLD)
     }
     desk_paragraph(mut v, "effect", effect, p.muted, 15.5, m.column - 18.0)
+    if !remove && desk_issued_source(s.state, s.pool.id) is .Some(_) {
+        desk_paragraph(mut v, "limits", "Новий ключ успадкує обмеження й лічильники попереднього.",
+            p.muted, 14.5, m.column - 18.0)
+    }
     desk_paragraph(mut v, "kept",
         "Акаунти, інші черги та резервні копії залишаться. Файли програм не зміняться.",
         p.muted, 14.5, m.column - 18.0)

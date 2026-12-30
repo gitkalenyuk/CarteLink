@@ -555,6 +555,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
               else if s.page == .Accounts && v.height() < 588.0 && !s.state.subscription_apps.is_empty() { 6.0 }
               else if desk_sub_page(s.page) || desk_agy_page(s.page) || desk_tier_page(s.page) { if v.height() < 588.0 { 7.0 } else { 12.0 } }
               else if s.page == .Stats { if v.height() >= 588.0 { 8.0 } else { 5.0 } }
+              else if desk_issued_page(s.page) { if v.height() < 588.0 { 7.0 } else { 12.0 } }
               else if v.height() >= 588.0 { 14.0 } else if s.page == .Account || s.page == .Usage || s.page == .Billing || s.page == .Weight || s.page == .EditReview || s.page == .CodexProfile || s.page == .Policy { 7.0 } else { 9.0 }
     v.scroll("settings-${s.page}", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(4.0, 3.0) }) { mut v =>
         match s.page {
@@ -585,6 +586,7 @@ fn desk_settings(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             .CodexProfile => desk_codex_profile(s, mut v, p, width)
             .CodexModels => desk_codex_models(s, mut v, p, width)
             .Grant => desk_grant(s, mut v, p, width)
+            .KeyLimits | .KeyAllow | .KeyLimitReview => desk_issued_view(s, mut v, p, width)
             .Access | .DefaultAccess => desk_access(s, mut v, p, width)
             .Policy => desk_policy(s, mut v, p, width)
             .Pools => desk_pools(s, mut v, p, width)

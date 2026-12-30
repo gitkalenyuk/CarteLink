@@ -28,7 +28,8 @@ priv fn desk_grant(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     let a = s.state.accounts[i]
     v.row("title", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
         desk_title(mut v, p, "Окремий ключ", 28.0)
-        if a.grant { desk_badge(mut v, "exists", "Створено", p.good, p.good_bg) }
+        if a.grant && !a.key_limits.revision.is_empty() { desk_issued_badge(mut v, p, a.key_limits) }
+        else if a.grant { desk_badge(mut v, "exists", "Створено", p.good, p.good_bg) }
         else { desk_badge(mut v, "missing", "Ще немає", p.muted, p.soft) }
     }
     v.row("owner", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
@@ -45,7 +46,9 @@ priv fn desk_grant(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
             desk_label(mut v, "url", desk_local_url(s.state.port), p.ink, 15.5, ui.FACE_SEMIBOLD)
             desk_button(mut v, p, "copy", "Копіювати адресу", .Link, .Run("copy-url"))
         }
-        desk_label(mut v, "model", "Модель   cartelink-main", p.ink, 15.0, ui.FACE_REGULAR)
+        if a.grant && !desk_issued_allows(a.key_limits, a.model) {
+            desk_label(mut v, "model", "cartelink-main не дозволено", p.danger, 15.0, ui.FACE_REGULAR)
+        } else { desk_label(mut v, "model", "Модель   cartelink-main", p.ink, 15.0, ui.FACE_REGULAR) }
     }
     let hint = if a.grant { "Відкликання ключа від’єднає всі програми з цим ключем." }
                else { "Зберігайте ключ у таємниці. Його можна скопіювати після створення." }
@@ -53,6 +56,9 @@ priv fn desk_grant(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, width: f32) {
     v.row("actions", ui.Box.row(9.0)) { mut v =>
         if a.grant {
             desk_button(mut v, p, "copy", "Скопіювати ключ", .Primary, .Run("grant-copy"))
+            if !s.sync_failed && !a.key_limits.revision.is_empty() {
+                desk_button(mut v, p, "limits", "Обмеження", .Normal, .Go(.KeyLimits))
+            }
             desk_button(mut v, p, "revoke", "Відкликати", .Danger, .Go(.Revoke))
         } else {
             desk_button(mut v, p, "create", "Створити ключ", .Primary, .Run("grant-create"))
@@ -84,6 +90,10 @@ priv fn desk_revoke(s: Desk, mut v: ui.View<DeskMsg>, p: DeskPaint, m: DeskSize)
                else { "Програми, які використовують цей окремий ключ, втратять доступ. Акаунт і решта ключів залишаться у CarteLink." }
     desk_paragraph(mut v, "explain", note,
         p.muted, 16.0, m.column - 18.0)
+    if !a.key_limits.revision.is_empty() {
+        desk_paragraph(mut v, "limits", "Правила й лічильники цього ключа буде видалено. Для тимчасової зупинки вимкніть ключ у розділі «Обмеження».",
+            p.muted, 14.5, m.column - 18.0)
+    }
     v.row("actions", ui.Box.row(10.0)) { mut v =>
         desk_button(mut v, p, "confirm", "Відкликати ключ", .Danger, .Run("grant-revoke"))
         desk_back_button(mut v, p)
