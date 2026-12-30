@@ -97,11 +97,18 @@ try {
     }
   }
   for(const id of ids) {
-    if(id==='qwen')continue
+    if(id==='qwen'||id==='claude')continue
     const path = join(tools,id+'.exe')
     await copyFile(fixture,path)
     env['CARTELINK_'+id.toUpperCase()+'_EXE']=path
   }
+  const npm=join(tools,'node_modules','@anthropic-ai')
+  const placeholder=join(npm,'claude-code','bin','claude.exe')
+  const nativeClaude=join(npm,'claude-code-win32-x64','claude.exe')
+  await mkdir(dirname(placeholder),{recursive:true})
+  await mkdir(dirname(nativeClaude),{recursive:true})
+  await writeFile(placeholder,'echo "test placeholder: not a program"')
+  await writeFile(join(tools,'claude.cmd'),'@exit /b 50')
   const qwen = join(tools,'node_modules','@qwen-code','qwen-code','cli-entry.js')
   await mkdir(dirname(qwen),{recursive:true})
   await writeFile(qwen,'// fixture entry, never executed')
@@ -134,6 +141,14 @@ try {
   const listen = await port(local)
   await close(local)
   run(['port',String(listen)])
+  const card = () => state().subscription_apps.find(app=>app.kind==='claude')
+  assert(!card().found,'the npm error placeholder cannot be used as Claude')
+  run(['subscription-tool-preview','claude',placeholder,card().binding],false)
+  await copyFile(fixture,nativeClaude)
+  const detected=card()
+  assert(detected.found && detected.location===nativeClaude,'prefer the working platform binary')
+  const selection=run(['subscription-tool-preview','claude',join(tools,'claude.cmd'),detected.binding])
+  assert(selection.revision && selection.detail===join(tools,'claude.cmd'))
   run(['add-key','Project A',api,'test-model'],true,secret)
   run(['add-key','Project B',api,'other-model'],true,secret+'-b')
   const [a,b]=state().accounts.map(item=>item.id)

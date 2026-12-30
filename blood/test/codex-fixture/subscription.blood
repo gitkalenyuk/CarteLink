@@ -12,7 +12,8 @@ fn sub_fixture(args: Vec<str>, exe: str) -> u8
     let project = std.os.env("GOOGLE_CLOUD_PROJECT") ?? ""
     if name != "gemini.exe" && !project.is_empty() { return 79 }
     if std.sys.Env.var("GOOGLE_CLOUD_PROJECT_ID").is_some() { return 80 }
-    if exe != join(join(root, "Tools"), name) { return 56 }
+    let packaged = join(join(root, "Tools"), "node_modules\\@anthropic-ai\\claude-code-win32-x64\\claude.exe")
+    if exe != join(join(root, "Tools"), name) && !(exe == packaged && read_case(join(root, "scenario.txt")) == "connected-launch") { return 56 }
     if read_case(join(root, "scenario.txt")) == "connected-launch" {
         return client_open_fixture(root, name, args)
     }

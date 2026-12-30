@@ -1,6 +1,6 @@
 namespace cartelink
 
-// Discovery is metadata-only. A command in a project folder must not shadow
+// Discovery does not launch a candidate. A command in a project folder must not shadow
 // the application the user picked. On Windows we never execute a shell shim.
 priv fn subscription_override(kind: str) -> str needs { Platform } {
     let variable = kind.ascii_upper_str()
@@ -77,7 +77,7 @@ priv fn subscription_windows_program(kind: str, bins: Vec<str>) -> SubscriptionP
     // older standalone copy is still present in a fallback directory.
     for folder in bins {
         let path = client_join(folder, "$id.exe")
-        if client_command_file(path) { return SubscriptionProgram { exe: path } }
+        if subscription_windows_exe(kind, path) { return SubscriptionProgram { exe: path } }
         if kind == "opencode" {
             let alternative = client_join(folder, "opencode2.exe")
             if client_command_file(alternative) { return SubscriptionProgram { exe: alternative } }
@@ -102,7 +102,7 @@ priv fn subscription_automatic(kind: str, bins: Vec<str>) -> SubscriptionProgram
     let explicit = subscription_override(kind)
     if !explicit.is_empty() {
         let usable = if std.os.macos() { client_macos_command(explicit) }
-            else { client_windows_path(explicit) && explicit.ascii_lower_str().ends_with(".exe") && client_command_file(explicit) }
+            else { client_windows_path(explicit) && explicit.ascii_lower_str().ends_with(".exe") && subscription_windows_exe(kind, explicit) }
         if usable { return SubscriptionProgram { exe: explicit } }
         return SubscriptionProgram {}
     }

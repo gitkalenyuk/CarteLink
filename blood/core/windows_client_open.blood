@@ -4,7 +4,7 @@ namespace cartelink
 // involved, including when resolving an official npm entry through node.exe.
 priv fn client_open_launch(mut p: Profile, id: str, folder: str, program: SubscriptionProgram,
     paths: ClientOpenPaths, route: str, epoch: str) -> UiReply
-    needs { Platform, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    needs { Platform, std.sys.Fs, std.sys.Clock } {
     if !client_windows_path(program.exe) || !program.exe.ascii_lower_str().ends_with(".exe") ||
        !client_windows_path(folder) || !program.companion.is_empty() || route.len() != 64 || epoch.len() != 32 {
         return app_bad_args()
