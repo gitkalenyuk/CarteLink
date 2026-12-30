@@ -56,7 +56,8 @@ priv fn desk_agy_program(state: UiState) -> str {
 
 priv fn desk_agy_listed(state: UiState, query: str, all: bool) -> bool {
     if !desk_agy_found(state) && !(all && !state.agy_sessions.is_empty()) { return false }
-    query.is_empty() || "antigravity cli agy api".contains(query) || "сеанс".contains(query)
+    query.is_empty() || "antigravity cli agy api".contains(query) || "сеанс".contains(query) ||
+        desk_sub_search(subscription_card("antigravity"), query)
 }
 
 priv fn desk_agy_session(session: UiAgySession) -> DeskAgyAction {

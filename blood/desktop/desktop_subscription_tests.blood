@@ -30,6 +30,25 @@ priv fn desk_sub_test_path() -> str {
     if std.os.macos() { "/Users/Example/Робочі  проєкти/Демо" } else { "C:\\Робочі  проєкти\\Демо" }
 }
 
+test "desktop subscription search accepts familiar names, plan spellings and transpositions in any order" {
+    let a = subscription_card("claude")
+    for q in ["cli claude code", "підписка антропіка", "антропік", "клод", "claude.ai", "anthorpic", "claude agent", "вхід клод"] {
+        assert desk_sub_search(a, q)
+    }
+    assert desk_sub_search(subscription_card("opencode"), "чат гпт")
+    assert desk_sub_search(subscription_card("codex"), "cli codex")
+    assert desk_sub_search(subscription_card("codex"), "chat gpt")
+    assert desk_sub_search(subscription_card("codex"), "гпт")
+    assert desk_sub_search(subscription_card("antigravity"), "google ai ultra")
+    assert desk_sub_search(subscription_card("gemini"), "геміні")
+    assert desk_sub_search(subscription_card("gemini"), "джеміні")
+    assert desk_sub_search(subscription_card("gemini"), "workspace google")
+    assert !desk_sub_search(subscription_card("gemini"), "google ultra")
+    assert !desk_sub_search(subscription_card("claude"), "chat gpt")
+    assert !desk_sub_search(subscription_card("codex"), "геміні")
+    assert !desk_sub_search(subscription_card("copilot"), "антропік")
+}
+
 test "desktop subscription compact catalogue works before installation with a distinct real Codex profile entry" {
     let s = desk_sub_fixture()
     for i in 0..s.state.clients.len() { s.state.clients[i].found = false }

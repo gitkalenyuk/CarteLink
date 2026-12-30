@@ -1,12 +1,47 @@
 namespace cartelink
 
+// People often know the plan, developer, or Ukrainian pronunciation
+// instead of the exact CLI name. Search changes only the visible rows.
+priv fn desk_sub_terms(kind: str) -> str {
+    match kind {
+        "claude" => "anthropic claude.ai claude agent pro max антропік антропіка клод клауд клод код"
+        "codex" => "openai open ai chat gpt chatgpt plus pro кодекс кодексом опенаі чат гпт чатгпт"
+        "opencode" => "anomaly open code openai open ai chat gpt chatgpt опенкод опен код чат гпт чатгпт"
+        "gemini" => "google gemini workspace cloud гугл геміні джеміні джемінай"
+        "antigravity" => "agy google ai pro ultra antigravity anti gravity гугл антигравіті антигравіти"
+        "copilot" => "github co pilot гітхаб копілот"
+        "kiro" => "aws amazon кіро"
+        "kimi" => "moonshot кімі"
+        "grok" => "xai x.ai грок"
+        "devin" => "cognition девін"
+        "commandcode" => "command-code cmdc комманд код"
+        "codebuddy" => "tencent code buddy cbc"
+        _ => ""
+    }
+}
+
+priv fn desk_sub_word(token: str, words: str) -> bool {
+    if words.contains(token) { return true }
+    if token.len() < 5 || token.len() > 40 { return false }
+    for term in std.text.split_whitespace(words) {
+        if term.len() < 5 || term.len() > 40 { continue }
+        if std.text.damerau_levenshtein(token, term, 1) is .Some(n) && n <= 1 { return true }
+    }
+    false
+}
+
 priv fn desk_sub_search(app: UiSubscriptionApp, query: str) -> bool {
     if query.is_empty() || app.kind.contains(query) || std.text.lower(app.title).contains(query) ||
-        std.text.lower(app.service).contains(query) || query == "підписка" || query == "підписки" { return true }
-    if app.kind == "antigravity" { return "agy google antigravity".contains(query) }
-    if app.kind == "gemini" { return "google gemini".contains(query) }
-    if app.kind == "claude" { return "anthropic claude".contains(query) }
-    (app.kind == "codex" || app.kind == "opencode") && "openai chatgpt".contains(query)
+        std.text.lower(app.service).contains(query) { return true }
+    if query.len() > 128 { return false }
+    let names = std.text.lower("${app.title} ${app.service} ${app.kind} ${desk_sub_terms(app.kind)}")
+    if names.contains(query) { return true }
+    for word in std.text.split_whitespace(query) {
+        if word == "підписка" || word == "підписки" || word == "підпискою" || word == "вхід" ||
+           word == "акаунт" || word == "увійти" || word == "cli" || word == "клі" { continue }
+        if !desk_sub_word(word, names) { return false }
+    }
+    true
 }
 
 priv fn desk_sub_client_matches(state: UiState, id: str, query: str) -> bool {
